@@ -124,7 +124,13 @@ The CLI suite also runs one area on its own, as the runner's header documents:
 
 That is a fast loop while editing, not a gate: a standalone area prints its
 `FAIL` lines but no summary, and its exit status is the last command's, not
-the failed-check count. `./spawn-freebuff-agent-test.sh` is the command CI
+the failed-check count. Both runners take a shared lock
+(`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so worktrees that start a suite
+at the same time queue rather than compete for the CPUs: the second run prints
+`<suite>: waiting for another suite (pid N)` and starts when the first ends.
+`FB_SUITE_LOCK_DIR` moves the lock, `FB_SUITE_LOCK_WAIT` caps the wait in
+seconds (default 900, then it runs anyway and says so), and `--no-wait` skips
+the lock entirely — which is what CI runs, because CI has its own machine. `./spawn-freebuff-agent-test.sh` is the command CI
 runs and the one whose `ok N checks` line and exit status count. A few
 area checks are timing-sensitive (the pane-idle waits), so a lone run can fail
 where the full suite passes; rerun the full suite before believing it.
