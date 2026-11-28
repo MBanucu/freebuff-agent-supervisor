@@ -90,6 +90,53 @@ model_hours_cost() {
     printf 'free'
 }
 
+model_cost_hours() {
+    # model_cost_hours NAME PRICE -> 0 with MODEL_COST_HOURS set to what an
+    # hour on NAME costs, 1 when the model spends none of the hour budget at
+    # all (a Paid plan or a sessions-per-day cap). The account's prices map is
+    # the rate when it names this model; otherwise the picker's own line is,
+    # with `free` costing nothing and `2x` costing two. MODEL_COST_SOURCE says
+    # which of the two answered.
+    local price=${2-} cost
+    MODEL_COST_HOURS=''
+    MODEL_COST_SOURCE=''
+    if account_price "${1-}"; then
+        MODEL_COST_HOURS=$(account_hours_div "$ACCOUNT_PRICE")
+        MODEL_COST_SOURCE=account
+        return 0
+    fi
+    cost=$(model_hours_cost "$price")
+    case "$cost" in
+        free) MODEL_COST_HOURS=0 ;;
+        *x) MODEL_COST_HOURS=${cost%x} ;;
+        *) return 1 ;;
+    esac
+    MODEL_COST_SOURCE=picker
+    return 0
+}
+
+model_fit_names() {
+    # model_fit_names PANE REMAINING -> the picker entries a budget of
+    # REMAINING hours can pay for, one per line. An entry whose price line
+    # carries no hour multiplier, and a Paid or daily plan, spend none of the
+    # budget and fit; an `Nx` entry fits when N is not more than REMAINING.
+    # The list is read from the picker frame the switch already captured, so
+    # naming it costs no keys.
+    local pane=${1-} remaining=${2:-0} sel name price cost
+    picker_entries "$pane" | while IFS=$'\t' read -r sel name price; do
+        [ -n "$name" ] || continue
+        cost=$(model_hours_cost "$price")
+        case "$cost" in
+            *x)
+                if ! hours_over_budget "${cost%x}" "$remaining"; then
+                    printf '%s\n' "$name"
+                fi
+                ;;
+            *) printf '%s\n' "$name" ;;
+        esac
+    done
+}
+
 model_state() {
     # model_state WORKTREE -> `NAME<TAB>HOURS` for the model start recorded in
     # .supervisor.log, empty when the run chose none. The line is the one
