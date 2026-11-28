@@ -170,7 +170,9 @@ suite_lock_acquire() {
                 "$name" "$waited" >&2
             return 0
         fi
-        sleep 2
+        # The real sleep: an area that shadows sleep on PATH would otherwise
+        # turn this backoff into a spin that exhausts the cap instantly.
+        "${REAL_SLEEP:-sleep}" 2
         waited=$((waited + 2))
     done
 }

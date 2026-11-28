@@ -30,19 +30,25 @@ check suite_lock_release
 check test ! -d "$lock"
 
 # A live holder is waited for and named, and the wait gives up on the cap rather
-# than hanging a suite forever.
-sleep 60 &
+# than hanging a suite forever. The holder is the real sleep, found before any
+# area put a fake sleep on PATH, and the output goes to a file rather than a
+# command substitution: a subshell would take the lock the parent then believes
+# it does not hold.
+"$REAL_SLEEP" 60 &
 holder=$!
 mkdir -p "$lock"
 printf '%s\n' "$holder" >"$lock/pid"
-waited=$(FB_SUITE_LOCK_WAIT=0 suite_lock_acquire 'test suite' 2>&1) || true
+FB_SUITE_LOCK_WAIT=0 suite_lock_acquire 'test suite' 2>"$lockdir/waited.err" || true
+waited=$(cat "$lockdir/waited.err")
 check contains "$waited" "waiting for another suite (pid $holder)"
-check contains "$waited" 'running anyway'
+check contains "$waited" 'after 0s; running anyway'
 check test "$SUITE_LOCK_HELD" -eq 0
 check test "$(cat "$lock/pid" 2>/dev/null)" = "$holder"
 
 # --no-wait says who holds it and runs beside them without taking the lock.
-beside=$(FB_SUITE_LOCK_WAIT=0 suite_lock_acquire 'test suite' --no-wait 2>&1) || true
+FB_SUITE_LOCK_WAIT=0 suite_lock_acquire 'test suite' --no-wait \
+    2>"$lockdir/beside.err" || true
+beside=$(cat "$lockdir/beside.err")
 check contains "$beside" "another suite is running (pid $holder); not waiting"
 check test "$SUITE_LOCK_HELD" -eq 0
 check test "$(cat "$lock/pid" 2>/dev/null)" = "$holder"
