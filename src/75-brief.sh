@@ -386,33 +386,84 @@ brief_ledger_mark_refused() {
 }
 
 refuse_sent_brief() {
-    # refuse_sent_brief HASH -> die when that text was already sent recently
-    # or was refused by the vendor at any time. This runs before the worktree
-    # is created, so a refusal costs no worktree and no keystroke; the earlier
-    # send is named so the caller can change the brief instead of retrying.
-    local seen at prev
+    # refuse_sent_brief HASH [COMMAND] -> die when that text was already sent
+    # recently or was refused by the vendor at any time. This runs before the
+    # worktree is created, so a refusal costs no worktree and no keystroke; the
+    # earlier send is named so the caller can change the brief instead of
+    # retrying. COMMAND names the caller in the message and defaults to start.
+    local seen at prev command=${2:-start}
+    case "$command" in
+        ''|*[!a-z]*) command=start ;;
+    esac
     seen=$(brief_ledger_seen "$1")
     [ -n "$seen" ] || return 0
     at=$(printf '%s' "$seen" | sed -n 's/.*"at": "\([^"]*\)".*/\1/p')
     prev=$(printf '%s' "$seen" | sed -n 's/.*"name": "\([^"]*\)".*/\1/p')
     if printf '%s' "$seen" | grep -q '"refused": true'; then
-        die "start: refusing a brief Freebuff already refused: its text was sent to ${prev:-another session} at ${at:-an earlier run} (hash $1) and rejected as scripted or automated use. A refused brief is never resent, so nothing was sent and nothing was created. Give this session different text (a different issue, name or --prompt)."
+        die "$command: refusing a brief Freebuff already refused: its text was sent to ${prev:-another session} at ${at:-an earlier run} (hash $1) and rejected as scripted or automated use. A refused brief is never resent, so nothing was sent and nothing was created. Give this session different text (a different issue, name or --prompt)."
     fi
-    die "start: refusing a duplicate brief: its text was already sent to ${prev:-another session} at ${at:-an earlier run} (hash $1). Freebuff refuses a repeated identical message as scripted or automated use and counts a strike, so nothing was sent and nothing was created. Give this session a different brief, name or issue, or pass a different --prompt."
+    die "$command: refusing a duplicate brief: its text was already sent to ${prev:-another session} at ${at:-an earlier run} (hash $1). Freebuff refuses a repeated identical message as scripted or automated use and counts a strike, so nothing was sent and nothing was created. Give this session a different brief, name or generation."
+}
+
+task_generation() {
+    # task_generation TASK_FILE -> the generation the task file names, 1 when
+    # it names none. A launch reads as generation 1 without a line, so a task
+    # written before reuse existed still has a stable starting point.
+    local gen=''
+    [ -f "${1-}" ] || {
+        printf '1'
+        return 0
+    }
+    gen=$(sed -n 's/^generation=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null |
+        tail -n 1 || true)
+    case "$gen" in
+        ''|*[!0-9]*) printf '1' ;;
+        *) [ "$gen" -ge 1 ] && printf '%s' "$gen" || printf '1' ;;
+    esac
+}
+
+set_task_generation() {
+    # set_task_generation TASK_FILE GENERATION -> replace the generation line
+    # in place, or add it. The rest of the task is kept: a human edit to the
+    # brief survives a reuse of the same issue (#128).
+    local file=${1-} gen=${2-} tmp
+    [ -n "$file" ] && [ -f "$file" ] || return 0
+    [ -n "$gen" ] || return 1
+    tmp="$file.tmp.$$"
+    awk -v n="$gen" '
+        /^generation=[0-9][0-9]*$/ { next }
+        { print }
+        END { printf "generation=%s\n", n }
+    ' "$file" >"$tmp" && mv "$tmp" "$file"
+}
+
+archive_result() {
+    # archive_result WORKTREE GENERATION -> move the current result aside as
+    # `.agent-result.<generation>`. The old `done` must not make a reused task
+    # look finished, so result_state keeps reading only the current file.
+    local wt=${1-} gen=${2-} src
+    [ -n "$wt" ] && [ -n "$gen" ] || return 1
+    src="$wt/$RESULT_FILE"
+    [ -f "$src" ] || return 0
+    mv "$src" "$src.$gen"
 }
 
 compose_brief() {
-    # compose_brief NAME BRANCH WORKTREE ISSUE PROMPT -> the text typed into
-    # the TUI. It names real content (session, branch, worktree, issue) so the
-    # stock brief cannot repeat; PROMPT replaces it entirely, and is then the
-    # caller's job to keep unique (the ledger catches it otherwise).
-    local name=$1 branch=$2 wt=$3 issue=$4 prompt=${5:-}
+    # compose_brief NAME BRANCH WORKTREE ISSUE PROMPT [GENERATION] -> the text
+    # typed into the TUI. It names real content (session, branch, worktree,
+    # issue) so the stock brief cannot repeat; PROMPT replaces it entirely.
+    # GENERATION is named in the text too, because a second reuse on the same
+    # name, branch and issue would otherwise compose a byte-identical brief
+    # that the ledger refuses (or the vendor reads as scripted use).
+    local name=$1 branch=$2 wt=$3 issue=$4 prompt=${5:-} generation=${6:-}
+    local text
     if [ -n "$prompt" ]; then
-        printf '%s' "$prompt"
-        return 0
+        text=$prompt
+    else
+        text="$PROMPT Session $name, branch $branch, worktree $wt."
+        [ -z "$issue" ] || text="$text Issue #$issue."
     fi
-    local text="$PROMPT Session $name, branch $branch, worktree $wt."
-    [ -z "$issue" ] || text="$text Issue #$issue."
+    [ -z "$generation" ] || text="$text generation=$generation"
     printf '%s' "$text"
 }
 

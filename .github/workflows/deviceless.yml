@@ -34,6 +34,15 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/freebuff"
           printf '%s\n' "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
 
+      # The suite's own harness puts a recording gh stub first on PATH and
+      # points GH_BIN at it (#45). This stub is the backstop: a call that
+      # escapes the harness fails the run instead of reaching GitHub, so the
+      # deviceless job never needs the network or an authenticated gh.
+      - name: Stub gh on PATH
+        run: |
+          printf '#!/usr/bin/env bash\nprintf "unexpected gh call: %%s\\n" "$*" >&2\nexit 64\n' >"$RUNNER_TEMP/bin/gh"
+          chmod +x "$RUNNER_TEMP/bin/gh"
+
       # The shipped file is generated from src/ (#139). A stale artifact would
       # ship code the suite never built, so the build is checked before it runs.
       - name: Check the artifact is what src/ builds
