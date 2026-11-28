@@ -381,6 +381,26 @@ to `.1` at `--ledger-max-bytes` (default 1 MB), and each record is one short
 append, so two monitors on one ledger interleave whole lines and never a
 truncated one.
 
+`--file-issues` files one issue per distinct unclassified pane, and the dedup
+is the whole feature: a monitor that opens a duplicate on every run is worse
+than one that files nothing. When a scan records the transition into
+`unknown`, it first reads the label set with one
+`gh issue list --label state-unknown --state all` per run and parses every
+`<!-- freebuff-state-fp: … -->` marker out of the bodies — a search is not the
+primary mechanism, because the index lags right after a creation, which is
+exactly when a repeated scan runs — then `.state-monitor-issues`, the local
+ledger of what this machine filed, so a network failure or a second machine
+cannot produce a duplicate. Only the last twelve normalised chrome lines leave
+the machine, and only after redaction: `$HOME` becomes `~`, worktree paths
+`<worktree>`, emails `<email>`, and long hex or base64 runs `<token>`. A window
+that redaction leaves empty files nothing (`skipped=empty-window`), because an
+empty report is not evidence. `--max-issues` (default 1) caps a run,
+`--dry-run` prints the title and body it would send, and `--ignore-fp` records
+a fingerprint in `.state-monitor-ignore` so a known-benign chrome is silenced
+without touching code. A missing, unauthenticated or repo-less `gh` prints why,
+files nothing and still exits `0`: supervision must not fail because GitHub
+does.
+
 `list` prints the branch, session, running flag, live state and idle time.
 `status` prints the result state, the autostop `watcher`, `session_state`, idle
 seconds, the pane tail, the last commit, whether the worktree is dirty, and any
@@ -559,10 +579,14 @@ policy](docs/vendor-policy.md).
   `.supervisor-briefs.jsonl` in its root (the last 20 sent-brief hashes, plus
   any refused hash), `.supervisor-hours` (one line per account-usage reading),
   `.state-monitor.jsonl` when `monitor` runs (one line per state transition,
-  rotated to `.state-monitor.jsonl.1`) and `.git/info/exclude` entries for
-  `.worktrees/`, `.task.md`, `.agent-result`, `.supervisor.log`,
-  `.supervisor-briefs.jsonl`, `.supervisor-hours`, `.state-monitor.jsonl` and
-  `local.properties`. A refusal also writes `.worktrees/<name>/.refusal`,
+  rotated to `.state-monitor.jsonl.1`), `.state-monitor-issues` (one line per
+  filed state issue) and `.state-monitor-ignore` (the fingerprints `--ignore-fp`
+  silences), plus `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
+  `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
+  `.supervisor-hours`, `.state-monitor.jsonl`, `.state-monitor-issues`,
+  `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
+  redacted chrome window is sent to `gh`, which is the only other thing that
+  leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
   which `stop` removes.
 - A running agent uses its normal shell approvals. Do not attach and type while
   it is working; use `send` for a deliberate follow-up.

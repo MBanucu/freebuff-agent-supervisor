@@ -459,6 +459,273 @@ monitor_append() {
     chmod 600 "$ledger" 2>/dev/null || true
 }
 
+monitor_first_seen() {
+    # monitor_first_seen LEDGER FINGERPRINT -> the earliest ts the ledger
+    # recorded for that fingerprint, or nothing. A filed issue's first-seen is
+    # the monitor's own history, not the run that happened to file it.
+    local ledger="$1" fp="$2"
+    [ -f "$ledger" ] || return 0
+    awk -v fp="$fp" '
+        function str(line, key,    pat, v, at, q) {
+            pat = "\"" key "\":\""
+            at = index(line, pat)
+            if (!at) return ""
+            v = substr(line, at + length(pat))
+            q = index(v, "\"")
+            if (q) v = substr(v, 1, q - 1)
+            return v
+        }
+        function num(line, key,    pat, v, at) {
+            pat = "\"" key "\":"
+            at = index(line, pat)
+            if (!at) return 0
+            v = substr(line, at + length(pat))
+            sub(/[^0-9].*/, "", v)
+            return v + 0
+        }
+        str($0, "fingerprint") == fp {
+            ts = num($0, "ts")
+            if (!seen || ts < first) { first = ts; seen = 1 }
+        }
+        END { if (seen) printf "%s", first }
+    ' "$ledger" 2>/dev/null || true
+}
+
+monitor_window() {
+    # monitor_window EVIDENCE -> the last twelve normalised lines of the pane
+    # the classifier read. That window is the chrome; the scrollback above it
+    # can hold the user's prompt, tool output or file text and is never part
+    # of what leaves the machine. A verdict from a file leaves no pane here.
+    printf '%s\n' "$1" |
+        awk '/^pane_begin$/ { on = 1; next } /^pane_end$/ { on = 0; next } on' |
+        normalise_window | tail -n 12
+}
+
+monitor_evidence() {
+    # monitor_evidence EVIDENCE -> the --explain block minus the pane it
+    # quoted. The window above is what travels, so the block's own pane copy
+    # (a wider scrollback) and its hash are dropped; the hash is the
+    # fingerprint the issue marker carries anyway.
+    printf '%s\n' "$1" | awk '
+        /^pane_begin$/ { on = 1; next }
+        /^pane_end$/ { on = 0; next }
+        on { next }
+        /^window_sha256=/ { next }
+        { print }'
+}
+
+redact_escape() {
+    # redact_escape TEXT -> TEXT with the regex metacharacters escaped, so a
+    # path is matched literally instead of as a pattern. A HOME with a dot or
+    # a dash is otherwise a regex, and a worktree name with one matches
+    # something else entirely.
+    printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\]/\\&/g'
+}
+
+redact_window() {
+    # redact_window (stdin) -> text fit to leave the machine: $HOME becomes
+    # ~, a worktree path <worktree>, an email <email>, and a long hex or
+    # base64 run <token>. Paths are replaced by their literal text, so no
+    # character in a real path is ever read as a pattern. Only the reported
+    # window should come through here; the fingerprint travels in the marker.
+    local -a rules=(-e 's/[[:space:]]+$//'
+        -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}/<email>/g'
+        -e 's/[0-9a-fA-F]{16,}/<token>/g'
+        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g')
+    local home root
+    home="${HOME:-}"
+    root=$(redact_escape "$ROOT/.worktrees")
+    # The worktree rule runs first: a checkout under HOME would otherwise be
+    # redacted to a path shaped like ~/... instead of <worktree>.
+    rules=(-e "s|($root)/[^/[:space:]]*|<worktree>|g" "${rules[@]}")
+    if [ -n "$home" ]; then
+        rules=(-e "s|$(redact_escape "$home")|~|g" "${rules[@]}")
+    fi
+    sed -E "${rules[@]}"
+}
+
+state_issue_note() {
+    # state_issue_note JSON OUTCOME NAME FP [URL [TITLE [BODY]]] -> one filing
+    # decision. The plain line is key=value, with the body under it; --json is
+    # one object, so a consumer that parses every line of --json output keeps
+    # working. NAME and FP are empty for a decision about the whole run.
+    local json="$1" outcome="$2" name="$3" fp="$4" url="${5:-}"
+    local title="${6:-}" body="${7:-}" line
+    if [ "$json" = 1 ]; then
+        printf '{"file_issue":%s,"name":%s,"fingerprint":%s,"url":%s' \
+            "$(json_str "$outcome")" "$(json_nullable_str "$name")" \
+            "$(json_nullable_str "$fp")" "$(json_nullable_str "$url")"
+        [ -z "$title" ] || printf ',"title":%s' "$(json_str "$title")"
+        [ -z "$body" ] || printf ',"body":%s' "$(json_str "$body")"
+        printf '}\n'
+        return 0
+    fi
+    line=$outcome
+    [ -z "$name" ] || line+=" name=$name"
+    [ -z "$fp" ] || line+=" fingerprint=$fp"
+    [ -z "$url" ] || line+=" url=$url"
+    [ -z "$title" ] || line+=" title=$title"
+    note "$line"
+    [ -z "$body" ] || note "$body"
+}
+
+state_issue_ledger() {
+    # state_issue_ledger FILE -> the fingerprints this machine already filed,
+    # one per line. GitHub is the shared truth; this is the layer that still
+    # answers when the network is down or the issue came from another machine.
+    [ -f "$1" ] || return 0
+    sed -n 's/^ts=[0-9][0-9]* fp=\([0-9a-fA-F][0-9a-fA-F]*\) .*/\1/p' "$1"
+}
+
+state_issue_known() {
+    # state_issue_known FPS FP -> 0 when FP is already in the newline list
+    printf '%s\n' "$1" | grep -qxF -- "$2"
+}
+
+state_issue_record() {
+    # state_issue_record FILE FP NAME -> one line per filed fingerprint. A
+    # dry run never calls it: it reports what a real run would file, and
+    # recording would make that real run answer dedup.
+    (umask 077; printf 'ts=%s fp=%s name=%s\n' "$(date +%s)" "$2" "$3" >>"$1") ||
+        die "monitor: cannot write issue ledger: $1"
+}
+
+state_issue_ignored() {
+    # state_issue_ignored FP -> 0 when .state-monitor-ignore silences it. The
+    # file is one fingerprint per line, and a `#` comment is allowed so the
+    # reason a chrome is benign can live beside it.
+    local file="$ROOT/$STATE_IGNORE"
+    [ -f "$file" ] || return 1
+    sed -e 's/#.*$//' -e 's/[[:space:]]//g' "$file" | grep -qxF -- "$1"
+}
+
+state_issue_ignore_add() {
+    # state_issue_ignore_add FP -> record FP once, so --ignore-fp is a
+    # persistent silence rather than this run's opinion.
+    state_issue_ignored "$1" && return 0
+    printf '%s\n' "$1" >>"$ROOT/$STATE_IGNORE" ||
+        die "monitor: cannot write $ROOT/$STATE_IGNORE"
+}
+
+state_issue_known_fps() {
+    # state_issue_known_fps SLUG -> the fingerprints already marked on an
+    # issue, one per line. One `gh issue list` per run over the label, not a
+    # search: the search index lags right after a creation, which is exactly
+    # when a repeated scan runs. A failure returns 1, and the caller files
+    # nothing rather than guess what is already open.
+    local slug="$1" bodies
+    bodies=$("${GH_BIN:-gh}" issue list -R "$slug" --label state-unknown \
+        --state all --limit 200 --json body --jq '.[].body' 2>/dev/null) ||
+        return 1
+    printf '%s\n' "$bodies" |
+        sed -n 's/.*<!-- freebuff-state-fp: \([0-9a-fA-F][0-9a-fA-F]*\) -->.*/\1/p'
+}
+
+state_issue_version() {
+    # state_issue_version -> a short label for the copy that filed the issue:
+    # the commit of the checkout it runs from. The shipped file carries no
+    # version string, so a copy outside a checkout says so instead of
+    # inventing one.
+    local dir ref=''
+    dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]:-.}")" 2>/dev/null && pwd) || dir=''
+    if [ -n "$dir" ]; then
+        ref=$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)
+    fi
+    printf '%s' "${ref:-unknown}"
+}
+
+state_issue_body() {
+    # state_issue_body FP NAME FIRST LAST VERSION WINDOW EVIDENCE -> the body
+    # of one state-unknown issue. The marker is the first line so the label
+    # query needs no prose, and everything after it is what a reader needs to
+    # recognise the chrome. Both the window and the evidence are already
+    # redacted; the timestamps are epoch seconds, which needs no date tool.
+    printf '%s\n' \
+        "<!-- freebuff-state-fp: $1 -->" \
+        '' \
+        'A live session pane matched no state rule, so `monitor` reports' \
+        '`state=unknown`. This issue was filed automatically by' \
+        '`spawn-freebuff-agent monitor --file-issues`; close it once the chrome' \
+        'is classified, or silence it with `--ignore-fp`.' \
+        '' \
+        "- fingerprint: \`$1\`" \
+        "- session: \`fb-$2\`" \
+        "- first seen: $3 (epoch)" \
+        "- last seen: $4 (epoch)" \
+        "- tool: spawn-freebuff-agent $5" \
+        '' \
+        '### Window' \
+        '' \
+        'The last twelve normalised lines of chrome, redacted:' \
+        '' \
+        '```' \
+        "$6" \
+        '```' \
+        '' \
+        '### Evidence' \
+        '' \
+        '```' \
+        "$7" \
+        '```'
+}
+
+state_issue_file() {
+    # state_issue_file NAME FP EVIDENCE NOW -> one decision for one unknown
+    # pane, printed as a report. Filing needs a window that survived
+    # redaction, no --ignore-fp silence, a fingerprint nobody has filed and
+    # room under --max-issues; every other outcome is said out loud instead of
+    # being dropped. The STATE_ISSUES_* variables come from monitor.
+    local name="$1" fp="$2" block="$3" now="$4"
+    local window evidence first title body url
+    window=$(monitor_window "$block" | redact_window)
+    # An empty report is not evidence: a body with the chrome removed says
+    # nothing about the pane and would only be noise in the tracker.
+    if [ -z "$(printf '%s' "$window" | tr -d '[:space:]')" ]; then
+        state_issue_note "$STATE_ISSUES_JSON" skipped=empty-window "$name" "$fp"
+        return 0
+    fi
+    if state_issue_ignored "$fp"; then
+        state_issue_note "$STATE_ISSUES_JSON" skipped=ignored "$name" "$fp"
+        return 0
+    fi
+    if state_issue_known "$STATE_ISSUES_KNOWN" "$fp"; then
+        state_issue_note "$STATE_ISSUES_JSON" dedup=hit "$name" "$fp"
+        return 0
+    fi
+    if [ "$STATE_ISSUES_COUNT" -ge "$STATE_ISSUES_MAX" ]; then
+        state_issue_note "$STATE_ISSUES_JSON" skipped=max-issues "$name" "$fp"
+        return 0
+    fi
+    first=$(monitor_first_seen "$STATE_ISSUES_LEDGER" "$fp")
+    is_num "$first" || first=$now
+    evidence=$(monitor_evidence "$block" | redact_window)
+    title="monitor: unknown pane state (fp ${fp:0:12})"
+    body=$(state_issue_body "$fp" "$name" "$first" "$now" \
+        "$(state_issue_version)" "$window" "$evidence")
+    if [ "$STATE_ISSUES_DRY" = 1 ]; then
+        state_issue_note "$STATE_ISSUES_JSON" would-file "$name" "$fp" \
+            '' "$title" "$body"
+        return 0
+    fi
+    # The label is created on first use and tolerated afterwards: --force is
+    # an update when it exists, and a failure here must not stop the filing.
+    "${GH_BIN:-gh}" label create state-unknown -R "$STATE_ISSUES_SLUG" --force \
+        --color B60205 --description 'a pane no state rule could classify' \
+        >/dev/null 2>&1 || true
+    if url=$("${GH_BIN:-gh}" issue create -R "$STATE_ISSUES_SLUG" \
+        --label state-unknown --title "$title" --body "$body" 2>/dev/null); then
+        url=$(printf '%s\n' "$url" | tail -n 1)
+        STATE_ISSUES_COUNT=$((STATE_ISSUES_COUNT + 1))
+        # The run's own memory first, so a second session with the same chrome
+        # in this scan is already a hit without another API call.
+        STATE_ISSUES_KNOWN+=$'\n'"$fp"
+        state_issue_record "$ROOT/$STATE_ISSUE_LEDGER" "$fp" "$name"
+        state_issue_note "$STATE_ISSUES_JSON" filed "$name" "$fp" "$url"
+    else
+        state_issue_note "$STATE_ISSUES_JSON" skipped=gh-failed "$name" "$fp"
+    fi
+}
+
 monitor_scan() {
     # monitor_scan LEDGER STUCK_AFTER MAX_BYTES FAIL_ON JSON -> one scan of
     # every live session. classify_state reads the pane once per session (and
@@ -513,6 +780,12 @@ monitor_scan() {
             record=$(monitor_record "$now" "$name" "$state" "$prev" "$rule" "$fp" "$stuck")
             monitor_append "$ledger" "$max" "$record"
             monitor_print "$record" '' "$json"
+            # Filing follows the recorded transition, not every poll: a chrome
+            # that stays unknown for an hour is one sighting, and the dedup
+            # layers would otherwise print a hit on every scan.
+            if [ "$STATE_ISSUES_ON" = 1 ] && [ "$state" = unknown ]; then
+                state_issue_file "$name" "$fp" "$block" "$now"
+            fi
             # A flap is reported where it is crossed, so one burst of
             # transitions is one report rather than one per further poll.
             [ $((transitions + 1)) -eq $((MONITOR_FLAP_LIMIT + 1)) ] || continue
@@ -537,6 +810,8 @@ monitor_scan() {
 monitor() {
     local interval="$MONITOR_INTERVAL" once=0 stuck_after="$MONITOR_STUCK_AFTER"
     local json=0 ledger='' max="$MONITOR_LEDGER_MAX" fail_on='' rc=0 dir
+    local file_issues=0 max_issues="$MONITOR_MAX_ISSUES" dry=0 ignore_fp=''
+    local slug='' known=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --interval) interval=${2:-}; shift 2 ;;
@@ -546,6 +821,10 @@ monitor() {
             --ledger) ledger=${2:-}; shift 2 ;;
             --ledger-max-bytes) max=${2:-}; shift 2 ;;
             --fail-on) fail_on=${2:-}; shift 2 ;;
+            --file-issues) file_issues=1; shift ;;
+            --max-issues) max_issues=${2:-}; shift 2 ;;
+            --dry-run) dry=1; shift ;;
+            --ignore-fp) ignore_fp=${2:-}; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             *) die "monitor: unsupported argument: $1" ;;
         esac
@@ -556,16 +835,55 @@ monitor() {
     is_num "$max" || die "monitor: --ledger-max-bytes must be a number"
     [ "$max" -gt 0 ] ||
         die "monitor: --ledger-max-bytes must be greater than zero"
+    is_num "$max_issues" || die "monitor: --max-issues must be a number"
     case "$fail_on" in
         ''|unknown) ;;
         *) die "monitor: --fail-on must be unknown" ;;
     esac
+    if [ -n "$ignore_fp" ]; then
+        case "$ignore_fp" in
+            *[!0-9a-fA-F]*) die "monitor: --ignore-fp must be a hex fingerprint" ;;
+        esac
+    fi
     [ -n "$ledger" ] || ledger="$ROOT/$STATE_LEDGER"
     dir=$(dirname -- "$ledger")
     [ -d "$dir" ] || die "monitor: ledger directory does not exist: $dir"
     # The ledger is runtime state in the repository root like the other two, so
     # a repo that only ever ran the monitor still cannot commit it.
     ensure_excludes
+
+    # Filing state (#44) is off unless asked for, and each layer reads what it
+    # can once per run: the label set is shared, the ledger is local, and both
+    # are needed before the first scan so the first unknown is deduped too.
+    STATE_ISSUES_ON=0
+    STATE_ISSUES_SLUG=''
+    STATE_ISSUES_KNOWN=''
+    STATE_ISSUES_MAX=$max_issues
+    STATE_ISSUES_DRY=$dry
+    STATE_ISSUES_JSON=$json
+    STATE_ISSUES_LEDGER=$ledger
+    STATE_ISSUES_COUNT=0
+    if [ -n "$ignore_fp" ]; then
+        state_issue_ignore_add "$ignore_fp"
+    fi
+    if [ "$file_issues" = 1 ]; then
+        slug=$(repo_slug)
+        if [ -z "$slug" ]; then
+            printf 'monitor: no GitHub origin here; --file-issues files nothing\n' >&2
+            state_issue_note "$json" skipped=no-repo '' ''
+        elif ! command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+            printf 'monitor: gh not found; --file-issues files nothing\n' >&2
+            state_issue_note "$json" skipped=gh-missing '' ''
+        elif ! known=$(state_issue_known_fps "$slug"); then
+            printf 'monitor: gh could not list %s issues (not authenticated?); --file-issues files nothing\n' \
+                "$slug" >&2
+            state_issue_note "$json" skipped=gh-unavailable '' ''
+        else
+            STATE_ISSUES_ON=1
+            STATE_ISSUES_SLUG=$slug
+            STATE_ISSUES_KNOWN="$known"$'\n'"$(state_issue_ledger "$ROOT/$STATE_ISSUE_LEDGER")"
+        fi
+    fi
 
     while :; do
         rc=0
