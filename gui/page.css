@@ -43,6 +43,17 @@ code { font: .85em ui-monospace, SFMono-Regular, Menlo, monospace; }
 a { color: inherit; }
 .actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
 .actions form { display: inline; }
+/* The send form (#54): a collapsed <details> on a live card, so a card is
+   never a composer by accident. No script means no auto-submit either: Enter
+   in the textarea is a newline and only the button submits. */
+.actions details.send { flex: 1 1 100%; }
+.actions summary { cursor: pointer; font-size: .82rem; color: var(--muted); }
+.send form { display: block; }
+.send textarea { width: 100%; margin-top: .4rem; padding: .4rem;
+  font: inherit; font-size: .82rem; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+.send label { display: block; margin: .4rem 0; font-size: .78rem;
+  color: var(--muted); }
 .actions button { font: inherit; font-size: .82rem; padding: .2rem .7rem;
   border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
   color: var(--fg); cursor: pointer; }

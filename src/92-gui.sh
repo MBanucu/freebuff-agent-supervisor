@@ -2,6 +2,7 @@
 # The static snapshot and the served page, both over `sessions --json`.
 snapshot_html() {
     # snapshot_html FILE JSON WATCH [LINK_PREFIX] [NOTE] [FORM_NONCE] [FLASH]
+    # [SEND_MAX]
     # -> one self-contained page. `sessions --json` is the input: fixed keys,
     # one per line, so the reader below is a field scan rather than a general
     # JSON parser. WATCH is empty for a one shot snapshot and a whole number of
@@ -9,11 +10,12 @@ snapshot_html() {
     # should carry a terminal link per session; NOTE is one line under the
     # header. FORM_NONCE adds the action forms and is empty for a static
     # snapshot, which stays read-only; FLASH is the output of an action that
-    # redirected here (the gc report) and is shown above the cards.
+    # redirected here (the gc report) and is shown above the cards. SEND_MAX
+    # is the send form's textarea hint, matching the server's --send-max.
     # The CSS is inlined from gui/page.css, shared with gui/server.py's action
     # pages, so the page stays a single file with no external asset.
     local file="$1" json="$2" watch="$3" link_prefix=${4:-} note_text=${5:-}
-    local form_nonce=${6:-} flash_text=${7:-}
+    local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local line key value name state idle watcher worktree result branch pr
     local model_name model_hours in_model=0
     local tests="" commit="" wt generated total=0 live=0 trees=0 cards='' card
@@ -113,6 +115,10 @@ snapshot_html() {
                             card+=$(action_form "$form_nonce" \
                                 "/api/session/$name/stop?graceful=1" \
                                 'Stop (graceful)')
+                            # `send` types into the agent, so it gets the
+                            # collapsed form and the confirmation box (#54).
+                            card+=$(send_form "$form_nonce" "$name" \
+                                "$send_max")
                             card+='</div>'$'\n'
                             ;;
                     esac
@@ -211,7 +217,7 @@ snapshot_html() {
         fi
         printf '</main>\n'
         if [ -n "$form_nonce" ]; then
-            printf '<footer>Actions are plain server-rendered forms; no script. Stop asks for confirmation before it acts.</footer>\n'
+            printf '<footer>Actions are plain server-rendered forms; no script. Stop asks for confirmation before it acts; Send needs its box ticked.</footer>\n'
         else
             printf '<footer>Read-only view from spawn-freebuff-agent sessions --json. No script.</footer>\n'
         fi
@@ -228,7 +234,7 @@ gui() {
     # of the CLI works on a host that does not have it.
     local snapshot='' watch='' no_gh=0 serve=0 first=1 json args py dir
     local links='' note_text='' ttyd=0 interactive=0 source=pane
-    local form_nonce='' flash_file='' flash_text=''
+    local form_nonce='' flash_file='' flash_text='' send_max=2000
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -243,6 +249,7 @@ gui() {
             --terminal-note) note_text=${2:-}; shift 2 ;;
             --form-nonce) form_nonce=${2:-}; shift 2 ;;
             --flash-file) flash_file=${2:-}; shift 2 ;;
+            --send-max) send_max=${2:-}; passthrough+=(--send-max "${2:-}"); shift 2 ;;
             --port|--host|--token|--allow-host)
                 [ $# -ge 2 ] || die "gui: $1 needs a value"
                 passthrough+=("$1" "$2"); shift 2 ;;
@@ -255,6 +262,9 @@ gui() {
         pane|log|concord|auto) ;;
         *) die "gui: --source must be pane, log, concord or auto" ;;
     esac
+    if ! is_num "$send_max" || [ "$send_max" -lt 1 ]; then
+        die "gui: --send-max must be a positive number of characters"
+    fi
 
     if [ "$serve" = 0 ] && { [ "$ttyd" = 1 ] || [ "$interactive" = 1 ]; }; then
         die "gui: --ttyd and --interactive belong to --serve"
@@ -293,7 +303,7 @@ gui() {
             flash_text=$(cat "$flash_file")
         fi
         snapshot_html "$snapshot" "$json" "$watch" "$links" "$note_text" \
-            "$form_nonce" "$flash_text"
+            "$form_nonce" "$flash_text" "$send_max"
         if [ "$first" = 1 ]; then
             note "snapshot=$snapshot"
             [ -z "$watch" ] || note "watch_seconds=$watch"
