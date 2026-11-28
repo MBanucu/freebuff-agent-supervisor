@@ -289,6 +289,34 @@ check contains "$out" '"source": "account"'
 check contains "$out" '"daily": {"recent_count": 1, "limit": 2, "reset_at": "2026-11-29T08:00:00Z"}'
 check contains "$out" '"daily": null'
 
+# The live answer carries no `catalog` (checked 2026-11-28): the model data is
+# `freebucks.prices` and `rateLimitsByModel`, both keyed by id, so there the id
+# is the name. This body must answer from the account, not read as `novalue`
+# and fall through to a pane it cannot use.
+ACCOUNT_MODELS_LIVE='{"accessTier":"full","freebucks":{"prices":{"deepseek/deepseek-v4-flash":0,"google/gemini-4-argon":250}},"rateLimitsByModel":{"google/gemini-4-argon":{"model":"google/gemini-4-argon","limit":2,"recentCount":1,"resetAt":"2026-11-29T08:00:00.000Z"},"openai/gpt-6-luna":{"model":"openai/gpt-6-luna","limit":3,"recentCount":0,"resetAt":"2026-11-29T08:00:00.000Z"}}}'
+printf '%s\n' "$ACCOUNT_MODELS_LIVE" >"$FAKE_DIR/curl_body"
+printf '200\n' >"$FAKE_DIR/curl_http"
+printf '0\n' >"$FAKE_DIR/curl_status"
+: >"$FAKE_DIR/sent"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'model=deepseek/deepseek-v4-flash hours=free'
+check contains "$out" 'model=google/gemini-4-argon hours=50x'
+check contains "$out" 'model=openai/gpt-6-luna hours=daily'
+check contains "$out" 'models=3 free=1 session=- source=account'
+# one row per id: the pool repeats an id the price already listed
+check test "$(printf '%s\n' "$out" | grep -c '^model=' || true)" -eq 3
+# no pane and no session needed, so no key was sent
+check test ! -s "$FAKE_DIR/sent"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account --json); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"name": "deepseek/deepseek-v4-flash"'
+check contains "$out" '"name": "openai/gpt-6-luna"'
+check contains "$out" '"daily": {"recent_count": 0, "limit": 3, "reset_at": "2026-11-29T08:00:00Z"}'
+
 # A rejected token is a named state, not an unknown list, and the pane does
 # not mask it.
 fake_session test-999 "$IDLE_PANE"
