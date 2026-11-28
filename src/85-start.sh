@@ -9,7 +9,7 @@ start() {
     local submit_timeout="$SUBMIT_TIMEOUT" trust_agents=0
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
-    local model_want="" model_key_set=""
+    local model_want="" model_key_set="" fits=""
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -166,10 +166,10 @@ start() {
     # The account's own usage is one GET away (#124), so a launch that would
     # land on an empty budget is refused before it spends a worktree or a
     # concurrent-session slot. Only a definitive zero refuses, and only when
-    # no --model was named: a free model spends no hours and its picker price
-    # is the only place that is known. An absent token, an absent curl or a
-    # server that does not answer is never a reason to block a launch; those
-    # keep the pane-side refusal below.
+    # no --model was named: a chosen model's rate is only known after the
+    # switch, so that launch is gated below instead. An absent token, an
+    # absent curl or a server that does not answer is never a reason to block
+    # a launch; those keep the pane-side refusal below.
     if [ "$nostart" = 0 ] && [ -z "$model_want" ] && account_read &&
         [ "$ACCOUNT_REMAINING" = 0 ]; then
         note 'refused=hours'
@@ -396,6 +396,43 @@ start() {
         # the pair is what makes a key left behind visible after the fact.
         model_key_set=$(model_key_value "$(model_settings_path)")
         ready_note "$wt" "model_key=set value=${model_key_set:-none}"
+        # The rate and the budget are both known now (#133), so a switch onto
+        # a model the remaining hours cannot pay for is refused here, before
+        # the brief is typed, instead of spending a submit to learn what the
+        # account already said. The budget is the account's figure when it
+        # answers and the picker's own `N/M hours remaining` line when it
+        # does not; the rate is the account's prices map when it names this
+        # model and the picker's own price line when it does not. A model
+        # that spends none of the budget always passes, and an unknown budget
+        # never blocks a launch.
+        if hours_remaining "$MODEL_FRAME"; then
+            model_cost_hours "$MODEL_RESOLVED" "$MODEL_PRICE" || true
+            if [ -n "$MODEL_COST_HOURS" ] &&
+                hours_over_budget "$MODEL_COST_HOURS" "$REMAINING_HOURS"; then
+                # The entries the budget can pay for, from the frame the
+                # switch already read: naming them costs no keys.
+                fits=$(model_fit_names "$MODEL_FRAME" "$REMAINING_HOURS" |
+                    head -n 5 |
+                    awk 'NR > 1 { printf ", " } { printf "%s", $0 }' || true)
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                ready_note "$wt" "refused=hours want=$MODEL_RESOLVED cost=${MODEL_COST_HOURS}h remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
+                note "session=$session"
+                note 'refused=hours'
+                note "hours=$REMAINING_SHOWN"
+                if [ "$REMAINING_SOURCE" = account ] && [ -n "$ACCOUNT_RESET" ]; then
+                    note "reset=$ACCOUNT_RESET"
+                fi
+                note "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE")"
+                note "model_hours=$MODEL_COST_HOURS remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
+                if [ -n "$fits" ]; then
+                    note "hint=launch one of: $fits"
+                else
+                    note "hint=$(basename "$0") models --free lists the entries that spend no hours"
+                fi
+                note 'sent=no'
+                die "start: an hour on $MODEL_RESOLVED costs $MODEL_COST_HOURS and only $REMAINING_HOURS are left ($REMAINING_SHOWN, source=$REMAINING_SOURCE); no brief was sent${fits:+ — launch one of: $fits}. Stopped it, worktree kept ($wt)."
+            fi
+        fi
     fi
 
     # A brief that is byte-identical across sessions reads as scripted use to

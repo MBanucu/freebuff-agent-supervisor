@@ -133,7 +133,18 @@ is `DeepSeek V4.1 Flash Fast`. The launch prints `model=<name>
 price=<free|Nx|paid|daily>`: `free` means the picker printed no hour
 multiplier under that entry, so the session spends none of the daily budget,
 `2x` means an hour on it costs two, and `paid`/`daily` are a Paid plan and a
-sessions-per-day cap, which are not hours either. A name the frame does not
+sessions-per-day cap, which are not hours either. A model that costs more
+hours than the account has left is refused before the brief is typed, so a
+launch no longer spends a switch and a submit to be answered by the vendor's
+hours overlay: `refused=hours`, `hours=N/M`, `model_hours=<cost> remaining=<hours>
+source=<account|pane>` and a `hint=` naming the picker entries the budget can
+pay for, with the session stopped, the worktree kept and no keys of the brief
+sent. The rate is the account's `prices` map, where an hour on a model costs
+`units/5` (`fbc/deepseek-flash` 10 is two hours, 0 is free), and the picker's
+own price line when the map names no model for it or names two; the budget is
+the account's daily figure, and the `N/M hours remaining` the picker draws when
+the account cannot be read. A model that spends none of the hour budget always
+passes, and an unknown budget never blocks a launch. A name the frame does not
 draw is searched for by scrolling the list before it is called missing, so an
 entry below the fold is reachable. An ambiguous or unknown name fails the launch after the
 session starts but before the brief is sent — the session is stopped, the
@@ -163,7 +174,9 @@ It then asks the account API for the remaining hours (the reader behind `hours
 slot is spent: `refused=hours`, `hours=N/M`, `reset=<time>` and a hint, with
 nothing created. Only a definitive zero refuses — a missing token, a missing
 `curl` or a server that does not answer never blocks a launch — and `--model`
-skips the check because a free model spends no hours.
+skips that check, because a chosen model's rate is only known once the picker
+has named it: that launch is gated after the switch instead (see `--model`
+above), on the model's own price and the same remaining hours.
 
 `--wake-lock` (or `FREEBUFF_WAKE_LOCK=1`) asks Termux for a partial wake lock
 with `termux-wake-lock`, once, after the preflight and before `tmux new-session`.
