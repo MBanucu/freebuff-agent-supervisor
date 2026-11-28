@@ -114,6 +114,22 @@ ACCOUNT_SESSION_END=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
+# The state monitor (#43) records a transition, never a poll, so a long run is
+# a history instead of a log. The ledger sits in the repository root beside the
+# other ledgers and is rotated, because a phone has no room for an unbounded
+# one: at --ledger-max-bytes it is renamed to <path>.1 and a fresh file starts.
+STATE_LEDGER='.state-monitor.jsonl'
+# Seconds between scans. --once ignores it entirely and never sleeps.
+MONITOR_INTERVAL=10
+# A non-terminal state held longer than this is stuck. The flag is recorded in
+# the ledger, so it fires once per run of that state and not on every poll.
+MONITOR_STUCK_AFTER=1800
+# More than MONITOR_FLAP_LIMIT transitions inside MONITOR_FLAP_WINDOW seconds
+# usually means the pane markers disagree rather than the agent being busy.
+MONITOR_FLAP_WINDOW=600
+MONITOR_FLAP_LIMIT=3
+# 1 MB, the default cap a phone can afford to lose to a ledger.
+MONITOR_LEDGER_MAX=1048576
 # No rule matching a pane used to fall through to `working`, which made new
 # vendor chrome indistinguishable from a live turn. It is now `unknown`, but
 # only once the same normalised window has been seen twice: a boot frame or a
@@ -144,6 +160,13 @@ READY_REASON=''
 READY_STTY=''
 READY_TTY=''
 READY_ERROR=''
+# The last stty -a reading, flattened to one line, and whether the resting
+# prompt was already on screen while the tty stayed canonical. That pair is
+# the #138 timeout: a drawn TUI whose pty never went raw is a late or stuck
+# client, not a cold start, so the failure names it and records the reading
+# with the last pane lines in .supervisor.log.
+READY_STTY_OUT=''
+READY_DRAWN=0
 # A ready TUI can still swallow the Enter: the brief lands in the composer and
 # is never submitted, the composer clears, and the session rests at the idle
 # prompt looking healthy. So the Enter is not proof. After typing, start waits
@@ -241,6 +264,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          instead of failing; requires --max-sessions
                          With N > 1, each send is jittered by a random delay
                          so a burst does not reach the TUI in one second.
+                         A launch that lands while another client is still
+                         booting is delayed the same way before tmux starts.
       --no-start         create the worktree and brief, do not launch
       --prompt TEXT      send this message instead of the default brief
       --model NAME       choose this model in the TUI before the brief is
@@ -342,7 +367,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.
 
-  spawn-freebuff-agent models [NAME] [--free] [--json]
+  spawn-freebuff-agent models [NAME] [--free] [--json] [--source pane|account]
       List the models the client offers, read from a live session's /model
       picker: one `model=<name> hours=<free|2x|paid|daily>` line each, where
       `free` means the entry carries no hour multiplier, so a session on it
@@ -353,9 +378,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       submitted, so listing spends no hours. NAME defaults to any live fb-*
       session. Prints model=none and exits 1 when there is no live session,
       and refuses to type into a working or refused one.
+      --source account
+                  ask the account API instead: one authenticated GET with the
+                  client's credentials, which needs no session and no NAME.
+                  Prints the same rows and
+                  models=<count> free=<n> session=- source=account, where
+                  `free` counts the entries that spend no hours and `daily`
+                  is a sessions-per-day cap. A rejected token prints
+                  model=none source=account status=unauthorized (exit 2); a
+                  missing token or curl, a timeout or a catalog it cannot
+                  read prints account=<state> and falls back to the pane.
       --free      only the entries that carry no hour multiplier: the list a
                   launch should pick from when the account's hours are short
-      --json      emit the same rows as one JSON object
+      --json      emit the same rows as one JSON object, with free, source and
+                  each entry's daily pool (recent_count, limit, reset_at)
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -428,6 +464,36 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Missing chat directory or log.jsonl prints reason=no-turn-log and
       exits 2. It never sends, stops or waits.
 
+  spawn-freebuff-agent monitor [--interval N] [--once] [--stuck-after N]
+                               [--json] [--ledger PATH] [--ledger-max-bytes N]
+                               [--fail-on unknown]
+      Follow every live fb-* session and record what changes, not what is
+      steady. Each session is classified once per scan with the same state
+      function status uses, and every transition appends one line to
+      .state-monitor.jsonl in the repository root:
+      {ts,name,state,prev,rule,fingerprint,stuck_seconds}, mode 0600. A
+      fingerprint is the window hash behind the verdict, or the state and
+      rule when a file gave it, so two scans can say whether the same pane
+      produced the same state. Prints one line per transition
+      (`ts=… name=… state=… prev=… rule=…`) and nothing while a session holds
+      its state; a read-only monitor, it never sends, stops or waits.
+      --interval N        seconds between scans (default: 10)
+      --once              one scan and exit, for cron or a test; never sleeps
+      --stuck-after N     flag a non-terminal state held longer than N
+                          seconds (default: 1800). The flag is recorded in
+                          the ledger and reported once per run of that state
+      --json              one JSON object per reported line, with the ledger
+                          fields and `flag` when it reports stuck or flapping
+      --ledger PATH       ledger file (default: .state-monitor.jsonl in the
+                          repository root)
+      --ledger-max-bytes N
+                          rotate the ledger to PATH.1 at N bytes (default:
+                          1048576)
+      --fail-on unknown   exit 3 when any live session is unclassified, for
+                          CI; without it the exit status is 0
+      Flapping is more than three transitions within ten minutes, reported
+      once when the fourth arrives: a bound, not a count of polls.
+
   spawn-freebuff-agent stop NAME [--graceful [--wait N]]
       Kill the tmux session; the worktree and branch are left in place.
       --graceful sends Escape, waits up to N seconds (default: 20) for the turn
@@ -449,8 +515,9 @@ Environment:
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on
                       PATH); point it at GNU stty if the PATH one has no -F
   FREEBUFF_START_JITTER  upper bound in seconds for the random delay before a
-                         send when --max-sessions allows several (default:
-                         2N; 0 disables the wait)
+                         send when --max-sessions allows several, and before
+                         a launch that races another client's boot (default:
+                         2N; 0 disables both waits)
   FREEBUFF_TTYD       ttyd executable for gui --ttyd (default: ttyd on PATH)
   FREEBUFF_WAKE_LOCK  1 acquires the Termux wake lock for every start, like
                       --wake-lock
@@ -466,8 +533,11 @@ Notes:
     types nothing and names the directory: answer `y` once in an interactive
     launch there to record the trust, or rerun start with --trust-agents.
   - A wait that gives up names the timeout it used, prints the last pane
-    lines and records elapsed seconds in .supervisor.log, so a slow cold
-    launch is distinguishable from a hung TUI.
+    lines and records the elapsed seconds, those pane lines and the last
+    stty -a reading in .supervisor.log, so a slow cold launch is
+    distinguishable from a hung TUI. A resting prompt on a tty that stayed
+    canonical is ready=timeout reason=canonical-drawn, printed with
+    retry=safe: the pane is drawn, so a larger --ready-timeout cannot help.
   - --model drives the client's own /model picker. There is no client flag,
     environment override or per-worktree setting for the model, so start
     types /model, moves the `›` marker with the arrow keys the frame prints,

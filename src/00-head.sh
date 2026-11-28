@@ -33,6 +33,8 @@
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
 #     account_credentials_file, account_token, account_hours_div, account_read,
+#     account_model_values, account_price_hours, account_daily_json,
+#     account_models,
 #     hours_read, hour_iso, hour_epoch, hour_record, hour_window,
 #     hour_reuse_verdict, hour_reuse_reason, refusal_notes
 #   escaping and JSON:
@@ -47,7 +49,8 @@
 #     concord_evidence, emit_evidence, classify_state, session_state,
 #     session_activity, idle_seconds
 #   the brief:
-#     write_task, ready_polls, ready_elapsed, ready_note, wait_ready,
+#     write_task, ready_polls, ready_elapsed, ready_note, ready_pane_dump,
+#     wait_ready,
 #     composer_line, chat_title, composer_cleared, turn_began,
 #     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
 #     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
@@ -64,10 +67,13 @@
 #     start
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, worktree_branch, status, list_agents,
-#     watcher_state, live_sessions, live_session_count, finished_live,
-#     finished_live_names, sessions, hours, models
+#     watcher_state, live_sessions, live_session_count, booting_session_count,
+#     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, notify, gc
+#   the state monitor:
+#     monitor_field, monitor_history, monitor_record, monitor_print,
+#     monitor_append, monitor_scan, monitor
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send and stop:

@@ -33,8 +33,14 @@
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
 #     account_credentials_file, account_token, account_hours_div, account_read,
+<<<<<<< HEAD
 #     hours_read, hour_iso, hour_epoch, hour_record, hour_window,
 #     hour_reuse_verdict, hour_reuse_reason, refusal_notes
+=======
+#     account_model_values, account_price_hours, account_daily_json,
+#     account_models,
+#     hours_read, refusal_notes
+>>>>>>> origin/main
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, stylesheet_file,
@@ -47,7 +53,8 @@
 #     concord_evidence, emit_evidence, classify_state, session_state,
 #     session_activity, idle_seconds
 #   the brief:
-#     write_task, ready_polls, ready_elapsed, ready_note, wait_ready,
+#     write_task, ready_polls, ready_elapsed, ready_note, ready_pane_dump,
+#     wait_ready,
 #     composer_line, chat_title, composer_cleared, turn_began,
 #     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
 #     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
@@ -64,10 +71,13 @@
 #     start
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, worktree_branch, status, list_agents,
-#     watcher_state, live_sessions, live_session_count, finished_live,
-#     finished_live_names, sessions, hours, models
+#     watcher_state, live_sessions, live_session_count, booting_session_count,
+#     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, notify, gc
+#   the state monitor:
+#     monitor_field, monitor_history, monitor_record, monitor_print,
+#     monitor_append, monitor_scan, monitor
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send and stop:
@@ -192,6 +202,22 @@ ACCOUNT_SESSION_END=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
+# The state monitor (#43) records a transition, never a poll, so a long run is
+# a history instead of a log. The ledger sits in the repository root beside the
+# other ledgers and is rotated, because a phone has no room for an unbounded
+# one: at --ledger-max-bytes it is renamed to <path>.1 and a fresh file starts.
+STATE_LEDGER='.state-monitor.jsonl'
+# Seconds between scans. --once ignores it entirely and never sleeps.
+MONITOR_INTERVAL=10
+# A non-terminal state held longer than this is stuck. The flag is recorded in
+# the ledger, so it fires once per run of that state and not on every poll.
+MONITOR_STUCK_AFTER=1800
+# More than MONITOR_FLAP_LIMIT transitions inside MONITOR_FLAP_WINDOW seconds
+# usually means the pane markers disagree rather than the agent being busy.
+MONITOR_FLAP_WINDOW=600
+MONITOR_FLAP_LIMIT=3
+# 1 MB, the default cap a phone can afford to lose to a ledger.
+MONITOR_LEDGER_MAX=1048576
 # No rule matching a pane used to fall through to `working`, which made new
 # vendor chrome indistinguishable from a live turn. It is now `unknown`, but
 # only once the same normalised window has been seen twice: a boot frame or a
@@ -222,6 +248,13 @@ READY_REASON=''
 READY_STTY=''
 READY_TTY=''
 READY_ERROR=''
+# The last stty -a reading, flattened to one line, and whether the resting
+# prompt was already on screen while the tty stayed canonical. That pair is
+# the #138 timeout: a drawn TUI whose pty never went raw is a late or stuck
+# client, not a cold start, so the failure names it and records the reading
+# with the last pane lines in .supervisor.log.
+READY_STTY_OUT=''
+READY_DRAWN=0
 # A ready TUI can still swallow the Enter: the brief lands in the composer and
 # is never submitted, the composer clears, and the session rests at the idle
 # prompt looking healthy. So the Enter is not proof. After typing, start waits
@@ -319,6 +352,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          instead of failing; requires --max-sessions
                          With N > 1, each send is jittered by a random delay
                          so a burst does not reach the TUI in one second.
+                         A launch that lands while another client is still
+                         booting is delayed the same way before tmux starts.
       --no-start         create the worktree and brief, do not launch
       --prompt TEXT      send this message instead of the default brief
       --model NAME       choose this model in the TUI before the brief is
@@ -420,7 +455,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.
 
-  spawn-freebuff-agent models [NAME] [--free] [--json]
+  spawn-freebuff-agent models [NAME] [--free] [--json] [--source pane|account]
       List the models the client offers, read from a live session's /model
       picker: one `model=<name> hours=<free|2x|paid|daily>` line each, where
       `free` means the entry carries no hour multiplier, so a session on it
@@ -431,9 +466,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       submitted, so listing spends no hours. NAME defaults to any live fb-*
       session. Prints model=none and exits 1 when there is no live session,
       and refuses to type into a working or refused one.
+      --source account
+                  ask the account API instead: one authenticated GET with the
+                  client's credentials, which needs no session and no NAME.
+                  Prints the same rows and
+                  models=<count> free=<n> session=- source=account, where
+                  `free` counts the entries that spend no hours and `daily`
+                  is a sessions-per-day cap. A rejected token prints
+                  model=none source=account status=unauthorized (exit 2); a
+                  missing token or curl, a timeout or a catalog it cannot
+                  read prints account=<state> and falls back to the pane.
       --free      only the entries that carry no hour multiplier: the list a
                   launch should pick from when the account's hours are short
-      --json      emit the same rows as one JSON object
+      --json      emit the same rows as one JSON object, with free, source and
+                  each entry's daily pool (recent_count, limit, reset_at)
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -506,6 +552,36 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Missing chat directory or log.jsonl prints reason=no-turn-log and
       exits 2. It never sends, stops or waits.
 
+  spawn-freebuff-agent monitor [--interval N] [--once] [--stuck-after N]
+                               [--json] [--ledger PATH] [--ledger-max-bytes N]
+                               [--fail-on unknown]
+      Follow every live fb-* session and record what changes, not what is
+      steady. Each session is classified once per scan with the same state
+      function status uses, and every transition appends one line to
+      .state-monitor.jsonl in the repository root:
+      {ts,name,state,prev,rule,fingerprint,stuck_seconds}, mode 0600. A
+      fingerprint is the window hash behind the verdict, or the state and
+      rule when a file gave it, so two scans can say whether the same pane
+      produced the same state. Prints one line per transition
+      (`ts=… name=… state=… prev=… rule=…`) and nothing while a session holds
+      its state; a read-only monitor, it never sends, stops or waits.
+      --interval N        seconds between scans (default: 10)
+      --once              one scan and exit, for cron or a test; never sleeps
+      --stuck-after N     flag a non-terminal state held longer than N
+                          seconds (default: 1800). The flag is recorded in
+                          the ledger and reported once per run of that state
+      --json              one JSON object per reported line, with the ledger
+                          fields and `flag` when it reports stuck or flapping
+      --ledger PATH       ledger file (default: .state-monitor.jsonl in the
+                          repository root)
+      --ledger-max-bytes N
+                          rotate the ledger to PATH.1 at N bytes (default:
+                          1048576)
+      --fail-on unknown   exit 3 when any live session is unclassified, for
+                          CI; without it the exit status is 0
+      Flapping is more than three transitions within ten minutes, reported
+      once when the fourth arrives: a bound, not a count of polls.
+
   spawn-freebuff-agent stop NAME [--graceful [--wait N]]
       Kill the tmux session; the worktree and branch are left in place.
       --graceful sends Escape, waits up to N seconds (default: 20) for the turn
@@ -527,8 +603,9 @@ Environment:
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on
                       PATH); point it at GNU stty if the PATH one has no -F
   FREEBUFF_START_JITTER  upper bound in seconds for the random delay before a
-                         send when --max-sessions allows several (default:
-                         2N; 0 disables the wait)
+                         send when --max-sessions allows several, and before
+                         a launch that races another client's boot (default:
+                         2N; 0 disables both waits)
   FREEBUFF_TTYD       ttyd executable for gui --ttyd (default: ttyd on PATH)
   FREEBUFF_WAKE_LOCK  1 acquires the Termux wake lock for every start, like
                       --wake-lock
@@ -544,8 +621,11 @@ Notes:
     types nothing and names the directory: answer `y` once in an interactive
     launch there to record the trust, or rerun start with --trust-agents.
   - A wait that gives up names the timeout it used, prints the last pane
-    lines and records elapsed seconds in .supervisor.log, so a slow cold
-    launch is distinguishable from a hung TUI.
+    lines and records the elapsed seconds, those pane lines and the last
+    stty -a reading in .supervisor.log, so a slow cold launch is
+    distinguishable from a hung TUI. A resting prompt on a tty that stayed
+    canonical is ready=timeout reason=canonical-drawn, printed with
+    retry=safe: the pane is drawn, so a larger --ready-timeout cannot help.
   - --model drives the client's own /model picker. There is no client flag,
     environment override or per-worktree setting for the model, so start
     types /model, moves the `›` marker with the arrow keys the frame prints,
@@ -726,9 +806,18 @@ ensure_excludes() {
     local file entry
     file=$(exclude_path)
     mkdir -p "$(dirname "$file")"
+    # .concord/ is the work-state export an agent's Concord tools write under
+    # its worktree: local coordination state, like the run evidence below, and
+    # never project content. Excluded here (the common dir, so every linked
+    # worktree inherits it) so a run that used its work-state tools is not
+    # reported dirty and cannot commit the export (#154).
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
         '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" "$HOURS_LEDGER" \
+<<<<<<< HEAD
         "$HOUR_FILE"; do
+=======
+        '.concord/' "$STATE_LEDGER"; do
+>>>>>>> origin/main
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }
@@ -1189,6 +1278,170 @@ account_read() {
             ACCOUNT_SESSION_START=''
             ACCOUNT_SESSION_END=''
         fi
+    fi
+    return 0
+}
+
+account_model_values() {
+    # account_model_values TEXT ID -> one `s:`, `n:` or `o:` line per value
+    # TEXT keys as ID: the string, the number and the flat object after it.
+    # awk's index() is a literal search, so a `/` or `.` in a model id is not
+    # a pattern, and only an id-keyed value is understood; anything else is
+    # absent, never guessed.
+    local text=${1-} id=${2-}
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            key = "\"" id "\""
+            from = 1
+            while ((i = index(substr(s, from), key)) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + length(key))
+                from = i + length(key)
+                sub(/^[[:space:]]*:[[:space:]]*/, "", rest)
+                c = substr(rest, 1, 1)
+                if (c == "\"") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "\"")
+                    if (j > 0) print "s:" substr(rest, 1, j - 1)
+                } else if (c == "{") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "}")
+                    if (j > 0) print "o:" substr(rest, 1, j - 1)
+                } else {
+                    n = ""
+                    for (k = 1; k <= length(rest); k++) {
+                        ch = substr(rest, k, 1)
+                        if (ch ~ /[0-9.+-]/) n = n ch
+                        else break
+                    }
+                    if (n != "") print "n:" n
+                }
+            }
+        }'
+}
+
+account_price_hours() {
+    # account_price_hours PRICE -> the hours an hour on the model costs, in
+    # the picker's vocabulary: `free` at zero and `2x` for ten Freebucks. The
+    # account prices a session in Freebucks and the daily pool runs five to
+    # the hour, the same /5 account_read divides by.
+    local price=${1:-0} value
+    value=$(awk -v n="$price" 'BEGIN {
+        v = n / 5
+        if (v == int(v)) printf "%d", v
+        else printf "%.1f", v
+    }')
+    if [ "$value" = 0 ]; then
+        printf 'free'
+    else
+        printf '%sx' "$value"
+    fi
+}
+
+account_daily_json() {
+    # account_daily_json RECENT LIMIT RESET -> the `daily` member models
+    # --json emits for one account row: null when the account gave no pool,
+    # otherwise its used count, cap and refill.
+    local recent=${1-} limit=${2-} reset=${3-}
+    if ! is_num "$limit"; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"recent_count": %s, "limit": %s, "reset_at": %s}' \
+        "$(json_nullable_num "$recent")" "$limit" "$(json_nullable_str "$reset")"
+}
+
+account_models() {
+    # account_models -> 0 when the account's catalog was read from ACCOUNT_URL,
+    # 1 with ACCOUNT_STATE naming why not (#135). ACCOUNT_MODELS carries one
+    # `name<TAB>hours<TAB>price<TAB>recent<TAB>limit<TAB>reset` line per model
+    # in catalog order, with `-` for a field the account did not give. It is
+    # the one GET account_read already makes, with the same token and
+    # timeout: `catalog` maps a model id to its display name,
+    # `freebucks.prices` prices that id in Freebucks and `rateLimitsByModel`
+    # gives its daily pool. A price wins over a pool, so a free model with a
+    # pool stays `free`; no price and a pool is the per-day cap the picker
+    # calls `daily`; neither is a row that needs a plan, `paid`. The tool
+    # ships no JSON parser, so the body is flattened and read with grep, sed
+    # and awk string searches, like account_read: a shape it does not know is
+    # `novalue` and the pane still answers.
+    local file token body rc=0 code flat catalog prices id name price slice
+    local recent limit reset hours line
+    ACCOUNT_STATE=''
+    ACCOUNT_MODELS=''
+    file=$(account_credentials_file)
+    token=$(account_token "$file")
+    if [ -z "$token" ]; then
+        ACCOUNT_STATE=unconfigured
+        return 1
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        ACCOUNT_STATE=nocurl
+        return 1
+    fi
+    if body=$(curl -fsS -m "$ACCOUNT_TIMEOUT" -w '\n%{http_code}' \
+        -H "Authorization: Bearer $token" "$ACCOUNT_URL" 2>/dev/null); then
+        rc=0
+    else
+        rc=$?
+    fi
+    code=$(printf '%s\n' "$body" | tail -n 1)
+    body=$(printf '%s\n' "$body" | sed '$d')
+    if [ "$rc" -ne 0 ]; then
+        case "$code" in
+            401) ACCOUNT_STATE=unauthorized ;;
+            *) ACCOUNT_STATE=request ;;
+        esac
+        return 1
+    fi
+    flat=$(printf '%s' "$body" | tr -d '\r\n')
+    catalog=$(printf '%s\n' "$flat" |
+        grep -o '"catalog"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    if [ -z "$catalog" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        [ -n "$name" ] || name=$id
+        price=$(account_model_values "$prices" "$id" |
+            sed -n 's/^n://p' | head -n 1 || true)
+        # The pool is the only object the body keys by a model id, so the
+        # first one carrying a `limit` is that model's daily cap.
+        slice=$(account_model_values "$flat" "$id" |
+            sed -n 's/^o://p' | grep -F 'limit' | head -n 1 || true)
+        recent=$(printf '%s\n' "$slice" |
+            grep -o '"recentCount"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        limit=$(printf '%s\n' "$slice" |
+            grep -o '"limit"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        reset=$(printf '%s\n' "$slice" |
+            grep -o '"resetAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//' || true)
+        reset=$(printf '%s' "$reset" | sed 's/\.[0-9]*Z$/Z/')
+        if [ -n "$price" ]; then
+            hours=$(account_price_hours "$price")
+        elif is_num "$limit"; then
+            hours=daily
+        else
+            hours=paid
+        fi
+        line="$name"$'\t'"$hours"$'\t'"${price:--}"$'\t'"${recent:--}"$'\t'"${limit:--}"$'\t'"${reset:--}"
+        if [ -n "$ACCOUNT_MODELS" ]; then
+            ACCOUNT_MODELS="$ACCOUNT_MODELS"$'\n'"$line"
+        else
+            ACCOUNT_MODELS=$line
+        fi
+    done <<<"$(printf '%s\n' "$catalog" |
+        grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*"(.*)"$/\1\t\2/')"
+    if [ -z "$ACCOUNT_MODELS" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
     fi
     return 0
 }
@@ -2348,8 +2601,13 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 ## Deliverable
 
 Implement the issue end to end in this worktree. Follow the repository's
-existing conventions. Add or update the tests the change needs. Run the
-relevant checks and report exactly what was run.
+existing conventions. Add or update the tests the change needs.
+
+While you iterate, run the one area file your change touches
+(\`. test/lib.sh && . test/<area>.sh\`); the full pair is for the commit. Both
+runners take a shared lock, so worktrees that run a suite at the same time
+queue instead of saturating the machine, and a suite that had to wait says so.
+Report exactly what was run.
 
 ## Constraints
 
@@ -2406,6 +2664,21 @@ ready_note() {
     printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >>"$wt/.supervisor.log"
 }
 
+ready_pane_dump() {
+    # ready_pane_dump WORKTREE PANE -> the pane lines in .supervisor.log, one
+    # prefixed line each. A launch that times out stops the session it read
+    # them from, so this is the only copy of what the TUI was showing (#138).
+    # The prefix keeps a frame distinct from the transitions around it, and a
+    # blank line inside the frame stays one log line.
+    local wt="$1" line stamp
+    [ -d "$wt" ] || return 0
+    [ -n "${2-}" ] || return 0
+    stamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+    printf '%s\n' "${2%$'\n'}" | while IFS= read -r line; do
+        printf '%s pane| %s\n' "$stamp" "$line" >>"$wt/.supervisor.log"
+    done
+}
+
 wait_ready() {
     # wait_ready TMUX SESSION WORKTREE TIMEOUT POLL -> 0 ready, 2 refused,
     # 3 trust prompt, 1 did not become ready. A refusal is checked first: the
@@ -2424,6 +2697,10 @@ wait_ready() {
     # in READY_REASON and the evidence in READY_ELAPSED/READY_TTY/READY_STTY/
     # READY_ERROR. A cool-down is not a hard failure: a tty that reports
     # canonical mode, or a raw pane without the resting prompt, keeps polling.
+    # A deadline that expires with the resting prompt already drawn reports
+    # reason=canonical-drawn instead of a plain timeout: the TUI is up and its
+    # pty never went raw, so the frame is in READY_DRAWN and the last reading
+    # in READY_STTY_OUT, which is a late client rather than a cold start.
     local tmux="$1" session="$2" wt="$3" timeout="$4" poll="$5"
     local polls i=0 tty pane stty out rc fails=0 no_tty=0
     polls=$(ready_polls "$timeout" "$poll")
@@ -2433,6 +2710,8 @@ wait_ready() {
     READY_STTY=''
     READY_TTY=''
     READY_ERROR=''
+    READY_STTY_OUT=''
+    READY_DRAWN=0
     while :; do
         if ! "$tmux" has-session -t "$session" 2>/dev/null; then
             READY_ELAPSED=$(ready_elapsed "$i" "$poll")
@@ -2476,6 +2755,11 @@ wait_ready() {
                 READY_STTY=${stty:-stty}
                 READY_TTY=$tty
                 READY_ERROR=${out//$'\n'/ }
+                # This check did not read the mode, so it cannot call the
+                # frame canonical: the timeout line names that instead of an
+                # older reading that may no longer hold.
+                READY_STTY_OUT=''
+                READY_DRAWN=0
                 if [ "$fails" -ge "$READY_FAILS" ]; then
                     READY_ELAPSED=$(ready_elapsed "$i" "$poll")
                     READY_REASON=stty
@@ -2483,8 +2767,18 @@ wait_ready() {
                 fi
             else
                 fails=0
+                READY_TTY=$tty
+                READY_STTY_OUT=${out//$'\n'/ }
+                # A resting prompt on a canonical tty is the #138 timeout: the
+                # TUI is drawn and no keystroke can be accepted, so a longer
+                # --ready-timeout buys nothing. Remember the last frame drawn.
+                if printf '%s' "$pane" | grep -q 'Enter a coding task'; then
+                    READY_DRAWN=1
+                else
+                    READY_DRAWN=0
+                fi
                 if printf '%s' "$out" | grep -q -- '-icanon' &&
-                    printf '%s' "$pane" | grep -q 'Enter a coding task'; then
+                    [ "$READY_DRAWN" = 1 ]; then
                     READY_ELAPSED=$(ready_elapsed "$i" "$poll")
                     ready_note "$wt" "ready=yes elapsed=${READY_ELAPSED}s timeout=${timeout}s poll=${poll}s"
                     return 0
@@ -2494,7 +2788,11 @@ wait_ready() {
         i=$((i + 1))
         if [ "$i" -ge "$polls" ]; then
             READY_ELAPSED=$(ready_elapsed "$i" "$poll")
-            READY_REASON=timeout
+            if [ "$READY_DRAWN" = 1 ]; then
+                READY_REASON=canonical-drawn
+            else
+                READY_REASON=timeout
+            fi
             return 1
         fi
         if [ $((i % READY_NOTE_POLLS)) -eq 0 ]; then
@@ -3304,6 +3602,7 @@ start() {
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" trust_agents=0
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
+    local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set=""
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
@@ -3398,6 +3697,21 @@ start() {
     sent=$(compose_brief "$name" "$branch" "$wt" "$issue" "$prompt_text")
     brief_hash_value=$(brief_hash "$sent")
     jitter_max=$(brief_jitter_max "$max_sessions")
+    # A launch can race another client's boot, not only a send (#138): two
+    # cold clients started in the same second left the second pane drawn and
+    # its tty canonical until the readiness gate gave up. The send already
+    # jitters by --max-sessions, so the launch gets the same bound, but only
+    # while a live session has not proven its own submission yet. A session
+    # that has been running for hours is not racing this one and delays
+    # nothing.
+    live_before=$(booting_session_count)
+    launch_slots=$max_sessions
+    if [ "$live_before" -gt "$launch_slots" ]; then
+        launch_slots=$((live_before + 1))
+    fi
+    if [ "$live_before" -gt 0 ]; then
+        launch_jitter_max=$(brief_jitter_max "$launch_slots")
+    fi
 
     if [ -z "$title" ] || [ -z "$url" ]; then
         if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
@@ -3423,6 +3737,8 @@ start() {
         note "brief_hash=$brief_hash_value"
         note "brief_chars=${#sent}"
         [ "$jitter_max" = 0 ] || note "jitter_max=${jitter_max}s"
+        [ "$launch_jitter_max" = 0 ] ||
+            note "launch_jitter_max=${launch_jitter_max}s booting=$live_before"
         note "ready_timeout=${ready_timeout}s ready_poll=${ready_poll}s"
         note "trust_agents=$([ "$trust_agents" = 1 ] && printf yes || printf no)"
         if [ -n "$model_want" ]; then
@@ -3541,6 +3857,16 @@ start() {
     else
         printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
     fi
+    # Stagger the launch itself, not only the send: a second client that
+    # reaches tmux in the same second as a booting one is the case #138
+    # stopped on, and a retry succeeding seconds later is the proof it is a
+    # race. The bound is the one the send uses, and the line is recorded so a
+    # launch that then times out shows the delay it already paid.
+    if [ "$launch_jitter_max" -gt 0 ]; then
+        launch_jitter=$((RANDOM % (launch_jitter_max + 1)))
+        ready_note "$wt" "launch_delay=${launch_jitter}s max=${launch_jitter_max}s booting=$live_before"
+        sleep "$launch_jitter"
+    fi
     "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
@@ -3582,8 +3908,14 @@ start() {
         die "start: Freebuff stopped at its trust prompt for $trust_dir in $session: it loads repository-supplied .agents files and mcp.json only after that directory is trusted. Answer y once in an interactive launch in $wt (freebuff --cwd $wt), or rerun start with --trust-agents to load it without asking. No key was typed; stopped it, worktree kept ($wt)."
     fi
     if [ "$ready_rc" -ne 0 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
         printf '%s\n' '--- last pane lines ---'
-        "$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true
+        printf '%s\n' "$pane"
+        # The session is stopped below, so this frame is the last evidence of
+        # why it never took input. Record it, with the stty reading in the
+        # timeout lines, so the next occurrence is diagnosable after the
+        # terminal is gone (#138; the first two left nothing in the log).
+        ready_pane_dump "$wt" "$pane"
         # A pane that never reached raw input can never accept the brief, so it
         # is dead weight. Kill only the session; the worktree and branch stay.
         "$tmux" kill-session -t "$session" 2>/dev/null || true
@@ -3603,9 +3935,17 @@ start() {
                 ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session"
                 die "start: session $session disappeared before it reached raw input after ${READY_ELAPSED}s; stopped it, worktree kept ($wt)."
                 ;;
+            canonical-drawn)
+                # The pane is drawn and its tty never went raw: a brief typed
+                # here is line-buffered, not submitted, and the deadline is
+                # not the problem. Name the race and the retry instead of
+                # sending the operator back to --ready-timeout.
+                ready_note "$wt" "ready=timeout reason=canonical-drawn elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=$READY_TTY stty_out=$READY_STTY_OUT retry=safe"
+                die "start: the TUI is drawn in $session but its tty never left canonical mode after ${READY_ELAPSED}s (tty=$READY_TTY, stty: $READY_STTY_OUT): the resting prompt is on screen, yet a brief typed there would be line-buffered rather than submitted. A client that came up while another one was booting is the usual cause — every launch shares one account and its admission lock, and a retry seconds later usually clears it — and a larger --ready-timeout cannot fix a pane that is already drawn. Nothing was typed and the worktree is kept ($wt); retry=safe: launch the same issue under another --name, or remove that worktree and branch first."
+                ;;
             *)
-                ready_note "$wt" "ready=timeout elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session"
-                die "start: TUI did not reach raw input in $session after ${READY_ELAPSED}s (--ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). A cold first launch can need a larger --ready-timeout."
+                ready_note "$wt" "ready=timeout elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none} retry=safe"
+                die "start: TUI did not reach raw input in $session after ${READY_ELAPSED}s (--ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). A cold first launch can need a larger --ready-timeout. Nothing was typed, so retry=safe: launch the same issue under another --name, or remove the kept worktree and branch first."
                 ;;
         esac
     fi
@@ -4277,6 +4617,26 @@ live_session_count() {
     printf '%s' "${count:-0}"
 }
 
+booting_session_count() {
+    # booting_session_count -> live fb-* sessions that have not proven their
+    # first submission yet, i.e. clients still paying their cold start. Only
+    # those race a new launch (#138): a session that submitted its brief long
+    # ago already holds its slot and takes no notice of another client coming
+    # up. A live session with no log at all counts as booting, because its
+    # state is unknown and the delay is cheaper than the race.
+    local name count=0 session_log
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        session_log="$ROOT/.worktrees/${name#fb-}/.supervisor.log"
+        if [ -f "$session_log" ] &&
+            grep -q 'submit=yes' "$session_log" 2>/dev/null; then
+            continue
+        fi
+        count=$((count + 1))
+    done <<<"$(live_sessions)"
+    printf '%s' "$count"
+}
+
 finished_live() {
     # finished_live NAME [TMUX] -> 0 when the TUI is alive but its run is over.
     # The vendor counts live sessions against the concurrent-session limit, not
@@ -4643,20 +5003,31 @@ hours() {
 }
 
 models() {
-    # models [NAME] [--json] -> the models the client's /model picker offers,
-    # read from a live session. The client has no catalog command and no
-    # --model flag, so the picker is the catalog: it is opened with /model,
-    # walked to the end of the list (the frame draws one page and the arrow
-    # keys scroll the rest into view), and closed with Escape, which leaves
-    # the session as it was. Nothing is submitted, so the walk spends no
-    # hours. Only a resting session is touched: a turn in flight or a refused
-    # session gets no keys at all.
-    local name="" json=0 tmux="" session="" wt="" pane="" opened=0 free_only=0
-    local listed="" rows="" n pr sel step=0 count=0 first=1
+    # models [NAME] [--free] [--json] [--source pane|account] -> the models the
+    # client offers. The pane source is the default: the client has no catalog
+    # command and no --model flag, so the picker is the catalog, opened with
+    # /model, walked to the end of the list (the frame draws one page and the
+    # arrow keys scroll the rest into view) and closed with Escape, which
+    # leaves the session as it was. Nothing is submitted, so the walk spends
+    # no hours. Only a resting session is touched: a turn in flight or a
+    # refused session gets no keys at all. --source account asks the account
+    # API instead (#135), so it needs no session and no tmux; it falls back to
+    # the pane when there is no token, no curl, no network or no catalog it can
+    # read, and names a rejected token rather than an unknown list.
+    local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
+    local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
+    local count=0 free_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
             --free) free_only=1; shift ;;
+            --source)
+                case "${2:-}" in
+                    pane|account) want=$2 ;;
+                    *) die 'models: --source must be pane or account' ;;
+                esac
+                shift 2
+                ;;
             -h|--help) usage; exit 0 ;;
             -*) die "models: unsupported argument: $1" ;;
             *)
@@ -4665,6 +5036,54 @@ models() {
                 ;;
         esac
     done
+    if [ "$want" = account ]; then
+        [ -z "$name" ] || die 'models: --source account needs no NAME'
+        if account_models; then
+            rows=$ACCOUNT_MODELS
+            if [ "$free_only" = 1 ]; then
+                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+            fi
+            count=$(printf '%s\n' "$rows" | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" |
+                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            if [ "$json" = 1 ]; then
+                printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
+                    "$count" "$free_n"
+                while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$first" = 1 ] || printf ',\n'
+                    first=0
+                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                        "$(json_str "$n")" "$(json_str "$h")" \
+                        "$(json_nullable_str "$pr")" \
+                        "$(account_daily_json "$recent" "$limit" "$reset")"
+                done <<<"$rows"
+                printf '\n  ]\n}\n'
+                return 0
+            fi
+            while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                printf 'model=%s hours=%s\n' "$n" "$h"
+            done <<<"$rows"
+            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            return 0
+        fi
+        if [ "$ACCOUNT_STATE" = unauthorized ]; then
+            # The server answered and said no: a token is a fixable thing,
+            # so the list is named as that rather than as an unknown one.
+            if [ "$json" = 1 ]; then
+                printf '{"session": null, "count": 0, "free": 0, "source": "account", "status": "unauthorized", "models": []}\n'
+            else
+                note 'model=none session=- source=account status=unauthorized'
+                note "hint=log in again with the Freebuff client to refresh $(account_credentials_file)"
+            fi
+            exit 2
+        fi
+        # No verdict on the catalog (no token, no curl, a timeout, a body
+        # without one): the pane is still an observation, so name the state
+        # and read it as the default source does.
+        note_account=$ACCOUNT_STATE
+    fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$name" ]; then
         valid_name "$name" || die "models: invalid name"
@@ -4674,6 +5093,7 @@ models() {
         session=$(live_sessions | head -n 1)
     fi
     if [ -z "$session" ]; then
+        [ -z "$note_account" ] || note "account=$note_account"
         note 'model=none'
         die "models: no live fb-* session to read the picker from; start one first"
     fi
@@ -4737,9 +5157,17 @@ models() {
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
     fi
+    free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
+        [ -n "$n" ] || continue
+        [ "$(model_hours_cost "$pr")" = free ] || continue
+        printf '.\n'
+    done | grep -c . || true)
     if [ "$json" = 1 ]; then
-        printf '{\n  "session": %s,\n  "count": %s,\n  "models": [\n' \
-            "$(json_str "$session")" "$count"
+        printf '{\n  "session": %s,\n  "count": %s,\n  "free": %s,\n  "source": "pane",\n' \
+            "$(json_str "$session")" "$count" "$free_n"
+        [ -z "$note_account" ] ||
+            printf '  "account": %s,\n' "$(json_str "$note_account")"
+        printf '  "models": [\n'
         while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
@@ -4751,6 +5179,7 @@ models() {
         printf '\n  ]\n}\n'
         return 0
     fi
+    [ -z "$note_account" ] || note "account=$note_account"
     while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         printf 'model=%s hours=%s\n' "$n" "$(model_hours_cost "$pr")"
@@ -4758,9 +5187,10 @@ models() {
     printf 'models=%s session=%s\n' "$count" "$session"
 }
 
-# ---- watch, autostop, reap and gc ----
+# ---- watch, autostop, notify, reap and gc ----
 # The lifecycle: follow a run, stop what has finished or gone quiet, and record
-# the evidence the review needs.
+# the evidence the review needs. The state monitor at the end is the same
+# follow, across every live session at once, into one ledger.
 reap() {
     # reap NAME REASON [EXTRA] -> record evidence under .worktrees, then kill
     local name="$1" reason="$2" extra="${3:-}" session="fb-$name"
@@ -5077,6 +5507,263 @@ gc() {
             reap "$name" orphan
         fi
     done
+}
+
+monitor_field() {
+    # monitor_field LINE KEY -> the value of KEY in one ledger line. The file
+    # ships no JSON parser, so this reads back only the shape its own writer
+    # produces: a quoted string or a bare number, each key once per line, and
+    # values that need no escape because every field is a word or a digit.
+    local line="$1" key="$2"
+    printf '%s' "$line" | awk -v key="$key" '
+        {
+            pat = "\"" key "\":"
+            at = index($0, pat)
+            if (!at) exit
+            v = substr($0, at + length(pat))
+            if (substr(v, 1, 1) == "\"") {
+                v = substr(v, 2)
+                q = index(v, "\"")
+                if (q) v = substr(v, 1, q - 1)
+            } else {
+                sub(/[^0-9].*/, "", v)
+            }
+            printf "%s", v
+        }
+    '
+}
+
+monitor_history() {
+    # monitor_history LEDGER NAME NOW WINDOW -> what one scan needs from a
+    # session's recorded past, as key=value lines: `prev`, the state it was
+    # last seen in; `run_start`, when the state it holds now began (0 when
+    # nothing was recorded); `transitions`, the entries that changed state
+    # inside the flap window; and `stuck`, yes when this run already carries a
+    # stuck flag. The ledger is the monitor's only memory, so a long loop and
+    # a cron `--once` see the same history.
+    local ledger="$1" name="$2" now="$3" window="$4"
+    [ -f "$ledger" ] || return 0
+    awk -v name="$name" -v now="$now" -v window="$window" '
+        function str(line, key,    pat, v, at) {
+            pat = "\"" key "\":\""
+            at = index(line, pat)
+            if (!at) return ""
+            v = substr(line, at + length(pat))
+            q = index(v, "\"")
+            if (q) v = substr(v, 1, q - 1)
+            return v
+        }
+        function num(line, key,    pat, v, at) {
+            pat = "\"" key "\":"
+            at = index(line, pat)
+            if (!at) return 0
+            v = substr(line, at + length(pat))
+            sub(/[^0-9].*/, "", v)
+            return v + 0
+        }
+        str($0, "name") == name {
+            n++
+            ts[n] = num($0, "ts")
+            state[n] = str($0, "state")
+            prev[n] = str($0, "prev")
+            stucksecs[n] = num($0, "stuck_seconds")
+            # A record whose state equals its prev is a flag, not a change.
+            if (state[n] != prev[n] && ts[n] >= now - window) flaps++
+        }
+        END {
+            if (n == 0) {
+                printf "prev=\nrun_start=0\ntransitions=0\nstuck=no\n"
+                exit
+            }
+            last = state[n]
+            start = ts[n]
+            flagged = 0
+            for (i = n; i >= 1 && state[i] == last; i--) {
+                if (state[i] == prev[i]) {
+                    # A flag entry carries how long the run had lasted when it
+                    # was written, so the run clock survives it instead of
+                    # restarting at the flag.
+                    flagged = 1
+                    start = ts[i] - stucksecs[i]
+                } else {
+                    start = ts[i]
+                }
+            }
+            printf "prev=%s\nrun_start=%s\ntransitions=%s\nstuck=%s\n", \
+                last, start, flaps, (flagged ? "yes" : "no")
+        }
+    ' "$ledger" 2>/dev/null || true
+}
+
+monitor_record() {
+    # monitor_record TS NAME STATE PREV RULE FINGERPRINT STUCK_SECONDS -> one
+    # ledger line, the object #43 names, in a fixed order. It is built whole
+    # before it is written, so the append is one short write.
+    printf '{"ts":%s,"name":%s,"state":%s,"prev":%s,"rule":%s,"fingerprint":%s,"stuck_seconds":%s}' \
+        "$1" "$(json_str "$2")" "$(json_str "$3")" "$(json_str "$4")" \
+        "$(json_str "$5")" "$(json_str "$6")" "$7"
+}
+
+monitor_print() {
+    # monitor_print RECORD FLAG JSON -> the line for one report. With --json it
+    # is the ledger object itself, plus `flag` when there is one; otherwise it
+    # is the key=value line, which names the extra fields only when they carry
+    # news: stuck_seconds for a stuck run, the threshold for a flap.
+    local record="$1" flag="${2:-}" json="${3:-0}" out
+    if [ "$json" = 1 ]; then
+        if [ -n "$flag" ]; then
+            record=$(printf '%s' "$record" | sed "s/}\$/,\"flag\":\"$flag\"}/")
+        fi
+        note "$record"
+        return 0
+    fi
+    out="ts=$(monitor_field "$record" ts) name=$(monitor_field "$record" name) state=$(monitor_field "$record" state) prev=$(monitor_field "$record" prev) rule=$(monitor_field "$record" rule)"
+    case "$flag" in
+        stuck)
+            out+=" flag=stuck stuck_seconds=$(monitor_field "$record" stuck_seconds)"
+            ;;
+        flapping)
+            out+=" flag=flapping transitions=$((MONITOR_FLAP_LIMIT + 1)) window=${MONITOR_FLAP_WINDOW}s"
+            ;;
+    esac
+    note "$out"
+}
+
+monitor_append() {
+    # monitor_append LEDGER MAX_BYTES LINE -> rotate at the cap, then append
+    # LINE once. A single write to a file opened in append mode is atomic for a
+    # short record, so two monitors interleave whole lines and never a
+    # truncated one. Rotation renames first: a concurrent writer's fd follows
+    # the file it opened, so its line lands in one file, never across both.
+    local ledger="$1" max="$2" line="$3" size
+    if [ -f "$ledger" ]; then
+        size=$(wc -c <"$ledger" 2>/dev/null | tr -d ' ' || true)
+        is_num "$size" || size=0
+        if [ "$size" -ge "$max" ]; then
+            mv -f "$ledger" "$ledger.1" 2>/dev/null || true
+        fi
+    fi
+    (umask 077; printf '%s\n' "$line" >>"$ledger") ||
+        die "monitor: cannot write ledger: $ledger"
+    chmod 600 "$ledger" 2>/dev/null || true
+}
+
+monitor_scan() {
+    # monitor_scan LEDGER STUCK_AFTER MAX_BYTES FAIL_ON JSON -> one scan of
+    # every live session. classify_state reads the pane once per session (and
+    # twice only for its own documented unknown rescan; the monitor adds no
+    # capture of its own). A transition appends one ledger line, a state held
+    # past the deadline appends one stuck flag, and the fourth transition
+    # inside the window prints one flapping report. Returns 3 when FAIL_ON is
+    # unknown and a session is unclassified, 0 otherwise.
+    local ledger="$1" stuck_after="$2" max="$3" fail_on="$4" json="$5"
+    local now name state rule fp block history prev run_start transitions
+    local was_stuck record stuck flapping unknown=0 rc=0
+    now=$(date +%s)
+
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        # Session names come from tmux, so one is checked before it is used
+        # anywhere, as every other reader of one does.
+        if ! valid_name "$name"; then
+            printf 'monitor: skip invalid session name: fb-%s\n' "$name" >&2
+            continue
+        fi
+        block=$(classify_state "$name" "$REFUSAL_WINDOW" pane)
+        state=$(evidence_field "$block" state)
+        rule=$(evidence_field "$block" rule)
+        fp=$(evidence_field "$block" window_sha256)
+        # A verdict from a file has no window to hash, so its fingerprint is
+        # its own state and rule: stable while nothing changes, distinct
+        # across states.
+        [ -n "$fp" ] ||
+            fp=$(printf 'state=%s\nrule=%s\n' "$state" "$rule" | sha256_hex)
+        [ -n "$state" ] || state=unknown
+        [ -n "$rule" ] || rule=no-rule-matched
+        [ "$state" != unknown ] || unknown=$((unknown + 1))
+
+        history=$(monitor_history "$ledger" "$name" "$now" "$MONITOR_FLAP_WINDOW")
+        prev=$(evidence_field "$history" prev)
+        run_start=$(evidence_field "$history" run_start)
+        transitions=$(evidence_field "$history" transitions)
+        was_stuck=$(evidence_field "$history" stuck)
+        is_num "$run_start" || run_start=0
+        is_num "$transitions" || transitions=0
+        [ -n "$was_stuck" ] || was_stuck=no
+
+        if [ "$state" != "$prev" ]; then
+            # Seconds spent in the state that is ending; an empty prev is the
+            # first sight of the session and has no earlier clock.
+            stuck=0
+            if [ -n "$prev" ] && [ "$run_start" -gt 0 ] &&
+                [ "$now" -gt "$run_start" ]; then
+                stuck=$((now - run_start))
+            fi
+            record=$(monitor_record "$now" "$name" "$state" "$prev" "$rule" "$fp" "$stuck")
+            monitor_append "$ledger" "$max" "$record"
+            monitor_print "$record" '' "$json"
+            # A flap is reported where it is crossed, so one burst of
+            # transitions is one report rather than one per further poll.
+            [ $((transitions + 1)) -eq $((MONITOR_FLAP_LIMIT + 1)) ] || continue
+            flapping=$(monitor_record "$now" "$name" "$state" "$state" "$rule" "$fp" 0)
+            monitor_print "$flapping" flapping "$json"
+        elif ! state_is_terminal "$state" && [ "$run_start" -gt 0 ] &&
+            [ "$now" -gt $((run_start + stuck_after)) ] &&
+            [ "$was_stuck" = no ]; then
+            stuck=$((now - run_start))
+            record=$(monitor_record "$now" "$name" "$state" "$state" "$rule" "$fp" "$stuck")
+            monitor_append "$ledger" "$max" "$record"
+            monitor_print "$record" stuck "$json"
+        fi
+    done <<<"$(live_sessions | sed 's/^fb-//' | LC_ALL=C sort)"
+
+    if [ "$fail_on" = unknown ] && [ "$unknown" -gt 0 ]; then
+        rc=3
+    fi
+    return "$rc"
+}
+
+monitor() {
+    local interval="$MONITOR_INTERVAL" once=0 stuck_after="$MONITOR_STUCK_AFTER"
+    local json=0 ledger='' max="$MONITOR_LEDGER_MAX" fail_on='' rc=0 dir
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --interval) interval=${2:-}; shift 2 ;;
+            --once) once=1; shift ;;
+            --stuck-after) stuck_after=${2:-}; shift 2 ;;
+            --json) json=1; shift ;;
+            --ledger) ledger=${2:-}; shift 2 ;;
+            --ledger-max-bytes) max=${2:-}; shift 2 ;;
+            --fail-on) fail_on=${2:-}; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            *) die "monitor: unsupported argument: $1" ;;
+        esac
+    done
+    is_duration "$interval" ||
+        die "monitor: --interval must be a number greater than zero"
+    is_num "$stuck_after" || die "monitor: --stuck-after must be a number"
+    is_num "$max" || die "monitor: --ledger-max-bytes must be a number"
+    [ "$max" -gt 0 ] ||
+        die "monitor: --ledger-max-bytes must be greater than zero"
+    case "$fail_on" in
+        ''|unknown) ;;
+        *) die "monitor: --fail-on must be unknown" ;;
+    esac
+    [ -n "$ledger" ] || ledger="$ROOT/$STATE_LEDGER"
+    dir=$(dirname -- "$ledger")
+    [ -d "$dir" ] || die "monitor: ledger directory does not exist: $dir"
+    # The ledger is runtime state in the repository root like the other two, so
+    # a repo that only ever ran the monitor still cannot commit it.
+    ensure_excludes
+
+    while :; do
+        rc=0
+        monitor_scan "$ledger" "$stuck_after" "$max" "$fail_on" "$json" ||
+            rc=$?
+        [ "$once" = 0 ] || break
+        sleep "$interval"
+    done
+    return "$rc"
 }
 
 # ---- the GUI ----
@@ -5555,6 +6242,7 @@ case "$cmd" in
     watch) watch "$@" ;;
     autostop) autostop "$@" ;;
     notify) notify "$@" ;;
+    monitor) monitor "$@" ;;
     gc) gc "$@" ;;
     stop) stop "$@" ;;
     -h|--help|help) usage ;;

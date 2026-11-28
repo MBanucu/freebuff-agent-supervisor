@@ -113,7 +113,11 @@ so passing the same literal prompt to two sessions fails the second.
 
 With `--max-sessions N` for N > 1, `start` waits a random 0–2N seconds before
 typing, so a burst of launches does not reach the TUI within the same second.
-`FREEBUFF_START_JITTER` overrides the bound (`0` disables the wait).
+A launch that starts while another client is still booting is delayed the same
+way before `tmux new-session`, because two cold clients in the same second can
+leave the second pane drawn but in canonical mode; a session that already
+submitted its brief delays nothing. `FREEBUFF_START_JITTER` overrides the bound
+(`0` disables the wait).
 
 Use `--task-file FILE` when an issue needs a custom scope instead of the
 generic issue brief. `--dry-run` prints the plan and changes nothing;
@@ -337,6 +341,8 @@ spawn-freebuff-agent send 103-example -- "-a line that starts with a dash"
 spawn-freebuff-agent watch 103-example --idle-seconds 120 --poll 5
 spawn-freebuff-agent autostop 103-example
 spawn-freebuff-agent notify 103-example
+spawn-freebuff-agent monitor --once      # one scan, for cron
+spawn-freebuff-agent monitor             # follow every live session
 spawn-freebuff-agent stop 103-example            # hard kill
 spawn-freebuff-agent stop 103-example --graceful # end the turn first
 spawn-freebuff-agent gc --dry-run
@@ -350,6 +356,30 @@ file says `blocked` and `4` when it says `failed`. It never stops anything.
 `autostop` is `watch` followed by a stop and an evidence record; a `done`,
 `blocked` or `failed` result is stopped and the exit status is watch's (0, 3
 or 4). `start --auto-stop` runs it detached.
+
+`monitor` follows every live `fb-*` session at once and records what changes,
+not what is steady: each scan classifies each session with the same state
+function `status` uses and appends one line to `.state-monitor.jsonl` in the
+repository root, mode `0600`,
+`{ts,name,state,prev,rule,fingerprint,stuck_seconds}`. It prints one line per
+transition (`ts=… name=… state=… prev=… rule=…`) and nothing while a session
+holds its state, so its output is the history rather than a heartbeat. The
+fingerprint is the window hash behind the verdict, or the state and rule when
+a file gave it, so two records can say whether the same pane produced the
+same state. A scan reads each pane once (aside from the classifier's own
+unknown rescan), and the ledger is the monitor's only memory, so a cron
+`--once` and a long `--interval` loop see the same past. It reports two
+conditions beyond the raw state: `stuck`, a
+non-terminal state held past `--stuck-after` (default 1800s), flagged once
+per run of that state; and `flapping`, more than three transitions within ten
+minutes, which usually means the pane markers disagree rather than the agent
+being busy, and is reported once at the crossing. `--once` runs a single scan
+and never sleeps; without it the monitor polls every `--interval` seconds
+(default 10). It never sends, stops or waits. `--fail-on unknown` makes the
+exit status `3` when a session is unclassified, for CI. The ledger is rotated
+to `.1` at `--ledger-max-bytes` (default 1 MB), and each record is one short
+append, so two monitors on one ledger interleave whole lines and never a
+truncated one.
 
 `list` prints the branch, session, running flag, live state and idle time.
 `status` prints the result state, the autostop `watcher`, `session_state`, idle
@@ -423,7 +453,23 @@ what it printed, so it is the shortlist a launch should pick from when the
 account's hours are short. Nothing is submitted, so listing spends no hours. A
 session that is working or refused gets no keys at all, and a repo with no
 live session prints `model=none` and exits 1. `--json` emits
-`{session, count, models: [{name, hours, price}]}`.
+`{session, count, free, source, models: [{name, hours, price}]}`.
+
+`--source account` reads the same catalog from the account instead of a pane:
+one authenticated `GET https://freebuff.com/api/web/freebuff-session` with the
+client's token, the request `hours --source account` already makes, so no
+session and no `NAME` are needed. It prints the same `model=<name> hours=...`
+rows and closes with `models=12 free=1 session=- source=account`, where `free`
+counts the entries that spend no daily hours; a Freebucks price of ten is the
+picker's `2x` (the pool runs five to the hour), a per-model
+`rateLimitsByModel` cap with no price is `daily`, and a catalog row with
+neither needs a plan, which prints `paid`. `--json` adds `source`, `free` and
+each entry's `daily` pool (`recent_count`, `limit`, `reset_at`, or null). A
+token the server rejects prints `model=none source=account status=unauthorized`
+with exit 2, so it reads as the fixable state it is. A missing or tokenless
+credentials file, a missing `curl`, a timeout or a body with no catalog it can
+read prints `account=unconfigured|nocurl|request|novalue` and falls back to the
+pane, which stays the default source; no token means no request.
 open PR for the branch. `--window N` sets the scrollback the classifier reads
 (default 40), `--source pane|log|concord|auto` selects where `session_state` comes
 from (`pane` by default; see the Concord paragraph above), and `--explain` adds
@@ -545,11 +591,13 @@ policy](docs/vendor-policy.md).
 
 - The tool writes only under `.worktrees/` in the target repository, plus
   `.supervisor-briefs.jsonl` in its root (the last 20 sent-brief hashes, plus
-  any refused hash), `.supervisor-hours` (one line per account-usage reading)
-  and `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
-  `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
-  `.supervisor-hours` and `local.properties`. A refusal also writes
-  `.worktrees/<name>/.refusal`, which `stop` removes.
+  any refused hash), `.supervisor-hours` (one line per account-usage reading),
+  `.state-monitor.jsonl` when `monitor` runs (one line per state transition,
+  rotated to `.state-monitor.jsonl.1`) and `.git/info/exclude` entries for
+  `.worktrees/`, `.task.md`, `.agent-result`, `.supervisor.log`,
+  `.supervisor-briefs.jsonl`, `.supervisor-hours`, `.state-monitor.jsonl` and
+  `local.properties`. A refusal also writes `.worktrees/<name>/.refusal`,
+  which `stop` removes.
 - A running agent uses its normal shell approvals. Do not attach and type while
   it is working; use `send` for a deliberate follow-up.
 - Auto-stop and `gc` only kill `fb-<name>`, after appending the pane tail,
