@@ -40,6 +40,7 @@ _cleanup() {
     if [ -n "${TEST_CLEANUP_HOOK-}" ] && declare -F "$TEST_CLEANUP_HOOK" >/dev/null; then
         "$TEST_CLEANUP_HOOK" || true
     fi
+    suite_lock_release || true
     rm -rf "$TMP"
     return "$rc"
 }
@@ -96,6 +97,97 @@ json_ok() {
         *) return 1 ;;
     esac
     ! printf '%s' "$text" | LC_ALL=C grep -q $'[\t\r]'
+}
+
+# ---- one suite at a time ----
+# Both suites are CPU-bound and drive the same fake tmux. Four agents in four
+# worktrees starting one each put this 4-core phone at load 17 and timed out the
+# 10 s curl inside wait-actions, which then looked like the diff's fault (#160).
+# The lock is a directory, not flock: mkdir is atomic everywhere and flock is
+# coreutils, which is not guaranteed on Termux. The holder writes its pid, so a
+# run that was killed outright is reclaimed instead of blocking the next one,
+# and a wait that never ends gives up and says so rather than hanging CI.
+SUITE_LOCK_HELD=0
+
+suite_lock_path() {
+    printf '%s/fb-supervisor-suite.lock' "${FB_SUITE_LOCK_DIR:-${TMPDIR:-/tmp}}"
+}
+
+suite_load() {
+    # suite_load -> "17.73 on 4 cpus", or "unknown on 4 cpus" off Linux.
+    local load='' cpus
+    cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '?')
+    if [ -r /proc/loadavg ]; then
+        read -r load _ </proc/loadavg
+    elif command -v sysctl >/dev/null 2>&1; then
+        load=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')
+    fi
+    printf '%s on %s cpus' "${load:-unknown}" "$cpus"
+}
+
+suite_header() {
+    # One line before any check, so a later timeout can be read against the
+    # machine it happened on without rerunning anything.
+    printf '%s: pid %s, load %s\n' "${1:-suite}" "$$" "$(suite_load)"
+}
+
+suite_lock_acquire() {
+    # suite_lock_acquire [NAME] [--no-wait]
+    # --no-wait does not take the lock at all: CI has its own machine, and a
+    # local run that insists on running beside others says so explicitly.
+    local name=${1:-suite} mode=${2:-wait} dir pid='' waited=0 cap
+    # Accept the flag as the caller writes it (`--no-wait`) and as the value it
+    # means (`no-wait`), so a runner and a check cannot disagree by a dash.
+    mode=${mode#--}
+    dir=$(suite_lock_path)
+    cap=${FB_SUITE_LOCK_WAIT:-900}
+    if [ "$SUITE_LOCK_HELD" -eq 1 ]; then
+        return 0
+    fi
+    while :; do
+        if mkdir "$dir" 2>/dev/null; then
+            printf '%s\n' "$$" >"$dir/pid"
+            SUITE_LOCK_HELD=1
+            return 0
+        fi
+        pid=$(cat "$dir/pid" 2>/dev/null || true)
+        if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+            # The holder is gone. Removing a directory nobody holds is the only
+            # reclaim that cannot steal a live lock; the test then races for it.
+            rm -rf "$dir" 2>/dev/null || true
+            continue
+        fi
+        if [ "$mode" = no-wait ]; then
+            printf '%s: another suite is running (pid %s); not waiting\n' \
+                "$name" "${pid:-?}" >&2
+            return 0
+        fi
+        if [ "$waited" -eq 0 ]; then
+            printf '%s: waiting for another suite (pid %s)\n' "$name" "${pid:-?}" >&2
+        fi
+        if [ "$waited" -ge "$cap" ]; then
+            printf '%s: the lock is still held after %ss; running anyway\n' \
+                "$name" "$waited" >&2
+            return 0
+        fi
+        # The real sleep: an area that shadows sleep on PATH would otherwise
+        # turn this backoff into a spin that exhausts the cap instantly.
+        "${REAL_SLEEP:-sleep}" 2
+        waited=$((waited + 2))
+    done
+}
+
+suite_lock_release() {
+    local dir pid
+    [ "$SUITE_LOCK_HELD" -eq 1 ] || return 0
+    dir=$(suite_lock_path)
+    pid=$(cat "$dir/pid" 2>/dev/null || true)
+    # Only the holder may remove it: a suite that outlived its lock must not
+    # delete the lock a later run has taken.
+    if [ "$pid" = "$$" ]; then
+        rm -rf "$dir" 2>/dev/null || true
+    fi
+    SUITE_LOCK_HELD=0
 }
 
 # ---- fake gh: records what the state sync asked for, answers nothing ----
