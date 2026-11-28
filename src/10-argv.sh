@@ -395,7 +395,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   `free` counts the entries that spend no hours and `daily`
                   is a sessions-per-day cap. A rejected token prints
                   model=none source=account status=unauthorized (exit 2); a
-                  missing token or curl, a timeout or a catalog it cannot
+                  missing token or curl, a timeout or no model data it can
                   read prints account=<state> and falls back to the pane.
       --free      only the entries that carry no hour multiplier: the list a
                   launch should pick from when the account's hours are short

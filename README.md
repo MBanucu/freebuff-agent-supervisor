@@ -478,17 +478,19 @@ live session prints `model=none` and exits 1. `--json` emits
 `--source account` reads the same catalog from the account instead of a pane:
 one authenticated `GET https://freebuff.com/api/web/freebuff-session` with the
 client's token, the request `hours --source account` already makes, so no
-session and no `NAME` are needed. It prints the same `model=<name> hours=...`
-rows and closes with `models=12 free=1 session=- source=account`, where `free`
-counts the entries that spend no daily hours; a Freebucks price of ten is the
-picker's `2x` (the pool runs five to the hour), a per-model
-`rateLimitsByModel` cap with no price is `daily`, and a catalog row with
+session and no `NAME` are needed. The catalog is the two id-keyed maps in that
+answer, `freebucks.prices` and `rateLimitsByModel`; the body carries no display
+name (checked 2026-11-28), so a row's name is the model id. It prints the same
+`model=<name> hours=...` rows and closes with `models=25 free=7 session=-
+source=account`, where `free` counts the entries that spend no daily hours; a
+Freebucks price of ten is the picker's `2x` (the pool runs five to the hour), a
+per-model `rateLimitsByModel` cap with no price is `daily`, and a row with
 neither needs a plan, which prints `paid`. `--json` adds `source`, `free` and
 each entry's `daily` pool (`recent_count`, `limit`, `reset_at`, or null). A
 token the server rejects prints `model=none source=account status=unauthorized`
 with exit 2, so it reads as the fixable state it is. A missing or tokenless
-credentials file, a missing `curl`, a timeout or a body with no catalog it can
-read prints `account=unconfigured|nocurl|request|novalue` and falls back to the
+credentials file, a missing `curl`, a timeout or a body with no model data it
+can read prints `account=unconfigured|nocurl|request|novalue` and falls back to the
 pane, which stays the default source; no token means no request.
 open PR for the branch. `--window N` sets the scrollback the classifier reads
 (default 40), `--source pane|log|concord|auto` selects where `session_state` comes
