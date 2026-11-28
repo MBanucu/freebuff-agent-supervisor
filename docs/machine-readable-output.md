@@ -90,6 +90,15 @@ gone, so no message can be admitted until the session is retried with
 `watch NAME --retry-released`. Neither object is inferred from the account
 balance or from how long the TUI process has run.
 
+`reuse NAME --json` is one object with the human line's fields: `name` is
+the session name without the `fb-` prefix, `generation` the new task
+generation, `issue` the issue the brief names (a number, or `null` when the
+worktree records none), `hour` (`active|expired|unknown`), `sent` a boolean,
+`reason` (`null` on success, otherwise `needs-new-hour`, `needs-assume-hour`,
+`refused` or `submit-unproven`) and `previous_result` (the result it archived,
+or `null`). The object is the only thing on stdout, so a refusal still parses;
+the exit status is non-zero when `sent` is false.
+
 `status NAME --json` is one object with the same fields plus the detail view's:
 `running` and `dirty` as booleans, `input` (`raw|canonical|unknown`),
 `session_state`, `turn_state`, `turn_outcome`, `commit`, `wake_lock`, the

@@ -11,6 +11,11 @@
 PATH="$TMP/bin:$PATH"
 export PATH
 export FREEBUFF_BIN="$TMP/bin/freebuff"
+# test/hours.sh leaves a token in the shared config root. A launch that reads
+# the account would then reach the real API from this area, so it starts with
+# no token; only the account checks below write one back, and only for the
+# commands that run with the fake curl on PATH.
+rm -f "$FREEBUFF_CONFIG_DIR/credentials.json"
 rm -f "$FAKE_DIR/ready_after" "$FAKE_DIR/raw_after" "$FAKE_DIR/pane_after_send" \
     "$FAKE_DIR/fast_sleep" "$FAKE_DIR/picker_open" "$FAKE_DIR/picker_pane" \
     "$FAKE_DIR/pane_after_model" "$FAKE_DIR/last_text"
@@ -27,9 +32,20 @@ FAKE
 chmod +x "$TMP/bin/sleep"
 : >"$FAKE_DIR/fast_sleep"
 
+pane_hours() {
+    # pane_hours FILE N/M: the account usage a picker frame draws above its
+    # list. A launch is gated on it when the account cannot be read (#133).
+    sed -E "s|[0-9]+/[0-9]+ hours remaining|$2 hours remaining|" "$1" >"$1.tmp"
+    mv "$1.tmp" "$1"
+}
+
 picker_on() {
     printf '%s\n' "$MODEL_PICKER_PANE" >"$FAKE_DIR/picker_pane"
     printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
+    # The captured frame draws `1/21`, which the priced entries below do not
+    # fit; a budget they do fit keeps these checks about the walk and the
+    # price, and the refusal section sets the small one on purpose.
+    pane_hours "$FAKE_DIR/picker_pane" 5/21
 }
 
 picker_off() {
@@ -115,6 +131,74 @@ check contains "$(cat "$TMP/start.out")" 'model=DeepSeek V4.1 Flash price=2x'
 # An exact name wins over the longer name that contains it, and the marker
 # started on the first entry, so reaching the second took one Down.
 check grep -q 'Down' "$FAKE_DIR/sent"
+
+# ---- a model the remaining hours cannot pay for (#133) ----
+# The account answers with its rate table: one `key:units` pair per model,
+# where an hour on it costs units/5. With one hour left and a model at two,
+# the launch refuses before the brief is typed, with the entries that fit,
+# instead of spending a submit to be told by the vendor's hours overlay.
+account_on() {
+    # account_on REMAINING PRICES_JSON: the account's answer for one command
+    printf '{"default":{"authToken":"tok-133"}}\n' \
+        >"$FREEBUFF_CONFIG_DIR/credentials.json"
+    printf '{"freebucks":{"daily":{"limit":105,"spent":100,"remaining":%s,"resetAt":"2026-11-29T08:00:00.000Z"},"prices":%s}}\n' \
+        "$1" "$2" >"$FAKE_DIR/curl_body"
+    printf '200\n' >"$FAKE_DIR/curl_http"
+    printf '0\n' >"$FAKE_DIR/curl_status"
+}
+
+account_off() {
+    # account_off: back to a machine the account cannot be read from
+    rm -f "$FREEBUFF_CONFIG_DIR/credentials.json"
+    : >"$FAKE_DIR/curl_body"
+}
+
+account_path="$TMP/account-bin:$TMP/bin:$PATH"
+
+picker_on
+pane_hours "$FAKE_DIR/picker_pane" 1/21
+account_on 5 '{"fbc/deepseek-v4-flash":10,"deepseek/deepseek-v4-flash-free":0}'
+fresh
+if PATH="$account_path" bash "$TOOL" --root "$REPO" start --issue 1115 \
+    --name test-model-hours --branch test/model-hours --title T --url U \
+    --model 'DeepSeek V4.1 Flash' >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+out=$(cat "$TMP/start.out")
+check contains "$out" 'refused=hours'
+check contains "$out" 'hours=1/21'
+check contains "$out" 'model_hours=2 remaining=1 source=account'
+# The hint is the shortlist the budget can pay for, read from the frame.
+check contains "$out" 'hint=launch one of: DeepSeek V4.1 Flash Fast, GPT-6 Luna'
+check contains "$out" 'sent=no'
+check brief_not_sent
+check grep -qxF 'fb-test-model-hours' "$FAKE_DIR/killed"
+check test -d "$REPO/.worktrees/test-model-hours"
+
+# A model that spends no hour budget passes the same budget.
+fresh
+if PATH="$account_path" bash "$TOOL" --root "$REPO" start --issue 1116 \
+    --name test-model-hours-free --branch test/model-hours-free --title T --url U \
+    --model fast >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+out=$(cat "$TMP/start.out")
+check contains "$out" 'model=DeepSeek V4.1 Flash Fast price=free'
+check contains "$out" 'sent=yes'
+check test -z "$(printf '%s\n' "$out" | grep -F 'refused=hours' || true)"
+
+# No account to ask: the picker frame carries the account usage itself, so
+# the same budget and the same refusal come from the pane.
+account_off
+fresh
+if bash "$TOOL" --root "$REPO" start --issue 1117 \
+    --name test-model-hours-pane --branch test/model-hours-pane --title T --url U \
+    --model 'DeepSeek V4.1 Flash' >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+out=$(cat "$TMP/start.out")
+check contains "$out" 'refused=hours'
+check contains "$out" 'hours=1/21'
+check contains "$out" 'model_hours=2 remaining=1 source=pane'
+check brief_not_sent
+check grep -qxF 'fb-test-model-hours-pane' "$FAKE_DIR/killed"
 
 # ---- the walk follows the marker and reverses at an end ----
 
@@ -289,6 +373,34 @@ check contains "$out" '"source": "account"'
 check contains "$out" '"daily": {"recent_count": 1, "limit": 2, "reset_at": "2026-11-29T08:00:00Z"}'
 check contains "$out" '"daily": null'
 
+# The live answer carries no `catalog` (checked 2026-11-28): the model data is
+# `freebucks.prices` and `rateLimitsByModel`, both keyed by id, so there the id
+# is the name. This body must answer from the account, not read as `novalue`
+# and fall through to a pane it cannot use.
+ACCOUNT_MODELS_LIVE='{"accessTier":"full","freebucks":{"prices":{"deepseek/deepseek-v4-flash":0,"google/gemini-4-argon":250}},"rateLimitsByModel":{"google/gemini-4-argon":{"model":"google/gemini-4-argon","limit":2,"recentCount":1,"resetAt":"2026-11-29T08:00:00.000Z"},"openai/gpt-6-luna":{"model":"openai/gpt-6-luna","limit":3,"recentCount":0,"resetAt":"2026-11-29T08:00:00.000Z"}}}'
+printf '%s\n' "$ACCOUNT_MODELS_LIVE" >"$FAKE_DIR/curl_body"
+printf '200\n' >"$FAKE_DIR/curl_http"
+printf '0\n' >"$FAKE_DIR/curl_status"
+: >"$FAKE_DIR/sent"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'model=deepseek/deepseek-v4-flash hours=free'
+check contains "$out" 'model=google/gemini-4-argon hours=50x'
+check contains "$out" 'model=openai/gpt-6-luna hours=daily'
+check contains "$out" 'models=3 free=1 session=- source=account'
+# one row per id: the pool repeats an id the price already listed
+check test "$(printf '%s\n' "$out" | grep -c '^model=' || true)" -eq 3
+# no pane and no session needed, so no key was sent
+check test ! -s "$FAKE_DIR/sent"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account --json); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"name": "deepseek/deepseek-v4-flash"'
+check contains "$out" '"name": "openai/gpt-6-luna"'
+check contains "$out" '"daily": {"recent_count": 0, "limit": 3, "reset_at": "2026-11-29T08:00:00Z"}'
+
 # A rejected token is a named state, not an unknown list, and the pane does
 # not mask it.
 fake_session test-999 "$IDLE_PANE"
@@ -424,6 +536,7 @@ fake_lane() {
     : >"$d/escaped"
     : >"$d/ready"
     printf '%s\n' "$MODEL_PICKER_PANE" >"$d/picker_pane"
+    pane_hours "$d/picker_pane" 5/21
     printf '%s\n' "$MODEL_AFTER_PANE" >"$d/pane_after_model"
     printf '%s\n' "$TURN_PANE" >"$d/turn_pane"
 }

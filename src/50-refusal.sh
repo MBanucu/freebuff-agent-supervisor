@@ -165,6 +165,58 @@ account_hours_div() {
     }'
 }
 
+account_price_slug() {
+    # account_price_slug TEXT -> the words of a model name in lower case, one
+    # space between them, so a picker name and a prices key can be compared:
+    # `DeepSeek V4.1 Flash` and `fbc/deepseek-v4-flash` both reduce to words.
+    printf '%s' "${1-}" | tr '[:upper:]' '[:lower:]' |
+        sed -E 's/[^a-z0-9]+/ /g; s/^ +//; s/ +$//'
+}
+
+account_slug_same() {
+    # account_slug_same KEY MODEL -> 0 when the two name the same model: the
+    # non-numeric words on each side are the same set. Version digits are not
+    # compared, because the picker draws `V4.1` where the account key says
+    # `v4`; a word only one side has (`Fast`, `Slow`, `free`) is a different
+    # model and must never match.
+    awk -v a="$(account_price_slug "${1-}")" \
+        -v b="$(account_price_slug "${2-}")" '
+        function words(s, w,   n, i, t) {
+            n = split(s, t, " ")
+            for (i = 1; i <= n; i++) if (t[i] !~ /^[0-9]+$/) w[t[i]] = 1
+        }
+        BEGIN {
+            if (a == "" || b == "") exit 1
+            words(a, x); words(b, y)
+            for (k in x) if (!(k in y)) exit 1
+            for (k in y) if (!(k in x)) exit 1
+            exit 0
+        }'
+}
+
+account_price() {
+    # account_price MODEL -> 0 with ACCOUNT_PRICE set to the units an hour on
+    # MODEL costs, 1 with it empty when the prices map names no model for it,
+    # or names two. One match is the account's own answer; two is a guess
+    # about which price the launch would be billed at, so the picker's own
+    # line is left to speak instead (#133).
+    local key cost matches=0
+    ACCOUNT_PRICE=''
+    [ -n "$ACCOUNT_PRICES" ] || return 1
+    while IFS='=' read -r key cost; do
+        [ -n "$key" ] || continue
+        is_num "$cost" || continue
+        account_slug_same "${key##*/}" "${1-}" || continue
+        matches=$((matches + 1))
+        ACCOUNT_PRICE=$cost
+    done <<<"$ACCOUNT_PRICES"
+    if [ "$matches" -ne 1 ]; then
+        ACCOUNT_PRICE=''
+        return 1
+    fi
+    return 0
+}
+
 account_read() {
     # account_read -> 0 when the account's own usage was read from
     # ACCOUNT_URL, 1 with ACCOUNT_STATE naming why not. A 401 is its own
@@ -177,12 +229,14 @@ account_read() {
     # `limit` of their own, so the body is cut down to `"daily":{...}`
     # before a figure is read and a pair with `remaining` over `limit` is
     # `novalue` rather than a reading.
-    local file token body rc=0 code flat daily
+    local file token body rc=0 code flat daily prices
     ACCOUNT_STATE=''
     ACCOUNT_REMAINING=''
     ACCOUNT_LIMIT=''
     ACCOUNT_RESET=''
     ACCOUNT_HOURS=''
+    ACCOUNT_PRICES=''
+    ACCOUNT_PRICE=''
     ACCOUNT_SESSION_START=''
     ACCOUNT_SESSION_END=''
     file=$(account_credentials_file)
@@ -242,6 +296,17 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    # The same answer carries the rate table (#133): one `key:units` pair per
+    # model, and units/5 is what an hour on it costs. The values are numbers,
+    # so the first `}` closes the map; a body that nests objects in there
+    # yields no pair, which leaves the picker's own price line to speak.
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1 || true)
+    if [ -n "$prices" ]; then
+        ACCOUNT_PRICES=$(printf '%s\n' "$prices" |
+            grep -o '"[^"]*"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*([0-9]+)$/\1=\2/' || true)
+    fi
     # The same answer can carry the live session's paid-hour row, in the CLI's
     # own field names. It is optional: an answer without one still gives the
     # daily figures. The row is the first flat object carrying `admittedAt`, so
@@ -267,6 +332,45 @@ account_read() {
             ACCOUNT_SESSION_END=''
         fi
     fi
+    return 0
+}
+
+hours_over_budget() {
+    # hours_over_budget COST REMAINING -> 0 when COST is more than REMAINING.
+    # Both are hours and either can carry one decimal (a figure that does not
+    # divide by five keeps it), so the comparison is arithmetic.
+    awk -v c="${1:-0}" -v r="${2:-0}" 'BEGIN { exit !(c > r) }'
+}
+
+hours_remaining() {
+    # hours_remaining PANE -> 0 with REMAINING_HOURS, REMAINING_SHOWN and
+    # REMAINING_SOURCE set, 1 with REMAINING_STATE naming why there is no
+    # figure. The account's daily remaining is the reading (#124); an absent
+    # token, an absent curl or a server that does not answer falls back to
+    # the pane's own usage, which the picker draws as `N/M hours remaining`
+    # above its list (#133). A stale ledger is not a budget to refuse a
+    # launch on, so it is not consulted here.
+    local pane=${1-} fraction
+    REMAINING_HOURS=''
+    REMAINING_SHOWN=''
+    REMAINING_SOURCE=''
+    REMAINING_STATE=''
+    if account_read; then
+        REMAINING_HOURS=$(account_hours_div "$ACCOUNT_REMAINING")
+        REMAINING_SHOWN=$ACCOUNT_HOURS
+        REMAINING_SOURCE=account
+        return 0
+    fi
+    REMAINING_STATE=$ACCOUNT_STATE
+    fraction=$(hours_panel "$pane")
+    [ -n "$fraction" ] || fraction=$(hours_footer "$pane")
+    if [ -z "$fraction" ]; then
+        [ -n "$REMAINING_STATE" ] || REMAINING_STATE=nopane
+        return 1
+    fi
+    REMAINING_HOURS=${fraction%%/*}
+    REMAINING_SHOWN=$fraction
+    REMAINING_SOURCE=pane
     return 0
 }
 
@@ -309,6 +413,34 @@ account_model_values() {
         }'
 }
 
+account_pool_body() {
+    # account_pool_body TEXT ID -> the pool row for ID, from its `model` field
+    # to the next `model`, or 1 when the body has no pool for it. The live
+    # row nests `entitlementBreakdown` before `limit` (checked 2026-11-28), so
+    # the flat-object reader in account_model_values truncates it before the
+    # cap; this keeps the whole row so limit/recentCount/resetAt are readable.
+    local text=${1-} id=${2-}
+    [ -n "$id" ] || return 1
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            from = 1
+            while ((i = index(substr(s, from), "\"model\":\"")) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + 9)
+                q = index(rest, "\"")
+                if (q == 0) break
+                mid = substr(rest, 1, q - 1)
+                body = substr(rest, q + 1)
+                n = index(body, "\"model\":\"")
+                if (n > 0) body = substr(body, 1, n - 1)
+                if (mid == id) { print body; exit 0 }
+                from = i + 9
+            }
+            exit 1
+        }'
+}
+
 account_price_hours() {
     # account_price_hours PRICE -> the hours an hour on the model costs, in
     # the picker's vocabulary: `free` at zero and `2x` for ten Freebucks. The
@@ -346,15 +478,17 @@ account_models() {
     # `name<TAB>hours<TAB>price<TAB>recent<TAB>limit<TAB>reset` line per model
     # in catalog order, with `-` for a field the account did not give. It is
     # the one GET account_read already makes, with the same token and
-    # timeout: `catalog` maps a model id to its display name,
-    # `freebucks.prices` prices that id in Freebucks and `rateLimitsByModel`
-    # gives its daily pool. A price wins over a pool, so a free model with a
+    # timeout: `freebucks.prices` prices a model id in Freebucks and
+    # `rateLimitsByModel` gives its daily pool. A `catalog` (id -> display
+    # name) is used when the body carries one, but the live answer does not
+    # (checked 2026-11-28), so there the ids of those two maps are the
+    # catalog and the id is the name. A price wins over a pool, so a free model with a
     # pool stays `free`; no price and a pool is the per-day cap the picker
     # calls `daily`; neither is a row that needs a plan, `paid`. The tool
     # ships no JSON parser, so the body is flattened and read with grep, sed
     # and awk string searches, like account_read: a shape it does not know is
     # `novalue` and the pane still answers.
-    local file token body rc=0 code flat catalog prices id name price slice
+    local file token body rc=0 code flat catalog prices pairs id name price slice
     local recent limit reset hours line
     ACCOUNT_STATE=''
     ACCOUNT_MODELS=''
@@ -388,7 +522,27 @@ account_models() {
         grep -o '"catalog"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
     prices=$(printf '%s\n' "$flat" |
         grep -o '"prices"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
-    if [ -z "$catalog" ]; then
+    pairs=$(printf '%s\n' "$catalog" |
+        grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*"(.*)"$/\1\t\2/' || true)
+    # The live answer reports no `catalog` at all (checked 2026-11-28): its
+    # model data is the two id-keyed maps, so there the id is the name. The
+    # keys of `freebucks.prices` and the `model` of every `rateLimitsByModel`
+    # row, in body order and deduped, are the catalog the account gave; a
+    # display name is simply not in this answer.
+    if [ -z "$pairs" ]; then
+        pairs=$(
+            {
+                printf '%s\n' "$prices" |
+                    grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*[0-9]+' |
+                    sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*[0-9]+$/\1/' || true
+                printf '%s\n' "$flat" |
+                    grep -oE '"model"[[:space:]]*:[[:space:]]*"[^"]*"' |
+                    sed -E 's/^"model"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' || true
+            } | awk 'NF && !seen[$0]++ { printf "%s\t%s\n", $0, $0 }'
+        )
+    fi
+    if [ -z "$pairs" ]; then
         ACCOUNT_STATE=novalue
         return 1
     fi
@@ -397,10 +551,16 @@ account_models() {
         [ -n "$name" ] || name=$id
         price=$(account_model_values "$prices" "$id" |
             sed -n 's/^n://p' | head -n 1 || true)
-        # The pool is the only object the body keys by a model id, so the
-        # first one carrying a `limit` is that model's daily cap.
-        slice=$(account_model_values "$flat" "$id" |
-            sed -n 's/^o://p' | grep -F 'limit' | head -n 1 || true)
+        # The pool row is the object whose `model` is this id; it is not read
+        # with account_model_values because its nested entitlementBreakdown
+        # truncates the flat object before `limit`. A body whose pool rows
+        # carry no `model` field still has the id as the key, so the flat
+        # object is the fallback.
+        slice=$(account_pool_body "$flat" "$id" || true)
+        if [ -z "$slice" ]; then
+            slice=$(account_model_values "$flat" "$id" |
+                sed -n 's/^o://p' | head -n 1 || true)
+        fi
         recent=$(printf '%s\n' "$slice" |
             grep -o '"recentCount"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
             head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
@@ -424,9 +584,7 @@ account_models() {
         else
             ACCOUNT_MODELS=$line
         fi
-    done <<<"$(printf '%s\n' "$catalog" |
-        grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*"[^"]*"' |
-        sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*"(.*)"$/\1\t\2/')"
+    done <<<"$pairs"
     if [ -z "$ACCOUNT_MODELS" ]; then
         ACCOUNT_STATE=novalue
         return 1

@@ -133,7 +133,18 @@ is `DeepSeek V4.1 Flash Fast`. The launch prints `model=<name>
 price=<free|Nx|paid|daily>`: `free` means the picker printed no hour
 multiplier under that entry, so the session spends none of the daily budget,
 `2x` means an hour on it costs two, and `paid`/`daily` are a Paid plan and a
-sessions-per-day cap, which are not hours either. A name the frame does not
+sessions-per-day cap, which are not hours either. A model that costs more
+hours than the account has left is refused before the brief is typed, so a
+launch no longer spends a switch and a submit to be answered by the vendor's
+hours overlay: `refused=hours`, `hours=N/M`, `model_hours=<cost> remaining=<hours>
+source=<account|pane>` and a `hint=` naming the picker entries the budget can
+pay for, with the session stopped, the worktree kept and no keys of the brief
+sent. The rate is the account's `prices` map, where an hour on a model costs
+`units/5` (`fbc/deepseek-flash` 10 is two hours, 0 is free), and the picker's
+own price line when the map names no model for it or names two; the budget is
+the account's daily figure, and the `N/M hours remaining` the picker draws when
+the account cannot be read. A model that spends none of the hour budget always
+passes, and an unknown budget never blocks a launch. A name the frame does not
 draw is searched for by scrolling the list before it is called missing, so an
 entry below the fold is reachable. An ambiguous or unknown name fails the launch after the
 session starts but before the brief is sent — the session is stopped, the
@@ -163,7 +174,9 @@ It then asks the account API for the remaining hours (the reader behind `hours
 slot is spent: `refused=hours`, `hours=N/M`, `reset=<time>` and a hint, with
 nothing created. Only a definitive zero refuses — a missing token, a missing
 `curl` or a server that does not answer never blocks a launch — and `--model`
-skips the check because a free model spends no hours.
+skips that check, because a chosen model's rate is only known once the picker
+has named it: that launch is gated after the switch instead (see `--model`
+above), on the model's own price and the same remaining hours.
 
 `--wake-lock` (or `FREEBUFF_WAKE_LOCK=1`) asks Termux for a partial wake lock
 with `termux-wake-lock`, once, after the preflight and before `tmux new-session`.
@@ -292,6 +305,24 @@ session_state=done          # live: done, blocked, failed, idle, working, refuse
                             #       unknown or missing
 ```
 
+`session_state` is one of:
+
+| State | What it means | Where it comes from |
+| --- | --- | --- |
+| `idle` | The TUI is resting at its composer, so the last turn finished | `▍Enter a coding task` in the pane |
+| `working` | A turn is in flight, or the pane shows busy chrome | `thinking...`, `■ Esc`, `Add to the current task`, or the protected approval/retry window |
+| `done` | The agent finished and wrote its result | `.agent-result` with `state=done` |
+| `blocked` | The agent stopped and needs a decision | `.agent-result` with `state=blocked` |
+| `failed` | The agent gave up | `.agent-result` with `state=failed` |
+| `refused` | The vendor declined the brief or no session slot is free | `.refusal`, the refusal vocabulary, or the concurrent-session overlay |
+| `unknown` | No rule matched the pane, or a file source has no usable verdict | pane twice with the same normalised window, `concord=unknown-status` |
+| `missing` | There is no live `fb-*` session | the tmux inventory |
+
+`unknown` is the safe failure mode, not a synonym for idle or working: `watch`
+keeps waiting, `gc` skips it, and `stop --graceful` refuses to kill it. The
+markers that decide a pane state are captured from Freebuff 0.2.38 and listed
+in [TUI constraints](docs/tui-constraints.md#pane-markers-and-classification).
+
 **The Concord workspace (opt-in).** If the agent reports its work through
 [Concord](https://github.com/Get-Concord-AI/concord-mcp), the worktree has a
 `.concord/WORK_STATE.json` export. `status --source concord` reads the task on
@@ -391,6 +422,13 @@ to `.1` at `--ledger-max-bytes` (default 1 MB), and each record is one short
 append, so two monitors on one ledger interleave whole lines and never a
 truncated one.
 
+For cron, one scan per interval is enough; the ledger is the monitor's memory,
+so a `--once` run and a long loop see the same history. For example:
+
+```cron
+*/5 * * * * cd /path/to/repo && spawn-freebuff-agent monitor --once >>.state-monitor.log 2>&1
+```
+
 `--file-issues` files one issue per distinct unclassified pane, and the dedup
 is the whole feature: a monitor that opens a duplicate on every run is worse
 than one that files nothing. When a scan records the transition into
@@ -400,16 +438,32 @@ than one that files nothing. When a scan records the transition into
 primary mechanism, because the index lags right after a creation, which is
 exactly when a repeated scan runs — then `.state-monitor-issues`, the local
 ledger of what this machine filed, so a network failure or a second machine
-cannot produce a duplicate. Only the last twelve normalised chrome lines leave
-the machine, and only after redaction: `$HOME` becomes `~`, worktree paths
-`<worktree>`, emails `<email>`, and long hex or base64 runs `<token>`. A window
-that redaction leaves empty files nothing (`skipped=empty-window`), because an
-empty report is not evidence. `--max-issues` (default 1) caps a run,
-`--dry-run` prints the title and body it would send, and `--ignore-fp` records
-a fingerprint in `.state-monitor-ignore` so a known-benign chrome is silenced
-without touching code. A missing, unauthenticated or repo-less `gh` prints why,
-files nothing and still exits `0`: supervision must not fail because GitHub
-does.
+cannot produce a duplicate.
+
+The issue is labelled `state-unknown` (created with `--force` on first use) and
+titled `monitor: unknown pane state (fp <first 12 hex>)`. Its body is exactly:
+
+- the `<!-- freebuff-state-fp: FP -->` marker, first line;
+- the session name as `fb-NAME`, and the first and last time it was seen, as
+  epoch seconds;
+- the commit of the tool copy that filed it (`tool: spawn-freebuff-agent …`);
+- the last twelve normalised chrome lines, as its `### Window` block;
+- the classifier's decision trail, as its `### Evidence` block.
+
+Nothing else travels. The window is redacted first: `$HOME` becomes `~`,
+worktree paths `<worktree>`, emails `<email>`, and long hex or base64 runs
+`<token>`. A window that redaction leaves empty files nothing
+(`skipped=empty-window`), because an empty report is not evidence. No prompt,
+configuration file or repository content is sent.
+
+`--max-issues` (default 1) caps creations per run; the rest print
+`skipped=max-issues`. `--dry-run` prints the title and body it would send
+without creating anything, and `--ignore-fp FP` records the fingerprint in
+`.state-monitor-ignore`, one per line with `#` comments allowed, so a
+known-benign chrome is silenced without touching code. A missing,
+unauthenticated or repo-less `gh` prints why, files nothing and still exits
+`0`: supervision must not fail because GitHub does, and a later run retries
+because nothing was recorded.
 
 `list` prints the branch, session, running flag, live state and idle time.
 `status` prints the result state, the autostop `watcher`, `session_state`, idle
@@ -490,17 +544,19 @@ live session prints `model=none` and exits 1. `--json` emits
 `--source account` reads the same catalog from the account instead of a pane:
 one authenticated `GET https://freebuff.com/api/web/freebuff-session` with the
 client's token, the request `hours --source account` already makes, so no
-session and no `NAME` are needed. It prints the same `model=<name> hours=...`
-rows and closes with `models=12 free=1 session=- source=account`, where `free`
-counts the entries that spend no daily hours; a Freebucks price of ten is the
-picker's `2x` (the pool runs five to the hour), a per-model
-`rateLimitsByModel` cap with no price is `daily`, and a catalog row with
+session and no `NAME` are needed. The catalog is the two id-keyed maps in that
+answer, `freebucks.prices` and `rateLimitsByModel`; the body carries no display
+name (checked 2026-11-28), so a row's name is the model id. It prints the same
+`model=<name> hours=...` rows and closes with `models=25 free=7 session=-
+source=account`, where `free` counts the entries that spend no daily hours; a
+Freebucks price of ten is the picker's `2x` (the pool runs five to the hour), a
+per-model `rateLimitsByModel` cap with no price is `daily`, and a row with
 neither needs a plan, which prints `paid`. `--json` adds `source`, `free` and
 each entry's `daily` pool (`recent_count`, `limit`, `reset_at`, or null). A
 token the server rejects prints `model=none source=account status=unauthorized`
 with exit 2, so it reads as the fixable state it is. A missing or tokenless
-credentials file, a missing `curl`, a timeout or a body with no catalog it can
-read prints `account=unconfigured|nocurl|request|novalue` and falls back to the
+credentials file, a missing `curl`, a timeout or a body with no model data it
+can read prints `account=unconfigured|nocurl|request|novalue` and falls back to the
 pane, which stays the default source; no token means no request.
 open PR for the branch. `--window N` sets the scrollback the classifier reads
 (default 40), `--source pane|log|concord|auto` selects where `session_state` comes
@@ -547,6 +603,27 @@ released one instead of submitting the text, and says which overlay it saw. A
 released pane is refused with `reason=released` and a hint naming `watch NAME
 --retry-released`; `status` says `reuse=no reason=released` for the same pane
 instead of claiming the paid hour can take a `/new`.
+
+`reuse NAME [--issue N] [--prompt TEXT]` (alias: `send --new`) sends
+`/new <brief>` into a live session, clearing the old conversation while the
+paid hour and the concurrent slot stay open. Use it for a review fix, a retry
+after a failed test, or a follow-up on the same issue, where the previous
+transcript is the problem rather than the task. It works only on an `idle`,
+`done`, `blocked` or `failed` pane: a `working` turn is `send`'s job and an
+`unknown` pane is unreadable. It refuses the same overlays `send` refuses, and
+refuses a different issue unless `--allow-issue-change` is given, because the
+branch and worktree belong to the first issue. The brief names
+`generation=N`, the previous `.agent-result` is archived as
+`.agent-result.<generation>` and `.task.md` gets the new generation, so the old
+`done` cannot make the new task look finished. The hour is guarded: an expired
+window needs `--new-hour` (that send is a new admission and a new charge), and an
+unknown one needs `--assume-hour`, so a reuse never spends an hour silently.
+It prints `reuse=fb-NAME generation=N issue=N hour=active|expired|unknown
+sent=yes|no reason=...`; `--json` carries the same fields plus
+`previous_result`. A brief the ledger already saw is refused, an accepted send
+is jittered when `--max-sessions` allows several, and the issue's `status:*`
+label moves back to `working`. A swallowed Enter is reported as `sent=no`, is
+never retyped, and leaves the pane for inspection.
 
 `stop` is a hard kill. `stop --graceful` sends `Escape` to end the turn, waits
 up to `--wait` seconds (default 20) for the pane to reach `done`, `idle` or
