@@ -190,15 +190,26 @@ suite_lock_release() {
     SUITE_LOCK_HELD=0
 }
 
-# ---- fake gh: records what the state sync asked for, answers nothing ----
+# ---- fake gh: records what the state sync asked for, fails closed ----
+# The stub sits in its own directory on PATH and GH_BIN names it, so a test
+# cannot reach a developer's authenticated gh: `command -v gh` is asserted to
+# be this file (#45). An unexpected subcommand exits non-zero instead of
+# succeeding silently, which turns a wrong call into a test failure.
 
 : >"$TMP/gh.log"
 export GH_LOG="$TMP/gh.log"
 : >"$TMP/gh-labels"
 export FAKE_GH_LABELS="$TMP/gh-labels"
-cat >"$TMP/bin/gh" <<'FAKE'
+mkdir -p "$TMP/gh-bin"
+cat >"$TMP/gh-bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${GH_LOG:?}"
+# $FAKE_GH_FAIL makes every call fail, which is how an unauthenticated gh
+# answers; the suite must file nothing rather than guess what is open.
+if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+    printf 'gh: To get started with GitHub CLI, please run: gh auth login\n' >&2
+    exit 1
+fi
 case " ${1:-} ${2:-} " in
     ' issue view ')
         # The label query answers what the fake issue currently shows, so a
@@ -209,28 +220,28 @@ case " ${1:-} ${2:-} " in
         esac
         ;;
     ' issue list ')
-        # Opt-in: $FAKE_GH_LIST holds the bodies the state-unknown label query
-        # answers, marker and all, so the filing dedup (#44) can be tested
-        # without a network. $FAKE_GH_FAIL makes every call fail, which is how
-        # an unauthenticated gh answers.
-        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
-            printf 'gh: To get started with GitHub CLI, please run: gh auth login\n' >&2
-            exit 1
-        fi
+        # $FAKE_GH_LIST holds the bodies the state-unknown label query answers,
+        # marker and all; empty by default, which is the empty label set.
         cat "${FAKE_GH_LIST:-/dev/null}" 2>/dev/null || true
         ;;
     ' issue create ')
-        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
-            exit 1
-        fi
         printf 'https://example.test/issues/1\n'
+        ;;
+    ' issue edit '|' issue comment '|' label create '|' pr list ')
+        # Mutations answer nothing and pr list answers an empty list. A test
+        # asserts the argv it logged, not the output it invented.
+        [ " ${1:-} ${2:-} " != ' pr list ' ] || printf '[]'
+        ;;
+    *)
+        printf 'fake gh: unexpected command: %s\n' "$*" >&2
+        exit 64
         ;;
 esac
 exit 0
 FAKE
-chmod +x "$TMP/bin/gh"
-# GH_BIN so every area uses it whether or not $TMP/bin is on PATH.
-export GH_BIN="$TMP/bin/gh"
+chmod +x "$TMP/gh-bin/gh"
+export GH_BIN="$TMP/gh-bin/gh"
+export PATH="$TMP/gh-bin:$PATH"
 # The state-unknown label query and a gh that cannot answer (#44): both opt-in
 # files, empty by default, so an area that never touches them is no worse off.
 : >"$TMP/gh-list"
@@ -500,6 +511,13 @@ launch_brief() {
     fi
     bash "$TOOL" --root "$REPO" start --issue "$2" --name "$1" \
         --branch "test/$1" --title T --url U ${3+"${@:3}"}
+}
+
+# Real captures that are too large for a here-doc live under testdata/panes/,
+# one file per frame with its provenance in that directory's README.
+PANE_DIR="$ROOT/testdata/panes"
+pane_fixture() {
+    cat "$PANE_DIR/$1"
 }
 
 # Panes as captured from Freebuff 0.2.38.
