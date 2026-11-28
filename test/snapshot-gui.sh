@@ -37,6 +37,9 @@ bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/snap.html" --no-gh \
 SNAP=$(cat "$TMP/snap.html")
 check contains "$(cat "$TMP/gui.out")" "snapshot=$TMP/snap.html"
 check test "$(printf '%s\n' "$SNAP" | grep -c '<article')" = 3
+# a static file receives no nonce, so it carries no form at all: the send
+# form (#54) belongs to the served page, which can check its nonce back
+check test "$(printf '%s\n' "$SNAP" | grep -c '<form' || true)" = 0
 check contains "$SNAP" '<h2>test-999</h2>'
 check contains "$SNAP" '<h2>test-two</h2>'
 check contains "$SNAP" '<h2>ghost</h2>'

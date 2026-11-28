@@ -157,6 +157,119 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         "$base/api/session/test-999/send" || true)
     check test "$code" = 400
 
+    # ---- the page's send form (#54) ----
+    # The one action that types into a live agent: a collapsed form, a
+    # confirmation checkbox the server also requires, a cap and a cooldown.
+    # A server of its own keeps this block clear of the cooldown the bearer
+    # send above just started, and --send-max 200 proves the flag, the
+    # textarea hint and the 413 together.
+    : >"$TMP/send.out"
+    : >"$TMP/send.err"
+    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
+        --send-max 200 >"$TMP/send.out" 2>"$TMP/send.err" &
+    send_pid=$!
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if grep -q '^listening=' "$TMP/send.out" 2>/dev/null; then break; fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    send_base=$(sed -n 's/^listening=//p' "$TMP/send.out" | head -n 1)
+    check test -n "$send_base"
+    send_jar="$TMP/send-jar"
+    code=$(curl -sS --max-time 10 -c "$send_jar" -o "$TMP/send-page.html" \
+        -w '%{http_code}' "$send_base/?token=s3cret" || true)
+    check test "$code" = 200
+    send_page=$(cat "$TMP/send-page.html")
+    check contains "$send_page" '<details class="send">'
+    check contains "$send_page" 'action="/api/session/test-999/send"'
+    check contains "$send_page" 'name="text"'
+    check contains "$send_page" 'maxlength="200"'
+    check contains "$send_page" 'name="confirm"'
+    check contains "$send_page" 'I understand this types into the agent'
+    # no script, so nothing auto-submits and Enter in the textarea is a newline
+    check test -z "$(grep -i '<script' "$TMP/send-page.html" || true)"
+    # an orphan is not a live session, so it gets no send form
+    check test "$(grep -cF 'action="/api/session/ghost/send"' \
+        "$TMP/send-page.html" || true)" = 0
+    send_nonce=$(sed -n 's/.*name="nonce" value="\([^"]*\)".*/\1/p' \
+        "$TMP/send-page.html" | head -n 1)
+    check test -n "$send_nonce"
+
+    # a valid form post types the text exactly as typed, once
+    : >"$FAKE_DIR/sent"
+    form_text='</textarea><script>alert(1)</script> & keep this'
+    code=$(curl -sS --max-time 30 -o /dev/null -D "$TMP/send.headers" \
+        -w '%{http_code}' -b "$send_jar" -X POST -H "Origin: $send_base" \
+        --data-urlencode "nonce=$send_nonce" \
+        --data-urlencode "text=$form_text" --data 'confirm=yes' \
+        "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 303
+    check test "$(grep -cF -- '-l'$'\t'"$form_text"$'\t' "$FAKE_DIR/sent")" = 1
+    # the log names the length, never the text
+    check contains "$(cat "$TMP/send.err")" 'length='
+    check test -z "$(grep -F 'keep this' "$TMP/send.err" || true)"
+    # the redirect target renders the state, not the text typed at it
+    code=$(curl -sS --max-time 10 -b "$send_jar" -o "$TMP/send-after.html" \
+        -w '%{http_code}' "$send_base/" || true)
+    check test "$code" = 200
+    check test "$(grep -cF "$form_text" "$TMP/send-after.html" || true)" = 0
+    check test "$(grep -cF '</textarea><script>' "$TMP/send-after.html" || true)" = 0
+
+    # a second send inside the 5 s window is 429 and types nothing
+    : >"$FAKE_DIR/sent"
+    code=$(curl -sS --max-time 10 -o "$TMP/send-429.html" -w '%{http_code}' \
+        -b "$send_jar" -X POST -H "Origin: $send_base" \
+        --data-urlencode "nonce=$send_nonce" --data-urlencode 'text=twice' \
+        --data 'confirm=yes' "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 429
+    check test ! -s "$FAKE_DIR/sent"
+    check contains "$(cat "$TMP/send-429.html")" 'one send per 5s per session'
+
+    # without the checkbox the server refuses too, not just the markup
+    : >"$FAKE_DIR/sent"
+    code=$(curl -sS --max-time 10 -o "$TMP/send-confirm.html" \
+        -w '%{http_code}' -b "$send_jar" -X POST \
+        -H "Origin: $send_base" --data-urlencode "nonce=$send_nonce" \
+        --data-urlencode 'text=no confirmation' \
+        "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 400
+    check test ! -s "$FAKE_DIR/sent"
+    check contains "$(cat "$TMP/send-confirm.html")" 'confirmation box'
+
+    # empty text is 400, and text over the cap is 413: neither types anything
+    : >"$FAKE_DIR/sent"
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+        -b "$send_jar" -X POST -H "Origin: $send_base" \
+        --data-urlencode "nonce=$send_nonce" --data 'text=' \
+        --data 'confirm=yes' "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 400
+    check test ! -s "$FAKE_DIR/sent"
+    long_text=$(printf 'x%.0s' {1..201})
+    code=$(curl -sS --max-time 10 -o "$TMP/send-413.html" -w '%{http_code}' \
+        -b "$send_jar" -X POST -H "Origin: $send_base" \
+        --data-urlencode "nonce=$send_nonce" \
+        --data-urlencode "text=$long_text" --data 'confirm=yes' \
+        "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 413
+    check test ! -s "$FAKE_DIR/sent"
+    check contains "$(cat "$TMP/send-413.html")" 'the limit is 200'
+
+    # a stopped session is a 409 naming its state, never a new session
+    fake_clear
+    : >"$FAKE_DIR/sent"
+    code=$(curl -sS --max-time 30 -o "$TMP/send-409.html" -w '%{http_code}' \
+        -b "$send_jar" -X POST -H "Origin: $send_base" \
+        --data-urlencode "nonce=$send_nonce" --data-urlencode 'text=late' \
+        --data 'confirm=yes' "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 409
+    check contains "$(cat "$TMP/send-409.html")" 'state=missing'
+    check test ! -s "$FAKE_DIR/sent"
+    check test ! -s "$FAKE_DIR/launch"
+    fake_session test-999 "$IDLE_PANE"
+    kill "$send_pid" 2>/dev/null || true
+    wait "$send_pid" 2>/dev/null || true
+
     # every POST needs the token, even on loopback, and a refusal changes nothing
     : >"$FAKE_DIR/killed"
     code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
@@ -222,6 +335,17 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
         -H 'Authorization: Bearer s3cret' "$ro_base/api/gc?dry=1" || true)
     check test "$code" = 403
+    # the send field is refused before it is parsed: a form body past the
+    # 64 KiB body cap is still 403, not 413, so it is never looked at
+    : >"$FAKE_DIR/sent"
+    big_text=$(printf 'x%.0s' {1..70000})
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
+        -H 'Authorization: Bearer s3cret' \
+        -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data-binary "nonce=x&confirm=yes&text=$big_text" \
+        "$ro_base/api/session/test-999/send" || true)
+    check test "$code" = 403
+    check test ! -s "$FAKE_DIR/sent"
     code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
         -H 'Authorization: Bearer s3cret' "$ro_base/api/sessions" || true)
     check test "$code" = 200

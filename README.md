@@ -491,8 +491,9 @@ rules for a missing value and the classifier's `evidence` object are in
 page from `sessions --json` — no server, no network and no external assets, so
 it works on a phone over `file://`. `gui --serve` serves the same page over
 HTTP from python3's standard library, with a token on every route, optional
-forms and an optional ttyd terminal per card; the CLI stays the only source of
-state. `--source` is forwarded to `sessions` and to the pane route's `status`,
+forms — including a collapsed `Send` form per live session that a confirmation
+checkbox and a length cap guard — and an optional ttyd terminal per card; the
+CLI stays the only source of state. `--source` is forwarded to `sessions` and to the pane route's `status`,
 so the cards, `/api/sessions` and `/api/session/<name>/pane` name the same
 source and the same loser. Headers, the nonce and `Origin` rules, ttyd and the
 routes are in [static snapshot and browser GUI](docs/browser-gui.md).
