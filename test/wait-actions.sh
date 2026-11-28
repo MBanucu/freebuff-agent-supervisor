@@ -372,6 +372,17 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         -H "Authorization: Bearer $gen_token" "$gen_base/api/sessions" || true)
     check test "$code" = 200
 
+    # The Refresh link exists without an explicit --token too, and the cookie
+    # set by ?token= is what makes the reload work. A generated token is never
+    # in the page, so the link can only be `/` (#55).
+    code=$(curl -sS --max-time 10 -c "$TMP/gen-jar" -o "$TMP/gen-page.html" \
+        -w '%{http_code}' "$gen_base/?token=$gen_token" || true)
+    check test "$code" = 200
+    check contains "$(cat "$TMP/gen-page.html")" '<a href="/">Refresh</a>'
+    code=$(curl -sS --max-time 10 -b "$TMP/gen-jar" -o /dev/null \
+        -w '%{http_code}' "$gen_base/" || true)
+    check test "$code" = 200
+
     kill "$gui_pid" "$ro_pid" "$gen_pid" 2>/dev/null || true
     wait "$gui_pid" 2>/dev/null || true
     wait "$ro_pid" 2>/dev/null || true

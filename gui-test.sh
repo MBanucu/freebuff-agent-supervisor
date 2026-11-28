@@ -257,6 +257,22 @@ code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/h200" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" "$base/" || true)
 check test "$code" = 200
 check_security_headers "$TMP/h200"
+
+# ---- staleness: UTC stamp, age at render, Refresh link (#55) ----
+# The default page does not reload itself. Its stamp names UTC, the age is
+# drawn from the server's clock at render, and the Refresh link is what lets
+# a reader ask for a fresh picture without a script.
+code=$(curl -sS --max-time 10 -o "$TMP/stale.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$base/" || true)
+check test "$code" = 200
+stale_page=$(cat "$TMP/stale.html")
+check test "$(printf '%s' "$stale_page" | grep -cE \
+    'generated [0-9-]+ [0-9]{2}:[0-9]{2}:[0-9]{2} UTC')" = 1
+check test "$(printf '%s' "$stale_page" | grep -cE \
+    '[0-9]+ s ago at render')" = 1
+check test "$(grep -c 'http-equiv="refresh"' "$TMP/stale.html" || true)" = 0
+check contains "$stale_page" '<a href="/">Refresh</a>'
+
 code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/h401" -w '%{http_code}' \
     "$base/api/sessions" || true)
 check test "$code" = 401
@@ -319,6 +335,14 @@ check contains "$page" 'name="nonce"'
 nonce=$(sed -n 's/.*name="nonce" value="\([^"]*\)".*/\1/p' \
     "$TMP/page.html" | head -n 1)
 check test -n "$nonce"
+
+# The Refresh link goes to `/`, never back through `?token=`: the cookie set
+# by that token request carries the auth, so the reload keeps the page and
+# the session it shows.
+code=$(curl -sS --max-time 10 -b "$jar" -o "$TMP/reload.html" \
+    -w '%{http_code}' "$base/" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/reload.html")" '<h2>test-999</h2>'
 
 # A cookie POST with no nonce is refused, not silently a no-op.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
@@ -422,9 +446,33 @@ check contains "$(cat "$WT/.supervisor.log")" 'pane_state=idle'
 
 check stop_server "$SERVER_PID" "$base"
 
+# ---- --refresh: opt-in kiosk reload, refused under 5 s (#55) ----
+
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+start_server refresh --refresh 10 || true
+refresh_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+check test "$(sed -n 's/^refresh=//p' "$TMP/refresh.out")" = 10
+code=$(curl -sS --max-time 10 -o "$TMP/refresh.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$refresh_base/" || true)
+check test "$code" = 200
+refresh_page=$(cat "$TMP/refresh.html")
+check contains "$refresh_page" '<meta http-equiv="refresh" content="10">'
+# A reload would eat a half-written form, and this page has one, so it says
+# so above the cards.
+check contains "$refresh_page" 'a reload discards unsaved form text'
+check contains "$refresh_page" '<a href="/">Refresh</a>'
+check stop_server "$SERVER_PID" "$refresh_base"
+
+# A too-short interval is a startup refusal, not a clamped value.
+if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+    --refresh 2 >"$TMP/refresh-bad.out" 2>&1; then bad_rc=0; else bad_rc=$?; fi
+check test "$bad_rc" = 2
+check contains "$(cat "$TMP/refresh-bad.out")" 'at least 5 seconds'
+
 # ---- --read-only answers POST with 403 and leaves GET alone ----
 
-start_server ro --read-only --allow-host agents.test || true
+start_server ro --read-only --refresh 10 --allow-host agents.test || true
 ro_base=$SERVER_BASE
 check test -n "$SERVER_PID"
 check test -n "$ro_base"
@@ -442,6 +490,12 @@ code=$(curl -sS --max-time 10 -o "$TMP/ro-page.html" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" "$ro_base/" || true)
 check test "$code" = 200
 check test "$(grep -cF '<form' "$TMP/ro-page.html" || true)" = 0
+# The tag is emitted in read-only mode too: with no form there is nothing a
+# reload could lose, so the page does not warn about discarding text.
+check contains "$(cat "$TMP/ro-page.html")" \
+    '<meta http-equiv="refresh" content="10">'
+check test "$(grep -c 'discards unsaved form text' \
+    "$TMP/ro-page.html" || true)" = 0
 # --allow-host adds a proxy's own name, and only that name: it is how a
 # proxy that keeps its Host keeps working with the 421 check.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
