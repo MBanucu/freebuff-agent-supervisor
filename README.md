@@ -548,6 +548,27 @@ into a pane showing the concurrent-session, hours or released-session overlay,
 where Enter takes over another session, opens the model picker or retries a
 released one instead of submitting the text, and says which overlay it saw.
 
+`reuse NAME [--issue N] [--prompt TEXT]` (alias: `send --new`) sends
+`/new <brief>` into a live session, clearing the old conversation while the
+paid hour and the concurrent slot stay open. Use it for a review fix, a retry
+after a failed test, or a follow-up on the same issue, where the previous
+transcript is the problem rather than the task. It works only on an `idle`,
+`done`, `blocked` or `failed` pane: a `working` turn is `send`'s job and an
+`unknown` pane is unreadable. It refuses the same overlays `send` refuses, and
+refuses a different issue unless `--allow-issue-change` is given, because the
+branch and worktree belong to the first issue. The brief names
+`generation=N`, the previous `.agent-result` is archived as
+`.agent-result.<generation>` and `.task.md` gets the new generation, so the old
+`done` cannot make the new task look finished. The hour is guarded: an expired
+window needs `--new-hour` (that send is a new admission and a new charge), and an
+unknown one needs `--assume-hour`, so a reuse never spends an hour silently.
+It prints `reuse=fb-NAME generation=N issue=N hour=active|expired|unknown
+sent=yes|no reason=...`; `--json` carries the same fields plus
+`previous_result`. A brief the ledger already saw is refused, an accepted send
+is jittered when `--max-sessions` allows several, and the issue's `status:*`
+label moves back to `working`. A swallowed Enter is reported as `sent=no`, is
+never retyped, and leaves the pane for inspection.
+
 `stop` is a hard kill. `stop --graceful` sends `Escape` to end the turn, waits
 up to `--wait` seconds (default 20) for the pane to reach `done`, `idle` or
 `refused`, then stops and appends `pane_state=`, `interrupted=` and the wait

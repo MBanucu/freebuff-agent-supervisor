@@ -55,7 +55,8 @@
 #     composer_line, chat_title, composer_cleared, turn_began,
 #     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
 #     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
-#     refuse_sent_brief, compose_brief, brief_jitter_max
+#     refuse_sent_brief, task_generation, set_task_generation, archive_result,
+#     compose_brief, brief_jitter_max
 #   the model picker and the key it writes:
 #     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
 #     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
@@ -82,8 +83,8 @@
 #     state_issue_version, state_issue_body, state_issue_file
 #   the GUI:
 #     snapshot_html, gui
-#   attach, send and stop:
-#     attach, send, stop
+#   attach, send, reuse and stop:
+#     attach, send, worktree_issue, reuse, stop
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail

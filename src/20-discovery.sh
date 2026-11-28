@@ -83,10 +83,12 @@ ensure_excludes() {
     # never project content. Excluded here (the common dir, so every linked
     # worktree inherits it) so a run that used its work-state tools is not
     # reported dirty and cannot commit the export (#154).
+    # `.agent-result.<generation>` is the archived result a reuse leaves
+    # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
-        '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" "$HOURS_LEDGER" \
-        "$HOUR_FILE" '.concord/' "$STATE_LEDGER" "$STATE_ISSUE_LEDGER" \
-        "$STATE_IGNORE"; do
+        "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
+        "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }

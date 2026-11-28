@@ -42,6 +42,7 @@ case "$cmd" in
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;
+    reuse) reuse "$@" ;;
     watch) watch "$@" ;;
     autostop) autostop "$@" ;;
     notify) notify "$@" ;;
