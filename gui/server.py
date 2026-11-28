@@ -29,6 +29,12 @@ second, so a stray click cannot end a live session. A bearer-token POST
 needs no nonce, which is why curl and the CLI keep working, and
 `--read-only` serves no forms and still answers every POST 403.
 
+The page is a snapshot: its header carries the UTC time its data was
+captured and how old that data was at render, and a Refresh link that
+reloads `/` through the cookie. `--refresh N` (default 0, off, at least 5 s)
+also emits a meta refresh for a kiosk view; the same tag is emitted in
+read-only mode, where no form can lose text to the reload.
+
 Auth: every request needs the token, compared in constant time. It is
 accepted as `Authorization: Bearer ...`, as the `fb_token` cookie, or as
 `?token=...` on GET so a browser can bootstrap the cookie. Without --token
@@ -238,7 +244,8 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, handler, root, token, read_only, style,
                  ttyd=None, ttyd_wanted=False, interactive=False,
-                 allowed_hosts=frozenset(LOOPBACK_HOSTS), source="pane"):
+                 allowed_hosts=frozenset(LOOPBACK_HOSTS), source="pane",
+                 refresh=0):
         super().__init__(address, handler)
         self.root = root
         self.token = token
@@ -246,6 +253,7 @@ class Server(ThreadingHTTPServer):
         self.allowed_hosts = allowed_hosts
         self.read_only = read_only
         self.source = source
+        self.refresh = refresh
         self.ttyd = ttyd
         self.ttyd_wanted = ttyd_wanted
         self.interactive = interactive
@@ -850,6 +858,12 @@ class Handler(BaseHTTPRequestHandler):
             # button whose only outcome is a 403.
             if not self.server.read_only:
                 argv += ["--form-nonce", self.server.form_nonce]
+            # The served page always offers the Refresh link: `/` through the
+            # cookie is one `sessions` read and needs neither a form nor the
+            # token in the URL. `--refresh` adds the kiosk meta reload.
+            argv.append("--refresh-link")
+            if self.server.refresh:
+                argv += ["--meta-refresh", str(self.server.refresh)]
             if flash_text:
                 flash_path = os.path.join(tmp, "flash.txt")
                 with open(flash_path, "w", encoding="utf-8") as handle:
@@ -889,6 +903,9 @@ def parse_args(argv):
                              "reverse proxy that keeps its own name")
     parser.add_argument("--read-only", action="store_true",
                         help="refuse every POST with 403")
+    parser.add_argument("--refresh", type=int, default=0, metavar="N",
+                        help="reload the page every N seconds; 0 (default) "
+                             "is off and N must be at least 5")
     parser.add_argument("--ttyd", action="store_true",
                         help="add a terminal link per session, served by ttyd")
     parser.add_argument("--interactive", action="store_true",
@@ -903,6 +920,13 @@ def main(argv=None):
     args = parse_args(argv)
     if not 0 <= args.port <= 65535:
         print("gui: --port must be between 0 and 65535", file=sys.stderr)
+        return 2
+    # Every reload shells out to `sessions`; on a phone a shorter interval is
+    # self-inflicted load, so the floor is 5 s and anything under it is a
+    # startup refusal rather than a silently clamped value.
+    if args.refresh < 0 or 0 < args.refresh < 5:
+        print("gui: --refresh must be 0 (off) or at least 5 seconds: every "
+              "reload shells out to sessions", file=sys.stderr)
         return 2
     if not is_loopback(args.host) and not args.token:
         print("gui: refusing to bind %s without --token; use --token or the "
@@ -940,7 +964,7 @@ def main(argv=None):
             root=os.path.abspath(args.root), token=token,
             read_only=args.read_only, style=style, ttyd=ttyd,
             ttyd_wanted=args.ttyd, interactive=args.interactive,
-            allowed_hosts=allowed, source=args.source)
+            allowed_hosts=allowed, source=args.source, refresh=args.refresh)
     except OSError as exc:
         print("gui: cannot listen on %s:%s: %s" % (args.host, args.port, exc),
               file=sys.stderr)
@@ -954,6 +978,7 @@ def main(argv=None):
     print("root=%s" % os.path.abspath(args.root), flush=True)
     print("read_only=%s" % ("yes" if args.read_only else "no"), flush=True)
     print("source=%s" % args.source, flush=True)
+    print("refresh=%d" % args.refresh, flush=True)
     if args.ttyd:
         print("ttyd=%s" % ("yes" if ttyd else "missing"), flush=True)
         if ttyd:
