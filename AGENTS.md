@@ -33,7 +33,11 @@ Run both suites before you commit:
 ```
 
 - Each prints one `ok N checks` line and exits 0; a failure prints
-  `FAIL <area>:<line> <command>`.
+  `FAIL <area>:<line> <command>`. Both runners take a shared lock
+  (`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so parallel worktrees queue for
+  the suite instead of saturating the machine: the second run prints
+  `waiting for another suite (pid N)`. While you edit, run the area file your
+  change touches (`test/<area>.sh`); the whole pair is for the commit.
 - The check counts must not drop. A pure move keeps the count identical; an
   issue that adds coverage says the new count in its PR. There is no number in
   this file to compare against: the suite grows with every area that lands, so a

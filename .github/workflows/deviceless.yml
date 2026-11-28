@@ -50,4 +50,6 @@ jobs:
           ./build.sh --edited "origin/$GITHUB_BASE_REF"
 
       - name: Run the deviceless suite
-        run: ./spawn-freebuff-agent-test.sh
+        # --no-wait: the runner's shared lock is for parallel worktrees on one
+        # machine; this job has the machine to itself.
+        run: ./spawn-freebuff-agent-test.sh --no-wait
