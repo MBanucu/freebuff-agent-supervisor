@@ -2,7 +2,7 @@
 # The static snapshot and the served page, both over `sessions --json`.
 snapshot_html() {
     # snapshot_html FILE JSON META [LINK_PREFIX] [NOTE] [FORM_NONCE] [FLASH]
-    #               [REFRESH_LINK] [GENERATED] [GENERATED_EPOCH]
+    #               [SEND_MAX] [REFRESH_LINK] [GENERATED] [GENERATED_EPOCH]
     # -> one self-contained page. `sessions --json` is the input: fixed keys,
     # one per line, so the reader below is a field scan rather than a general
     # JSON parser. META is empty for a page that does not reload itself and a
@@ -11,16 +11,18 @@ snapshot_html() {
     # one line under the header. FORM_NONCE adds the action forms and is empty
     # for a static snapshot, which stays read-only; FLASH is the output of an
     # action that redirected here (the gc report) and is shown above the cards.
-    # REFRESH_LINK adds the Refresh link that reloads `/`; the server passes
-    # it, because a file:// snapshot has no server to reload. GENERATED and
-    # GENERATED_EPOCH are the UTC label and the epoch at which this page's data
-    # was captured, taken before `sessions` runs, so the header's age is that
-    # capture lag and not an always-zero delta between two render reads (#55).
+    # SEND_MAX is the send form's textarea hint, matching the server's
+    # --send-max. REFRESH_LINK adds the Refresh link that reloads `/`; the
+    # server passes it, because a file:// snapshot has no server to reload.
+    # GENERATED and GENERATED_EPOCH are the UTC label and the epoch at which
+    # this page's data was captured, taken before `sessions` runs, so the
+    # header's age is that capture lag and not an always-zero delta between two
+    # render reads (#55).
     # The CSS is inlined from gui/page.css, shared with gui/server.py's action
     # pages, so the page stays a single file with no external asset.
     local file="$1" json="$2" meta=${3:-} link_prefix=${4:-} note_text=${5:-}
-    local form_nonce=${6:-} flash_text=${7:-} refresh_link=${8:-}
-    local generated=${9:-} generated_epoch=${10:-}
+    local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
+    local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local line key value name state idle watcher worktree result branch pr
     local model_name model_hours in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card
@@ -130,6 +132,10 @@ snapshot_html() {
                             card+=$(action_form "$form_nonce" \
                                 "/api/session/$name/stop?graceful=1" \
                                 'Stop (graceful)')
+                            # `send` types into the agent, so it gets the
+                            # collapsed form and the confirmation box (#54).
+                            card+=$(send_form "$form_nonce" "$name" \
+                                "$send_max")
                             card+='</div>'$'\n'
                             ;;
                     esac
@@ -243,7 +249,7 @@ snapshot_html() {
         fi
         printf '</main>\n'
         if [ -n "$form_nonce" ]; then
-            printf '<footer>Actions are plain server-rendered forms; no script. Stop asks for confirmation before it acts.</footer>\n'
+            printf '<footer>Actions are plain server-rendered forms; no script. Stop asks for confirmation before it acts; Send needs its box ticked.</footer>\n'
         else
             printf '<footer>Read-only view from spawn-freebuff-agent sessions --json. No script.</footer>\n'
         fi
@@ -260,8 +266,8 @@ gui() {
     # of the CLI works on a host that does not have it.
     local snapshot='' watch='' no_gh=0 serve=0 first=1 json args py dir
     local links='' note_text='' ttyd=0 interactive=0 source=pane
-    local form_nonce='' flash_file='' flash_text='' meta_refresh='' refresh_link=''
-    local page_refresh captured_epoch captured
+    local form_nonce='' flash_file='' flash_text='' send_max=2000
+    local meta_refresh='' refresh_link='' page_refresh captured_epoch captured
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -276,6 +282,7 @@ gui() {
             --terminal-note) note_text=${2:-}; shift 2 ;;
             --form-nonce) form_nonce=${2:-}; shift 2 ;;
             --flash-file) flash_file=${2:-}; shift 2 ;;
+            --send-max) send_max=${2:-}; passthrough+=(--send-max "${2:-}"); shift 2 ;;
             # Server plumbing, not user flags: the served page always carries
             # the Refresh link, and `--refresh` on the server arrives here as
             # --meta-refresh so the renderer knows the interval.
@@ -293,6 +300,9 @@ gui() {
         pane|log|concord|auto) ;;
         *) die "gui: --source must be pane, log, concord or auto" ;;
     esac
+    if ! is_num "$send_max" || [ "$send_max" -lt 1 ]; then
+        die "gui: --send-max must be a positive number of characters"
+    fi
     if [ -n "$meta_refresh" ]; then
         is_num "$meta_refresh" || die "gui: --meta-refresh must be a number"
         [ "$meta_refresh" -ge 5 ] ||
@@ -343,8 +353,8 @@ gui() {
             flash_text=$(cat "$flash_file")
         fi
         snapshot_html "$snapshot" "$json" "$page_refresh" "$links" \
-            "$note_text" "$form_nonce" "$flash_text" "$refresh_link" \
-            "$captured" "$captured_epoch"
+            "$note_text" "$form_nonce" "$flash_text" "$send_max" \
+            "$refresh_link" "$captured" "$captured_epoch"
         if [ "$first" = 1 ]; then
             note "snapshot=$snapshot"
             [ -z "$watch" ] || note "watch_seconds=$watch"

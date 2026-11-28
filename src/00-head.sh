@@ -33,11 +33,14 @@
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
 #     account_credentials_file, account_token, account_hours_div, account_read,
-#     hours_read, refusal_notes
+#     account_model_values, account_pool_body, account_price_hours,
+#     account_daily_json, account_models,
+#     hours_read, hour_iso, hour_epoch, hour_record, hour_window,
+#     hour_reuse_verdict, hour_reuse_reason, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
-#     json_unescape, json_scalar, state_class, action_form, stylesheet_file,
-#     pr_json_array
+#     json_unescape, json_scalar, state_class, action_form, send_form,
+#     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
 #   state classification and evidence:
 #     sha256_hex, normalise_window, first_match, evidence_field,
 #     classify_chrome, freebuff_config_dir, turn_log_path, turn_log_read,
@@ -69,8 +72,12 @@
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, notify, gc
 #   the state monitor:
-#     monitor_field, monitor_history, monitor_record, monitor_print,
-#     monitor_append, monitor_scan, monitor
+#     monitor_field, monitor_history, monitor_first_seen, monitor_record,
+#     monitor_print, monitor_append, monitor_window, monitor_evidence,
+#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     state_issue_ledger, state_issue_known, state_issue_record,
+#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
+#     state_issue_version, state_issue_body, state_issue_file
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send and stop:

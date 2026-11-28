@@ -237,6 +237,143 @@ if bash "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else r
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/models.out")" 'no live fb-* session'
 
+# ---- models --source account: the catalog and prices from the API (#135) ----
+
+# The fake curl on PATH answers the account's own body: the catalog maps a
+# model id to its display name, `freebucks.prices` prices it in Freebucks
+# (five to the hour) and `rateLimitsByModel` carries the per-day pool. The
+# pane is not touched at all, so no session is needed.
+mkdir -p "$FREEBUFF_CONFIG_DIR"
+printf '{"default":{"authToken":"tok-abc","email":"dev@example.invalid"}}\n' \
+    >"$FREEBUFF_CONFIG_DIR/credentials.json"
+ACCOUNT_MODELS_BODY='{"accessTier":"full","catalog":{"deepseek/deepseek-v4-1-flash-fast":"DeepSeek V4.1 Flash Fast","deepseek/deepseek-v4-1-flash":"DeepSeek V4.1 Flash","openai/gpt-6-luna":"GPT-6 Luna","openai/gpt-6-1-terra":"GPT-6.1 Terra"},"freebucks":{"daily":{"limit":105,"spent":0,"remaining":105,"resetAt":"2026-11-29T08:00:00.000Z"},"prices":{"deepseek/deepseek-v4-1-flash-fast":0,"deepseek/deepseek-v4-1-flash":10}},"rateLimitsByModel":{"openai/gpt-6-1-terra":{"limit":2,"recentCount":1,"resetAt":"2026-11-29T08:00:00.000Z","period":"pacific_day"}}}'
+account_up() {
+    # account_up: the fake curl answers 200 with the catalog body
+    printf '%s\n' "$ACCOUNT_MODELS_BODY" >"$FAKE_DIR/curl_body"
+    printf '200\n' >"$FAKE_DIR/curl_http"
+    printf '0\n' >"$FAKE_DIR/curl_status"
+    : >"$FAKE_DIR/curl_args"
+}
+
+account_up
+fake_clear
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
+check contains "$out" 'model=DeepSeek V4.1 Flash hours=2x'
+check contains "$out" 'model=GPT-6 Luna hours=paid'
+check contains "$out" 'model=GPT-6.1 Terra hours=daily'
+check contains "$out" 'models=4 free=1 session=- source=account'
+# One request, with the client's token, to the account's own route.
+check grep -qF 'Authorization: Bearer tok-abc' "$FAKE_DIR/curl_args"
+check grep -qF 'https://freebuff.com/api/web/freebuff-session' "$FAKE_DIR/curl_args"
+check test "$(wc -l <"$FAKE_DIR/curl_args")" -eq 1
+check test ! -s "$FAKE_DIR/sent"
+
+# --free is the same shortlist as the pane source, counted after the filter.
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account --free); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$out" = $'model=DeepSeek V4.1 Flash Fast hours=free\nmodels=1 free=1 session=- source=account'
+
+# --json carries the source, the free count and each pool the account gave.
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account --json); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"session": null'
+check contains "$out" '"count": 4'
+check contains "$out" '"free": 1'
+check contains "$out" '"source": "account"'
+check contains "$out" '"daily": {"recent_count": 1, "limit": 2, "reset_at": "2026-11-29T08:00:00Z"}'
+check contains "$out" '"daily": null'
+
+# The live answer carries no `catalog` (checked 2026-11-28): the model data is
+# `freebucks.prices` and `rateLimitsByModel`, both keyed by id, so there the id
+# is the name. This body must answer from the account, not read as `novalue`
+# and fall through to a pane it cannot use.
+ACCOUNT_MODELS_LIVE='{"accessTier":"full","freebucks":{"prices":{"deepseek/deepseek-v4-flash":0,"google/gemini-4-argon":250}},"rateLimitsByModel":{"google/gemini-4-argon":{"model":"google/gemini-4-argon","limit":2,"recentCount":1,"resetAt":"2026-11-29T08:00:00.000Z"},"openai/gpt-6-luna":{"model":"openai/gpt-6-luna","limit":3,"recentCount":0,"resetAt":"2026-11-29T08:00:00.000Z"}}}'
+printf '%s\n' "$ACCOUNT_MODELS_LIVE" >"$FAKE_DIR/curl_body"
+printf '200\n' >"$FAKE_DIR/curl_http"
+printf '0\n' >"$FAKE_DIR/curl_status"
+: >"$FAKE_DIR/sent"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'model=deepseek/deepseek-v4-flash hours=free'
+check contains "$out" 'model=google/gemini-4-argon hours=50x'
+check contains "$out" 'model=openai/gpt-6-luna hours=daily'
+check contains "$out" 'models=3 free=1 session=- source=account'
+# one row per id: the pool repeats an id the price already listed
+check test "$(printf '%s\n' "$out" | grep -c '^model=' || true)" -eq 3
+# no pane and no session needed, so no key was sent
+check test ! -s "$FAKE_DIR/sent"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account --json); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"name": "deepseek/deepseek-v4-flash"'
+check contains "$out" '"name": "openai/gpt-6-luna"'
+check contains "$out" '"daily": {"recent_count": 0, "limit": 3, "reset_at": "2026-11-29T08:00:00Z"}'
+
+# A rejected token is a named state, not an unknown list, and the pane does
+# not mask it.
+fake_session test-999 "$IDLE_PANE"
+: >"$FAKE_DIR/curl_body"
+printf '401\n' >"$FAKE_DIR/curl_http"
+printf '22\n' >"$FAKE_DIR/curl_status"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$out" 'model=none session=- source=account status=unauthorized'
+check contains "$out" 'hint=log in again'
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account --json); then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check json_ok "$out"
+check contains "$out" '"status": "unauthorized"'
+check contains "$out" '"models": []'
+
+# No verdict from the server (a timeout) names the state and lets the pane
+# answer, which is the default source.
+account_up
+rm -f "$FAKE_DIR/curl_body"
+printf '28\n' >"$FAKE_DIR/curl_status"
+picker_on
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
+fake_session test-999 "$IDLE_PANE"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'account=request'
+check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
+check contains "$out" 'models=3 session=fb-test-999'
+
+# A tokenless credentials file makes no request at all, and the pane answers.
+printf '{"default":{"email":"dev@example.invalid"}}\n' \
+    >"$FREEBUFF_CONFIG_DIR/credentials.json"
+: >"$FAKE_DIR/curl_args"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
+fake_session test-999 "$IDLE_PANE"
+if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+    models --source account); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'account=unconfigured'
+check contains "$out" 'models=3 session=fb-test-999'
+check test -z "$(cat "$FAKE_DIR/curl_args")"
+
+# --source account is a whole-account answer: a NAME is a pane argument.
+if out=$(bash "$TOOL" --root "$REPO" models test-999 --source account 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'models: --source account needs no NAME'
+if out=$(bash "$TOOL" --root "$REPO" models --source bogus 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'models: --source must be pane or account'
+check contains "$(bash "$TOOL" --help 2>&1)" '--source pane|account'
+rm -f "$FREEBUFF_CONFIG_DIR/credentials.json" "$FAKE_DIR/curl_body" \
+    "$FAKE_DIR/curl_http" "$FAKE_DIR/curl_status"
+
 # ---- the client's model key: switched under a lock, then put back (#134) ----
 
 # The switch is the picker's Enter, which writes freebuffModelKey in the one

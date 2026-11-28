@@ -24,9 +24,9 @@ starts a real agent.
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
-| `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API. |
-| `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models`, and the client's global model key it writes. |
-| `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--once`, `--fail-on` and the flags it rejects. |
+| `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API, and the paid-hour window behind `reuse`. |
+| `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
+| `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It shells out to the CLI, which stays the single source of state. |
@@ -81,7 +81,7 @@ Find the area that owns the behaviour:
 | Readiness deadline, submission proof | `test/readiness-submission.sh` |
 | `gui --serve` routes and actions | `test/wait-actions.sh` |
 | Hours read from a pane or the account API | `test/hours.sh` |
-| Model picker, `--model`, the model key and its lock | `test/model-choice.sh` |
+| Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 
 A check is one `check` call:
@@ -124,7 +124,13 @@ The CLI suite also runs one area on its own, as the runner's header documents:
 
 That is a fast loop while editing, not a gate: a standalone area prints its
 `FAIL` lines but no summary, and its exit status is the last command's, not
-the failed-check count. `./spawn-freebuff-agent-test.sh` is the command CI
+the failed-check count. Both runners take a shared lock
+(`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so worktrees that start a suite
+at the same time queue rather than compete for the CPUs: the second run prints
+`<suite>: waiting for another suite (pid N)` and starts when the first ends.
+`FB_SUITE_LOCK_DIR` moves the lock, `FB_SUITE_LOCK_WAIT` caps the wait in
+seconds (default 900, then it runs anyway and says so), and `--no-wait` skips
+the lock entirely — which is what CI runs, because CI has its own machine. `./spawn-freebuff-agent-test.sh` is the command CI
 runs and the one whose `ok N checks` line and exit status count. A few
 area checks are timing-sensitive (the pane-idle waits), so a lone run can fail
 where the full suite passes; rerun the full suite before believing it.
@@ -219,6 +225,13 @@ last 20, and refuses to send text whose hash is still in that window; refused
 hashes are kept past the window and never sent again. It is a safety guard
 against the vendor's repeated-message filter, not a cache: deleting it resets
 the guard instead of fixing a refusal.
+
+`.supervisor-hour` is the per-session paid-hour record inside a worktree,
+written by `start` when the first submission is proven as `started_at`,
+`ends_at` plus their epochs. `status` and `sessions` read it, and the account
+API's `admittedAt`/`expiresAt` outranks it for a live session; it is run
+evidence, not a cache, so deleting it turns the window into `unknown` instead
+of a guess.
 
 `.supervisor-hours` is the hours ledger, also excluded from git. A pane that
 draws the account's usage (`hours_quota`) is appended as

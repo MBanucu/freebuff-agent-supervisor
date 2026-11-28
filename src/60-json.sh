@@ -126,6 +126,27 @@ action_form() {
     printf '<button type="submit">%s</button></form>' "$(html_escape "$label")"
 }
 
+send_form() {
+    # send_form NONCE NAME MAX -> the collapsed send form for one live card.
+    # A <details> keeps the textarea shut until it is asked for, so a card is
+    # not a composer by accident, and with no script there is no auto-submit:
+    # Enter inside the textarea inserts a newline and only the button submits.
+    # The checkbox is the second proof of intent and the server requires it
+    # too, so a mis-click cannot type into an agent. MAX is a client-side hint
+    # only; the server enforces its own --send-max and answers 413 above it.
+    local nonce=$1 name=$2 max=$3
+    printf '<details class="send"><summary>Send a message</summary>'
+    printf '<form method="post" action="%s">' \
+        "$(html_escape "/api/session/$name/send")"
+    printf '<input type="hidden" name="nonce" value="%s">' \
+        "$(html_escape "$nonce")"
+    printf '<textarea name="text" rows="3" maxlength="%s" placeholder="A follow-up for fb-%s"></textarea>' \
+        "$(html_escape "$max")" "$(html_escape "$name")"
+    printf '<label><input type="checkbox" name="confirm" value="yes">'
+    printf ' I understand this types into the agent</label>'
+    printf '<button type="submit">Send</button></form></details>'
+}
+
 stylesheet_file() {
     # stylesheet_file -> gui/page.css next to the tool. It is the one
     # stylesheet: this renderer inlines it into the snapshot, and
@@ -157,5 +178,34 @@ pr_json_array() {
     done <<<"$(printf '%s\n' "${1:-}" |
         sed -E 's/^pr=#([0-9]+) ([^ ]+)( (.*))?$/\1\t\2\t\4/')"
     printf ']'
+}
+
+hour_window_json() {
+    # hour_window_json -> the `hour` object sessions and status share (#129).
+    # `local` is the tool's own record when there is one, so an account window
+    # that disagrees with it is visible beside it instead of replacing it.
+    local local_json=null disagree=false
+    if [ -n "$HOUR_LOCAL_ENDS_AT" ]; then
+        local_json=$(printf '{"started_at": %s, "ends_at": %s}' \
+            "$(json_nullable_str "$HOUR_LOCAL_STARTED_AT")" \
+            "$(json_nullable_str "$HOUR_LOCAL_ENDS_AT")")
+    fi
+    [ "$HOUR_DISAGREE" = 0 ] || disagree=true
+    printf '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
+        "$(json_nullable_str "$HOUR_STARTED_AT")" \
+        "$(json_nullable_str "$HOUR_ENDS_AT")" \
+        "$(json_nullable_num "$HOUR_REMAINING")" \
+        "$(json_str "$HOUR_STATE")" \
+        "$(json_nullable_str "$HOUR_SOURCE")" \
+        "$local_json" "$disagree"
+}
+
+hour_reuse_json() {
+    # hour_reuse_json -> status's one-line reuse verdict as one object. The
+    # remaining_seconds is the window's own, null when nothing was recorded.
+    printf '{"verdict": %s, "reason": %s, "remaining_seconds": %s}' \
+        "$(json_str "$(hour_reuse_verdict)")" \
+        "$(json_nullable_str "$(hour_reuse_reason)")" \
+        "$(json_nullable_num "$HOUR_REMAINING")"
 }
 

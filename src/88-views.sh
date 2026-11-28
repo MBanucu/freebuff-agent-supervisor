@@ -265,6 +265,17 @@ status() {
         fi
     fi
 
+    # The paid hour behind `reuse` (#129): the account's admittedAt/expiresAt
+    # for a live session when the server answers, otherwise the window start
+    # recorded at the first proven submission. account_read is bounded by its
+    # own timeout and answers `unconfigured` without a token, so it can never
+    # hang a status or make one fail.
+    if [ "$running" = 1 ] && account_read; then
+        hour_window "$name" 1
+    else
+        hour_window "$name" 0
+    fi
+
     # The hours reading is the live pane when it carries one, otherwise the
     # ledger's last line with its age. A live read is what this run observed;
     # a cached one is never printed without that age (#108).
@@ -279,6 +290,26 @@ status() {
     fi
     if [ "$json" = 0 ]; then
         printf '%s\n' "$hours"
+        case "$HOUR_STATE" in
+            active)
+                printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_REMAINING" "$HOUR_SOURCE"
+                ;;
+            expired)
+                printf 'hour=expired ends_at=%s source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_SOURCE"
+                ;;
+            *) printf 'hour=unknown\n' ;;
+        esac
+        if [ "$HOUR_DISAGREE" = 1 ]; then
+            printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
+                "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
+        fi
+        case "$HOUR_STATE" in
+            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+            expired) printf 'reuse=no reason=expired\n' ;;
+            *) printf 'reuse=unknown reason=no-record\n' ;;
+        esac
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -369,6 +400,8 @@ status() {
     printf '    "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
+    printf '  "hour": %s,\n' "$(hour_window_json)"
+    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -532,7 +565,7 @@ sessions() {
     local no_gh=0 json=0 name wt worktree running state idle activity now idle_secs
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
-    local finished=no finished_count=0 source=pane
+    local finished=no finished_count=0 source=pane acct=0
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -549,6 +582,15 @@ sessions() {
     esac
     tmux=$(tmux_bin 2>/dev/null || true)
     now=$(date +%s)
+
+    # One account answer for the whole table, and only while there is exactly
+    # one live session: the API names the account's active session by its
+    # window, not by the tool's session name, so with several live rows the
+    # answer cannot be attributed to one of them (#129).
+    acct=0
+    if [ "$(live_session_count)" = 1 ] && account_read; then
+        acct=1
+    fi
 
     while IFS= read -r name; do
         [ -n "$name" ] || continue
@@ -670,6 +712,15 @@ sessions() {
             hours=-
         fi
 
+        # The paid-hour window: the account's row for a live session when the
+        # table could read one, otherwise the record start wrote. A stopped
+        # row never borrows the live session's account answer.
+        if [ "$running" = yes ]; then
+            hour_window "$name" "$acct"
+        else
+            hour_window "$name" 0
+        fi
+
         if [ -n "$prs" ] && [ "$branch" != '-' ]; then
             pr=$(printf '%s\n' "$prs" |
                 awk -v b="$branch" '$1 == b { print $2; exit }')
@@ -702,7 +753,8 @@ sessions() {
             printf '      "value": %s,\n' "$(json_nullable_str "$HOURS_VALUE")"
             printf '      "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
             printf '      "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
-            printf '    }\n'
+            printf '    },\n'
+            printf '    "hour": %s\n' "$(hour_window_json)"
             printf '  }'
         elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
             [ -n "$pr" ] || pr=-
@@ -837,20 +889,31 @@ hours() {
 }
 
 models() {
-    # models [NAME] [--json] -> the models the client's /model picker offers,
-    # read from a live session. The client has no catalog command and no
-    # --model flag, so the picker is the catalog: it is opened with /model,
-    # walked to the end of the list (the frame draws one page and the arrow
-    # keys scroll the rest into view), and closed with Escape, which leaves
-    # the session as it was. Nothing is submitted, so the walk spends no
-    # hours. Only a resting session is touched: a turn in flight or a refused
-    # session gets no keys at all.
-    local name="" json=0 tmux="" session="" wt="" pane="" opened=0 free_only=0
-    local listed="" rows="" n pr sel step=0 count=0 first=1
+    # models [NAME] [--free] [--json] [--source pane|account] -> the models the
+    # client offers. The pane source is the default: the client has no catalog
+    # command and no --model flag, so the picker is the catalog, opened with
+    # /model, walked to the end of the list (the frame draws one page and the
+    # arrow keys scroll the rest into view) and closed with Escape, which
+    # leaves the session as it was. Nothing is submitted, so the walk spends
+    # no hours. Only a resting session is touched: a turn in flight or a
+    # refused session gets no keys at all. --source account asks the account
+    # API instead (#135), so it needs no session and no tmux; it falls back to
+    # the pane when there is no token, no curl, no network or no catalog it can
+    # read, and names a rejected token rather than an unknown list.
+    local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
+    local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
+    local count=0 free_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
             --free) free_only=1; shift ;;
+            --source)
+                case "${2:-}" in
+                    pane|account) want=$2 ;;
+                    *) die 'models: --source must be pane or account' ;;
+                esac
+                shift 2
+                ;;
             -h|--help) usage; exit 0 ;;
             -*) die "models: unsupported argument: $1" ;;
             *)
@@ -859,6 +922,54 @@ models() {
                 ;;
         esac
     done
+    if [ "$want" = account ]; then
+        [ -z "$name" ] || die 'models: --source account needs no NAME'
+        if account_models; then
+            rows=$ACCOUNT_MODELS
+            if [ "$free_only" = 1 ]; then
+                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+            fi
+            count=$(printf '%s\n' "$rows" | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" |
+                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            if [ "$json" = 1 ]; then
+                printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
+                    "$count" "$free_n"
+                while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$first" = 1 ] || printf ',\n'
+                    first=0
+                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                        "$(json_str "$n")" "$(json_str "$h")" \
+                        "$(json_nullable_str "$pr")" \
+                        "$(account_daily_json "$recent" "$limit" "$reset")"
+                done <<<"$rows"
+                printf '\n  ]\n}\n'
+                return 0
+            fi
+            while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                printf 'model=%s hours=%s\n' "$n" "$h"
+            done <<<"$rows"
+            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            return 0
+        fi
+        if [ "$ACCOUNT_STATE" = unauthorized ]; then
+            # The server answered and said no: a token is a fixable thing,
+            # so the list is named as that rather than as an unknown one.
+            if [ "$json" = 1 ]; then
+                printf '{"session": null, "count": 0, "free": 0, "source": "account", "status": "unauthorized", "models": []}\n'
+            else
+                note 'model=none session=- source=account status=unauthorized'
+                note "hint=log in again with the Freebuff client to refresh $(account_credentials_file)"
+            fi
+            exit 2
+        fi
+        # No verdict on the catalog (no token, no curl, a timeout, a body
+        # without one): the pane is still an observation, so name the state
+        # and read it as the default source does.
+        note_account=$ACCOUNT_STATE
+    fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$name" ]; then
         valid_name "$name" || die "models: invalid name"
@@ -868,6 +979,7 @@ models() {
         session=$(live_sessions | head -n 1)
     fi
     if [ -z "$session" ]; then
+        [ -z "$note_account" ] || note "account=$note_account"
         note 'model=none'
         die "models: no live fb-* session to read the picker from; start one first"
     fi
@@ -931,9 +1043,17 @@ models() {
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
     fi
+    free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
+        [ -n "$n" ] || continue
+        [ "$(model_hours_cost "$pr")" = free ] || continue
+        printf '.\n'
+    done | grep -c . || true)
     if [ "$json" = 1 ]; then
-        printf '{\n  "session": %s,\n  "count": %s,\n  "models": [\n' \
-            "$(json_str "$session")" "$count"
+        printf '{\n  "session": %s,\n  "count": %s,\n  "free": %s,\n  "source": "pane",\n' \
+            "$(json_str "$session")" "$count" "$free_n"
+        [ -z "$note_account" ] ||
+            printf '  "account": %s,\n' "$(json_str "$note_account")"
+        printf '  "models": [\n'
         while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
@@ -945,6 +1065,7 @@ models() {
         printf '\n  ]\n}\n'
         return 0
     fi
+    [ -z "$note_account" ] || note "account=$note_account"
     while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         printf 'model=%s hours=%s\n' "$n" "$(model_hours_cost "$pr")"
