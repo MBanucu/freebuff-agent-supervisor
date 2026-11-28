@@ -25,7 +25,7 @@ starts a real agent.
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
 | `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API. |
-| `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models`, and the client's global model key it writes. |
+| `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
@@ -81,7 +81,7 @@ Find the area that owns the behaviour:
 | Readiness deadline, submission proof | `test/readiness-submission.sh` |
 | `gui --serve` routes and actions | `test/wait-actions.sh` |
 | Hours read from a pane or the account API | `test/hours.sh` |
-| Model picker, `--model`, the model key and its lock | `test/model-choice.sh` |
+| Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 
 A check is one `check` call:

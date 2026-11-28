@@ -343,7 +343,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.
 
-  spawn-freebuff-agent models [NAME] [--free] [--json]
+  spawn-freebuff-agent models [NAME] [--free] [--json] [--source pane|account]
       List the models the client offers, read from a live session's /model
       picker: one `model=<name> hours=<free|2x|paid|daily>` line each, where
       `free` means the entry carries no hour multiplier, so a session on it
@@ -354,9 +354,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       submitted, so listing spends no hours. NAME defaults to any live fb-*
       session. Prints model=none and exits 1 when there is no live session,
       and refuses to type into a working or refused one.
+      --source account
+                  ask the account API instead: one authenticated GET with the
+                  client's credentials, which needs no session and no NAME.
+                  Prints the same rows and
+                  models=<count> free=<n> session=- source=account, where
+                  `free` counts the entries that spend no hours and `daily`
+                  is a sessions-per-day cap. A rejected token prints
+                  model=none source=account status=unauthorized (exit 2); a
+                  missing token or curl, a timeout or a catalog it cannot
+                  read prints account=<state> and falls back to the pane.
       --free      only the entries that carry no hour multiplier: the list a
                   launch should pick from when the account's hours are short
-      --json      emit the same rows as one JSON object
+      --json      emit the same rows as one JSON object, with free, source and
+                  each entry's daily pool (recent_count, limit, reset_at)
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
