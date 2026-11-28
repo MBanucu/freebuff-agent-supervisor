@@ -601,6 +601,31 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       to end, then stops, recording the pane state. It refuses to kill a
       session that is still working when the wait expires.
 
+  spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
+                                  [--no-build] [--dry-run] [--json]
+      Finish a worktree whose agent turn ended, without a vendor session and
+      without spending a paid hour: commit whatever is staged or dirty (the
+      subject comes from the brief's issue and title, with ` (#issue)`, and
+      the body only says why the commit exists), merge the base ref, rebuild
+      the artifact with `./build.sh` and `./build.sh --check`, run the area
+      the branch touched, then push the branch and open the PR. It refuses a
+      live session (use send or stop first), a clean worktree with no commits
+      of its own (`finish: nothing to finish`), an open PR for the branch
+      (`pr=N url=...`), a missing gh or remote, and an issue it cannot name.
+      A merge conflict stops with `finish=no reason=conflict files=...` and
+      leaves the conflict in place: it never picks a side with -X ours or
+      -X theirs. A failing area opens no PR and prints its FAIL lines. The
+      count and the area are attached to the PR body, and a successful run
+      writes .agent-result with state=done, so status reads the PR. Prints
+      `finish=pr url=... checks=N pr=N` (or `finish=no reason=...`).
+      --issue N     the issue the commit and PR name (default: the brief's)
+      --area A      run test/A.sh instead of the areas the branch touched
+      --no-merge    skip the merge of the base ref
+      --no-build    skip the rebuild and its --check
+      --dry-run     print the five steps, with the composed commit subject,
+                    and change nothing
+      --json        emit one JSON object instead of the key=value line
+
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
       Stop finished sessions, sessions idle past N hours (default: 12),
       sessions stuck on the concurrent-session overlay, and fb-* sessions
@@ -700,6 +725,11 @@ Notes:
     report the value recorded at start, not a claim that it is still held.
   - Completion is either the agent's .agent-result file (stock brief) or an
     idle pane after the window; the pane heuristic is tied to the TUI.
+  - `finish` merges the base ref it finds (origin/main, else main) and never
+    fetches, so run git fetch first when the branch should include newer
+    commits. A rebuild that changes the artifact is committed as
+    `chore: rebuild the artifact (#N)`, and a merge conflict is left in the
+    tree for a reviewer rather than resolved by picking a side.
   - The tool never deletes a worktree or branch. Use git worktree remove and
     git branch -D explicitly when the PR is done.
 USAGE

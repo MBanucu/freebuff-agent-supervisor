@@ -86,8 +86,8 @@ ensure_excludes() {
     # `.agent-result.<generation>` is the archived result a reuse leaves
     # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
-        "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
-        "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$RESULT_FILE.*" '.supervisor.log' "$REFUSAL_FILE" "$GH_STATE_FILE" \
+        "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
         "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
