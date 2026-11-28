@@ -448,7 +448,42 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it.
+      into it. `send --new ...` is an alias for reuse.
+
+  spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
+                                 [--allow-issue-change] [--new-hour]
+                                 [--assume-hour] [--submit-timeout N]
+                                 [--poll N] [--max-sessions N] [--no-gh] [--json]
+      Send `/new <brief>` into a live session so the next task uses the paid
+      hour the session already bought, without a new worktree, branch or
+      admission. It refuses a working or unknown pane (that is send's job),
+      the concurrent-session, hours or released-session overlay, and a
+      different issue without --allow-issue-change. The previous .agent-result
+      is archived as .agent-result.<generation>, .task.md gets generation=N,
+      and the brief names the generation so a second reuse is not a duplicate.
+      The hour is guarded: an expired window needs --new-hour (a new admission
+      and a new charge), and an unknown one needs --assume-hour, so a reuse
+      never spends an hour silently. It prints
+      `reuse=fb-NAME generation=N issue=N hour=active|expired|unknown
+      sent=yes|no reason=...`; a swallowed Enter is sent=no, never retyped,
+      and the pane is left for inspection. --json emits name, generation,
+      issue, hour, sent, reason and previous_result.
+      --issue N           the issue the new brief names (default: the one
+                          the worktree was launched for)
+      --prompt TEXT       send this text instead of the default brief
+      --allow-issue-change
+                          reuse the worktree for a different issue; the
+                          branch name stays the first issue's
+      --new-hour          allow a reuse after the paid hour expired, which
+                          is a new admission and a new charge
+      --assume-hour       allow a reuse when no paid-hour window is known,
+                          treating the hour as open
+      --submit-timeout N  seconds after the Enter to see the turn begin or
+                          the chat title change (default: 20)
+      --poll N            seconds between submission checks (default: 0.5)
+      --max-sessions N    jitter the send when N > 1, like start
+      --no-gh             do not move the issue's status:* label back
+      --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
       Report working/idle/done/blocked/failed/refused/unknown/missing
