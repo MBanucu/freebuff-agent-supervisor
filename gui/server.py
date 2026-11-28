@@ -13,7 +13,8 @@ Routes:
   GET  /tty/N                  302 to a ttyd viewing `tmux attach -t fb-N`
   GET  /api/session/N/pane     `status N --json`, verbatim
   POST /api/session/N/stop     `stop N`, plus `--graceful` with ?graceful=1
-  POST /api/session/N/send     `send N TEXT`, text from a JSON body
+  POST /api/session/N/send     `send N TEXT`: a JSON body {"text": ...}, or
+                               the page's form (text, nonce, confirm)
   POST /api/gc                 `gc`, plus `--dry-run` with ?dry=1
 
 Every mutating route is one CLI call: 202 with the CLI's own `key=value`
@@ -74,6 +75,12 @@ CLI_TIMEOUT = 30
 # `send` text is a short follow-up, not a payload; the cap keeps a wrong or
 # hostile Content-Length from turning a request thread into a sink.
 MAX_BODY = 64 * 1024
+# `send` is the one action that types into a live agent's composer, so it has
+# two guards of its own: a cap on the text (a paste of a whole log is never
+# intended) and a per-session cooldown (a double-click or a reload must not
+# type the same follow-up twice). The cap is the `--send-max` default.
+DEFAULT_SEND_MAX = 2000
+SEND_INTERVAL = 5.0
 TRUTHY = ("1", "true", "yes", "on")
 # Constant strings, set on every response: the page has inline CSS and no
 # script, so it needs no allowance beyond style-src. `frame-ancestors` and
@@ -238,7 +245,8 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, handler, root, token, read_only, style,
                  ttyd=None, ttyd_wanted=False, interactive=False,
-                 allowed_hosts=frozenset(LOOPBACK_HOSTS), source="pane"):
+                 allowed_hosts=frozenset(LOOPBACK_HOSTS), source="pane",
+                 send_max=DEFAULT_SEND_MAX):
         super().__init__(address, handler)
         self.root = root
         self.token = token
@@ -260,6 +268,11 @@ class Server(ThreadingHTTPServer):
         # name -> (port, process); one viewer per session, started on demand.
         self.viewers = {}
         self.viewers_lock = threading.Lock()
+        # The send cap and the last accepted send per session (#54): state
+        # that lives only as long as this process, like the nonce.
+        self.send_max = send_max
+        self.send_last = {}
+        self.send_lock = threading.Lock()
 
     def viewer(self, name):
         """(port, proc, error): the running viewer for NAME or a new one.
@@ -336,6 +349,19 @@ class Server(ThreadingHTTPServer):
         with self.flashes_lock:
             item = self.flashes.pop(key, None)
         return item[1] if item else ""
+
+    def send_wait(self, name):
+        """Seconds until NAME may be sent to again, or 0 when it may now."""
+        with self.send_lock:
+            last = self.send_last.get(name)
+        if last is None:
+            return 0.0
+        return max(0.0, SEND_INTERVAL - (time.monotonic() - last))
+
+    def remember_send(self, name):
+        """Start NAME's cooldown: only a send the CLI accepted arrives here."""
+        with self.send_lock:
+            self.send_last[name] = time.monotonic()
 
     def shutdown_viewers(self):
         with self.viewers_lock:
@@ -582,9 +608,9 @@ class Handler(BaseHTTPRequestHandler):
                      "--source", self.server.source], 404, extra)
             return self._json(404, {"error": "no such route"}, extra=extra)
 
-        return self._post(parsed, query, extra, form)
+        return self._post(parsed, query, extra, form, fields)
 
-    def _post(self, parsed, query, extra, form=False):
+    def _post(self, parsed, query, extra, form=False, fields=None):
         """The mutating routes, each one a single CLI call.
 
         `stop`, `send` and `gc` stay the only place that knows what those
@@ -619,10 +645,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._action(argv, extra, form)
             # `send` takes its text from the body only: a URL is logged, and a
             # pane command belongs in a request that has to be sent on purpose.
-            text = self._send_text()
-            if text is None:
-                return  # _send_text already answered the request
-            return self._action(["send", name, text], extra)
+            return self._send_action(name, fields or {}, extra, form)
 
         return self._json(404, {"error": "no such route"}, extra=extra)
 
@@ -764,8 +787,83 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return parsed.netloc.lower() == host.lower()
 
+    def _send_action(self, name, fields, extra, form):
+        """POST /api/session/NAME/send: the one route that types into an agent.
+
+        Two callers, one CLI call. The page's form carries the textarea, the
+        nonce and a confirmation checkbox that the server checks as well, so
+        a mis-click cannot fire it; the bearer API takes a JSON body and
+        needs no checkbox, because reading the token already had to be
+        deliberate. Both are then held to the same text cap, the same rule
+        that the session has to be live, and the same per-session cooldown.
+        The text is one argv element for `send` and is never logged: only its
+        length is, so a follow-up cannot end up in a server log.
+        """
+        if form and (fields.get("confirm") or "").strip().lower() not in TRUTHY:
+            return self._refuse(
+                400, "tick the confirmation box: this text is typed into "
+                "fb-%s" % name, extra, form)
+        if form:
+            text = fields.get("text", "")
+        else:
+            text = self._send_text()
+            if text is None:
+                return  # _send_text already answered the request
+        if not text.strip():
+            return self._refuse(400, "the text is empty; nothing was sent",
+                                extra, form)
+        if len(text) > self.server.send_max:
+            return self._refuse(
+                413, "the text is %d characters; the limit is %d"
+                % (len(text), self.server.send_max), extra, form)
+        if not self._running(name):
+            return self._refuse(
+                409, "fb-%s is not running (state=%s); nothing was sent"
+                % (name, self._state(name)), extra, form)
+        wait = self.server.send_wait(name)
+        if wait > 0:
+            return self._refuse(
+                429, "one send per %gs per session; retry in %.1fs"
+                % (SEND_INTERVAL, wait), extra, form,
+                headers=[("Retry-After", str(max(1, int(wait + 0.999))))])
+        # Length only: the text belongs to the agent, not to a log line.
+        sys.stderr.write("send name=%s length=%d\n" % (name, len(text)))
+        result = self._run(["send", name, text])
+        if result.returncode == 0:
+            self.server.remember_send(name)
+        return self._report(result, extra, form)
+
+    def _state(self, name):
+        """`session_state` for NAME, so a 409 can name the state it saw.
+
+        Read from `status NAME --json` instead of guessed here: the CLI owns
+        what missing, stopped and refused mean, and this only fills a refusal.
+        """
+        result = self._run(["status", name, "--json", "--no-gh",
+                            "--source", self.server.source])
+        try:
+            return (json.loads(result.stdout.decode("utf-8", "replace"))
+                    .get("session_state") or "unknown")
+        except (ValueError, AttributeError):
+            return "unknown"
+
+    def _refuse(self, code, message, extra, form, headers=()):
+        """Answer a request that never reached the CLI.
+
+        A form caller gets the page shape a failed action gets, so a browser
+        reads the reason instead of JSON; an API caller gets the JSON error
+        it already knows. Nothing has run, so both say why.
+        """
+        if form:
+            page = ("<h1>send refused</h1>\n<p>%s</p>\n"
+                    "<p><a href=\"/\">back to the dashboard</a></p>\n"
+                    % html.escape(message))
+            self._page(code, "send refused", page, extra + list(headers))
+            return
+        self._json(code, {"error": message}, extra + list(headers))
+
     def _send_text(self):
-        """The text for `send`, or None after answering the request."""
+        """The JSON body's text for `send`, or None after answering."""
         raw = self._read_body()
         if raw is None:
             return None
@@ -793,7 +891,10 @@ class Handler(BaseHTTPRequestHandler):
         can then tell "stopped" from "still busy" without a second result
         vocabulary.
         """
-        result = self._run(argv)
+        return self._report(self._run(argv), extra, form, flash)
+
+    def _report(self, result, extra, form=False, flash=False):
+        """Answer with a finished CLI result: 202, a redirect, or a failure."""
         if result.returncode == 0:
             if flash:
                 key = self.server.remember_flash(
@@ -839,7 +940,8 @@ class Handler(BaseHTTPRequestHandler):
         with tempfile.TemporaryDirectory(prefix="freebuff-gui-") as tmp:
             path = os.path.join(tmp, "dashboard.html")
             argv = ["gui", "--snapshot", path,
-                    "--source", self.server.source]
+                    "--source", self.server.source,
+                    "--send-max", str(self.server.send_max)]
             if self.server.ttyd:
                 # The renderer owns the markup; it only has to know that a
                 # terminal link exists and where it points.
@@ -896,6 +998,9 @@ def parse_args(argv):
     parser.add_argument("--source", choices=("pane", "log", "concord", "auto"),
                         default="pane",
                         help="where session_state comes from (default: pane)")
+    parser.add_argument("--send-max", type=int, default=DEFAULT_SEND_MAX,
+                        help="longest text the page's Send form accepts, in "
+                             "characters (default: %d)" % DEFAULT_SEND_MAX)
     return parser.parse_args(argv)
 
 
@@ -903,6 +1008,10 @@ def main(argv=None):
     args = parse_args(argv)
     if not 0 <= args.port <= 65535:
         print("gui: --port must be between 0 and 65535", file=sys.stderr)
+        return 2
+    if args.send_max < 1:
+        print("gui: --send-max must be a positive number of characters",
+              file=sys.stderr)
         return 2
     if not is_loopback(args.host) and not args.token:
         print("gui: refusing to bind %s without --token; use --token or the "
@@ -940,7 +1049,8 @@ def main(argv=None):
             root=os.path.abspath(args.root), token=token,
             read_only=args.read_only, style=style, ttyd=ttyd,
             ttyd_wanted=args.ttyd, interactive=args.interactive,
-            allowed_hosts=allowed, source=args.source)
+            allowed_hosts=allowed, source=args.source,
+            send_max=args.send_max)
     except OSError as exc:
         print("gui: cannot listen on %s:%s: %s" % (args.host, args.port, exc),
               file=sys.stderr)

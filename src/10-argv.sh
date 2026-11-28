@@ -71,6 +71,27 @@ HOURS_VALUE=''
 HOURS_AGE=''
 HOURS_SOURCE=''
 HOURS_FRESH=0
+# The paid hour a session buys at its first message (#129). The window is
+# written next to the worktree when start proves that first submission, so a
+# later reuse can tell whether /new is still free. The account API's own
+# admittedAt/expiresAt wins for a live session when it answers; the record is
+# the fallback and the only source for a session the tool launched before this
+# existed. A local and a server window that differ by more than HOUR_SKEW
+# seconds are both reported, never silently corrected.
+HOUR_FILE='.supervisor-hour'
+HOUR_SECONDS=3600
+HOUR_SKEW=60
+# Set by hour_window: the window in use, the local record beside it, the
+# remaining seconds, the state (active|expired|unknown), the source
+# (account|local|empty) and whether the two sources disagreed.
+HOUR_STARTED_AT=''
+HOUR_ENDS_AT=''
+HOUR_REMAINING=''
+HOUR_STATE=unknown
+HOUR_SOURCE=''
+HOUR_LOCAL_STARTED_AT=''
+HOUR_LOCAL_ENDS_AT=''
+HOUR_DISAGREE=0
 # The account's own usage (#124): one authenticated GET answers what the pane
 # scrape works around, so the figure is the account's rather than a session's.
 # The token is the client's default.authToken and no fingerprint field or
@@ -103,6 +124,11 @@ REMAINING_STATE=''
 # the account's prices map or the picker's own price line answered.
 MODEL_COST_HOURS=''
 MODEL_COST_SOURCE=''
+# The account answer can also carry the live session's paid-hour row, in the
+# CLI's own field names (`admittedAt`/`expiresAt`). Empty when the answer has
+# no such row, which is not an error: the daily figures still stand.
+ACCOUNT_SESSION_START=''
+ACCOUNT_SESSION_END=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
@@ -111,6 +137,15 @@ REFUSAL_WINDOW=40
 # other ledgers and is rotated, because a phone has no room for an unbounded
 # one: at --ledger-max-bytes it is renamed to <path>.1 and a fresh file starts.
 STATE_LEDGER='.state-monitor.jsonl'
+# Filing a state issue (#44) is opt-in and never files twice. The label set on
+# GitHub is the shared memory; this ledger is the local second layer, so a
+# network failure or a second machine cannot produce a duplicate. --ignore-fp
+# writes the silence list by hand, one fingerprint per line.
+STATE_ISSUE_LEDGER='.state-monitor-issues'
+STATE_IGNORE='.state-monitor-ignore'
+# One issue per run by default: a banner that appeared in ten sessions is one
+# chrome, not ten issues.
+MONITOR_MAX_ISSUES=1
 # Seconds between scans. --once ignores it entirely and never sleeps.
 MONITOR_INTERVAL=10
 # A non-terminal state held longer than this is stuck. The flag is recorded in
@@ -302,6 +337,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       this run's reading of the account usage;
       when the pane carries none, the last ledger line is shown with its age
       (hours=N/M age=47m), and no history at all is hours=-.
+      hour=active|expired|unknown is the paid hour the session bought at its
+      first message, and reuse=yes|no|unknown is that window as a verdict for
+      /new: yes while it is open (remaining=1234s), no with reason=expired
+      after the boundary, unknown with reason=no-record when neither the
+      account API nor the start record has one.
       --lines N   pane lines to show (default: 25)
       --no-gh     do not ask gh for the PR
       --json      emit the same fields as one JSON object, plus an evidence
@@ -336,7 +376,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
       selects the live STATE column the same way status does (pane, log,
-      concord or auto).
+      concord or auto). --json also carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its width
+      and does not gain an HOUR column.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -358,7 +400,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.
 
-  spawn-freebuff-agent models [NAME] [--free] [--json]
+  spawn-freebuff-agent models [NAME] [--free] [--json] [--source pane|account]
       List the models the client offers, read from a live session's /model
       picker: one `model=<name> hours=<free|2x|paid|daily>` line each, where
       `free` means the entry carries no hour multiplier, so a session on it
@@ -369,9 +411,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       submitted, so listing spends no hours. NAME defaults to any live fb-*
       session. Prints model=none and exits 1 when there is no live session,
       and refuses to type into a working or refused one.
+      --source account
+                  ask the account API instead: one authenticated GET with the
+                  client's credentials, which needs no session and no NAME.
+                  Prints the same rows and
+                  models=<count> free=<n> session=- source=account, where
+                  `free` counts the entries that spend no hours and `daily`
+                  is a sessions-per-day cap. A rejected token prints
+                  model=none source=account status=unauthorized (exit 2); a
+                  missing token or curl, a timeout or no model data it can
+                  read prints account=<state> and falls back to the pane.
       --free      only the entries that carry no hour multiplier: the list a
                   launch should pick from when the account's hours are short
-      --json      emit the same rows as one JSON object
+      --json      emit the same rows as one JSON object, with free, source and
+                  each entry's daily pool (recent_count, limit, reset_at)
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -385,7 +438,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
-                              [--source S]
+                              [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
       GET / is the --snapshot page, GET /api/sessions is `sessions --json`
       verbatim and GET /api/session/<name>/pane is `status --json`. POST
@@ -395,7 +448,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       gc forms that post to those routes; a form submission is
       cookie-authenticated, so it must carry the page nonce, passes an Origin
       check, and a successful stop answers 303 See Other to / (gc to the
-      report). Binds 127.0.0.1:7788 by default;
+      report). A live card also carries a collapsed Send form: the server
+      requires its confirmation checkbox, refuses text longer than
+      --send-max, answers 409 when the session is not live and 429 for a
+      second send to the same session within 5 s, and logs the length only.
+      Binds 127.0.0.1:7788 by default;
       a non-loopback host is refused unless --token is given. Without --token
       one is generated and printed once. Every POST needs the token even on
       loopback; --read-only answers them 403. Only loopback Host names (and
@@ -411,6 +468,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --source S      pane, concord or auto, forwarded to sessions and to
                       the pane route's status, so the page and the JSON API
                       name the same source and the same loser
+      --send-max N    longest text the Send form accepts (default 2000); a
+                      longer POST is 413 and types nothing
 
   spawn-freebuff-agent attach NAME
       Attach to the tmux session (detach with Ctrl-b d).
@@ -446,7 +505,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent monitor [--interval N] [--once] [--stuck-after N]
                                [--json] [--ledger PATH] [--ledger-max-bytes N]
-                               [--fail-on unknown]
+                               [--fail-on unknown] [--file-issues]
+                               [--max-issues N] [--dry-run] [--ignore-fp FP]
       Follow every live fb-* session and record what changes, not what is
       steady. Each session is classified once per scan with the same state
       function status uses, and every transition appends one line to
@@ -471,6 +531,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           1048576)
       --fail-on unknown   exit 3 when any live session is unclassified, for
                           CI; without it the exit status is 0
+      --file-issues       open one GitHub issue per distinct unclassified
+                          pane fingerprint, when the scan records the
+                          transition into `unknown`. Dedup is the label set
+                          first — one `gh issue list --label state-unknown
+                          --state all` per run, read for its fingerprint
+                          marker, because the search index lags right after
+                          a creation — then .state-monitor-issues on this
+                          machine. Only the last twelve normalised chrome
+                          lines are sent, and only after redaction ($HOME
+                          as ~, worktree paths as <worktree>, emails and
+                          long hex or base64 runs as <token>); a window left
+                          empty files nothing. A missing, unauthenticated or
+                          repo-less gh prints why and files nothing, and the
+                          exit status is still 0.
+      --max-issues N      file at most N issues per run, with --file-issues
+                          (default: 1)
+      --dry-run           print the title and body --file-issues would send,
+                          and file and record nothing
+      --ignore-fp FP      record FP in .state-monitor-ignore and never file
+                          it, so a known benign chrome is silenced without
+                          touching code
       Flapping is more than three transitions within ten minutes, reported
       once when the fourth arrives: a bound, not a count of polls.
 
@@ -543,6 +624,15 @@ Notes:
     per read, so status and sessions can still show the last account usage
     after the session that showed it is gone. A ledger reading is always
     labelled with its age; a number without an age came from this run.
+  - The paid hour behind reuse starts at the session's first message, not at
+    start. Once the brief is proven submitted, start records the window in
+    .worktrees/<name>/.supervisor-hour (started_at, ends_at). status and
+    sessions prefer the account API's admittedAt/expiresAt for a live
+    session; when the two disagree by more than a minute both are reported
+    (hour_disagree=yes in the human view, the local object and disagree in
+    JSON) rather than one being corrected. A session the tool did not start,
+    or one whose first send was not proven, is unknown; the account balance
+    and the process start are never used to guess the boundary.
   - A brief is hashed into .supervisor-briefs.jsonl (last 20 kept) before it
     is typed; a repeat inside that window is a hard error and sends nothing,
     because Freebuff treats a repeated message as scripted use and counts a

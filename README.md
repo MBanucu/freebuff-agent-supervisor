@@ -394,6 +394,26 @@ to `.1` at `--ledger-max-bytes` (default 1 MB), and each record is one short
 append, so two monitors on one ledger interleave whole lines and never a
 truncated one.
 
+`--file-issues` files one issue per distinct unclassified pane, and the dedup
+is the whole feature: a monitor that opens a duplicate on every run is worse
+than one that files nothing. When a scan records the transition into
+`unknown`, it first reads the label set with one
+`gh issue list --label state-unknown --state all` per run and parses every
+`<!-- freebuff-state-fp: … -->` marker out of the bodies — a search is not the
+primary mechanism, because the index lags right after a creation, which is
+exactly when a repeated scan runs — then `.state-monitor-issues`, the local
+ledger of what this machine filed, so a network failure or a second machine
+cannot produce a duplicate. Only the last twelve normalised chrome lines leave
+the machine, and only after redaction: `$HOME` becomes `~`, worktree paths
+`<worktree>`, emails `<email>`, and long hex or base64 runs `<token>`. A window
+that redaction leaves empty files nothing (`skipped=empty-window`), because an
+empty report is not evidence. `--max-issues` (default 1) caps a run,
+`--dry-run` prints the title and body it would send, and `--ignore-fp` records
+a fingerprint in `.state-monitor-ignore` so a known-benign chrome is silenced
+without touching code. A missing, unauthenticated or repo-less `gh` prints why,
+files nothing and still exits `0`: supervision must not fail because GitHub
+does.
+
 `list` prints the branch, session, running flag, live state and idle time.
 `status` prints the result state, the autostop `watcher`, `session_state`, idle
 seconds, the pane tail, the last commit, whether the worktree is dirty, and any
@@ -411,6 +431,21 @@ where `session_state` comes from: `pane` (the default, the terminal), `log`
 (the worktree's `.concord/WORK_STATE.json`, which names the task an agent
 reported) or `auto` (the log first, then Concord, the pane when neither has a
 verdict, naming the loser when they disagree).
+
+A session also prints its paid hour: `hour=active ends_at=... remaining=1234s
+source=account|local` while the window the first message bought is open,
+`hour=expired ends_at=...` after it, and `hour=unknown` when there is no
+record. `reuse=yes remaining=1234s`, `reuse=no reason=expired` and
+`reuse=unknown reason=no-record` are that window as the one question a `/new`
+asks: a message inside the hour is admitted without another charge, and after
+`expiresAt` it is a new admission. The window is written to
+`.worktrees/<name>/.supervisor-hour` once `start` proves the first
+submission; the account API's `admittedAt`/`expiresAt` is preferred for a live
+session when it answers, and a disagreement beyond a minute is printed as
+`hour_disagree=yes` with the local window beside it. The tool never guesses
+from the account balance or from when tmux started, so a session it did not
+start, or one whose first send was not proven, is `unknown` and not `active`.
+`--json` carries the same data as an `hour` object and a `reuse` object.
 
 `hours [NAME]` reads the remaining Freebuff hour budget from a live pane,
 never from a guess or a file: the welcome panel's `N/M hours remaining` first,
@@ -433,7 +468,10 @@ rejected token reads as the fixable state it is instead of a bare unknown
 figure. A missing or tokenless credentials file, a missing `curl` or a server
 that does not answer prints `account=unconfigured|nocurl|request` and falls
 back to the pane; no token means no request. `--json` carries `remaining`,
-`limit` and `reset_at` alongside `hours`, `session` and `source`.
+`limit` and `reset_at` alongside `hours`, `session` and `source`. This daily
+budget is not the same number as a session's paid hour: `hours` says how much
+the account has left, while `status`'s `hour` and `reuse` say whether this
+session's 60 minutes are still open.
 
 `models [NAME]` lists what the client offers, because it offers no catalog
 command: the `/model` picker is the catalog. It opens the picker in a live,
@@ -448,7 +486,25 @@ what it printed, so it is the shortlist a launch should pick from when the
 account's hours are short. Nothing is submitted, so listing spends no hours. A
 session that is working or refused gets no keys at all, and a repo with no
 live session prints `model=none` and exits 1. `--json` emits
-`{session, count, models: [{name, hours, price}]}`.
+`{session, count, free, source, models: [{name, hours, price}]}`.
+
+`--source account` reads the same catalog from the account instead of a pane:
+one authenticated `GET https://freebuff.com/api/web/freebuff-session` with the
+client's token, the request `hours --source account` already makes, so no
+session and no `NAME` are needed. The catalog is the two id-keyed maps in that
+answer, `freebucks.prices` and `rateLimitsByModel`; the body carries no display
+name (checked 2026-11-28), so a row's name is the model id. It prints the same
+`model=<name> hours=...` rows and closes with `models=25 free=7 session=-
+source=account`, where `free` counts the entries that spend no daily hours; a
+Freebucks price of ten is the picker's `2x` (the pool runs five to the hour), a
+per-model `rateLimitsByModel` cap with no price is `daily`, and a row with
+neither needs a plan, which prints `paid`. `--json` adds `source`, `free` and
+each entry's `daily` pool (`recent_count`, `limit`, `reset_at`, or null). A
+token the server rejects prints `model=none source=account status=unauthorized`
+with exit 2, so it reads as the fixable state it is. A missing or tokenless
+credentials file, a missing `curl`, a timeout or a body with no model data it
+can read prints `account=unconfigured|nocurl|request|novalue` and falls back to the
+pane, which stays the default source; no token means no request.
 open PR for the branch. `--window N` sets the scrollback the classifier reads
 (default 40), `--source pane|log|concord|auto` selects where `session_state` comes
 from (`pane` by default; see the Concord paragraph above), and `--explain` adds
@@ -534,8 +590,9 @@ rules for a missing value and the classifier's `evidence` object are in
 page from `sessions --json` — no server, no network and no external assets, so
 it works on a phone over `file://`. `gui --serve` serves the same page over
 HTTP from python3's standard library, with a token on every route, optional
-forms and an optional ttyd terminal per card; the CLI stays the only source of
-state. `--source` is forwarded to `sessions` and to the pane route's `status`,
+forms — including a collapsed `Send` form per live session that a confirmation
+checkbox and a length cap guard — and an optional ttyd terminal per card; the
+CLI stays the only source of state. `--source` is forwarded to `sessions` and to the pane route's `status`,
 so the cards, `/api/sessions` and `/api/session/<name>/pane` name the same
 source and the same loser. Headers, the nonce and `Origin` rules, ttyd and the
 routes are in [static snapshot and browser GUI](docs/browser-gui.md).
@@ -572,10 +629,14 @@ policy](docs/vendor-policy.md).
   `.supervisor-briefs.jsonl` in its root (the last 20 sent-brief hashes, plus
   any refused hash), `.supervisor-hours` (one line per account-usage reading),
   `.state-monitor.jsonl` when `monitor` runs (one line per state transition,
-  rotated to `.state-monitor.jsonl.1`) and `.git/info/exclude` entries for
-  `.worktrees/`, `.task.md`, `.agent-result`, `.supervisor.log`,
-  `.supervisor-briefs.jsonl`, `.supervisor-hours`, `.state-monitor.jsonl` and
-  `local.properties`. A refusal also writes `.worktrees/<name>/.refusal`,
+  rotated to `.state-monitor.jsonl.1`), `.state-monitor-issues` (one line per
+  filed state issue) and `.state-monitor-ignore` (the fingerprints `--ignore-fp`
+  silences), plus `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
+  `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
+  `.supervisor-hours`, `.state-monitor.jsonl`, `.state-monitor-issues`,
+  `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
+  redacted chrome window is sent to `gh`, which is the only other thing that
+  leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
   which `stop` removes.
 - A running agent uses its normal shell approvals. Do not attach and type while
   it is working; use `send` for a deliberate follow-up.

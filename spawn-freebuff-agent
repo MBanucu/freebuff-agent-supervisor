@@ -32,13 +32,16 @@
 #     result_key, result_state, state_is_terminal, refusal_recorded,
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
-#     account_credentials_file, account_token, account_hours_div,
-#     account_price_slug, account_slug_same, account_price, account_read,
-#     hours_over_budget, hours_remaining, hours_read, refusal_notes
+#     account_credentials_file, account_token, account_hours_div, account_read,
+#     account_price_slug, account_slug_same, account_price, account_model_values,
+#     account_pool_body, account_price_hours, account_daily_json, account_models,
+#     hours_over_budget, hours_remaining, hours_read, hour_iso, hour_epoch,
+#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason,
+#     refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
-#     json_unescape, json_scalar, state_class, action_form, stylesheet_file,
-#     pr_json_array
+#     json_unescape, json_scalar, state_class, action_form, send_form,
+#     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
 #   state classification and evidence:
 #     sha256_hex, normalise_window, first_match, evidence_field,
 #     classify_chrome, freebuff_config_dir, turn_log_path, turn_log_read,
@@ -71,8 +74,12 @@
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, notify, gc
 #   the state monitor:
-#     monitor_field, monitor_history, monitor_record, monitor_print,
-#     monitor_append, monitor_scan, monitor
+#     monitor_field, monitor_history, monitor_first_seen, monitor_record,
+#     monitor_print, monitor_append, monitor_window, monitor_evidence,
+#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     state_issue_ledger, state_issue_known, state_issue_record,
+#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
+#     state_issue_version, state_issue_body, state_issue_file
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send and stop:
@@ -154,6 +161,27 @@ HOURS_VALUE=''
 HOURS_AGE=''
 HOURS_SOURCE=''
 HOURS_FRESH=0
+# The paid hour a session buys at its first message (#129). The window is
+# written next to the worktree when start proves that first submission, so a
+# later reuse can tell whether /new is still free. The account API's own
+# admittedAt/expiresAt wins for a live session when it answers; the record is
+# the fallback and the only source for a session the tool launched before this
+# existed. A local and a server window that differ by more than HOUR_SKEW
+# seconds are both reported, never silently corrected.
+HOUR_FILE='.supervisor-hour'
+HOUR_SECONDS=3600
+HOUR_SKEW=60
+# Set by hour_window: the window in use, the local record beside it, the
+# remaining seconds, the state (active|expired|unknown), the source
+# (account|local|empty) and whether the two sources disagreed.
+HOUR_STARTED_AT=''
+HOUR_ENDS_AT=''
+HOUR_REMAINING=''
+HOUR_STATE=unknown
+HOUR_SOURCE=''
+HOUR_LOCAL_STARTED_AT=''
+HOUR_LOCAL_ENDS_AT=''
+HOUR_DISAGREE=0
 # The account's own usage (#124): one authenticated GET answers what the pane
 # scrape works around, so the figure is the account's rather than a session's.
 # The token is the client's default.authToken and no fingerprint field or
@@ -186,6 +214,11 @@ REMAINING_STATE=''
 # the account's prices map or the picker's own price line answered.
 MODEL_COST_HOURS=''
 MODEL_COST_SOURCE=''
+# The account answer can also carry the live session's paid-hour row, in the
+# CLI's own field names (`admittedAt`/`expiresAt`). Empty when the answer has
+# no such row, which is not an error: the daily figures still stand.
+ACCOUNT_SESSION_START=''
+ACCOUNT_SESSION_END=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
@@ -194,6 +227,15 @@ REFUSAL_WINDOW=40
 # other ledgers and is rotated, because a phone has no room for an unbounded
 # one: at --ledger-max-bytes it is renamed to <path>.1 and a fresh file starts.
 STATE_LEDGER='.state-monitor.jsonl'
+# Filing a state issue (#44) is opt-in and never files twice. The label set on
+# GitHub is the shared memory; this ledger is the local second layer, so a
+# network failure or a second machine cannot produce a duplicate. --ignore-fp
+# writes the silence list by hand, one fingerprint per line.
+STATE_ISSUE_LEDGER='.state-monitor-issues'
+STATE_IGNORE='.state-monitor-ignore'
+# One issue per run by default: a banner that appeared in ten sessions is one
+# chrome, not ten issues.
+MONITOR_MAX_ISSUES=1
 # Seconds between scans. --once ignores it entirely and never sleeps.
 MONITOR_INTERVAL=10
 # A non-terminal state held longer than this is stuck. The flag is recorded in
@@ -385,6 +427,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       this run's reading of the account usage;
       when the pane carries none, the last ledger line is shown with its age
       (hours=N/M age=47m), and no history at all is hours=-.
+      hour=active|expired|unknown is the paid hour the session bought at its
+      first message, and reuse=yes|no|unknown is that window as a verdict for
+      /new: yes while it is open (remaining=1234s), no with reason=expired
+      after the boundary, unknown with reason=no-record when neither the
+      account API nor the start record has one.
       --lines N   pane lines to show (default: 25)
       --no-gh     do not ask gh for the PR
       --json      emit the same fields as one JSON object, plus an evidence
@@ -419,7 +466,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
       selects the live STATE column the same way status does (pane, log,
-      concord or auto).
+      concord or auto). --json also carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its width
+      and does not gain an HOUR column.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -441,7 +490,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.
 
-  spawn-freebuff-agent models [NAME] [--free] [--json]
+  spawn-freebuff-agent models [NAME] [--free] [--json] [--source pane|account]
       List the models the client offers, read from a live session's /model
       picker: one `model=<name> hours=<free|2x|paid|daily>` line each, where
       `free` means the entry carries no hour multiplier, so a session on it
@@ -452,9 +501,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       submitted, so listing spends no hours. NAME defaults to any live fb-*
       session. Prints model=none and exits 1 when there is no live session,
       and refuses to type into a working or refused one.
+      --source account
+                  ask the account API instead: one authenticated GET with the
+                  client's credentials, which needs no session and no NAME.
+                  Prints the same rows and
+                  models=<count> free=<n> session=- source=account, where
+                  `free` counts the entries that spend no hours and `daily`
+                  is a sessions-per-day cap. A rejected token prints
+                  model=none source=account status=unauthorized (exit 2); a
+                  missing token or curl, a timeout or no model data it can
+                  read prints account=<state> and falls back to the pane.
       --free      only the entries that carry no hour multiplier: the list a
                   launch should pick from when the account's hours are short
-      --json      emit the same rows as one JSON object
+      --json      emit the same rows as one JSON object, with free, source and
+                  each entry's daily pool (recent_count, limit, reset_at)
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -468,7 +528,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
-                              [--source S]
+                              [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
       GET / is the --snapshot page, GET /api/sessions is `sessions --json`
       verbatim and GET /api/session/<name>/pane is `status --json`. POST
@@ -478,7 +538,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       gc forms that post to those routes; a form submission is
       cookie-authenticated, so it must carry the page nonce, passes an Origin
       check, and a successful stop answers 303 See Other to / (gc to the
-      report). Binds 127.0.0.1:7788 by default;
+      report). A live card also carries a collapsed Send form: the server
+      requires its confirmation checkbox, refuses text longer than
+      --send-max, answers 409 when the session is not live and 429 for a
+      second send to the same session within 5 s, and logs the length only.
+      Binds 127.0.0.1:7788 by default;
       a non-loopback host is refused unless --token is given. Without --token
       one is generated and printed once. Every POST needs the token even on
       loopback; --read-only answers them 403. Only loopback Host names (and
@@ -494,6 +558,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --source S      pane, concord or auto, forwarded to sessions and to
                       the pane route's status, so the page and the JSON API
                       name the same source and the same loser
+      --send-max N    longest text the Send form accepts (default 2000); a
+                      longer POST is 413 and types nothing
 
   spawn-freebuff-agent attach NAME
       Attach to the tmux session (detach with Ctrl-b d).
@@ -529,7 +595,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent monitor [--interval N] [--once] [--stuck-after N]
                                [--json] [--ledger PATH] [--ledger-max-bytes N]
-                               [--fail-on unknown]
+                               [--fail-on unknown] [--file-issues]
+                               [--max-issues N] [--dry-run] [--ignore-fp FP]
       Follow every live fb-* session and record what changes, not what is
       steady. Each session is classified once per scan with the same state
       function status uses, and every transition appends one line to
@@ -554,6 +621,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           1048576)
       --fail-on unknown   exit 3 when any live session is unclassified, for
                           CI; without it the exit status is 0
+      --file-issues       open one GitHub issue per distinct unclassified
+                          pane fingerprint, when the scan records the
+                          transition into `unknown`. Dedup is the label set
+                          first — one `gh issue list --label state-unknown
+                          --state all` per run, read for its fingerprint
+                          marker, because the search index lags right after
+                          a creation — then .state-monitor-issues on this
+                          machine. Only the last twelve normalised chrome
+                          lines are sent, and only after redaction ($HOME
+                          as ~, worktree paths as <worktree>, emails and
+                          long hex or base64 runs as <token>); a window left
+                          empty files nothing. A missing, unauthenticated or
+                          repo-less gh prints why and files nothing, and the
+                          exit status is still 0.
+      --max-issues N      file at most N issues per run, with --file-issues
+                          (default: 1)
+      --dry-run           print the title and body --file-issues would send,
+                          and file and record nothing
+      --ignore-fp FP      record FP in .state-monitor-ignore and never file
+                          it, so a known benign chrome is silenced without
+                          touching code
       Flapping is more than three transitions within ten minutes, reported
       once when the fourth arrives: a bound, not a count of polls.
 
@@ -626,6 +714,15 @@ Notes:
     per read, so status and sessions can still show the last account usage
     after the session that showed it is gone. A ledger reading is always
     labelled with its age; a number without an age came from this run.
+  - The paid hour behind reuse starts at the session's first message, not at
+    start. Once the brief is proven submitted, start records the window in
+    .worktrees/<name>/.supervisor-hour (started_at, ends_at). status and
+    sessions prefer the account API's admittedAt/expiresAt for a live
+    session; when the two disagree by more than a minute both are reported
+    (hour_disagree=yes in the human view, the local object and disagree in
+    JSON) rather than one being corrected. A session the tool did not start,
+    or one whose first send was not proven, is unknown; the account balance
+    and the process start are never used to guess the boundary.
   - A brief is hashed into .supervisor-briefs.jsonl (last 20 kept) before it
     is typed; a repeat inside that window is a hard error and sends nothing,
     because Freebuff treats a repeated message as scripted use and counts a
@@ -779,7 +876,8 @@ ensure_excludes() {
     # reported dirty and cannot commit the export (#154).
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
         '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" "$HOURS_LEDGER" \
-        '.concord/' "$STATE_LEDGER"; do
+        "$HOUR_FILE" '.concord/' "$STATE_LEDGER" "$STATE_ISSUE_LEDGER" \
+        "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }
@@ -1211,6 +1309,8 @@ account_read() {
     ACCOUNT_HOURS=''
     ACCOUNT_PRICES=''
     ACCOUNT_PRICE=''
+    ACCOUNT_SESSION_START=''
+    ACCOUNT_SESSION_END=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -1279,6 +1379,31 @@ account_read() {
             grep -o '"[^"]*"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
             sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*([0-9]+)$/\1=\2/' || true)
     fi
+    # The same answer can carry the live session's paid-hour row, in the CLI's
+    # own field names. It is optional: an answer without one still gives the
+    # daily figures. The row is the first flat object carrying `admittedAt`, so
+    # a later `expiresAt` in another object is never paired with it (the same
+    # trap #153 fixed for `remaining`/`limit`). Milliseconds are dropped: the
+    # tool reports whole seconds.
+    local row
+    row=$(printf '%s\n' "$flat" |
+        grep -o '{[^{}]*"admittedAt"[^{}]*}' | head -n 1 || true)
+    if [ -n "$row" ]; then
+        ACCOUNT_SESSION_START=$(printf '%s\n' "$row" |
+            grep -o '"admittedAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_END=$(printf '%s\n' "$row" |
+            grep -o '"expiresAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_START=$(printf '%s' "$ACCOUNT_SESSION_START" |
+            sed 's/\.[0-9]*Z$/Z/')
+        ACCOUNT_SESSION_END=$(printf '%s' "$ACCOUNT_SESSION_END" |
+            sed 's/\.[0-9]*Z$/Z/')
+        if [ -z "$ACCOUNT_SESSION_START" ] || [ -z "$ACCOUNT_SESSION_END" ]; then
+            ACCOUNT_SESSION_START=''
+            ACCOUNT_SESSION_END=''
+        fi
+    fi
     return 0
 }
 
@@ -1318,6 +1443,224 @@ hours_remaining() {
     REMAINING_HOURS=${fraction%%/*}
     REMAINING_SHOWN=$fraction
     REMAINING_SOURCE=pane
+    return 0
+}
+
+account_model_values() {
+    # account_model_values TEXT ID -> one `s:`, `n:` or `o:` line per value
+    # TEXT keys as ID: the string, the number and the flat object after it.
+    # awk's index() is a literal search, so a `/` or `.` in a model id is not
+    # a pattern, and only an id-keyed value is understood; anything else is
+    # absent, never guessed.
+    local text=${1-} id=${2-}
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            key = "\"" id "\""
+            from = 1
+            while ((i = index(substr(s, from), key)) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + length(key))
+                from = i + length(key)
+                sub(/^[[:space:]]*:[[:space:]]*/, "", rest)
+                c = substr(rest, 1, 1)
+                if (c == "\"") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "\"")
+                    if (j > 0) print "s:" substr(rest, 1, j - 1)
+                } else if (c == "{") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "}")
+                    if (j > 0) print "o:" substr(rest, 1, j - 1)
+                } else {
+                    n = ""
+                    for (k = 1; k <= length(rest); k++) {
+                        ch = substr(rest, k, 1)
+                        if (ch ~ /[0-9.+-]/) n = n ch
+                        else break
+                    }
+                    if (n != "") print "n:" n
+                }
+            }
+        }'
+}
+
+account_pool_body() {
+    # account_pool_body TEXT ID -> the pool row for ID, from its `model` field
+    # to the next `model`, or 1 when the body has no pool for it. The live
+    # row nests `entitlementBreakdown` before `limit` (checked 2026-11-28), so
+    # the flat-object reader in account_model_values truncates it before the
+    # cap; this keeps the whole row so limit/recentCount/resetAt are readable.
+    local text=${1-} id=${2-}
+    [ -n "$id" ] || return 1
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            from = 1
+            while ((i = index(substr(s, from), "\"model\":\"")) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + 9)
+                q = index(rest, "\"")
+                if (q == 0) break
+                mid = substr(rest, 1, q - 1)
+                body = substr(rest, q + 1)
+                n = index(body, "\"model\":\"")
+                if (n > 0) body = substr(body, 1, n - 1)
+                if (mid == id) { print body; exit 0 }
+                from = i + 9
+            }
+            exit 1
+        }'
+}
+
+account_price_hours() {
+    # account_price_hours PRICE -> the hours an hour on the model costs, in
+    # the picker's vocabulary: `free` at zero and `2x` for ten Freebucks. The
+    # account prices a session in Freebucks and the daily pool runs five to
+    # the hour, the same /5 account_read divides by.
+    local price=${1:-0} value
+    value=$(awk -v n="$price" 'BEGIN {
+        v = n / 5
+        if (v == int(v)) printf "%d", v
+        else printf "%.1f", v
+    }')
+    if [ "$value" = 0 ]; then
+        printf 'free'
+    else
+        printf '%sx' "$value"
+    fi
+}
+
+account_daily_json() {
+    # account_daily_json RECENT LIMIT RESET -> the `daily` member models
+    # --json emits for one account row: null when the account gave no pool,
+    # otherwise its used count, cap and refill.
+    local recent=${1-} limit=${2-} reset=${3-}
+    if ! is_num "$limit"; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"recent_count": %s, "limit": %s, "reset_at": %s}' \
+        "$(json_nullable_num "$recent")" "$limit" "$(json_nullable_str "$reset")"
+}
+
+account_models() {
+    # account_models -> 0 when the account's catalog was read from ACCOUNT_URL,
+    # 1 with ACCOUNT_STATE naming why not (#135). ACCOUNT_MODELS carries one
+    # `name<TAB>hours<TAB>price<TAB>recent<TAB>limit<TAB>reset` line per model
+    # in catalog order, with `-` for a field the account did not give. It is
+    # the one GET account_read already makes, with the same token and
+    # timeout: `freebucks.prices` prices a model id in Freebucks and
+    # `rateLimitsByModel` gives its daily pool. A `catalog` (id -> display
+    # name) is used when the body carries one, but the live answer does not
+    # (checked 2026-11-28), so there the ids of those two maps are the
+    # catalog and the id is the name. A price wins over a pool, so a free model with a
+    # pool stays `free`; no price and a pool is the per-day cap the picker
+    # calls `daily`; neither is a row that needs a plan, `paid`. The tool
+    # ships no JSON parser, so the body is flattened and read with grep, sed
+    # and awk string searches, like account_read: a shape it does not know is
+    # `novalue` and the pane still answers.
+    local file token body rc=0 code flat catalog prices pairs id name price slice
+    local recent limit reset hours line
+    ACCOUNT_STATE=''
+    ACCOUNT_MODELS=''
+    file=$(account_credentials_file)
+    token=$(account_token "$file")
+    if [ -z "$token" ]; then
+        ACCOUNT_STATE=unconfigured
+        return 1
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        ACCOUNT_STATE=nocurl
+        return 1
+    fi
+    if body=$(curl -fsS -m "$ACCOUNT_TIMEOUT" -w '\n%{http_code}' \
+        -H "Authorization: Bearer $token" "$ACCOUNT_URL" 2>/dev/null); then
+        rc=0
+    else
+        rc=$?
+    fi
+    code=$(printf '%s\n' "$body" | tail -n 1)
+    body=$(printf '%s\n' "$body" | sed '$d')
+    if [ "$rc" -ne 0 ]; then
+        case "$code" in
+            401) ACCOUNT_STATE=unauthorized ;;
+            *) ACCOUNT_STATE=request ;;
+        esac
+        return 1
+    fi
+    flat=$(printf '%s' "$body" | tr -d '\r\n')
+    catalog=$(printf '%s\n' "$flat" |
+        grep -o '"catalog"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    pairs=$(printf '%s\n' "$catalog" |
+        grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*"(.*)"$/\1\t\2/' || true)
+    # The live answer reports no `catalog` at all (checked 2026-11-28): its
+    # model data is the two id-keyed maps, so there the id is the name. The
+    # keys of `freebucks.prices` and the `model` of every `rateLimitsByModel`
+    # row, in body order and deduped, are the catalog the account gave; a
+    # display name is simply not in this answer.
+    if [ -z "$pairs" ]; then
+        pairs=$(
+            {
+                printf '%s\n' "$prices" |
+                    grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*[0-9]+' |
+                    sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*[0-9]+$/\1/' || true
+                printf '%s\n' "$flat" |
+                    grep -oE '"model"[[:space:]]*:[[:space:]]*"[^"]*"' |
+                    sed -E 's/^"model"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' || true
+            } | awk 'NF && !seen[$0]++ { printf "%s\t%s\n", $0, $0 }'
+        )
+    fi
+    if [ -z "$pairs" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        [ -n "$name" ] || name=$id
+        price=$(account_model_values "$prices" "$id" |
+            sed -n 's/^n://p' | head -n 1 || true)
+        # The pool row is the object whose `model` is this id; it is not read
+        # with account_model_values because its nested entitlementBreakdown
+        # truncates the flat object before `limit`. A body whose pool rows
+        # carry no `model` field still has the id as the key, so the flat
+        # object is the fallback.
+        slice=$(account_pool_body "$flat" "$id" || true)
+        if [ -z "$slice" ]; then
+            slice=$(account_model_values "$flat" "$id" |
+                sed -n 's/^o://p' | head -n 1 || true)
+        fi
+        recent=$(printf '%s\n' "$slice" |
+            grep -o '"recentCount"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        limit=$(printf '%s\n' "$slice" |
+            grep -o '"limit"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        reset=$(printf '%s\n' "$slice" |
+            grep -o '"resetAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//' || true)
+        reset=$(printf '%s' "$reset" | sed 's/\.[0-9]*Z$/Z/')
+        if [ -n "$price" ]; then
+            hours=$(account_price_hours "$price")
+        elif is_num "$limit"; then
+            hours=daily
+        else
+            hours=paid
+        fi
+        line="$name"$'\t'"$hours"$'\t'"${price:--}"$'\t'"${recent:--}"$'\t'"${limit:--}"$'\t'"${reset:--}"
+        if [ -n "$ACCOUNT_MODELS" ]; then
+            ACCOUNT_MODELS="$ACCOUNT_MODELS"$'\n'"$line"
+        else
+            ACCOUNT_MODELS=$line
+        fi
+    done <<<"$pairs"
+    if [ -z "$ACCOUNT_MODELS" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
     return 0
 }
 
@@ -1361,6 +1704,198 @@ hours_read() {
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
     return 0
+}
+
+hour_iso() {
+    # hour_iso EPOCH -> the UTC second-precision stamp the JSON contract uses
+    # (`2026-11-27T10:00:00Z`). GNU date first, then BSD date, then awk's
+    # strftime: the tool may run under a date with only one of them, and a
+    # record is still better than none.
+    local epoch=${1-} out=''
+    is_num "$epoch" || return 1
+    out=$(date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -r "$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(TZ=UTC awk -v e="$epoch" \
+            'BEGIN { printf "%s", strftime("%Y-%m-%dT%H:%M:%SZ", e) }' \
+            2>/dev/null || true)
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+hour_epoch() {
+    # hour_epoch ISO -> epoch seconds, or 1 when no date here can parse it.
+    # Millisecond spellings are accepted because the account API sends
+    # `2026-11-27T11:00:00.000Z`; every path gets the same whole-second form.
+    local iso=${1-} out=''
+    [ -n "$iso" ] || return 1
+    iso=$(printf '%s' "$iso" | sed 's/\.[0-9]*Z$/Z/')
+    out=$(date -u -d "$iso" +%s 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(printf '%s\n' "$iso" | TZ=UTC awk -F'[-T:Z]' '
+            NF >= 6 {
+                t = mktime($1 " " $2 " " $3 " " $4 " " $5 " " $6)
+                if (t < 0) exit 1
+                printf "%d", t
+                exit 0
+            }' 2>/dev/null || true)
+    fi
+    is_num "$out" || return 1
+    printf '%s' "$out"
+}
+
+hour_record() {
+    # hour_record WORKTREE [START_EPOCH] -> write the paid-hour window the
+    # first proven submission opened. start is the only writer: the hour
+    # begins at admission, not at `tmux new-session`, so this is called after
+    # the send is proven and is never estimated from process uptime. The epoch
+    # is stored beside the stamp, so a date that can format but not parse still
+    # leaves a usable record. Sets HOUR_LOCAL_STARTED_AT/HOUR_LOCAL_ENDS_AT.
+    local wt=${1-} now=${2:-} ends
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    if ! is_num "$now"; then
+        now=$(date +%s 2>/dev/null || true)
+    fi
+    is_num "$now" || return 1
+    ends=$((now + HOUR_SECONDS))
+    HOUR_LOCAL_STARTED_AT=$(hour_iso "$now" || true)
+    HOUR_LOCAL_ENDS_AT=$(hour_iso "$ends" || true)
+    printf 'started_at=%s\nends_at=%s\nstarted_epoch=%s\nends_epoch=%s\n' \
+        "$HOUR_LOCAL_STARTED_AT" "$HOUR_LOCAL_ENDS_AT" "$now" "$ends" \
+        >"$wt/$HOUR_FILE" 2>/dev/null || return 1
+    return 0
+}
+
+hour_window() {
+    # hour_window NAME [ACCOUNT] -> the live session's paid-hour window into
+    # HOUR_* (#129). ACCOUNT=1 says account_read already ran and its answer may
+    # describe this session; the server's admittedAt/expiresAt is preferred
+    # then. Otherwise the tool's own `.supervisor-hour` record is the only
+    # source. A session with neither is `unknown`, never `active`: the account
+    # balance and the process start say nothing about when the hour began.
+    local name=${1-} account=${2:-0}
+    local wt="$ROOT/.worktrees/$name" file now
+    local started ends start_epoch ends_epoch local_ends
+    local server_start='' server_ends='' source=''
+    HOUR_STARTED_AT=''
+    HOUR_ENDS_AT=''
+    HOUR_REMAINING=''
+    HOUR_STATE=unknown
+    HOUR_SOURCE=''
+    HOUR_LOCAL_STARTED_AT=''
+    HOUR_LOCAL_ENDS_AT=''
+    HOUR_DISAGREE=0
+
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+
+    file="$wt/$HOUR_FILE"
+    local_ends=''
+    if [ -f "$file" ]; then
+        started=$(sed -n 's/^started_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends=$(sed -n 's/^ends_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        start_epoch=$(sed -n 's/^started_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends_epoch=$(sed -n 's/^ends_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        is_num "$start_epoch" || start_epoch=$(hour_epoch "$started" || true)
+        is_num "$ends_epoch" || ends_epoch=$(hour_epoch "$ends" || true)
+        if is_num "$ends_epoch"; then
+            local_ends=$ends_epoch
+            [ -n "$started" ] ||
+                started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+            [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+            HOUR_LOCAL_STARTED_AT=$started
+            HOUR_LOCAL_ENDS_AT=$ends
+        fi
+    fi
+
+    if [ "$account" = 1 ] && [ -n "$ACCOUNT_SESSION_END" ] &&
+        [ -n "$ACCOUNT_SESSION_START" ]; then
+        server_start=$ACCOUNT_SESSION_START
+        server_ends=$(hour_epoch "$ACCOUNT_SESSION_END" || true)
+    fi
+
+    if is_num "$server_ends"; then
+        source=account
+        ends_epoch=$server_ends
+        start_epoch=$(hour_epoch "$server_start" || true)
+        started=$server_start
+        ends=$ACCOUNT_SESSION_END
+        [ -n "$started" ] ||
+            started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+        [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+    elif is_num "$local_ends"; then
+        source=local
+        ends_epoch=$local_ends
+        started=$HOUR_LOCAL_STARTED_AT
+        ends=$HOUR_LOCAL_ENDS_AT
+    fi
+
+    if [ -n "$source" ] && is_num "$ends_epoch"; then
+        HOUR_SOURCE=$source
+        HOUR_STARTED_AT=$started
+        HOUR_ENDS_AT=$ends
+        if [ "$ends_epoch" -gt "$now" ]; then
+            HOUR_STATE=active
+            HOUR_REMAINING=$((ends_epoch - now))
+        else
+            HOUR_STATE=expired
+            HOUR_REMAINING=0
+        fi
+    fi
+
+    # Both sources present: a disagreement is reported, not corrected. The
+    # local record is written at the proven send, a moment after admission, so
+    # up to HOUR_SKEW seconds of difference is normal; beyond that, or an
+    # active/expired conflict, the two windows are both kept.
+    if is_num "$server_ends" && is_num "$local_ends"; then
+        local diff server_state local_state
+        diff=$((server_ends - local_ends))
+        [ "$diff" -ge 0 ] || diff=$((-diff))
+        [ "$diff" -le "$HOUR_SKEW" ] || HOUR_DISAGREE=1
+        if [ "$server_ends" -gt "$now" ]; then
+            server_state=active
+        else
+            server_state=expired
+        fi
+        if [ "$local_ends" -gt "$now" ]; then
+            local_state=active
+        else
+            local_state=expired
+        fi
+        [ "$server_state" = "$local_state" ] || HOUR_DISAGREE=1
+    fi
+    return 0
+}
+
+hour_reuse_verdict() {
+    # hour_reuse_verdict -> yes|no|unknown for a `/new` into this session. Only
+    # the window decides: while it is active the next message is admitted
+    # without a charge, after expiresAt it is a new admission and a new charge,
+    # and no window is `unknown` rather than an assumption either way.
+    case "$HOUR_STATE" in
+        active) printf 'yes' ;;
+        expired) printf 'no' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+hour_reuse_reason() {
+    # hour_reuse_reason -> why the reuse verdict is not `yes`, empty for yes
+    case "$HOUR_STATE" in
+        expired) printf 'expired' ;;
+        active) ;;
+        *) printf 'no-record' ;;
+    esac
 }
 
 refusal_notes() {
@@ -1521,6 +2056,27 @@ action_form() {
     printf '<button type="submit">%s</button></form>' "$(html_escape "$label")"
 }
 
+send_form() {
+    # send_form NONCE NAME MAX -> the collapsed send form for one live card.
+    # A <details> keeps the textarea shut until it is asked for, so a card is
+    # not a composer by accident, and with no script there is no auto-submit:
+    # Enter inside the textarea inserts a newline and only the button submits.
+    # The checkbox is the second proof of intent and the server requires it
+    # too, so a mis-click cannot type into an agent. MAX is a client-side hint
+    # only; the server enforces its own --send-max and answers 413 above it.
+    local nonce=$1 name=$2 max=$3
+    printf '<details class="send"><summary>Send a message</summary>'
+    printf '<form method="post" action="%s">' \
+        "$(html_escape "/api/session/$name/send")"
+    printf '<input type="hidden" name="nonce" value="%s">' \
+        "$(html_escape "$nonce")"
+    printf '<textarea name="text" rows="3" maxlength="%s" placeholder="A follow-up for fb-%s"></textarea>' \
+        "$(html_escape "$max")" "$(html_escape "$name")"
+    printf '<label><input type="checkbox" name="confirm" value="yes">'
+    printf ' I understand this types into the agent</label>'
+    printf '<button type="submit">Send</button></form></details>'
+}
+
 stylesheet_file() {
     # stylesheet_file -> gui/page.css next to the tool. It is the one
     # stylesheet: this renderer inlines it into the snapshot, and
@@ -1552,6 +2108,35 @@ pr_json_array() {
     done <<<"$(printf '%s\n' "${1:-}" |
         sed -E 's/^pr=#([0-9]+) ([^ ]+)( (.*))?$/\1\t\2\t\4/')"
     printf ']'
+}
+
+hour_window_json() {
+    # hour_window_json -> the `hour` object sessions and status share (#129).
+    # `local` is the tool's own record when there is one, so an account window
+    # that disagrees with it is visible beside it instead of replacing it.
+    local local_json=null disagree=false
+    if [ -n "$HOUR_LOCAL_ENDS_AT" ]; then
+        local_json=$(printf '{"started_at": %s, "ends_at": %s}' \
+            "$(json_nullable_str "$HOUR_LOCAL_STARTED_AT")" \
+            "$(json_nullable_str "$HOUR_LOCAL_ENDS_AT")")
+    fi
+    [ "$HOUR_DISAGREE" = 0 ] || disagree=true
+    printf '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
+        "$(json_nullable_str "$HOUR_STARTED_AT")" \
+        "$(json_nullable_str "$HOUR_ENDS_AT")" \
+        "$(json_nullable_num "$HOUR_REMAINING")" \
+        "$(json_str "$HOUR_STATE")" \
+        "$(json_nullable_str "$HOUR_SOURCE")" \
+        "$local_json" "$disagree"
+}
+
+hour_reuse_json() {
+    # hour_reuse_json -> status's one-line reuse verdict as one object. The
+    # remaining_seconds is the window's own, null when nothing was recorded.
+    printf '{"verdict": %s, "reason": %s, "remaining_seconds": %s}' \
+        "$(json_str "$(hour_reuse_verdict)")" \
+        "$(json_nullable_str "$(hour_reuse_reason)")" \
+        "$(json_nullable_num "$HOUR_REMAINING")"
 }
 
 # ---- state classification and evidence ----
@@ -2255,8 +2840,13 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 ## Deliverable
 
 Implement the issue end to end in this worktree. Follow the repository's
-existing conventions. Add or update the tests the change needs. Run the
-relevant checks and report exactly what was run.
+existing conventions. Add or update the tests the change needs.
+
+While you iterate, run the one area file your change touches
+(\`. test/lib.sh && . test/<area>.sh\`); the full pair is for the commit. Both
+runners take a shared lock, so worktrees that run a suite at the same time
+queue instead of saturating the machine, and a suite that had to wait says so.
+Report exactly what was run.
 
 ## Constraints
 
@@ -3792,6 +4382,14 @@ start() {
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+    # The first proven submission opens the paid hour. Record the window it
+    # bought next to the worktree, so a later reuse knows when /new stops being
+    # free instead of assuming 60 minutes from the process start (#129).
+    if hour_record "$wt"; then
+        ready_note "$wt" "hour=started_at=${HOUR_LOCAL_STARTED_AT:--} ends_at=${HOUR_LOCAL_ENDS_AT:--}"
+        note "hour_started_at=${HOUR_LOCAL_STARTED_AT:--}"
+        note "hour_ends_at=${HOUR_LOCAL_ENDS_AT:--}"
+    fi
     # The switch has done its work: the snapshot goes back now, before any
     # later step can fail with the client's key still on this launch's model.
     model_key_put_back "$wt"
@@ -4104,6 +4702,17 @@ status() {
         fi
     fi
 
+    # The paid hour behind `reuse` (#129): the account's admittedAt/expiresAt
+    # for a live session when the server answers, otherwise the window start
+    # recorded at the first proven submission. account_read is bounded by its
+    # own timeout and answers `unconfigured` without a token, so it can never
+    # hang a status or make one fail.
+    if [ "$running" = 1 ] && account_read; then
+        hour_window "$name" 1
+    else
+        hour_window "$name" 0
+    fi
+
     # The hours reading is the live pane when it carries one, otherwise the
     # ledger's last line with its age. A live read is what this run observed;
     # a cached one is never printed without that age (#108).
@@ -4118,6 +4727,26 @@ status() {
     fi
     if [ "$json" = 0 ]; then
         printf '%s\n' "$hours"
+        case "$HOUR_STATE" in
+            active)
+                printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_REMAINING" "$HOUR_SOURCE"
+                ;;
+            expired)
+                printf 'hour=expired ends_at=%s source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_SOURCE"
+                ;;
+            *) printf 'hour=unknown\n' ;;
+        esac
+        if [ "$HOUR_DISAGREE" = 1 ]; then
+            printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
+                "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
+        fi
+        case "$HOUR_STATE" in
+            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+            expired) printf 'reuse=no reason=expired\n' ;;
+            *) printf 'reuse=unknown reason=no-record\n' ;;
+        esac
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -4208,6 +4837,8 @@ status() {
     printf '    "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
+    printf '  "hour": %s,\n' "$(hour_window_json)"
+    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -4371,7 +5002,7 @@ sessions() {
     local no_gh=0 json=0 name wt worktree running state idle activity now idle_secs
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
-    local finished=no finished_count=0 source=pane
+    local finished=no finished_count=0 source=pane acct=0
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -4388,6 +5019,15 @@ sessions() {
     esac
     tmux=$(tmux_bin 2>/dev/null || true)
     now=$(date +%s)
+
+    # One account answer for the whole table, and only while there is exactly
+    # one live session: the API names the account's active session by its
+    # window, not by the tool's session name, so with several live rows the
+    # answer cannot be attributed to one of them (#129).
+    acct=0
+    if [ "$(live_session_count)" = 1 ] && account_read; then
+        acct=1
+    fi
 
     while IFS= read -r name; do
         [ -n "$name" ] || continue
@@ -4509,6 +5149,15 @@ sessions() {
             hours=-
         fi
 
+        # The paid-hour window: the account's row for a live session when the
+        # table could read one, otherwise the record start wrote. A stopped
+        # row never borrows the live session's account answer.
+        if [ "$running" = yes ]; then
+            hour_window "$name" "$acct"
+        else
+            hour_window "$name" 0
+        fi
+
         if [ -n "$prs" ] && [ "$branch" != '-' ]; then
             pr=$(printf '%s\n' "$prs" |
                 awk -v b="$branch" '$1 == b { print $2; exit }')
@@ -4541,7 +5190,8 @@ sessions() {
             printf '      "value": %s,\n' "$(json_nullable_str "$HOURS_VALUE")"
             printf '      "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
             printf '      "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
-            printf '    }\n'
+            printf '    },\n'
+            printf '    "hour": %s\n' "$(hour_window_json)"
             printf '  }'
         elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
             [ -n "$pr" ] || pr=-
@@ -4676,20 +5326,31 @@ hours() {
 }
 
 models() {
-    # models [NAME] [--json] -> the models the client's /model picker offers,
-    # read from a live session. The client has no catalog command and no
-    # --model flag, so the picker is the catalog: it is opened with /model,
-    # walked to the end of the list (the frame draws one page and the arrow
-    # keys scroll the rest into view), and closed with Escape, which leaves
-    # the session as it was. Nothing is submitted, so the walk spends no
-    # hours. Only a resting session is touched: a turn in flight or a refused
-    # session gets no keys at all.
-    local name="" json=0 tmux="" session="" wt="" pane="" opened=0 free_only=0
-    local listed="" rows="" n pr sel step=0 count=0 first=1
+    # models [NAME] [--free] [--json] [--source pane|account] -> the models the
+    # client offers. The pane source is the default: the client has no catalog
+    # command and no --model flag, so the picker is the catalog, opened with
+    # /model, walked to the end of the list (the frame draws one page and the
+    # arrow keys scroll the rest into view) and closed with Escape, which
+    # leaves the session as it was. Nothing is submitted, so the walk spends
+    # no hours. Only a resting session is touched: a turn in flight or a
+    # refused session gets no keys at all. --source account asks the account
+    # API instead (#135), so it needs no session and no tmux; it falls back to
+    # the pane when there is no token, no curl, no network or no catalog it can
+    # read, and names a rejected token rather than an unknown list.
+    local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
+    local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
+    local count=0 free_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
             --free) free_only=1; shift ;;
+            --source)
+                case "${2:-}" in
+                    pane|account) want=$2 ;;
+                    *) die 'models: --source must be pane or account' ;;
+                esac
+                shift 2
+                ;;
             -h|--help) usage; exit 0 ;;
             -*) die "models: unsupported argument: $1" ;;
             *)
@@ -4698,6 +5359,54 @@ models() {
                 ;;
         esac
     done
+    if [ "$want" = account ]; then
+        [ -z "$name" ] || die 'models: --source account needs no NAME'
+        if account_models; then
+            rows=$ACCOUNT_MODELS
+            if [ "$free_only" = 1 ]; then
+                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+            fi
+            count=$(printf '%s\n' "$rows" | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" |
+                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            if [ "$json" = 1 ]; then
+                printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
+                    "$count" "$free_n"
+                while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$first" = 1 ] || printf ',\n'
+                    first=0
+                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                        "$(json_str "$n")" "$(json_str "$h")" \
+                        "$(json_nullable_str "$pr")" \
+                        "$(account_daily_json "$recent" "$limit" "$reset")"
+                done <<<"$rows"
+                printf '\n  ]\n}\n'
+                return 0
+            fi
+            while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                printf 'model=%s hours=%s\n' "$n" "$h"
+            done <<<"$rows"
+            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            return 0
+        fi
+        if [ "$ACCOUNT_STATE" = unauthorized ]; then
+            # The server answered and said no: a token is a fixable thing,
+            # so the list is named as that rather than as an unknown one.
+            if [ "$json" = 1 ]; then
+                printf '{"session": null, "count": 0, "free": 0, "source": "account", "status": "unauthorized", "models": []}\n'
+            else
+                note 'model=none session=- source=account status=unauthorized'
+                note "hint=log in again with the Freebuff client to refresh $(account_credentials_file)"
+            fi
+            exit 2
+        fi
+        # No verdict on the catalog (no token, no curl, a timeout, a body
+        # without one): the pane is still an observation, so name the state
+        # and read it as the default source does.
+        note_account=$ACCOUNT_STATE
+    fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$name" ]; then
         valid_name "$name" || die "models: invalid name"
@@ -4707,6 +5416,7 @@ models() {
         session=$(live_sessions | head -n 1)
     fi
     if [ -z "$session" ]; then
+        [ -z "$note_account" ] || note "account=$note_account"
         note 'model=none'
         die "models: no live fb-* session to read the picker from; start one first"
     fi
@@ -4770,9 +5480,17 @@ models() {
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
     fi
+    free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
+        [ -n "$n" ] || continue
+        [ "$(model_hours_cost "$pr")" = free ] || continue
+        printf '.\n'
+    done | grep -c . || true)
     if [ "$json" = 1 ]; then
-        printf '{\n  "session": %s,\n  "count": %s,\n  "models": [\n' \
-            "$(json_str "$session")" "$count"
+        printf '{\n  "session": %s,\n  "count": %s,\n  "free": %s,\n  "source": "pane",\n' \
+            "$(json_str "$session")" "$count" "$free_n"
+        [ -z "$note_account" ] ||
+            printf '  "account": %s,\n' "$(json_str "$note_account")"
+        printf '  "models": [\n'
         while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
@@ -4784,6 +5502,7 @@ models() {
         printf '\n  ]\n}\n'
         return 0
     fi
+    [ -z "$note_account" ] || note "account=$note_account"
     while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         printf 'model=%s hours=%s\n' "$n" "$(model_hours_cost "$pr")"
@@ -5252,6 +5971,273 @@ monitor_append() {
     chmod 600 "$ledger" 2>/dev/null || true
 }
 
+monitor_first_seen() {
+    # monitor_first_seen LEDGER FINGERPRINT -> the earliest ts the ledger
+    # recorded for that fingerprint, or nothing. A filed issue's first-seen is
+    # the monitor's own history, not the run that happened to file it.
+    local ledger="$1" fp="$2"
+    [ -f "$ledger" ] || return 0
+    awk -v fp="$fp" '
+        function str(line, key,    pat, v, at, q) {
+            pat = "\"" key "\":\""
+            at = index(line, pat)
+            if (!at) return ""
+            v = substr(line, at + length(pat))
+            q = index(v, "\"")
+            if (q) v = substr(v, 1, q - 1)
+            return v
+        }
+        function num(line, key,    pat, v, at) {
+            pat = "\"" key "\":"
+            at = index(line, pat)
+            if (!at) return 0
+            v = substr(line, at + length(pat))
+            sub(/[^0-9].*/, "", v)
+            return v + 0
+        }
+        str($0, "fingerprint") == fp {
+            ts = num($0, "ts")
+            if (!seen || ts < first) { first = ts; seen = 1 }
+        }
+        END { if (seen) printf "%s", first }
+    ' "$ledger" 2>/dev/null || true
+}
+
+monitor_window() {
+    # monitor_window EVIDENCE -> the last twelve normalised lines of the pane
+    # the classifier read. That window is the chrome; the scrollback above it
+    # can hold the user's prompt, tool output or file text and is never part
+    # of what leaves the machine. A verdict from a file leaves no pane here.
+    printf '%s\n' "$1" |
+        awk '/^pane_begin$/ { on = 1; next } /^pane_end$/ { on = 0; next } on' |
+        normalise_window | tail -n 12
+}
+
+monitor_evidence() {
+    # monitor_evidence EVIDENCE -> the --explain block minus the pane it
+    # quoted. The window above is what travels, so the block's own pane copy
+    # (a wider scrollback) and its hash are dropped; the hash is the
+    # fingerprint the issue marker carries anyway.
+    printf '%s\n' "$1" | awk '
+        /^pane_begin$/ { on = 1; next }
+        /^pane_end$/ { on = 0; next }
+        on { next }
+        /^window_sha256=/ { next }
+        { print }'
+}
+
+redact_escape() {
+    # redact_escape TEXT -> TEXT with the regex metacharacters escaped, so a
+    # path is matched literally instead of as a pattern. A HOME with a dot or
+    # a dash is otherwise a regex, and a worktree name with one matches
+    # something else entirely.
+    printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\]/\\&/g'
+}
+
+redact_window() {
+    # redact_window (stdin) -> text fit to leave the machine: $HOME becomes
+    # ~, a worktree path <worktree>, an email <email>, and a long hex or
+    # base64 run <token>. Paths are replaced by their literal text, so no
+    # character in a real path is ever read as a pattern. Only the reported
+    # window should come through here; the fingerprint travels in the marker.
+    local -a rules=(-e 's/[[:space:]]+$//'
+        -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}/<email>/g'
+        -e 's/[0-9a-fA-F]{16,}/<token>/g'
+        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g')
+    local home root
+    home="${HOME:-}"
+    root=$(redact_escape "$ROOT/.worktrees")
+    # The worktree rule runs first: a checkout under HOME would otherwise be
+    # redacted to a path shaped like ~/... instead of <worktree>.
+    rules=(-e "s|($root)/[^/[:space:]]*|<worktree>|g" "${rules[@]}")
+    if [ -n "$home" ]; then
+        rules=(-e "s|$(redact_escape "$home")|~|g" "${rules[@]}")
+    fi
+    sed -E "${rules[@]}"
+}
+
+state_issue_note() {
+    # state_issue_note JSON OUTCOME NAME FP [URL [TITLE [BODY]]] -> one filing
+    # decision. The plain line is key=value, with the body under it; --json is
+    # one object, so a consumer that parses every line of --json output keeps
+    # working. NAME and FP are empty for a decision about the whole run.
+    local json="$1" outcome="$2" name="$3" fp="$4" url="${5:-}"
+    local title="${6:-}" body="${7:-}" line
+    if [ "$json" = 1 ]; then
+        printf '{"file_issue":%s,"name":%s,"fingerprint":%s,"url":%s' \
+            "$(json_str "$outcome")" "$(json_nullable_str "$name")" \
+            "$(json_nullable_str "$fp")" "$(json_nullable_str "$url")"
+        [ -z "$title" ] || printf ',"title":%s' "$(json_str "$title")"
+        [ -z "$body" ] || printf ',"body":%s' "$(json_str "$body")"
+        printf '}\n'
+        return 0
+    fi
+    line=$outcome
+    [ -z "$name" ] || line+=" name=$name"
+    [ -z "$fp" ] || line+=" fingerprint=$fp"
+    [ -z "$url" ] || line+=" url=$url"
+    [ -z "$title" ] || line+=" title=$title"
+    note "$line"
+    [ -z "$body" ] || note "$body"
+}
+
+state_issue_ledger() {
+    # state_issue_ledger FILE -> the fingerprints this machine already filed,
+    # one per line. GitHub is the shared truth; this is the layer that still
+    # answers when the network is down or the issue came from another machine.
+    [ -f "$1" ] || return 0
+    sed -n 's/^ts=[0-9][0-9]* fp=\([0-9a-fA-F][0-9a-fA-F]*\) .*/\1/p' "$1"
+}
+
+state_issue_known() {
+    # state_issue_known FPS FP -> 0 when FP is already in the newline list
+    printf '%s\n' "$1" | grep -qxF -- "$2"
+}
+
+state_issue_record() {
+    # state_issue_record FILE FP NAME -> one line per filed fingerprint. A
+    # dry run never calls it: it reports what a real run would file, and
+    # recording would make that real run answer dedup.
+    (umask 077; printf 'ts=%s fp=%s name=%s\n' "$(date +%s)" "$2" "$3" >>"$1") ||
+        die "monitor: cannot write issue ledger: $1"
+}
+
+state_issue_ignored() {
+    # state_issue_ignored FP -> 0 when .state-monitor-ignore silences it. The
+    # file is one fingerprint per line, and a `#` comment is allowed so the
+    # reason a chrome is benign can live beside it.
+    local file="$ROOT/$STATE_IGNORE"
+    [ -f "$file" ] || return 1
+    sed -e 's/#.*$//' -e 's/[[:space:]]//g' "$file" | grep -qxF -- "$1"
+}
+
+state_issue_ignore_add() {
+    # state_issue_ignore_add FP -> record FP once, so --ignore-fp is a
+    # persistent silence rather than this run's opinion.
+    state_issue_ignored "$1" && return 0
+    printf '%s\n' "$1" >>"$ROOT/$STATE_IGNORE" ||
+        die "monitor: cannot write $ROOT/$STATE_IGNORE"
+}
+
+state_issue_known_fps() {
+    # state_issue_known_fps SLUG -> the fingerprints already marked on an
+    # issue, one per line. One `gh issue list` per run over the label, not a
+    # search: the search index lags right after a creation, which is exactly
+    # when a repeated scan runs. A failure returns 1, and the caller files
+    # nothing rather than guess what is already open.
+    local slug="$1" bodies
+    bodies=$("${GH_BIN:-gh}" issue list -R "$slug" --label state-unknown \
+        --state all --limit 200 --json body --jq '.[].body' 2>/dev/null) ||
+        return 1
+    printf '%s\n' "$bodies" |
+        sed -n 's/.*<!-- freebuff-state-fp: \([0-9a-fA-F][0-9a-fA-F]*\) -->.*/\1/p'
+}
+
+state_issue_version() {
+    # state_issue_version -> a short label for the copy that filed the issue:
+    # the commit of the checkout it runs from. The shipped file carries no
+    # version string, so a copy outside a checkout says so instead of
+    # inventing one.
+    local dir ref=''
+    dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]:-.}")" 2>/dev/null && pwd) || dir=''
+    if [ -n "$dir" ]; then
+        ref=$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)
+    fi
+    printf '%s' "${ref:-unknown}"
+}
+
+state_issue_body() {
+    # state_issue_body FP NAME FIRST LAST VERSION WINDOW EVIDENCE -> the body
+    # of one state-unknown issue. The marker is the first line so the label
+    # query needs no prose, and everything after it is what a reader needs to
+    # recognise the chrome. Both the window and the evidence are already
+    # redacted; the timestamps are epoch seconds, which needs no date tool.
+    printf '%s\n' \
+        "<!-- freebuff-state-fp: $1 -->" \
+        '' \
+        'A live session pane matched no state rule, so `monitor` reports' \
+        '`state=unknown`. This issue was filed automatically by' \
+        '`spawn-freebuff-agent monitor --file-issues`; close it once the chrome' \
+        'is classified, or silence it with `--ignore-fp`.' \
+        '' \
+        "- fingerprint: \`$1\`" \
+        "- session: \`fb-$2\`" \
+        "- first seen: $3 (epoch)" \
+        "- last seen: $4 (epoch)" \
+        "- tool: spawn-freebuff-agent $5" \
+        '' \
+        '### Window' \
+        '' \
+        'The last twelve normalised lines of chrome, redacted:' \
+        '' \
+        '```' \
+        "$6" \
+        '```' \
+        '' \
+        '### Evidence' \
+        '' \
+        '```' \
+        "$7" \
+        '```'
+}
+
+state_issue_file() {
+    # state_issue_file NAME FP EVIDENCE NOW -> one decision for one unknown
+    # pane, printed as a report. Filing needs a window that survived
+    # redaction, no --ignore-fp silence, a fingerprint nobody has filed and
+    # room under --max-issues; every other outcome is said out loud instead of
+    # being dropped. The STATE_ISSUES_* variables come from monitor.
+    local name="$1" fp="$2" block="$3" now="$4"
+    local window evidence first title body url
+    window=$(monitor_window "$block" | redact_window)
+    # An empty report is not evidence: a body with the chrome removed says
+    # nothing about the pane and would only be noise in the tracker.
+    if [ -z "$(printf '%s' "$window" | tr -d '[:space:]')" ]; then
+        state_issue_note "$STATE_ISSUES_JSON" skipped=empty-window "$name" "$fp"
+        return 0
+    fi
+    if state_issue_ignored "$fp"; then
+        state_issue_note "$STATE_ISSUES_JSON" skipped=ignored "$name" "$fp"
+        return 0
+    fi
+    if state_issue_known "$STATE_ISSUES_KNOWN" "$fp"; then
+        state_issue_note "$STATE_ISSUES_JSON" dedup=hit "$name" "$fp"
+        return 0
+    fi
+    if [ "$STATE_ISSUES_COUNT" -ge "$STATE_ISSUES_MAX" ]; then
+        state_issue_note "$STATE_ISSUES_JSON" skipped=max-issues "$name" "$fp"
+        return 0
+    fi
+    first=$(monitor_first_seen "$STATE_ISSUES_LEDGER" "$fp")
+    is_num "$first" || first=$now
+    evidence=$(monitor_evidence "$block" | redact_window)
+    title="monitor: unknown pane state (fp ${fp:0:12})"
+    body=$(state_issue_body "$fp" "$name" "$first" "$now" \
+        "$(state_issue_version)" "$window" "$evidence")
+    if [ "$STATE_ISSUES_DRY" = 1 ]; then
+        state_issue_note "$STATE_ISSUES_JSON" would-file "$name" "$fp" \
+            '' "$title" "$body"
+        return 0
+    fi
+    # The label is created on first use and tolerated afterwards: --force is
+    # an update when it exists, and a failure here must not stop the filing.
+    "${GH_BIN:-gh}" label create state-unknown -R "$STATE_ISSUES_SLUG" --force \
+        --color B60205 --description 'a pane no state rule could classify' \
+        >/dev/null 2>&1 || true
+    if url=$("${GH_BIN:-gh}" issue create -R "$STATE_ISSUES_SLUG" \
+        --label state-unknown --title "$title" --body "$body" 2>/dev/null); then
+        url=$(printf '%s\n' "$url" | tail -n 1)
+        STATE_ISSUES_COUNT=$((STATE_ISSUES_COUNT + 1))
+        # The run's own memory first, so a second session with the same chrome
+        # in this scan is already a hit without another API call.
+        STATE_ISSUES_KNOWN+=$'\n'"$fp"
+        state_issue_record "$ROOT/$STATE_ISSUE_LEDGER" "$fp" "$name"
+        state_issue_note "$STATE_ISSUES_JSON" filed "$name" "$fp" "$url"
+    else
+        state_issue_note "$STATE_ISSUES_JSON" skipped=gh-failed "$name" "$fp"
+    fi
+}
+
 monitor_scan() {
     # monitor_scan LEDGER STUCK_AFTER MAX_BYTES FAIL_ON JSON -> one scan of
     # every live session. classify_state reads the pane once per session (and
@@ -5306,6 +6292,12 @@ monitor_scan() {
             record=$(monitor_record "$now" "$name" "$state" "$prev" "$rule" "$fp" "$stuck")
             monitor_append "$ledger" "$max" "$record"
             monitor_print "$record" '' "$json"
+            # Filing follows the recorded transition, not every poll: a chrome
+            # that stays unknown for an hour is one sighting, and the dedup
+            # layers would otherwise print a hit on every scan.
+            if [ "$STATE_ISSUES_ON" = 1 ] && [ "$state" = unknown ]; then
+                state_issue_file "$name" "$fp" "$block" "$now"
+            fi
             # A flap is reported where it is crossed, so one burst of
             # transitions is one report rather than one per further poll.
             [ $((transitions + 1)) -eq $((MONITOR_FLAP_LIMIT + 1)) ] || continue
@@ -5330,6 +6322,8 @@ monitor_scan() {
 monitor() {
     local interval="$MONITOR_INTERVAL" once=0 stuck_after="$MONITOR_STUCK_AFTER"
     local json=0 ledger='' max="$MONITOR_LEDGER_MAX" fail_on='' rc=0 dir
+    local file_issues=0 max_issues="$MONITOR_MAX_ISSUES" dry=0 ignore_fp=''
+    local slug='' known=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --interval) interval=${2:-}; shift 2 ;;
@@ -5339,6 +6333,10 @@ monitor() {
             --ledger) ledger=${2:-}; shift 2 ;;
             --ledger-max-bytes) max=${2:-}; shift 2 ;;
             --fail-on) fail_on=${2:-}; shift 2 ;;
+            --file-issues) file_issues=1; shift ;;
+            --max-issues) max_issues=${2:-}; shift 2 ;;
+            --dry-run) dry=1; shift ;;
+            --ignore-fp) ignore_fp=${2:-}; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             *) die "monitor: unsupported argument: $1" ;;
         esac
@@ -5349,16 +6347,55 @@ monitor() {
     is_num "$max" || die "monitor: --ledger-max-bytes must be a number"
     [ "$max" -gt 0 ] ||
         die "monitor: --ledger-max-bytes must be greater than zero"
+    is_num "$max_issues" || die "monitor: --max-issues must be a number"
     case "$fail_on" in
         ''|unknown) ;;
         *) die "monitor: --fail-on must be unknown" ;;
     esac
+    if [ -n "$ignore_fp" ]; then
+        case "$ignore_fp" in
+            *[!0-9a-fA-F]*) die "monitor: --ignore-fp must be a hex fingerprint" ;;
+        esac
+    fi
     [ -n "$ledger" ] || ledger="$ROOT/$STATE_LEDGER"
     dir=$(dirname -- "$ledger")
     [ -d "$dir" ] || die "monitor: ledger directory does not exist: $dir"
     # The ledger is runtime state in the repository root like the other two, so
     # a repo that only ever ran the monitor still cannot commit it.
     ensure_excludes
+
+    # Filing state (#44) is off unless asked for, and each layer reads what it
+    # can once per run: the label set is shared, the ledger is local, and both
+    # are needed before the first scan so the first unknown is deduped too.
+    STATE_ISSUES_ON=0
+    STATE_ISSUES_SLUG=''
+    STATE_ISSUES_KNOWN=''
+    STATE_ISSUES_MAX=$max_issues
+    STATE_ISSUES_DRY=$dry
+    STATE_ISSUES_JSON=$json
+    STATE_ISSUES_LEDGER=$ledger
+    STATE_ISSUES_COUNT=0
+    if [ -n "$ignore_fp" ]; then
+        state_issue_ignore_add "$ignore_fp"
+    fi
+    if [ "$file_issues" = 1 ]; then
+        slug=$(repo_slug)
+        if [ -z "$slug" ]; then
+            printf 'monitor: no GitHub origin here; --file-issues files nothing\n' >&2
+            state_issue_note "$json" skipped=no-repo '' ''
+        elif ! command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+            printf 'monitor: gh not found; --file-issues files nothing\n' >&2
+            state_issue_note "$json" skipped=gh-missing '' ''
+        elif ! known=$(state_issue_known_fps "$slug"); then
+            printf 'monitor: gh could not list %s issues (not authenticated?); --file-issues files nothing\n' \
+                "$slug" >&2
+            state_issue_note "$json" skipped=gh-unavailable '' ''
+        else
+            STATE_ISSUES_ON=1
+            STATE_ISSUES_SLUG=$slug
+            STATE_ISSUES_KNOWN="$known"$'\n'"$(state_issue_ledger "$ROOT/$STATE_ISSUE_LEDGER")"
+        fi
+    fi
 
     while :; do
         rc=0
@@ -5374,6 +6411,7 @@ monitor() {
 # The static snapshot and the served page, both over `sessions --json`.
 snapshot_html() {
     # snapshot_html FILE JSON WATCH [LINK_PREFIX] [NOTE] [FORM_NONCE] [FLASH]
+    # [SEND_MAX]
     # -> one self-contained page. `sessions --json` is the input: fixed keys,
     # one per line, so the reader below is a field scan rather than a general
     # JSON parser. WATCH is empty for a one shot snapshot and a whole number of
@@ -5381,11 +6419,12 @@ snapshot_html() {
     # should carry a terminal link per session; NOTE is one line under the
     # header. FORM_NONCE adds the action forms and is empty for a static
     # snapshot, which stays read-only; FLASH is the output of an action that
-    # redirected here (the gc report) and is shown above the cards.
+    # redirected here (the gc report) and is shown above the cards. SEND_MAX
+    # is the send form's textarea hint, matching the server's --send-max.
     # The CSS is inlined from gui/page.css, shared with gui/server.py's action
     # pages, so the page stays a single file with no external asset.
     local file="$1" json="$2" watch="$3" link_prefix=${4:-} note_text=${5:-}
-    local form_nonce=${6:-} flash_text=${7:-}
+    local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local line key value name state idle watcher worktree result branch pr
     local model_name model_hours in_model=0
     local tests="" commit="" wt generated total=0 live=0 trees=0 cards='' card
@@ -5485,6 +6524,10 @@ snapshot_html() {
                             card+=$(action_form "$form_nonce" \
                                 "/api/session/$name/stop?graceful=1" \
                                 'Stop (graceful)')
+                            # `send` types into the agent, so it gets the
+                            # collapsed form and the confirmation box (#54).
+                            card+=$(send_form "$form_nonce" "$name" \
+                                "$send_max")
                             card+='</div>'$'\n'
                             ;;
                     esac
@@ -5583,7 +6626,7 @@ snapshot_html() {
         fi
         printf '</main>\n'
         if [ -n "$form_nonce" ]; then
-            printf '<footer>Actions are plain server-rendered forms; no script. Stop asks for confirmation before it acts.</footer>\n'
+            printf '<footer>Actions are plain server-rendered forms; no script. Stop asks for confirmation before it acts; Send needs its box ticked.</footer>\n'
         else
             printf '<footer>Read-only view from spawn-freebuff-agent sessions --json. No script.</footer>\n'
         fi
@@ -5600,7 +6643,7 @@ gui() {
     # of the CLI works on a host that does not have it.
     local snapshot='' watch='' no_gh=0 serve=0 first=1 json args py dir
     local links='' note_text='' ttyd=0 interactive=0 source=pane
-    local form_nonce='' flash_file='' flash_text=''
+    local form_nonce='' flash_file='' flash_text='' send_max=2000
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -5615,6 +6658,7 @@ gui() {
             --terminal-note) note_text=${2:-}; shift 2 ;;
             --form-nonce) form_nonce=${2:-}; shift 2 ;;
             --flash-file) flash_file=${2:-}; shift 2 ;;
+            --send-max) send_max=${2:-}; passthrough+=(--send-max "${2:-}"); shift 2 ;;
             --port|--host|--token|--allow-host)
                 [ $# -ge 2 ] || die "gui: $1 needs a value"
                 passthrough+=("$1" "$2"); shift 2 ;;
@@ -5627,6 +6671,9 @@ gui() {
         pane|log|concord|auto) ;;
         *) die "gui: --source must be pane, log, concord or auto" ;;
     esac
+    if ! is_num "$send_max" || [ "$send_max" -lt 1 ]; then
+        die "gui: --send-max must be a positive number of characters"
+    fi
 
     if [ "$serve" = 0 ] && { [ "$ttyd" = 1 ] || [ "$interactive" = 1 ]; }; then
         die "gui: --ttyd and --interactive belong to --serve"
@@ -5665,7 +6712,7 @@ gui() {
             flash_text=$(cat "$flash_file")
         fi
         snapshot_html "$snapshot" "$json" "$watch" "$links" "$note_text" \
-            "$form_nonce" "$flash_text"
+            "$form_nonce" "$flash_text" "$send_max"
         if [ "$first" = 1 ]; then
             note "snapshot=$snapshot"
             [ -z "$watch" ] || note "watch_seconds=$watch"

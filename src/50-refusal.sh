@@ -237,6 +237,8 @@ account_read() {
     ACCOUNT_HOURS=''
     ACCOUNT_PRICES=''
     ACCOUNT_PRICE=''
+    ACCOUNT_SESSION_START=''
+    ACCOUNT_SESSION_END=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -305,6 +307,31 @@ account_read() {
             grep -o '"[^"]*"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
             sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*([0-9]+)$/\1=\2/' || true)
     fi
+    # The same answer can carry the live session's paid-hour row, in the CLI's
+    # own field names. It is optional: an answer without one still gives the
+    # daily figures. The row is the first flat object carrying `admittedAt`, so
+    # a later `expiresAt` in another object is never paired with it (the same
+    # trap #153 fixed for `remaining`/`limit`). Milliseconds are dropped: the
+    # tool reports whole seconds.
+    local row
+    row=$(printf '%s\n' "$flat" |
+        grep -o '{[^{}]*"admittedAt"[^{}]*}' | head -n 1 || true)
+    if [ -n "$row" ]; then
+        ACCOUNT_SESSION_START=$(printf '%s\n' "$row" |
+            grep -o '"admittedAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_END=$(printf '%s\n' "$row" |
+            grep -o '"expiresAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_START=$(printf '%s' "$ACCOUNT_SESSION_START" |
+            sed 's/\.[0-9]*Z$/Z/')
+        ACCOUNT_SESSION_END=$(printf '%s' "$ACCOUNT_SESSION_END" |
+            sed 's/\.[0-9]*Z$/Z/')
+        if [ -z "$ACCOUNT_SESSION_START" ] || [ -z "$ACCOUNT_SESSION_END" ]; then
+            ACCOUNT_SESSION_START=''
+            ACCOUNT_SESSION_END=''
+        fi
+    fi
     return 0
 }
 
@@ -344,6 +371,224 @@ hours_remaining() {
     REMAINING_HOURS=${fraction%%/*}
     REMAINING_SHOWN=$fraction
     REMAINING_SOURCE=pane
+    return 0
+}
+
+account_model_values() {
+    # account_model_values TEXT ID -> one `s:`, `n:` or `o:` line per value
+    # TEXT keys as ID: the string, the number and the flat object after it.
+    # awk's index() is a literal search, so a `/` or `.` in a model id is not
+    # a pattern, and only an id-keyed value is understood; anything else is
+    # absent, never guessed.
+    local text=${1-} id=${2-}
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            key = "\"" id "\""
+            from = 1
+            while ((i = index(substr(s, from), key)) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + length(key))
+                from = i + length(key)
+                sub(/^[[:space:]]*:[[:space:]]*/, "", rest)
+                c = substr(rest, 1, 1)
+                if (c == "\"") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "\"")
+                    if (j > 0) print "s:" substr(rest, 1, j - 1)
+                } else if (c == "{") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "}")
+                    if (j > 0) print "o:" substr(rest, 1, j - 1)
+                } else {
+                    n = ""
+                    for (k = 1; k <= length(rest); k++) {
+                        ch = substr(rest, k, 1)
+                        if (ch ~ /[0-9.+-]/) n = n ch
+                        else break
+                    }
+                    if (n != "") print "n:" n
+                }
+            }
+        }'
+}
+
+account_pool_body() {
+    # account_pool_body TEXT ID -> the pool row for ID, from its `model` field
+    # to the next `model`, or 1 when the body has no pool for it. The live
+    # row nests `entitlementBreakdown` before `limit` (checked 2026-11-28), so
+    # the flat-object reader in account_model_values truncates it before the
+    # cap; this keeps the whole row so limit/recentCount/resetAt are readable.
+    local text=${1-} id=${2-}
+    [ -n "$id" ] || return 1
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            from = 1
+            while ((i = index(substr(s, from), "\"model\":\"")) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + 9)
+                q = index(rest, "\"")
+                if (q == 0) break
+                mid = substr(rest, 1, q - 1)
+                body = substr(rest, q + 1)
+                n = index(body, "\"model\":\"")
+                if (n > 0) body = substr(body, 1, n - 1)
+                if (mid == id) { print body; exit 0 }
+                from = i + 9
+            }
+            exit 1
+        }'
+}
+
+account_price_hours() {
+    # account_price_hours PRICE -> the hours an hour on the model costs, in
+    # the picker's vocabulary: `free` at zero and `2x` for ten Freebucks. The
+    # account prices a session in Freebucks and the daily pool runs five to
+    # the hour, the same /5 account_read divides by.
+    local price=${1:-0} value
+    value=$(awk -v n="$price" 'BEGIN {
+        v = n / 5
+        if (v == int(v)) printf "%d", v
+        else printf "%.1f", v
+    }')
+    if [ "$value" = 0 ]; then
+        printf 'free'
+    else
+        printf '%sx' "$value"
+    fi
+}
+
+account_daily_json() {
+    # account_daily_json RECENT LIMIT RESET -> the `daily` member models
+    # --json emits for one account row: null when the account gave no pool,
+    # otherwise its used count, cap and refill.
+    local recent=${1-} limit=${2-} reset=${3-}
+    if ! is_num "$limit"; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"recent_count": %s, "limit": %s, "reset_at": %s}' \
+        "$(json_nullable_num "$recent")" "$limit" "$(json_nullable_str "$reset")"
+}
+
+account_models() {
+    # account_models -> 0 when the account's catalog was read from ACCOUNT_URL,
+    # 1 with ACCOUNT_STATE naming why not (#135). ACCOUNT_MODELS carries one
+    # `name<TAB>hours<TAB>price<TAB>recent<TAB>limit<TAB>reset` line per model
+    # in catalog order, with `-` for a field the account did not give. It is
+    # the one GET account_read already makes, with the same token and
+    # timeout: `freebucks.prices` prices a model id in Freebucks and
+    # `rateLimitsByModel` gives its daily pool. A `catalog` (id -> display
+    # name) is used when the body carries one, but the live answer does not
+    # (checked 2026-11-28), so there the ids of those two maps are the
+    # catalog and the id is the name. A price wins over a pool, so a free model with a
+    # pool stays `free`; no price and a pool is the per-day cap the picker
+    # calls `daily`; neither is a row that needs a plan, `paid`. The tool
+    # ships no JSON parser, so the body is flattened and read with grep, sed
+    # and awk string searches, like account_read: a shape it does not know is
+    # `novalue` and the pane still answers.
+    local file token body rc=0 code flat catalog prices pairs id name price slice
+    local recent limit reset hours line
+    ACCOUNT_STATE=''
+    ACCOUNT_MODELS=''
+    file=$(account_credentials_file)
+    token=$(account_token "$file")
+    if [ -z "$token" ]; then
+        ACCOUNT_STATE=unconfigured
+        return 1
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        ACCOUNT_STATE=nocurl
+        return 1
+    fi
+    if body=$(curl -fsS -m "$ACCOUNT_TIMEOUT" -w '\n%{http_code}' \
+        -H "Authorization: Bearer $token" "$ACCOUNT_URL" 2>/dev/null); then
+        rc=0
+    else
+        rc=$?
+    fi
+    code=$(printf '%s\n' "$body" | tail -n 1)
+    body=$(printf '%s\n' "$body" | sed '$d')
+    if [ "$rc" -ne 0 ]; then
+        case "$code" in
+            401) ACCOUNT_STATE=unauthorized ;;
+            *) ACCOUNT_STATE=request ;;
+        esac
+        return 1
+    fi
+    flat=$(printf '%s' "$body" | tr -d '\r\n')
+    catalog=$(printf '%s\n' "$flat" |
+        grep -o '"catalog"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    pairs=$(printf '%s\n' "$catalog" |
+        grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*"(.*)"$/\1\t\2/' || true)
+    # The live answer reports no `catalog` at all (checked 2026-11-28): its
+    # model data is the two id-keyed maps, so there the id is the name. The
+    # keys of `freebucks.prices` and the `model` of every `rateLimitsByModel`
+    # row, in body order and deduped, are the catalog the account gave; a
+    # display name is simply not in this answer.
+    if [ -z "$pairs" ]; then
+        pairs=$(
+            {
+                printf '%s\n' "$prices" |
+                    grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*[0-9]+' |
+                    sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*[0-9]+$/\1/' || true
+                printf '%s\n' "$flat" |
+                    grep -oE '"model"[[:space:]]*:[[:space:]]*"[^"]*"' |
+                    sed -E 's/^"model"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' || true
+            } | awk 'NF && !seen[$0]++ { printf "%s\t%s\n", $0, $0 }'
+        )
+    fi
+    if [ -z "$pairs" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        [ -n "$name" ] || name=$id
+        price=$(account_model_values "$prices" "$id" |
+            sed -n 's/^n://p' | head -n 1 || true)
+        # The pool row is the object whose `model` is this id; it is not read
+        # with account_model_values because its nested entitlementBreakdown
+        # truncates the flat object before `limit`. A body whose pool rows
+        # carry no `model` field still has the id as the key, so the flat
+        # object is the fallback.
+        slice=$(account_pool_body "$flat" "$id" || true)
+        if [ -z "$slice" ]; then
+            slice=$(account_model_values "$flat" "$id" |
+                sed -n 's/^o://p' | head -n 1 || true)
+        fi
+        recent=$(printf '%s\n' "$slice" |
+            grep -o '"recentCount"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        limit=$(printf '%s\n' "$slice" |
+            grep -o '"limit"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        reset=$(printf '%s\n' "$slice" |
+            grep -o '"resetAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//' || true)
+        reset=$(printf '%s' "$reset" | sed 's/\.[0-9]*Z$/Z/')
+        if [ -n "$price" ]; then
+            hours=$(account_price_hours "$price")
+        elif is_num "$limit"; then
+            hours=daily
+        else
+            hours=paid
+        fi
+        line="$name"$'\t'"$hours"$'\t'"${price:--}"$'\t'"${recent:--}"$'\t'"${limit:--}"$'\t'"${reset:--}"
+        if [ -n "$ACCOUNT_MODELS" ]; then
+            ACCOUNT_MODELS="$ACCOUNT_MODELS"$'\n'"$line"
+        else
+            ACCOUNT_MODELS=$line
+        fi
+    done <<<"$pairs"
+    if [ -z "$ACCOUNT_MODELS" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
     return 0
 }
 
@@ -387,6 +632,198 @@ hours_read() {
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
     return 0
+}
+
+hour_iso() {
+    # hour_iso EPOCH -> the UTC second-precision stamp the JSON contract uses
+    # (`2026-11-27T10:00:00Z`). GNU date first, then BSD date, then awk's
+    # strftime: the tool may run under a date with only one of them, and a
+    # record is still better than none.
+    local epoch=${1-} out=''
+    is_num "$epoch" || return 1
+    out=$(date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -r "$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(TZ=UTC awk -v e="$epoch" \
+            'BEGIN { printf "%s", strftime("%Y-%m-%dT%H:%M:%SZ", e) }' \
+            2>/dev/null || true)
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+hour_epoch() {
+    # hour_epoch ISO -> epoch seconds, or 1 when no date here can parse it.
+    # Millisecond spellings are accepted because the account API sends
+    # `2026-11-27T11:00:00.000Z`; every path gets the same whole-second form.
+    local iso=${1-} out=''
+    [ -n "$iso" ] || return 1
+    iso=$(printf '%s' "$iso" | sed 's/\.[0-9]*Z$/Z/')
+    out=$(date -u -d "$iso" +%s 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(printf '%s\n' "$iso" | TZ=UTC awk -F'[-T:Z]' '
+            NF >= 6 {
+                t = mktime($1 " " $2 " " $3 " " $4 " " $5 " " $6)
+                if (t < 0) exit 1
+                printf "%d", t
+                exit 0
+            }' 2>/dev/null || true)
+    fi
+    is_num "$out" || return 1
+    printf '%s' "$out"
+}
+
+hour_record() {
+    # hour_record WORKTREE [START_EPOCH] -> write the paid-hour window the
+    # first proven submission opened. start is the only writer: the hour
+    # begins at admission, not at `tmux new-session`, so this is called after
+    # the send is proven and is never estimated from process uptime. The epoch
+    # is stored beside the stamp, so a date that can format but not parse still
+    # leaves a usable record. Sets HOUR_LOCAL_STARTED_AT/HOUR_LOCAL_ENDS_AT.
+    local wt=${1-} now=${2:-} ends
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    if ! is_num "$now"; then
+        now=$(date +%s 2>/dev/null || true)
+    fi
+    is_num "$now" || return 1
+    ends=$((now + HOUR_SECONDS))
+    HOUR_LOCAL_STARTED_AT=$(hour_iso "$now" || true)
+    HOUR_LOCAL_ENDS_AT=$(hour_iso "$ends" || true)
+    printf 'started_at=%s\nends_at=%s\nstarted_epoch=%s\nends_epoch=%s\n' \
+        "$HOUR_LOCAL_STARTED_AT" "$HOUR_LOCAL_ENDS_AT" "$now" "$ends" \
+        >"$wt/$HOUR_FILE" 2>/dev/null || return 1
+    return 0
+}
+
+hour_window() {
+    # hour_window NAME [ACCOUNT] -> the live session's paid-hour window into
+    # HOUR_* (#129). ACCOUNT=1 says account_read already ran and its answer may
+    # describe this session; the server's admittedAt/expiresAt is preferred
+    # then. Otherwise the tool's own `.supervisor-hour` record is the only
+    # source. A session with neither is `unknown`, never `active`: the account
+    # balance and the process start say nothing about when the hour began.
+    local name=${1-} account=${2:-0}
+    local wt="$ROOT/.worktrees/$name" file now
+    local started ends start_epoch ends_epoch local_ends
+    local server_start='' server_ends='' source=''
+    HOUR_STARTED_AT=''
+    HOUR_ENDS_AT=''
+    HOUR_REMAINING=''
+    HOUR_STATE=unknown
+    HOUR_SOURCE=''
+    HOUR_LOCAL_STARTED_AT=''
+    HOUR_LOCAL_ENDS_AT=''
+    HOUR_DISAGREE=0
+
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+
+    file="$wt/$HOUR_FILE"
+    local_ends=''
+    if [ -f "$file" ]; then
+        started=$(sed -n 's/^started_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends=$(sed -n 's/^ends_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        start_epoch=$(sed -n 's/^started_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends_epoch=$(sed -n 's/^ends_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        is_num "$start_epoch" || start_epoch=$(hour_epoch "$started" || true)
+        is_num "$ends_epoch" || ends_epoch=$(hour_epoch "$ends" || true)
+        if is_num "$ends_epoch"; then
+            local_ends=$ends_epoch
+            [ -n "$started" ] ||
+                started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+            [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+            HOUR_LOCAL_STARTED_AT=$started
+            HOUR_LOCAL_ENDS_AT=$ends
+        fi
+    fi
+
+    if [ "$account" = 1 ] && [ -n "$ACCOUNT_SESSION_END" ] &&
+        [ -n "$ACCOUNT_SESSION_START" ]; then
+        server_start=$ACCOUNT_SESSION_START
+        server_ends=$(hour_epoch "$ACCOUNT_SESSION_END" || true)
+    fi
+
+    if is_num "$server_ends"; then
+        source=account
+        ends_epoch=$server_ends
+        start_epoch=$(hour_epoch "$server_start" || true)
+        started=$server_start
+        ends=$ACCOUNT_SESSION_END
+        [ -n "$started" ] ||
+            started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+        [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+    elif is_num "$local_ends"; then
+        source=local
+        ends_epoch=$local_ends
+        started=$HOUR_LOCAL_STARTED_AT
+        ends=$HOUR_LOCAL_ENDS_AT
+    fi
+
+    if [ -n "$source" ] && is_num "$ends_epoch"; then
+        HOUR_SOURCE=$source
+        HOUR_STARTED_AT=$started
+        HOUR_ENDS_AT=$ends
+        if [ "$ends_epoch" -gt "$now" ]; then
+            HOUR_STATE=active
+            HOUR_REMAINING=$((ends_epoch - now))
+        else
+            HOUR_STATE=expired
+            HOUR_REMAINING=0
+        fi
+    fi
+
+    # Both sources present: a disagreement is reported, not corrected. The
+    # local record is written at the proven send, a moment after admission, so
+    # up to HOUR_SKEW seconds of difference is normal; beyond that, or an
+    # active/expired conflict, the two windows are both kept.
+    if is_num "$server_ends" && is_num "$local_ends"; then
+        local diff server_state local_state
+        diff=$((server_ends - local_ends))
+        [ "$diff" -ge 0 ] || diff=$((-diff))
+        [ "$diff" -le "$HOUR_SKEW" ] || HOUR_DISAGREE=1
+        if [ "$server_ends" -gt "$now" ]; then
+            server_state=active
+        else
+            server_state=expired
+        fi
+        if [ "$local_ends" -gt "$now" ]; then
+            local_state=active
+        else
+            local_state=expired
+        fi
+        [ "$server_state" = "$local_state" ] || HOUR_DISAGREE=1
+    fi
+    return 0
+}
+
+hour_reuse_verdict() {
+    # hour_reuse_verdict -> yes|no|unknown for a `/new` into this session. Only
+    # the window decides: while it is active the next message is admitted
+    # without a charge, after expiresAt it is a new admission and a new charge,
+    # and no window is `unknown` rather than an assumption either way.
+    case "$HOUR_STATE" in
+        active) printf 'yes' ;;
+        expired) printf 'no' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+hour_reuse_reason() {
+    # hour_reuse_reason -> why the reuse verdict is not `yes`, empty for yes
+    case "$HOUR_STATE" in
+        expired) printf 'expired' ;;
+        active) ;;
+        *) printf 'no-record' ;;
+    esac
 }
 
 refusal_notes() {

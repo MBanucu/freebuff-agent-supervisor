@@ -245,3 +245,192 @@ if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" star
     --model fast --ready-timeout 1 2>&1); then rc=0; else rc=$?; fi
 check test -z "$(printf '%s\n' "$out" | grep -F 'refused=hours' || true)"
 check test -d "$REPO/.worktrees/test-empty-model"
+
+# ---- the paid-hour window behind reuse (#129) ----
+# A session's hour starts at its first message, so the tool records it in
+# .supervisor-hour when start proves the submission, and reads the account
+# API's admittedAt/expiresAt first for a live session. The fake clock fixes
+# "now", so the active/expired boundary is exact instead of a sleep.
+REAL_DATE=$(command -v date)
+mkdir -p "$TMP/clock-bin"
+cat >"$TMP/clock-bin/date" <<FAKE
+#!/usr/bin/env bash
+if [ "\${1:-}" = '+%s' ]; then printf '%s\n' "\${FAKE_NOW:?}"; exit 0; fi
+exec "$REAL_DATE" "\$@"
+FAKE
+chmod +x "$TMP/clock-bin/date"
+iso_time() { date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'; }
+
+# No token: the local record is the only source and no request is made.
+rm -f "$FREEBUFF_CONFIG_DIR/credentials.json" "$FAKE_DIR/curl_body"
+fake_clear
+mkdir -p "$REPO/.worktrees/test-hour"
+printf 'Repo: owner/repo, Branch: `test/hour`\n' \
+    >"$REPO/.worktrees/test-hour/.task.md"
+HOUR_START=$(( $(date +%s) - 600 ))
+HOUR_END=$((HOUR_START + 3600))
+printf 'started_at=%s\nends_at=%s\n' \
+    "$(iso_time "$HOUR_START")" "$(iso_time "$HOUR_END")" \
+    >"$REPO/.worktrees/test-hour/.supervisor-hour"
+fake_session test-hour "$IDLE_PANE"
+
+# Active before the boundary: yes, with the local window.
+out=$(bash "$TOOL" --root "$REPO" status --no-gh --json test-hour)
+check json_ok "$out"
+check contains "$out" '"state": "active"'
+check contains "$out" '"source": "local"'
+check contains "$out" '"verdict": "yes"'
+check grep -qE '"remaining_seconds": (29|30)[0-9][0-9]' <<<"$out"
+check contains "$out" '"local": {"started_at": "'"$(iso_time "$HOUR_START")"'"'
+
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-hour)
+check contains "$out" 'hour=active'
+check contains "$out" 'source=local'
+check contains "$out" 'reuse=yes remaining='
+
+# The fake clock walks the same record across the boundary: still active one
+# second before, expired one second after, with the same file.
+if out=$(PATH="$TMP/clock-bin:$TMP/bin:$PATH" FAKE_NOW=$((HOUR_END - 1)) \
+    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" '"state": "active"'
+check contains "$out" '"remaining_seconds": 1'
+if out=$(PATH="$TMP/clock-bin:$TMP/bin:$PATH" FAKE_NOW=$((HOUR_END + 1)) \
+    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" '"state": "expired"'
+check contains "$out" '"remaining_seconds": 0'
+check contains "$out" '"verdict": "no"'
+check contains "$out" '"reason": "expired"'
+out=$(PATH="$TMP/clock-bin:$TMP/bin:$PATH" FAKE_NOW=$((HOUR_END + 1)) \
+    bash "$TOOL" --root "$REPO" status --no-gh test-hour)
+check contains "$out" 'hour=expired'
+check contains "$out" 'reuse=no reason=expired'
+
+# A live account answer is preferred: admittedAt/expiresAt, milliseconds
+# dropped, the remaining seconds against the same fake clock.
+printf '{"default":{"authToken":"tok-abc"}}\n' \
+    >"$FREEBUFF_CONFIG_DIR/credentials.json"
+printf '%s\n' '{"freebucks":{"daily":{"limit":105,"spent":80,"remaining":25,"resetAt":"2030-01-01T23:00:00.000Z"}},"session":{"status":"active","admittedAt":"2029-12-31T23:00:00.000Z","expiresAt":"2030-01-01T00:00:00.000Z","remainingMs":1234000}}' \
+    >"$FAKE_DIR/curl_body"
+printf '200\n' >"$FAKE_DIR/curl_http"
+printf '0\n' >"$FAKE_DIR/curl_status"
+if out=$(PATH="$TMP/clock-bin:$TMP/account-bin:$TMP/bin:$PATH" \
+    FAKE_NOW=1893454766 bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"source": "account"'
+check contains "$out" '"started_at": "2029-12-31T23:00:00Z"'
+check contains "$out" '"ends_at": "2030-01-01T00:00:00Z"'
+check contains "$out" '"remaining_seconds": 1234'
+check contains "$out" '"state": "active"'
+check contains "$out" '"verdict": "yes"'
+check grep -qF 'Authorization: Bearer tok-abc' "$FAKE_DIR/curl_args"
+# The local record is thousands of days away from the server's window, so both
+# are reported instead of one being corrected.
+check contains "$out" '"local": {"started_at": "'"$(iso_time "$HOUR_START")"'"'
+check contains "$out" '"disagree": true'
+
+# The server's window can also be expired, and then reuse is no.
+printf '%s\n' '{"freebucks":{"daily":{"limit":105,"remaining":25}},"session":{"status":"active","admittedAt":"2029-12-31T23:00:00.000Z","expiresAt":"2029-12-31T23:59:00.000Z"}}' \
+    >"$FAKE_DIR/curl_body"
+if out=$(PATH="$TMP/clock-bin:$TMP/account-bin:$TMP/bin:$PATH" \
+    FAKE_NOW=1893456060 bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$out" '"state": "expired"'
+check contains "$out" '"source": "account"'
+check contains "$out" '"verdict": "no"'
+check contains "$out" '"reason": "expired"'
+
+# A 200 with no session row keeps the local record rather than inventing one.
+printf '%s\n' '{"freebucks":{"daily":{"limit":105,"remaining":25}}}' \
+    >"$FAKE_DIR/curl_body"
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" \
+    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" '"source": "local"'
+check contains "$out" '"state": "active"'
+
+# A rejected token is not a window either: the local record still stands.
+: >"$FAKE_DIR/curl_body"
+printf '401\n' >"$FAKE_DIR/curl_http"
+printf '22\n' >"$FAKE_DIR/curl_status"
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" \
+    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" '"source": "local"'
+check contains "$out" '"state": "active"'
+
+# Neither source: unknown, never active, and reuse says so.
+rm -f "$REPO/.worktrees/test-hour/.supervisor-hour"
+printf '200\n' >"$FAKE_DIR/curl_http"
+printf '0\n' >"$FAKE_DIR/curl_status"
+: >"$FAKE_DIR/curl_body"
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" \
+    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"state": "unknown"'
+check contains "$out" '"started_at": null'
+check contains "$out" '"ends_at": null'
+check contains "$out" '"verdict": "unknown"'
+check contains "$out" '"reason": "no-record"'
+check contains "$out" '"local": null'
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-hour)
+check contains "$out" 'hour=unknown'
+check contains "$out" 'reuse=unknown reason=no-record'
+
+# sessions --json carries the same hour object per row; it does not borrow the
+# account answer while there is more than one live session.
+printf 'started_at=%s\nends_at=%s\n' \
+    "$(iso_time "$HOUR_START")" "$(iso_time "$HOUR_END")" \
+    >"$REPO/.worktrees/test-hour/.supervisor-hour"
+rm -f "$FREEBUFF_CONFIG_DIR/credentials.json"
+fake_session test-hour "$IDLE_PANE"
+if out=$(bash "$TOOL" --root "$REPO" sessions --no-gh --json); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"name": "test-hour"'
+check contains "$out" '"hour": {"started_at": "'"$(iso_time "$HOUR_START")"'"'
+check contains "$out" '"state": "active"'
+check contains "$out" '"source": "local"'
+
+# start records the window only once the first submission is proven.
+: >"$FAKE_DIR/ready"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+if PATH="$TMP/bin:$PATH" launch_brief test-hour-start 1301 --no-gh \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+HOUR_WT="$REPO/.worktrees/test-hour-start"
+check test -f "$HOUR_WT/.supervisor-hour"
+REC_START=$(sed -n 's/^started_epoch=//p' "$HOUR_WT/.supervisor-hour")
+REC_END=$(sed -n 's/^ends_epoch=//p' "$HOUR_WT/.supervisor-hour")
+check test "$((REC_END - REC_START))" -eq 3600
+check test -n "$(sed -n 's/^started_at=//p' "$HOUR_WT/.supervisor-hour")"
+check test -n "$(sed -n 's/^ends_at=//p' "$HOUR_WT/.supervisor-hour")"
+check contains "$(cat "$TMP/start.out")" 'hour_started_at='
+check contains "$(cat "$HOUR_WT/.supervisor.log")" 'hour=started_at='
+# The record is excluded like the other run evidence, so it cannot make the
+# worktree dirty.
+check contains "$(cat "$REPO/.git/info/exclude")" '.supervisor-hour'
+if out=$(bash "$TOOL" --root "$REPO" status --no-gh --json test-hour-start); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" '"source": "local"'
+check contains "$out" '"state": "active"'
+check contains "$out" '"verdict": "yes"'
+check contains "$out" '"dirty": false'
+
+# Leave the later areas with no token and no lying curl answer.
+rm -f "$FREEBUFF_CONFIG_DIR/credentials.json" "$FAKE_DIR/curl_body"
+printf '200\n' >"$FAKE_DIR/curl_http"
+printf '0\n' >"$FAKE_DIR/curl_status"
+fake_clear

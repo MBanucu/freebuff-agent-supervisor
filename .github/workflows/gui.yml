@@ -32,4 +32,5 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
 
       - name: Run the gui server suite
-        run: ./gui-test.sh
+        # --no-wait: the shared lock is for parallel worktrees on one machine.
+        run: ./gui-test.sh --no-wait

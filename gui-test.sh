@@ -9,6 +9,23 @@
 # failing check cannot leave a listener behind.
 set -euo pipefail
 
+no_wait=''
+while [ $# -gt 0 ]; do
+    case $1 in
+        --no-wait) no_wait=--no-wait ;;
+        -h|--help)
+            printf 'usage: %s [--no-wait]\n' "$(basename -- "$0")"
+            printf '  --no-wait  do not wait for another suite (CI runs alone)\n'
+            exit 0
+            ;;
+        *)
+            printf '%s: unsupported argument: %s\n' "$0" "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
 # The CLI suite keeps working without python3; only the server needs it, so
 # this harness skips instead of failing when the pieces are missing.
 if ! command -v python3 >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
@@ -19,6 +36,10 @@ fi
 # The CLI suite keeps working without the shared harness, but the server
 # needs the temp repo and fixtures that test/lib.sh provides.
 . "$(dirname -- "$0")/test/lib.sh"
+
+# One suite at a time, shared with the CLI runner (#160).
+suite_lock_acquire 'gui suite' "${no_wait:-wait}"
+suite_header 'gui suite'
 
 TOKEN=s3cret
 
