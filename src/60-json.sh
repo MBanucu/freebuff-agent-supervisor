@@ -126,6 +126,27 @@ action_form() {
     printf '<button type="submit">%s</button></form>' "$(html_escape "$label")"
 }
 
+send_form() {
+    # send_form NONCE NAME MAX -> the collapsed send form for one live card.
+    # A <details> keeps the textarea shut until it is asked for, so a card is
+    # not a composer by accident, and with no script there is no auto-submit:
+    # Enter inside the textarea inserts a newline and only the button submits.
+    # The checkbox is the second proof of intent and the server requires it
+    # too, so a mis-click cannot type into an agent. MAX is a client-side hint
+    # only; the server enforces its own --send-max and answers 413 above it.
+    local nonce=$1 name=$2 max=$3
+    printf '<details class="send"><summary>Send a message</summary>'
+    printf '<form method="post" action="%s">' \
+        "$(html_escape "/api/session/$name/send")"
+    printf '<input type="hidden" name="nonce" value="%s">' \
+        "$(html_escape "$nonce")"
+    printf '<textarea name="text" rows="3" maxlength="%s" placeholder="A follow-up for fb-%s"></textarea>' \
+        "$(html_escape "$max")" "$(html_escape "$name")"
+    printf '<label><input type="checkbox" name="confirm" value="yes">'
+    printf ' I understand this types into the agent</label>'
+    printf '<button type="submit">Send</button></form></details>'
+}
+
 stylesheet_file() {
     # stylesheet_file -> gui/page.css next to the tool. It is the one
     # stylesheet: this renderer inlines it into the snapshot, and

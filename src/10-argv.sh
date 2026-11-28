@@ -414,7 +414,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
-                              [--source S]
+                              [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
       GET / is the --snapshot page, GET /api/sessions is `sessions --json`
       verbatim and GET /api/session/<name>/pane is `status --json`. POST
@@ -424,7 +424,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       gc forms that post to those routes; a form submission is
       cookie-authenticated, so it must carry the page nonce, passes an Origin
       check, and a successful stop answers 303 See Other to / (gc to the
-      report). Binds 127.0.0.1:7788 by default;
+      report). A live card also carries a collapsed Send form: the server
+      requires its confirmation checkbox, refuses text longer than
+      --send-max, answers 409 when the session is not live and 429 for a
+      second send to the same session within 5 s, and logs the length only.
+      Binds 127.0.0.1:7788 by default;
       a non-loopback host is refused unless --token is given. Without --token
       one is generated and printed once. Every POST needs the token even on
       loopback; --read-only answers them 403. Only loopback Host names (and
@@ -440,6 +444,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --source S      pane, concord or auto, forwarded to sessions and to
                       the pane route's status, so the page and the JSON API
                       name the same source and the same loser
+      --send-max N    longest text the Send form accepts (default 2000); a
+                      longer POST is 413 and types nothing
 
   spawn-freebuff-agent attach NAME
       Attach to the tmux session (detach with Ctrl-b d).

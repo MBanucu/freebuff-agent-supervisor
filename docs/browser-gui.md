@@ -71,14 +71,18 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
   `?confirm=1` and runs the stop, then `303` to `/`. The first POST is the
   stray-click guard: clicking a card's Stop cannot end a live session.
 - `POST /api/session/<name>/send` runs `send NAME TEXT`, with the text taken
-  from a JSON body `{"text": "..."}` and never from the URL.
+  from a body and never from the URL: a JSON body `{"text": "..."}` for a
+  bearer caller, or the page's own form (`text`, `nonce`, `confirm`) for a
+  browser. The guards are in [the send form](#the-send-form) below.
 - `POST /api/gc[?dry=1]` runs `gc`, or `gc --dry-run`.
 - Codes: 401 for a missing or wrong token, 421 for a `Host` this server does
   not answer for (checked before auth), 400 for a name that fails
   `^[A-Za-z0-9_-]+$` or a body that is not JSON, 404 for an unknown session
   (no worktree, the pane route's rule), 403 in read-only mode, for a missing or
-  wrong form nonce, or for a foreign `Origin`; 409 when the CLI refuses; 413
-  for a body over 64 KiB; 303 after a successful form action.
+  wrong form nonce, or for a foreign `Origin`; 409 when the CLI refuses or the
+  session is not live; 413 for a body over 64 KiB or a send text over
+  `--send-max`; 429 for a send inside the per-session cooldown; 303 after a
+  successful form action.
 
 ### Forms, the nonce and Origin
 
@@ -87,7 +91,8 @@ page works with JavaScript disabled and is testable with curl:
 
 - a `gc --dry-run` form above the cards, only when something is live;
 - `Stop` and `Stop (graceful)` on a running session's card, but not on one
-  whose state is already terminal (`done`, `stopped`, `failed`, `blocked`).
+  whose state is already terminal (`done`, `stopped`, `failed`, `blocked`);
+- a collapsed `Send` form on the same cards, described below.
 
 Every form carries a hidden `nonce` field holding a per-server random
 `form_nonce` generated at startup. A POST that authenticated with the cookie
@@ -108,6 +113,36 @@ and redirects to `/?gc=<key>`; that GET shows it once, and a refresh shows the
 plain dashboard. `--read-only` renders a page with zero `<form>` elements and
 still answers every POST `403`, so a reader is never offered a button whose
 only outcome is a refusal.
+
+### The send form
+
+`send` is the one action that types into a running agent, so its form asks
+twice. It lives in a collapsed `<details>` per live card — a card is not a
+composer by accident — and it carries a textarea, an explicit `Send` button and
+a "I understand this types into the agent" checkbox. There is no script, so
+there is no auto-submit and Enter inside the textarea is a newline.
+
+- **The server requires the checkbox too**, not just the markup: a form POST
+  without it is `400` and nothing is typed. A mis-click cannot fire it.
+- **A length cap.** `--send-max N` (default 2000) is the longest text a send
+  accepts; a longer one is `413`, so pasting a whole log into an agent's
+  composer is refused rather than typed. The page's `maxlength` is only the
+  matching hint.
+- **Live only.** The text goes to a session that is running: a POST to one that
+  is not is `409` with the state `status` reports, and no session is started.
+- **One send per session per 5 s.** A double-click or a reload inside that
+  window is `429` with `Retry-After`, so one follow-up cannot be typed twice.
+- **Length, never text.** The server logs `send name=... length=...`; the text
+  itself is never written to a log or echoed back into the page. The redirect
+  target renders the session's state, and the textarea comes back empty.
+- **Refused by `--read-only` before the body is read**: the read-only check runs
+  ahead of form parsing, so a read-only server answers the field `403` even
+  when it is present, and its page carries no form at all.
+
+The bearer path keeps the `{"text": "..."}` JSON body and needs no checkbox:
+reading the token was already deliberate. The cap, the live check and the
+cooldown apply to it the same way, and the text is still one argv element for
+`send`, never a shell.
 
 ### Live terminal through ttyd
 

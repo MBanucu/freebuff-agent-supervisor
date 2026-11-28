@@ -39,8 +39,8 @@
 #     hour_reuse_verdict, hour_reuse_reason, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
-#     json_unescape, json_scalar, state_class, action_form, stylesheet_file,
-#     pr_json_array, hour_window_json, hour_reuse_json
+#     json_unescape, json_scalar, state_class, action_form, send_form,
+#     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
 #   state classification and evidence:
 #     sha256_hex, normalise_window, first_match, evidence_field,
 #     classify_chrome, freebuff_config_dir, turn_log_path, turn_log_read,
