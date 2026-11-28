@@ -133,7 +133,18 @@ is `DeepSeek V4.1 Flash Fast`. The launch prints `model=<name>
 price=<free|Nx|paid|daily>`: `free` means the picker printed no hour
 multiplier under that entry, so the session spends none of the daily budget,
 `2x` means an hour on it costs two, and `paid`/`daily` are a Paid plan and a
-sessions-per-day cap, which are not hours either. A name the frame does not
+sessions-per-day cap, which are not hours either. A model that costs more
+hours than the account has left is refused before the brief is typed, so a
+launch no longer spends a switch and a submit to be answered by the vendor's
+hours overlay: `refused=hours`, `hours=N/M`, `model_hours=<cost> remaining=<hours>
+source=<account|pane>` and a `hint=` naming the picker entries the budget can
+pay for, with the session stopped, the worktree kept and no keys of the brief
+sent. The rate is the account's `prices` map, where an hour on a model costs
+`units/5` (`fbc/deepseek-flash` 10 is two hours, 0 is free), and the picker's
+own price line when the map names no model for it or names two; the budget is
+the account's daily figure, and the `N/M hours remaining` the picker draws when
+the account cannot be read. A model that spends none of the hour budget always
+passes, and an unknown budget never blocks a launch. A name the frame does not
 draw is searched for by scrolling the list before it is called missing, so an
 entry below the fold is reachable. An ambiguous or unknown name fails the launch after the
 session starts but before the brief is sent — the session is stopped, the
@@ -163,7 +174,9 @@ It then asks the account API for the remaining hours (the reader behind `hours
 slot is spent: `refused=hours`, `hours=N/M`, `reset=<time>` and a hint, with
 nothing created. Only a definitive zero refuses — a missing token, a missing
 `curl` or a server that does not answer never blocks a launch — and `--model`
-skips the check because a free model spends no hours.
+skips that check, because a chosen model's rate is only known once the picker
+has named it: that launch is gated after the switch instead (see `--model`
+above), on the model's own price and the same remaining hours.
 
 `--wake-lock` (or `FREEBUFF_WAKE_LOCK=1`) asks Termux for a partial wake lock
 with `termux-wake-lock`, once, after the preflight and before `tmux new-session`.
@@ -575,6 +588,27 @@ the daily refill. Neither overlay is waited out as a submit timeout.
 into a pane showing the concurrent-session, hours or released-session overlay,
 where Enter takes over another session, opens the model picker or retries a
 released one instead of submitting the text, and says which overlay it saw.
+
+`reuse NAME [--issue N] [--prompt TEXT]` (alias: `send --new`) sends
+`/new <brief>` into a live session, clearing the old conversation while the
+paid hour and the concurrent slot stay open. Use it for a review fix, a retry
+after a failed test, or a follow-up on the same issue, where the previous
+transcript is the problem rather than the task. It works only on an `idle`,
+`done`, `blocked` or `failed` pane: a `working` turn is `send`'s job and an
+`unknown` pane is unreadable. It refuses the same overlays `send` refuses, and
+refuses a different issue unless `--allow-issue-change` is given, because the
+branch and worktree belong to the first issue. The brief names
+`generation=N`, the previous `.agent-result` is archived as
+`.agent-result.<generation>` and `.task.md` gets the new generation, so the old
+`done` cannot make the new task look finished. The hour is guarded: an expired
+window needs `--new-hour` (that send is a new admission and a new charge), and an
+unknown one needs `--assume-hour`, so a reuse never spends an hour silently.
+It prints `reuse=fb-NAME generation=N issue=N hour=active|expired|unknown
+sent=yes|no reason=...`; `--json` carries the same fields plus
+`previous_result`. A brief the ledger already saw is refused, an accepted send
+is jittered when `--max-sessions` allows several, and the issue's `status:*`
+label moves back to `working`. A swallowed Enter is reported as `sent=no`, is
+never retyped, and leaves the pane for inspection.
 
 `stop` is a hard kill. `stop --graceful` sends `Escape` to end the turn, waits
 up to `--wait` seconds (default 20) for the pane to reach `done`, `idle` or

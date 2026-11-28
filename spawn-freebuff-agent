@@ -33,10 +33,11 @@
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
 #     account_credentials_file, account_token, account_hours_div, account_read,
-#     account_model_values, account_pool_body, account_price_hours,
-#     account_daily_json, account_models,
-#     hours_read, hour_iso, hour_epoch, hour_record, hour_window,
-#     hour_reuse_verdict, hour_reuse_reason, refusal_notes
+#     account_price_slug, account_slug_same, account_price, account_model_values,
+#     account_pool_body, account_price_hours, account_daily_json, account_models,
+#     hours_over_budget, hours_remaining, hours_read, hour_iso, hour_epoch,
+#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason,
+#     refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, send_form,
@@ -54,10 +55,12 @@
 #     composer_line, chat_title, composer_cleared, turn_began,
 #     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
 #     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
-#     refuse_sent_brief, compose_brief, brief_jitter_max
+#     refuse_sent_brief, task_generation, set_task_generation, archive_result,
+#     compose_brief, brief_jitter_max
 #   the model picker and the key it writes:
 #     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
-#     picker_price, model_hours_cost, model_state, model_footer, model_resolve,
+#     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
+#     model_state, model_footer, model_resolve,
 #     picker_wait, model_choose, model_settings_path, model_lock_dir,
 #     model_key_value, model_key_snapshot, model_key_write, model_key_drop,
 #     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
@@ -80,8 +83,8 @@
 #     state_issue_version, state_issue_body, state_issue_file
 #   the GUI:
 #     snapshot_html, gui
-#   attach, send and stop:
-#     attach, send, stop
+#   attach, send, reuse and stop:
+#     attach, send, worktree_issue, reuse, stop
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail
@@ -194,6 +197,24 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The same answer carries the account's rate table (#133): `prices` is one
+# `key:units` pair per model, and an hour on a model costs units/5 hours, the
+# division the daily figures already use (10 units is 2 hours, 0 is free).
+# ACCOUNT_PRICES holds those pairs as `key=units` lines, ACCOUNT_PRICE the one
+# a lookup found.
+ACCOUNT_PRICES=''
+ACCOUNT_PRICE=''
+# Set by hours_remaining: the hours a launch may spend, the `N/M` they are
+# shown as, and whether they came from the account or a pane. REMAINING_STATE
+# names why there was no figure: the account's own state, or `nopane`.
+REMAINING_HOURS=''
+REMAINING_SHOWN=''
+REMAINING_SOURCE=''
+REMAINING_STATE=''
+# Set by model_cost_hours: what an hour on the chosen model costs, and whether
+# the account's prices map or the picker's own price line answered.
+MODEL_COST_HOURS=''
+MODEL_COST_SOURCE=''
 # The account answer can also carry the live session's paid-hour row, in the
 # CLI's own field names (`admittedAt`/`expiresAt`). Empty when the answer has
 # no such row, which is not an error: the daily figures still stand.
@@ -381,7 +402,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          unknown name fails before anything is sent. The
                          client keeps its model in one global key, so the
                          value found before the switch is put back once the
-                         brief is submitted.
+                         brief is submitted. A model that costs more hours
+                         than the budget has left is refused before the
+                         brief is typed, with the picker entries that fit:
+                         the rate is the account's prices map and the
+                         picker's own line when that names no model, and
+                         the budget is the account's figure or the one the
+                         picker draws.
       --no-gh            do not label or comment on the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
@@ -547,7 +574,42 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it.
+      into it. `send --new ...` is an alias for reuse.
+
+  spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
+                                 [--allow-issue-change] [--new-hour]
+                                 [--assume-hour] [--submit-timeout N]
+                                 [--poll N] [--max-sessions N] [--no-gh] [--json]
+      Send `/new <brief>` into a live session so the next task uses the paid
+      hour the session already bought, without a new worktree, branch or
+      admission. It refuses a working or unknown pane (that is send's job),
+      the concurrent-session, hours or released-session overlay, and a
+      different issue without --allow-issue-change. The previous .agent-result
+      is archived as .agent-result.<generation>, .task.md gets generation=N,
+      and the brief names the generation so a second reuse is not a duplicate.
+      The hour is guarded: an expired window needs --new-hour (a new admission
+      and a new charge), and an unknown one needs --assume-hour, so a reuse
+      never spends an hour silently. It prints
+      `reuse=fb-NAME generation=N issue=N hour=active|expired|unknown
+      sent=yes|no reason=...`; a swallowed Enter is sent=no, never retyped,
+      and the pane is left for inspection. --json emits name, generation,
+      issue, hour, sent, reason and previous_result.
+      --issue N           the issue the new brief names (default: the one
+                          the worktree was launched for)
+      --prompt TEXT       send this text instead of the default brief
+      --allow-issue-change
+                          reuse the worktree for a different issue; the
+                          branch name stays the first issue's
+      --new-hour          allow a reuse after the paid hour expired, which
+                          is a new admission and a new charge
+      --assume-hour       allow a reuse when no paid-hour window is known,
+                          treating the hour as open
+      --submit-timeout N  seconds after the Enter to see the turn begin or
+                          the chat title change (default: 20)
+      --poll N            seconds between submission checks (default: 0.5)
+      --max-sessions N    jitter the send when N > 1, like start
+      --no-gh             do not move the issue's status:* label back
+      --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
       Report working/idle/done/blocked/failed/refused/unknown/missing
@@ -853,10 +915,12 @@ ensure_excludes() {
     # never project content. Excluded here (the common dir, so every linked
     # worktree inherits it) so a run that used its work-state tools is not
     # reported dirty and cannot commit the export (#154).
+    # `.agent-result.<generation>` is the archived result a reuse leaves
+    # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
-        '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" "$HOURS_LEDGER" \
-        "$HOUR_FILE" '.concord/' "$STATE_LEDGER" "$STATE_ISSUE_LEDGER" \
-        "$STATE_IGNORE"; do
+        "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
+        "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }
@@ -1216,6 +1280,58 @@ account_hours_div() {
     }'
 }
 
+account_price_slug() {
+    # account_price_slug TEXT -> the words of a model name in lower case, one
+    # space between them, so a picker name and a prices key can be compared:
+    # `DeepSeek V4.1 Flash` and `fbc/deepseek-v4-flash` both reduce to words.
+    printf '%s' "${1-}" | tr '[:upper:]' '[:lower:]' |
+        sed -E 's/[^a-z0-9]+/ /g; s/^ +//; s/ +$//'
+}
+
+account_slug_same() {
+    # account_slug_same KEY MODEL -> 0 when the two name the same model: the
+    # non-numeric words on each side are the same set. Version digits are not
+    # compared, because the picker draws `V4.1` where the account key says
+    # `v4`; a word only one side has (`Fast`, `Slow`, `free`) is a different
+    # model and must never match.
+    awk -v a="$(account_price_slug "${1-}")" \
+        -v b="$(account_price_slug "${2-}")" '
+        function words(s, w,   n, i, t) {
+            n = split(s, t, " ")
+            for (i = 1; i <= n; i++) if (t[i] !~ /^[0-9]+$/) w[t[i]] = 1
+        }
+        BEGIN {
+            if (a == "" || b == "") exit 1
+            words(a, x); words(b, y)
+            for (k in x) if (!(k in y)) exit 1
+            for (k in y) if (!(k in x)) exit 1
+            exit 0
+        }'
+}
+
+account_price() {
+    # account_price MODEL -> 0 with ACCOUNT_PRICE set to the units an hour on
+    # MODEL costs, 1 with it empty when the prices map names no model for it,
+    # or names two. One match is the account's own answer; two is a guess
+    # about which price the launch would be billed at, so the picker's own
+    # line is left to speak instead (#133).
+    local key cost matches=0
+    ACCOUNT_PRICE=''
+    [ -n "$ACCOUNT_PRICES" ] || return 1
+    while IFS='=' read -r key cost; do
+        [ -n "$key" ] || continue
+        is_num "$cost" || continue
+        account_slug_same "${key##*/}" "${1-}" || continue
+        matches=$((matches + 1))
+        ACCOUNT_PRICE=$cost
+    done <<<"$ACCOUNT_PRICES"
+    if [ "$matches" -ne 1 ]; then
+        ACCOUNT_PRICE=''
+        return 1
+    fi
+    return 0
+}
+
 account_read() {
     # account_read -> 0 when the account's own usage was read from
     # ACCOUNT_URL, 1 with ACCOUNT_STATE naming why not. A 401 is its own
@@ -1228,12 +1344,14 @@ account_read() {
     # `limit` of their own, so the body is cut down to `"daily":{...}`
     # before a figure is read and a pair with `remaining` over `limit` is
     # `novalue` rather than a reading.
-    local file token body rc=0 code flat daily
+    local file token body rc=0 code flat daily prices
     ACCOUNT_STATE=''
     ACCOUNT_REMAINING=''
     ACCOUNT_LIMIT=''
     ACCOUNT_RESET=''
     ACCOUNT_HOURS=''
+    ACCOUNT_PRICES=''
+    ACCOUNT_PRICE=''
     ACCOUNT_SESSION_START=''
     ACCOUNT_SESSION_END=''
     file=$(account_credentials_file)
@@ -1293,6 +1411,17 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    # The same answer carries the rate table (#133): one `key:units` pair per
+    # model, and units/5 is what an hour on it costs. The values are numbers,
+    # so the first `}` closes the map; a body that nests objects in there
+    # yields no pair, which leaves the picker's own price line to speak.
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1 || true)
+    if [ -n "$prices" ]; then
+        ACCOUNT_PRICES=$(printf '%s\n' "$prices" |
+            grep -o '"[^"]*"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*([0-9]+)$/\1=\2/' || true)
+    fi
     # The same answer can carry the live session's paid-hour row, in the CLI's
     # own field names. It is optional: an answer without one still gives the
     # daily figures. The row is the first flat object carrying `admittedAt`, so
@@ -1318,6 +1447,45 @@ account_read() {
             ACCOUNT_SESSION_END=''
         fi
     fi
+    return 0
+}
+
+hours_over_budget() {
+    # hours_over_budget COST REMAINING -> 0 when COST is more than REMAINING.
+    # Both are hours and either can carry one decimal (a figure that does not
+    # divide by five keeps it), so the comparison is arithmetic.
+    awk -v c="${1:-0}" -v r="${2:-0}" 'BEGIN { exit !(c > r) }'
+}
+
+hours_remaining() {
+    # hours_remaining PANE -> 0 with REMAINING_HOURS, REMAINING_SHOWN and
+    # REMAINING_SOURCE set, 1 with REMAINING_STATE naming why there is no
+    # figure. The account's daily remaining is the reading (#124); an absent
+    # token, an absent curl or a server that does not answer falls back to
+    # the pane's own usage, which the picker draws as `N/M hours remaining`
+    # above its list (#133). A stale ledger is not a budget to refuse a
+    # launch on, so it is not consulted here.
+    local pane=${1-} fraction
+    REMAINING_HOURS=''
+    REMAINING_SHOWN=''
+    REMAINING_SOURCE=''
+    REMAINING_STATE=''
+    if account_read; then
+        REMAINING_HOURS=$(account_hours_div "$ACCOUNT_REMAINING")
+        REMAINING_SHOWN=$ACCOUNT_HOURS
+        REMAINING_SOURCE=account
+        return 0
+    fi
+    REMAINING_STATE=$ACCOUNT_STATE
+    fraction=$(hours_panel "$pane")
+    [ -n "$fraction" ] || fraction=$(hours_footer "$pane")
+    if [ -z "$fraction" ]; then
+        [ -n "$REMAINING_STATE" ] || REMAINING_STATE=nopane
+        return 1
+    fi
+    REMAINING_HOURS=${fraction%%/*}
+    REMAINING_SHOWN=$fraction
+    REMAINING_SOURCE=pane
     return 0
 }
 
@@ -3088,33 +3256,84 @@ brief_ledger_mark_refused() {
 }
 
 refuse_sent_brief() {
-    # refuse_sent_brief HASH -> die when that text was already sent recently
-    # or was refused by the vendor at any time. This runs before the worktree
-    # is created, so a refusal costs no worktree and no keystroke; the earlier
-    # send is named so the caller can change the brief instead of retrying.
-    local seen at prev
+    # refuse_sent_brief HASH [COMMAND] -> die when that text was already sent
+    # recently or was refused by the vendor at any time. This runs before the
+    # worktree is created, so a refusal costs no worktree and no keystroke; the
+    # earlier send is named so the caller can change the brief instead of
+    # retrying. COMMAND names the caller in the message and defaults to start.
+    local seen at prev command=${2:-start}
+    case "$command" in
+        ''|*[!a-z]*) command=start ;;
+    esac
     seen=$(brief_ledger_seen "$1")
     [ -n "$seen" ] || return 0
     at=$(printf '%s' "$seen" | sed -n 's/.*"at": "\([^"]*\)".*/\1/p')
     prev=$(printf '%s' "$seen" | sed -n 's/.*"name": "\([^"]*\)".*/\1/p')
     if printf '%s' "$seen" | grep -q '"refused": true'; then
-        die "start: refusing a brief Freebuff already refused: its text was sent to ${prev:-another session} at ${at:-an earlier run} (hash $1) and rejected as scripted or automated use. A refused brief is never resent, so nothing was sent and nothing was created. Give this session different text (a different issue, name or --prompt)."
+        die "$command: refusing a brief Freebuff already refused: its text was sent to ${prev:-another session} at ${at:-an earlier run} (hash $1) and rejected as scripted or automated use. A refused brief is never resent, so nothing was sent and nothing was created. Give this session different text (a different issue, name or --prompt)."
     fi
-    die "start: refusing a duplicate brief: its text was already sent to ${prev:-another session} at ${at:-an earlier run} (hash $1). Freebuff refuses a repeated identical message as scripted or automated use and counts a strike, so nothing was sent and nothing was created. Give this session a different brief, name or issue, or pass a different --prompt."
+    die "$command: refusing a duplicate brief: its text was already sent to ${prev:-another session} at ${at:-an earlier run} (hash $1). Freebuff refuses a repeated identical message as scripted or automated use and counts a strike, so nothing was sent and nothing was created. Give this session a different brief, name or generation."
+}
+
+task_generation() {
+    # task_generation TASK_FILE -> the generation the task file names, 1 when
+    # it names none. A launch reads as generation 1 without a line, so a task
+    # written before reuse existed still has a stable starting point.
+    local gen=''
+    [ -f "${1-}" ] || {
+        printf '1'
+        return 0
+    }
+    gen=$(sed -n 's/^generation=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null |
+        tail -n 1 || true)
+    case "$gen" in
+        ''|*[!0-9]*) printf '1' ;;
+        *) [ "$gen" -ge 1 ] && printf '%s' "$gen" || printf '1' ;;
+    esac
+}
+
+set_task_generation() {
+    # set_task_generation TASK_FILE GENERATION -> replace the generation line
+    # in place, or add it. The rest of the task is kept: a human edit to the
+    # brief survives a reuse of the same issue (#128).
+    local file=${1-} gen=${2-} tmp
+    [ -n "$file" ] && [ -f "$file" ] || return 0
+    [ -n "$gen" ] || return 1
+    tmp="$file.tmp.$$"
+    awk -v n="$gen" '
+        /^generation=[0-9][0-9]*$/ { next }
+        { print }
+        END { printf "generation=%s\n", n }
+    ' "$file" >"$tmp" && mv "$tmp" "$file"
+}
+
+archive_result() {
+    # archive_result WORKTREE GENERATION -> move the current result aside as
+    # `.agent-result.<generation>`. The old `done` must not make a reused task
+    # look finished, so result_state keeps reading only the current file.
+    local wt=${1-} gen=${2-} src
+    [ -n "$wt" ] && [ -n "$gen" ] || return 1
+    src="$wt/$RESULT_FILE"
+    [ -f "$src" ] || return 0
+    mv "$src" "$src.$gen"
 }
 
 compose_brief() {
-    # compose_brief NAME BRANCH WORKTREE ISSUE PROMPT -> the text typed into
-    # the TUI. It names real content (session, branch, worktree, issue) so the
-    # stock brief cannot repeat; PROMPT replaces it entirely, and is then the
-    # caller's job to keep unique (the ledger catches it otherwise).
-    local name=$1 branch=$2 wt=$3 issue=$4 prompt=${5:-}
+    # compose_brief NAME BRANCH WORKTREE ISSUE PROMPT [GENERATION] -> the text
+    # typed into the TUI. It names real content (session, branch, worktree,
+    # issue) so the stock brief cannot repeat; PROMPT replaces it entirely.
+    # GENERATION is named in the text too, because a second reuse on the same
+    # name, branch and issue would otherwise compose a byte-identical brief
+    # that the ledger refuses (or the vendor reads as scripted use).
+    local name=$1 branch=$2 wt=$3 issue=$4 prompt=${5:-} generation=${6:-}
+    local text
     if [ -n "$prompt" ]; then
-        printf '%s' "$prompt"
-        return 0
+        text=$prompt
+    else
+        text="$PROMPT Session $name, branch $branch, worktree $wt."
+        [ -z "$issue" ] || text="$text Issue #$issue."
     fi
-    local text="$PROMPT Session $name, branch $branch, worktree $wt."
-    [ -z "$issue" ] || text="$text Issue #$issue."
+    [ -z "$generation" ] || text="$text generation=$generation"
     printf '%s' "$text"
 }
 
@@ -3208,6 +3427,53 @@ model_hours_cost() {
         return 0
     fi
     printf 'free'
+}
+
+model_cost_hours() {
+    # model_cost_hours NAME PRICE -> 0 with MODEL_COST_HOURS set to what an
+    # hour on NAME costs, 1 when the model spends none of the hour budget at
+    # all (a Paid plan or a sessions-per-day cap). The account's prices map is
+    # the rate when it names this model; otherwise the picker's own line is,
+    # with `free` costing nothing and `2x` costing two. MODEL_COST_SOURCE says
+    # which of the two answered.
+    local price=${2-} cost
+    MODEL_COST_HOURS=''
+    MODEL_COST_SOURCE=''
+    if account_price "${1-}"; then
+        MODEL_COST_HOURS=$(account_hours_div "$ACCOUNT_PRICE")
+        MODEL_COST_SOURCE=account
+        return 0
+    fi
+    cost=$(model_hours_cost "$price")
+    case "$cost" in
+        free) MODEL_COST_HOURS=0 ;;
+        *x) MODEL_COST_HOURS=${cost%x} ;;
+        *) return 1 ;;
+    esac
+    MODEL_COST_SOURCE=picker
+    return 0
+}
+
+model_fit_names() {
+    # model_fit_names PANE REMAINING -> the picker entries a budget of
+    # REMAINING hours can pay for, one per line. An entry whose price line
+    # carries no hour multiplier, and a Paid or daily plan, spend none of the
+    # budget and fit; an `Nx` entry fits when N is not more than REMAINING.
+    # The list is read from the picker frame the switch already captured, so
+    # naming it costs no keys.
+    local pane=${1-} remaining=${2:-0} sel name price cost
+    picker_entries "$pane" | while IFS=$'\t' read -r sel name price; do
+        [ -n "$name" ] || continue
+        cost=$(model_hours_cost "$price")
+        case "$cost" in
+            *x)
+                if ! hours_over_budget "${cost%x}" "$remaining"; then
+                    printf '%s\n' "$name"
+                fi
+                ;;
+            *) printf '%s\n' "$name" ;;
+        esac
+    done
 }
 
 model_state() {
@@ -3717,7 +3983,7 @@ start() {
     local submit_timeout="$SUBMIT_TIMEOUT" trust_agents=0
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
-    local model_want="" model_key_set=""
+    local model_want="" model_key_set="" fits=""
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -3874,10 +4140,10 @@ start() {
     # The account's own usage is one GET away (#124), so a launch that would
     # land on an empty budget is refused before it spends a worktree or a
     # concurrent-session slot. Only a definitive zero refuses, and only when
-    # no --model was named: a free model spends no hours and its picker price
-    # is the only place that is known. An absent token, an absent curl or a
-    # server that does not answer is never a reason to block a launch; those
-    # keep the pane-side refusal below.
+    # no --model was named: a chosen model's rate is only known after the
+    # switch, so that launch is gated below instead. An absent token, an
+    # absent curl or a server that does not answer is never a reason to block
+    # a launch; those keep the pane-side refusal below.
     if [ "$nostart" = 0 ] && [ -z "$model_want" ] && account_read &&
         [ "$ACCOUNT_REMAINING" = 0 ]; then
         note 'refused=hours'
@@ -4104,6 +4370,43 @@ start() {
         # the pair is what makes a key left behind visible after the fact.
         model_key_set=$(model_key_value "$(model_settings_path)")
         ready_note "$wt" "model_key=set value=${model_key_set:-none}"
+        # The rate and the budget are both known now (#133), so a switch onto
+        # a model the remaining hours cannot pay for is refused here, before
+        # the brief is typed, instead of spending a submit to learn what the
+        # account already said. The budget is the account's figure when it
+        # answers and the picker's own `N/M hours remaining` line when it
+        # does not; the rate is the account's prices map when it names this
+        # model and the picker's own price line when it does not. A model
+        # that spends none of the budget always passes, and an unknown budget
+        # never blocks a launch.
+        if hours_remaining "$MODEL_FRAME"; then
+            model_cost_hours "$MODEL_RESOLVED" "$MODEL_PRICE" || true
+            if [ -n "$MODEL_COST_HOURS" ] &&
+                hours_over_budget "$MODEL_COST_HOURS" "$REMAINING_HOURS"; then
+                # The entries the budget can pay for, from the frame the
+                # switch already read: naming them costs no keys.
+                fits=$(model_fit_names "$MODEL_FRAME" "$REMAINING_HOURS" |
+                    head -n 5 |
+                    awk 'NR > 1 { printf ", " } { printf "%s", $0 }' || true)
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                ready_note "$wt" "refused=hours want=$MODEL_RESOLVED cost=${MODEL_COST_HOURS}h remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
+                note "session=$session"
+                note 'refused=hours'
+                note "hours=$REMAINING_SHOWN"
+                if [ "$REMAINING_SOURCE" = account ] && [ -n "$ACCOUNT_RESET" ]; then
+                    note "reset=$ACCOUNT_RESET"
+                fi
+                note "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE")"
+                note "model_hours=$MODEL_COST_HOURS remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
+                if [ -n "$fits" ]; then
+                    note "hint=launch one of: $fits"
+                else
+                    note "hint=$(basename "$0") models --free lists the entries that spend no hours"
+                fi
+                note 'sent=no'
+                die "start: an hour on $MODEL_RESOLVED costs $MODEL_COST_HOURS and only $REMAINING_HOURS are left ($REMAINING_SHOWN, source=$REMAINING_SOURCE); no brief was sent${fits:+ — launch one of: $fits}. Stopped it, worktree kept ($wt)."
+            fi
+        fi
     fi
 
     # A brief that is byte-identical across sessions reads as scripted use to
@@ -6576,11 +6879,44 @@ attach() {
     exec "$tmux" attach -t "fb-$name"
 }
 
+worktree_issue() {
+    # worktree_issue WORKTREE -> the issue the worktree was launched for, from
+    # the gh record start wrote or, when that is absent, from the task header.
+    local wt=${1-} file issue=''
+    file="$wt/$GH_STATE_FILE"
+    if [ -f "$file" ]; then
+        issue=$(sed -n 's/^issue=//p' "$file" 2>/dev/null | head -n 1 || true)
+    fi
+    file="$wt/.task.md"
+    if [ -z "$issue" ] && [ -f "$file" ]; then
+        issue=$(sed -n 's/^# Task: issue #\([0-9][0-9]*\).*/\1/p' "$file" 2>/dev/null |
+            head -n 1 || true)
+    fi
+    printf '%s' "$issue"
+}
+
 send() {
     # send NAME TEXT, or send NAME -- TEXT for text that starts with a dash.
     # `--` was previously taken as the text itself, so a message passed that
     # way typed `--` (or landed in an overlay) instead of failing (#121).
-    local name='' text='' tmux pane
+    # `send --new ...` is the #128 alias for reuse: a /new and a fresh brief,
+    # not a follow-up in the same conversation.
+    local name='' text='' tmux pane arg
+    local -a reuse_args=() reuse_mode=0
+    for arg in "$@"; do
+        [ "$arg" = -- ] && break
+        if [ "$arg" = --new ]; then
+            reuse_mode=1
+            break
+        fi
+    done
+    for arg in "$@"; do
+        [ "$arg" = --new ] || reuse_args+=("$arg")
+    done
+    if [ "$reuse_mode" = 1 ]; then
+        reuse "${reuse_args[@]}"
+        return 0
+    fi
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help) usage; exit 0 ;;
@@ -6618,6 +6954,253 @@ send() {
     "$tmux" send-keys -t "fb-$name" -l "$text"
     sleep 0.2
     "$tmux" send-keys -t "fb-$name" C-m
+}
+
+reuse() {
+    # reuse NAME [--issue N] [--prompt TEXT] [--allow-issue-change]
+    #            [--new-hour] [--assume-hour] [--submit-timeout N] [--poll N]
+    #            [--max-sessions N] [--no-gh] [--json]
+    # Send `/new <brief>` into a live session without a new admission, so the
+    # paid hour the first message bought is reused instead of charged again.
+    # The old conversation is cleared, the previous result is archived and the
+    # task gets a new generation, so a finished run cannot make this one look
+    # finished (#128).
+    local name='' issue='' prompt_text='' allow_issue=0 new_hour=0 assume_hour=0
+    local json=0 no_gh=0 poll="$READY_POLL" submit_timeout="$SUBMIT_TIMEOUT"
+    local max_sessions=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --issue) issue=${2:-}; shift 2 ;;
+            --prompt) prompt_text=${2:-}; shift 2 ;;
+            --allow-issue-change) allow_issue=1; shift ;;
+            --new-hour) new_hour=1; shift ;;
+            --assume-hour) assume_hour=1; shift ;;
+            --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
+            --poll) poll=${2:-}; shift 2 ;;
+            --max-sessions) max_sessions=${2:-}; shift 2 ;;
+            --no-gh) no_gh=1; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "reuse: unsupported argument: $1" ;;
+            *)
+                if [ -z "$name" ]; then
+                    name=$1
+                else
+                    die "reuse: unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "reuse: NAME is required"
+    valid_name "$name" || die "reuse: invalid name"
+    case "$issue" in
+        ''|*[!0-9]*) [ -z "$issue" ] || die "reuse: --issue must be a number" ;;
+    esac
+    case "$prompt_text" in
+        *$'\n'*|*$'\t'*) die "reuse: --prompt must be one line" ;;
+    esac
+    is_num "$max_sessions" || die "reuse: --max-sessions must be a number"
+    is_num "$submit_timeout" ||
+        die "reuse: --submit-timeout must be a number of seconds"
+    [ "$submit_timeout" -ge 1 ] ||
+        die "reuse: --submit-timeout must be at least 1 second"
+    is_duration "$poll" || die "reuse: --poll must be a positive number of seconds"
+
+    local tmux wt session state pane current_issue generation previous_result
+    local branch brief brief_hash_value hour_state reason refusal
+    local jitter_max jitter title_before submit_rc slug title url base
+    tmux=$(tmux_bin) || die "reuse: tmux not found"
+    session="fb-$name"
+    "$tmux" has-session -t "$session" 2>/dev/null ||
+        die "reuse: session $session is not running"
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || die "reuse: no worktree at $wt (start launched no run for $name)"
+
+    # The overlay's Enter takes over a sibling or opens the model picker, and
+    # a released session has no composer at all. Nothing is typed into any of
+    # them; /new is worth no sibling and no lost text. The overlay is checked
+    # before the state so the refusal names the overlay, not just `refused`.
+    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+    if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
+        die "reuse: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
+    fi
+    if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
+        die "reuse: $session is on the released-session overlay; no keys were sent (it has no composer; start a new session instead)"
+    fi
+
+    # Only a pane with nothing in flight can take /new. `working` is send's
+    # job, and `unknown` is unreadable: typing there could interrupt a turn or
+    # land in chrome the tool cannot see. `refused` is left for stop.
+    state=$(session_state "$name")
+    case "$state" in
+        idle|done|blocked|failed) ;;
+        *)
+            die "reuse: $session is $state, not idle/done/blocked/failed; no keys were sent (use send for a working turn, and resolve an unknown pane first)"
+            ;;
+    esac
+
+    # The branch and worktree belong to the first issue. A different issue
+    # here would leave a branch name that lies about its task.
+    current_issue=$(worktree_issue "$wt")
+    if [ -z "$issue" ]; then
+        issue=$current_issue
+    elif [ -n "$current_issue" ] && [ "$issue" != "$current_issue" ] &&
+        [ "$allow_issue" = 0 ]; then
+        die "reuse: $session belongs to issue #$current_issue, not #$issue; the branch and worktree are the first issue's. Pass --allow-issue-change to reuse them anyway, or start a new session for #$issue."
+    fi
+
+    previous_result=$(result_state "$wt")
+    generation=$(( $(task_generation "$wt/.task.md") + 1 ))
+    branch=$(worktree_branch "$wt")
+    brief=$(compose_brief "$name" "$branch" "$wt" "$issue" "$prompt_text" "$generation")
+    brief_hash_value=$(brief_hash "$brief")
+
+    # Guard the hour: reuse is free only while the window is open. No window
+    # is not an open window, so an unknown one needs an explicit assumption.
+    account_read >/dev/null 2>&1 || true
+    hour_window "$name" 1
+    hour_state=$HOUR_STATE
+    reason=''
+    if [ "$hour_state" = expired ] && [ "$new_hour" = 0 ]; then
+        reason=needs-new-hour
+    elif [ "$hour_state" = unknown ] && [ "$assume_hour" = 0 ] &&
+        [ "$new_hour" = 0 ]; then
+        reason=needs-assume-hour
+    fi
+    if [ -n "$reason" ]; then
+        if [ "$json" = 1 ]; then
+            printf '{"name": %s, "generation": %s, "issue": %s, "hour": %s, "sent": false, "reason": %s, "previous_result": %s}\n' \
+                "$(json_str "$name")" "$generation" \
+                "$(json_nullable_num "$issue")" "$(json_str "$hour_state")" \
+                "$(json_str "$reason")" \
+                "$(json_nullable_str "$previous_result")"
+        else
+            note "reuse=$session generation=$generation issue=${issue:--} hour=$hour_state sent=no reason=$reason"
+        fi
+        if [ "$reason" = needs-new-hour ]; then
+            die "reuse: the paid hour for $session expired; /new is a new admission and a new charge. Pass --new-hour to spend one, or start a new session for the next task."
+        fi
+        die "reuse: no paid-hour window is recorded for $session, so reuse cannot know whether /new is free. Pass --assume-hour to treat the hour as open, or --new-hour to accept a possible charge."
+    fi
+
+    # The text is the brief, not the `/new ` prefix: the ledger guards a
+    # repeated message, and `/new ` is the same for every reuse.
+    refuse_sent_brief "$brief_hash_value" reuse
+
+    ensure_excludes
+    archive_result "$wt" "$((generation - 1))" ||
+        die "reuse: could not archive $wt/$RESULT_FILE; nothing was sent"
+
+    # An issue change rewrites the task too, so the file the brief names does
+    # not keep describing the previous issue. The same-issue case keeps its
+    # task (and any human edit) and only stamps the new generation.
+    if [ -n "$current_issue" ] && [ "$issue" != "$current_issue" ] &&
+        [ -n "$issue" ]; then
+        slug=$(repo_slug || true)
+        base=$(sed -n 's/.*(based on `\([^`]*\)`).*/\1/p' "$wt/.task.md" 2>/dev/null |
+            head -n 1 || true)
+        base=${base:-main}
+        title="issue #$issue"
+        url="https://github.com/${slug:-owner/repo}/issues/$issue"
+        if command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+            local meta
+            meta=$("${GH_BIN:-gh}" issue view "$issue" -R "${slug:-owner/repo}" \
+                --json title,url --jq '[.title,.url]|@tsv' 2>/dev/null || true)
+            if [ -n "$meta" ]; then
+                title=${meta%%$'\t'*}
+                url=${meta#*$'\t'}
+            fi
+        fi
+        write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" \
+            "$branch" "$base"
+    fi
+    set_task_generation "$wt/.task.md" "$generation" ||
+        die "reuse: could not write generation=$generation to $wt/.task.md; nothing was sent"
+
+    jitter_max=$(brief_jitter_max "$max_sessions")
+    if [ "$jitter_max" -gt 0 ]; then
+        jitter=$((RANDOM % (jitter_max + 1)))
+        sleep "$jitter"
+    fi
+
+    # The chat title before the send is the baseline the submission proof
+    # compares against; the brief is one literal argv with its /new prefix.
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "/new $brief"
+    sleep 0.5
+    "$tmux" send-keys -t "$session" C-m
+
+    submit_rc=0
+    await_submission "$tmux" "$session" "$title_before" \
+        "$submit_timeout" "$poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        reason=refused
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the brief'
+        refusal_record "$wt" "$refusal"
+        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        if [ "$json" = 1 ]; then
+            printf '%s\n' '--- pane lines the check read ---' >&2
+            printf '%s\n' "$pane" >&2
+        else
+            printf '%s\n' '--- pane lines the check read ---'
+            printf '%s\n' "$pane"
+        fi
+        if [ "$json" = 1 ]; then
+            printf '{"name": %s, "generation": %s, "issue": %s, "hour": %s, "sent": false, "reason": %s, "previous_result": %s}\n' \
+                "$(json_str "$name")" "$generation" \
+                "$(json_nullable_num "$issue")" "$(json_str "$hour_state")" \
+                "$(json_str "$reason")" "$(json_nullable_str "$previous_result")"
+        else
+            note "reuse=$session generation=$generation issue=${issue:--} hour=$hour_state sent=no reason=$reason"
+        fi
+        die "reuse: Freebuff refused the brief: $refusal (not resent; pane kept for inspection at $wt)"
+    fi
+    if [ "$submit_rc" -ne 0 ]; then
+        # The Enter was swallowed. Nothing is retyped and the session is not
+        # stopped: the pane is left for inspection, the same rule as start.
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        reason=submit-unproven
+        if [ "$json" = 1 ]; then
+            printf '%s\n' '--- pane lines the check read ---' >&2
+            printf '%s\n' "$pane" >&2
+        else
+            printf '%s\n' '--- pane lines the check read ---'
+            printf '%s\n' "$pane"
+        fi
+        if [ "$json" = 1 ]; then
+            printf '{"name": %s, "generation": %s, "issue": %s, "hour": %s, "sent": false, "reason": %s, "previous_result": %s}\n' \
+                "$(json_str "$name")" "$generation" \
+                "$(json_nullable_num "$issue")" "$(json_str "$hour_state")" \
+                "$(json_str "$reason")" "$(json_nullable_str "$previous_result")"
+        else
+            note "reuse=$session generation=$generation issue=${issue:--} hour=$hour_state sent=no reason=$reason"
+        fi
+        die "reuse: the /new brief did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the turn never began and the chat title did not change. No keys were retyped and the pane is left for inspection."
+    fi
+
+    # Recorded only once the send is proven, so a swallowed /new never blocks
+    # a deliberate retry. A new hour only starts when this run paid for one.
+    brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    if [ "$hour_state" = expired ] && [ "$new_hour" = 1 ]; then
+        hour_record "$wt" || true
+    fi
+    if [ "$no_gh" != 1 ] && [ -n "$issue" ]; then
+        slug=$(repo_slug || true)
+        printf 'issue=%s\nslug=%s\nbranch=%s\nsession=%s\n' \
+            "$issue" "$slug" "$branch" "$session" >"$wt/$GH_STATE_FILE"
+        gh_state "$wt" working
+    fi
+    if [ "$json" = 1 ]; then
+        printf '{"name": %s, "generation": %s, "issue": %s, "hour": %s, "sent": true, "reason": null, "previous_result": %s}\n' \
+            "$(json_str "$name")" "$generation" \
+            "$(json_nullable_num "$issue")" "$(json_str "$hour_state")" \
+            "$(json_nullable_str "$previous_result")"
+    else
+        note "reuse=$session generation=$generation issue=${issue:--} hour=$hour_state sent=yes"
+    fi
 }
 
 stop() {
@@ -6732,6 +7315,7 @@ case "$cmd" in
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;
+    reuse) reuse "$@" ;;
     watch) watch "$@" ;;
     autostop) autostop "$@" ;;
     notify) notify "$@" ;;

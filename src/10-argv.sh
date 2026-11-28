@@ -106,6 +106,24 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The same answer carries the account's rate table (#133): `prices` is one
+# `key:units` pair per model, and an hour on a model costs units/5 hours, the
+# division the daily figures already use (10 units is 2 hours, 0 is free).
+# ACCOUNT_PRICES holds those pairs as `key=units` lines, ACCOUNT_PRICE the one
+# a lookup found.
+ACCOUNT_PRICES=''
+ACCOUNT_PRICE=''
+# Set by hours_remaining: the hours a launch may spend, the `N/M` they are
+# shown as, and whether they came from the account or a pane. REMAINING_STATE
+# names why there was no figure: the account's own state, or `nopane`.
+REMAINING_HOURS=''
+REMAINING_SHOWN=''
+REMAINING_SOURCE=''
+REMAINING_STATE=''
+# Set by model_cost_hours: what an hour on the chosen model costs, and whether
+# the account's prices map or the picker's own price line answered.
+MODEL_COST_HOURS=''
+MODEL_COST_SOURCE=''
 # The account answer can also carry the live session's paid-hour row, in the
 # CLI's own field names (`admittedAt`/`expiresAt`). Empty when the answer has
 # no such row, which is not an error: the daily figures still stand.
@@ -293,7 +311,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          unknown name fails before anything is sent. The
                          client keeps its model in one global key, so the
                          value found before the switch is put back once the
-                         brief is submitted.
+                         brief is submitted. A model that costs more hours
+                         than the budget has left is refused before the
+                         brief is typed, with the picker entries that fit:
+                         the rate is the account's prices map and the
+                         picker's own line when that names no model, and
+                         the budget is the account's figure or the one the
+                         picker draws.
       --no-gh            do not label or comment on the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
@@ -459,7 +483,42 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it.
+      into it. `send --new ...` is an alias for reuse.
+
+  spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
+                                 [--allow-issue-change] [--new-hour]
+                                 [--assume-hour] [--submit-timeout N]
+                                 [--poll N] [--max-sessions N] [--no-gh] [--json]
+      Send `/new <brief>` into a live session so the next task uses the paid
+      hour the session already bought, without a new worktree, branch or
+      admission. It refuses a working or unknown pane (that is send's job),
+      the concurrent-session, hours or released-session overlay, and a
+      different issue without --allow-issue-change. The previous .agent-result
+      is archived as .agent-result.<generation>, .task.md gets generation=N,
+      and the brief names the generation so a second reuse is not a duplicate.
+      The hour is guarded: an expired window needs --new-hour (a new admission
+      and a new charge), and an unknown one needs --assume-hour, so a reuse
+      never spends an hour silently. It prints
+      `reuse=fb-NAME generation=N issue=N hour=active|expired|unknown
+      sent=yes|no reason=...`; a swallowed Enter is sent=no, never retyped,
+      and the pane is left for inspection. --json emits name, generation,
+      issue, hour, sent, reason and previous_result.
+      --issue N           the issue the new brief names (default: the one
+                          the worktree was launched for)
+      --prompt TEXT       send this text instead of the default brief
+      --allow-issue-change
+                          reuse the worktree for a different issue; the
+                          branch name stays the first issue's
+      --new-hour          allow a reuse after the paid hour expired, which
+                          is a new admission and a new charge
+      --assume-hour       allow a reuse when no paid-hour window is known,
+                          treating the hour as open
+      --submit-timeout N  seconds after the Enter to see the turn begin or
+                          the chat title change (default: 20)
+      --poll N            seconds between submission checks (default: 0.5)
+      --max-sessions N    jitter the send when N > 1, like start
+      --no-gh             do not move the issue's status:* label back
+      --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
       Report working/idle/done/blocked/failed/refused/unknown/missing
