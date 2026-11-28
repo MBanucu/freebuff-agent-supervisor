@@ -208,12 +208,34 @@ case " ${1:-} ${2:-} " in
             *) printf '[]' ;;
         esac
         ;;
+    ' issue list ')
+        # Opt-in: $FAKE_GH_LIST holds the bodies the state-unknown label query
+        # answers, marker and all, so the filing dedup (#44) can be tested
+        # without a network. $FAKE_GH_FAIL makes every call fail, which is how
+        # an unauthenticated gh answers.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            printf 'gh: To get started with GitHub CLI, please run: gh auth login\n' >&2
+            exit 1
+        fi
+        cat "${FAKE_GH_LIST:-/dev/null}" 2>/dev/null || true
+        ;;
+    ' issue create ')
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        printf 'https://example.test/issues/1\n'
+        ;;
 esac
 exit 0
 FAKE
 chmod +x "$TMP/bin/gh"
 # GH_BIN so every area uses it whether or not $TMP/bin is on PATH.
 export GH_BIN="$TMP/bin/gh"
+# The state-unknown label query and a gh that cannot answer (#44): both opt-in
+# files, empty by default, so an area that never touches them is no worse off.
+: >"$TMP/gh-list"
+export FAKE_GH_LIST="$TMP/gh-list"
+export FAKE_GH_FAIL="$TMP/gh-fail"
 
 # ---- fake curl: the account API, opt-in through PATH (#124) ----
 # The account source reads one authenticated GET. This fake answers with the

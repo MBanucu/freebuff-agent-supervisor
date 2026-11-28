@@ -119,6 +119,15 @@ REFUSAL_WINDOW=40
 # other ledgers and is rotated, because a phone has no room for an unbounded
 # one: at --ledger-max-bytes it is renamed to <path>.1 and a fresh file starts.
 STATE_LEDGER='.state-monitor.jsonl'
+# Filing a state issue (#44) is opt-in and never files twice. The label set on
+# GitHub is the shared memory; this ledger is the local second layer, so a
+# network failure or a second machine cannot produce a duplicate. --ignore-fp
+# writes the silence list by hand, one fingerprint per line.
+STATE_ISSUE_LEDGER='.state-monitor-issues'
+STATE_IGNORE='.state-monitor-ignore'
+# One issue per run by default: a banner that appeared in ten sessions is one
+# chrome, not ten issues.
+MONITOR_MAX_ISSUES=1
 # Seconds between scans. --once ignores it entirely and never sleeps.
 MONITOR_INTERVAL=10
 # A non-terminal state held longer than this is stuck. The flag is recorded in
@@ -466,7 +475,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent monitor [--interval N] [--once] [--stuck-after N]
                                [--json] [--ledger PATH] [--ledger-max-bytes N]
-                               [--fail-on unknown]
+                               [--fail-on unknown] [--file-issues]
+                               [--max-issues N] [--dry-run] [--ignore-fp FP]
       Follow every live fb-* session and record what changes, not what is
       steady. Each session is classified once per scan with the same state
       function status uses, and every transition appends one line to
@@ -491,6 +501,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           1048576)
       --fail-on unknown   exit 3 when any live session is unclassified, for
                           CI; without it the exit status is 0
+      --file-issues       open one GitHub issue per distinct unclassified
+                          pane fingerprint, when the scan records the
+                          transition into `unknown`. Dedup is the label set
+                          first — one `gh issue list --label state-unknown
+                          --state all` per run, read for its fingerprint
+                          marker, because the search index lags right after
+                          a creation — then .state-monitor-issues on this
+                          machine. Only the last twelve normalised chrome
+                          lines are sent, and only after redaction ($HOME
+                          as ~, worktree paths as <worktree>, emails and
+                          long hex or base64 runs as <token>); a window left
+                          empty files nothing. A missing, unauthenticated or
+                          repo-less gh prints why and files nothing, and the
+                          exit status is still 0.
+      --max-issues N      file at most N issues per run, with --file-issues
+                          (default: 1)
+      --dry-run           print the title and body --file-issues would send,
+                          and file and record nothing
+      --ignore-fp FP      record FP in .state-monitor-ignore and never file
+                          it, so a known benign chrome is silenced without
+                          touching code
       Flapping is more than three transitions within ten minutes, reported
       once when the fourth arrives: a bound, not a count of polls.
 
