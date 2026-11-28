@@ -71,8 +71,12 @@
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, notify, gc
 #   the state monitor:
-#     monitor_field, monitor_history, monitor_record, monitor_print,
-#     monitor_append, monitor_scan, monitor
+#     monitor_field, monitor_history, monitor_first_seen, monitor_record,
+#     monitor_print, monitor_append, monitor_window, monitor_evidence,
+#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     state_issue_ledger, state_issue_known, state_issue_record,
+#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
+#     state_issue_version, state_issue_body, state_issue_file
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send and stop:

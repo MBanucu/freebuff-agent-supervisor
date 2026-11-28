@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Area: the state monitor — one ledger line per transition, stuck and flapping (#43).
+# Area: the state monitor — one ledger line per transition, stuck and flapping
+# (#43), and one deduped issue per unclassified chrome (#44).
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -197,6 +198,150 @@ check contains "$out" 'state=unknown'
 mon_once
 check test "$rc" -eq 0
 
+# ---- --file-issues: redaction, dedup, caps and a gh that cannot answer ----
+
+# The label query answers from $FAKE_GH_LIST and every call fails when
+# $FAKE_GH_FAIL exists; both are opt-in files in the shared harness.
+rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore" "$FAKE_GH_FAIL"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+
+# A window carrying what redaction has to remove: the home directory, a
+# worktree path, a long hex run and an email.
+SECRET_PANE="⎘ • 6s • △▽
+ home: $HOME worktree: $REPO/.worktrees/test-mon
+ token: 0123456789abcdef0123456789abcdef mail: dev@example.com"
+fake_session test-mon "$SECRET_PANE"
+mon_once --file-issues --dry-run
+check test "$rc" -eq 0
+check contains "$out" 'would-file name=test-mon'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+check contains "$out" 'home: ~'
+check contains "$out" 'worktree: <worktree>'
+check contains "$out" 'token: <token>'
+check contains "$out" 'mail: <email>'
+case "$out" in
+    *0123456789abcdef0123456789abcdef*|*"$HOME"*|*dev@example.com*) check false ;;
+    *) check true ;;
+esac
+# The marker, both timestamps and the tool label travel with the body.
+check contains "$out" 'freebuff-state-fp: '
+check contains "$out" 'first seen: '
+check contains "$out" 'last seen: '
+check contains "$out" 'tool: spawn-freebuff-agent '
+fp1=$(sed -n 's/^would-file name=[^ ]* fingerprint=\([0-9a-f][0-9a-f]*\).*/\1/p' \
+    <<<"$out" | head -n 1)
+check test -n "$fp1"
+
+# An issue that already carries the marker means no create call, and the label
+# set is read with the one `issue list` the issue names.
+printf '<!-- freebuff-state-fp: %s -->\n\nold body\n' "$fp1" >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+mon_once --file-issues
+check test "$rc" -eq 0
+check contains "$out" 'dedup=hit name=test-mon'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+check contains "$(cat "$GH_LOG")" \
+    'issue list -R owner/repo --label state-unknown --state all --limit 200'
+
+# A fingerprint nobody has filed is one issue, marker included, and the local
+# ledger remembers it.
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+mon_once --file-issues
+check test "$rc" -eq 0
+check contains "$out" 'filed name=test-mon fingerprint='
+check contains "$out" 'url=https://example.test/issues/1'
+check test "$(grep -c '^issue create' "$GH_LOG")" -eq 1
+check contains "$(cat "$GH_LOG")" "freebuff-state-fp: $fp1"
+check grep -q " fp=$fp1 " "$REPO/.state-monitor-issues"
+
+# The ledger is the second layer: with the label query answering nothing, this
+# machine still knows it filed that chrome.
+: >"$GH_LOG"
+: >"$LEDGER"
+mon_once --file-issues
+check contains "$out" 'dedup=hit name=test-mon'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+
+# Two sessions with the same chrome are one issue; the second says why.
+rm -f "$REPO/.state-monitor-issues"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+fake_session test-mon "$SECRET_PANE"
+fake_add_session test-mon2
+mon_once --file-issues
+check test "$rc" -eq 0
+check test "$(grep -c '^issue create' "$GH_LOG")" -eq 1
+check contains "$out" 'dedup=hit name=test-mon2'
+check test "$(grep -c 'dedup=hit' <<<"$out")" -eq 1
+
+# --max-issues caps a run, and 0 is a valid cap.
+rm -f "$REPO/.state-monitor-issues"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+mon_once --file-issues --max-issues 0
+check test "$rc" -eq 0
+check contains "$out" 'skipped=max-issues name=test-mon'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+
+# --ignore-fp records a persistent silence, so a known benign chrome is never
+# filed again without touching code.
+: >"$LEDGER"
+mon_once --file-issues --ignore-fp "$fp1"
+check test "$rc" -eq 0
+check contains "$out" 'skipped=ignored name=test-mon'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+check grep -qxF "$fp1" "$REPO/.state-monitor-ignore"
+: >"$LEDGER"
+mon_once --file-issues
+check contains "$out" 'skipped=ignored'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+rm -f "$REPO/.state-monitor-ignore"
+
+# An empty window is not evidence: the chrome is gone, so nothing is filed.
+printf '╭──────────╮\n╰──────────╯\n' >"$FAKE_DIR/pane"
+printf 'fb-test-mon\n' >"$FAKE_DIR/session"
+: >"$GH_LOG"
+: >"$LEDGER"
+mon_once --file-issues
+check contains "$out" 'skipped=empty-window'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+
+# A gh that cannot answer files nothing, says why and exits 0: supervision
+# must not fail because GitHub does.
+: >"$FAKE_GH_FAIL"
+: >"$GH_LOG"
+fake_session test-mon "$SECRET_PANE"
+: >"$LEDGER"
+mon_once --file-issues
+check test "$rc" -eq 0
+check contains "$out" 'skipped=gh-unavailable'
+check contains "$(cat "$ERR")" 'files nothing'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+rm -f "$FAKE_GH_FAIL"
+
+# --json keeps the stream parseable: a filing decision is one object.
+: >"$GH_LOG"
+: >"$LEDGER"
+mon_once --file-issues --dry-run --json
+check test "$rc" -eq 0
+check test -z "$(grep -v '^{' <<<"$out" || true)"
+check json_ok "$(tail -n 1 <<<"$out")"
+check contains "$(tail -n 1 <<<"$out")" '"file_issue":"would-file"'
+
+# The two filing files are runtime state, so the exclude list carries them.
+check grep -qxF '.state-monitor-issues' "$REPO/.git/info/exclude"
+check grep -qxF '.state-monitor-ignore' "$REPO/.git/info/exclude"
+rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+
 # ---- the default ledger lives beside the other ledgers and is excluded ----
 
 rm -f "$REPO/.state-monitor.jsonl"
@@ -216,6 +361,12 @@ check contains "$out" '--fail-on must be unknown'
 if out=$(bash "$TOOL" --root "$REPO" monitor --ledger-max-bytes 0 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--ledger-max-bytes must be greater than zero'
+if out=$(bash "$TOOL" --root "$REPO" monitor --max-issues x --once 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" '--max-issues must be a number'
+if out=$(bash "$TOOL" --root "$REPO" monitor --ignore-fp nope --once 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" '--ignore-fp must be a hex fingerprint'
 if out=$(bash "$TOOL" --root "$REPO" monitor --interval 0 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--interval must be a number greater than zero'
