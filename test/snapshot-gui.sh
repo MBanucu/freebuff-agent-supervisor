@@ -75,6 +75,14 @@ check contains "$SNAP" "default-src 'none'; style-src 'unsafe-inline'; img-src d
 # connect-src is same-origin only: no external fetch is permitted
 check test "$(printf '%s' "$SNAP" | grep -c "connect-src 'self'")" = 1
 check test "$(printf '%s' "$SNAP" | grep -cE '(href|src)="https?://')" = 0
+# a one-shot snapshot reloads nothing: it has no server to go back to, so it
+# carries neither a meta refresh nor the Refresh link (#55)
+check test "$(printf '%s' "$SNAP" | grep -c 'http-equiv="refresh"')" = 0
+check test "$(printf '%s' "$SNAP" | grep -c '<a href="/">Refresh</a>')" = 0
+# the header stamp names UTC beside a one-line age, not a live counter
+check contains "$SNAP" 'generated '
+check contains "$SNAP" ' UTC · '
+check contains "$SNAP" 's ago at render'
 
 # --watch rewrites the file and asks the browser to reload it
 bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/watch.html" --no-gh \
@@ -96,6 +104,39 @@ check contains "$(cat "$TMP/watch.html")" 'http-equiv="refresh" content="1"'
 check contains "$(cat "$TMP/gui-watch.out")" 'watch_seconds=1'
 kill "$guipid" 2>/dev/null || true
 wait "$guipid" 2>/dev/null || true
+
+# ---- the stale-page marker (#55) ----
+# A fixed clock: the capture read answers 15:23:40 UTC and every later epoch
+# read is 12 s on, so the rendered age is the fixture's arithmetic and not
+# whatever the runner happened to spend between two wall-clock reads.
+REAL_DATE=$(command -v date)
+mkdir -p "$TMP/clock-bin"
+cat >"$TMP/clock-bin/date" <<FAKE
+#!/usr/bin/env bash
+E=1764165820
+case "\$*" in
+    '-u +%s %Y-%m-%d %H:%M:%S UTC') printf '%s 2026-11-25 15:23:40 UTC\n' "\$E" ;;
+    '+%s') printf '%s\n' "\$((E + 12))" ;;
+    *) exec "$REAL_DATE" "\$@" ;;
+esac
+FAKE
+chmod +x "$TMP/clock-bin/date"
+PATH="$TMP/clock-bin:$PATH" bash "$TOOL" --root "$REPO" gui \
+    --snapshot "$TMP/clock.html" --no-gh >"$TMP/clock.out"
+CLOCK=$(cat "$TMP/clock.html")
+check contains "$CLOCK" 'generated 2026-11-25 15:23:40 UTC'
+check contains "$CLOCK" '12 s ago at render'
+check test "$(printf '%s' "$CLOCK" | grep -c 'http-equiv="refresh"')" = 0
+
+# The server's renderer arguments: the tag for a kiosk page and the Refresh
+# link; no warning, because a static snapshot has no form a reload could eat.
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/page-refresh.html" --no-gh \
+    --meta-refresh 10 --refresh-link >/dev/null
+check contains "$(cat "$TMP/page-refresh.html")" \
+    '<meta http-equiv="refresh" content="10">'
+check contains "$(cat "$TMP/page-refresh.html")" '<a href="/">Refresh</a>'
+check test "$(grep -c 'discards unsaved form text' \
+    "$TMP/page-refresh.html" || true)" = 0
 
 rm -f "$WT/.agent-result"
 fake_clear
