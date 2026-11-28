@@ -35,11 +35,12 @@
 #     account_credentials_file, account_token, account_hours_div, account_read,
 #     account_model_values, account_price_hours, account_daily_json,
 #     account_models,
-#     hours_read, refusal_notes
+#     hours_read, hour_iso, hour_epoch, hour_record, hour_window,
+#     hour_reuse_verdict, hour_reuse_reason, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, send_form,
-#     stylesheet_file, pr_json_array
+#     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
 #   state classification and evidence:
 #     sha256_hex, normalise_window, first_match, evidence_field,
 #     classify_chrome, freebuff_config_dir, turn_log_path, turn_log_read,
@@ -158,6 +159,27 @@ HOURS_VALUE=''
 HOURS_AGE=''
 HOURS_SOURCE=''
 HOURS_FRESH=0
+# The paid hour a session buys at its first message (#129). The window is
+# written next to the worktree when start proves that first submission, so a
+# later reuse can tell whether /new is still free. The account API's own
+# admittedAt/expiresAt wins for a live session when it answers; the record is
+# the fallback and the only source for a session the tool launched before this
+# existed. A local and a server window that differ by more than HOUR_SKEW
+# seconds are both reported, never silently corrected.
+HOUR_FILE='.supervisor-hour'
+HOUR_SECONDS=3600
+HOUR_SKEW=60
+# Set by hour_window: the window in use, the local record beside it, the
+# remaining seconds, the state (active|expired|unknown), the source
+# (account|local|empty) and whether the two sources disagreed.
+HOUR_STARTED_AT=''
+HOUR_ENDS_AT=''
+HOUR_REMAINING=''
+HOUR_STATE=unknown
+HOUR_SOURCE=''
+HOUR_LOCAL_STARTED_AT=''
+HOUR_LOCAL_ENDS_AT=''
+HOUR_DISAGREE=0
 # The account's own usage (#124): one authenticated GET answers what the pane
 # scrape works around, so the figure is the account's rather than a session's.
 # The token is the client's default.authToken and no fingerprint field or
@@ -172,6 +194,11 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The account answer can also carry the live session's paid-hour row, in the
+# CLI's own field names (`admittedAt`/`expiresAt`). Empty when the answer has
+# no such row, which is not an error: the daily figures still stand.
+ACCOUNT_SESSION_START=''
+ACCOUNT_SESSION_END=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
@@ -374,6 +401,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       this run's reading of the account usage;
       when the pane carries none, the last ledger line is shown with its age
       (hours=N/M age=47m), and no history at all is hours=-.
+      hour=active|expired|unknown is the paid hour the session bought at its
+      first message, and reuse=yes|no|unknown is that window as a verdict for
+      /new: yes while it is open (remaining=1234s), no with reason=expired
+      after the boundary, unknown with reason=no-record when neither the
+      account API nor the start record has one.
       --lines N   pane lines to show (default: 25)
       --no-gh     do not ask gh for the PR
       --json      emit the same fields as one JSON object, plus an evidence
@@ -408,7 +440,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
       selects the live STATE column the same way status does (pane, log,
-      concord or auto).
+      concord or auto). --json also carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its width
+      and does not gain an HOUR column.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -654,6 +688,15 @@ Notes:
     per read, so status and sessions can still show the last account usage
     after the session that showed it is gone. A ledger reading is always
     labelled with its age; a number without an age came from this run.
+  - The paid hour behind reuse starts at the session's first message, not at
+    start. Once the brief is proven submitted, start records the window in
+    .worktrees/<name>/.supervisor-hour (started_at, ends_at). status and
+    sessions prefer the account API's admittedAt/expiresAt for a live
+    session; when the two disagree by more than a minute both are reported
+    (hour_disagree=yes in the human view, the local object and disagree in
+    JSON) rather than one being corrected. A session the tool did not start,
+    or one whose first send was not proven, is unknown; the account balance
+    and the process start are never used to guess the boundary.
   - A brief is hashed into .supervisor-briefs.jsonl (last 20 kept) before it
     is typed; a repeat inside that window is a hard error and sends nothing,
     because Freebuff treats a repeated message as scripted use and counts a
@@ -807,7 +850,8 @@ ensure_excludes() {
     # reported dirty and cannot commit the export (#154).
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
         '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" "$HOURS_LEDGER" \
-        '.concord/' "$STATE_LEDGER" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
+        "$HOUR_FILE" '.concord/' "$STATE_LEDGER" "$STATE_ISSUE_LEDGER" \
+        "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }
@@ -1185,6 +1229,8 @@ account_read() {
     ACCOUNT_LIMIT=''
     ACCOUNT_RESET=''
     ACCOUNT_HOURS=''
+    ACCOUNT_SESSION_START=''
+    ACCOUNT_SESSION_END=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -1242,6 +1288,31 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    # The same answer can carry the live session's paid-hour row, in the CLI's
+    # own field names. It is optional: an answer without one still gives the
+    # daily figures. The row is the first flat object carrying `admittedAt`, so
+    # a later `expiresAt` in another object is never paired with it (the same
+    # trap #153 fixed for `remaining`/`limit`). Milliseconds are dropped: the
+    # tool reports whole seconds.
+    local row
+    row=$(printf '%s\n' "$flat" |
+        grep -o '{[^{}]*"admittedAt"[^{}]*}' | head -n 1 || true)
+    if [ -n "$row" ]; then
+        ACCOUNT_SESSION_START=$(printf '%s\n' "$row" |
+            grep -o '"admittedAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_END=$(printf '%s\n' "$row" |
+            grep -o '"expiresAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_START=$(printf '%s' "$ACCOUNT_SESSION_START" |
+            sed 's/\.[0-9]*Z$/Z/')
+        ACCOUNT_SESSION_END=$(printf '%s' "$ACCOUNT_SESSION_END" |
+            sed 's/\.[0-9]*Z$/Z/')
+        if [ -z "$ACCOUNT_SESSION_START" ] || [ -z "$ACCOUNT_SESSION_END" ]; then
+            ACCOUNT_SESSION_START=''
+            ACCOUNT_SESSION_END=''
+        fi
+    fi
     return 0
 }
 
@@ -1449,6 +1520,198 @@ hours_read() {
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
     return 0
+}
+
+hour_iso() {
+    # hour_iso EPOCH -> the UTC second-precision stamp the JSON contract uses
+    # (`2026-11-27T10:00:00Z`). GNU date first, then BSD date, then awk's
+    # strftime: the tool may run under a date with only one of them, and a
+    # record is still better than none.
+    local epoch=${1-} out=''
+    is_num "$epoch" || return 1
+    out=$(date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -r "$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(TZ=UTC awk -v e="$epoch" \
+            'BEGIN { printf "%s", strftime("%Y-%m-%dT%H:%M:%SZ", e) }' \
+            2>/dev/null || true)
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+hour_epoch() {
+    # hour_epoch ISO -> epoch seconds, or 1 when no date here can parse it.
+    # Millisecond spellings are accepted because the account API sends
+    # `2026-11-27T11:00:00.000Z`; every path gets the same whole-second form.
+    local iso=${1-} out=''
+    [ -n "$iso" ] || return 1
+    iso=$(printf '%s' "$iso" | sed 's/\.[0-9]*Z$/Z/')
+    out=$(date -u -d "$iso" +%s 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(printf '%s\n' "$iso" | TZ=UTC awk -F'[-T:Z]' '
+            NF >= 6 {
+                t = mktime($1 " " $2 " " $3 " " $4 " " $5 " " $6)
+                if (t < 0) exit 1
+                printf "%d", t
+                exit 0
+            }' 2>/dev/null || true)
+    fi
+    is_num "$out" || return 1
+    printf '%s' "$out"
+}
+
+hour_record() {
+    # hour_record WORKTREE [START_EPOCH] -> write the paid-hour window the
+    # first proven submission opened. start is the only writer: the hour
+    # begins at admission, not at `tmux new-session`, so this is called after
+    # the send is proven and is never estimated from process uptime. The epoch
+    # is stored beside the stamp, so a date that can format but not parse still
+    # leaves a usable record. Sets HOUR_LOCAL_STARTED_AT/HOUR_LOCAL_ENDS_AT.
+    local wt=${1-} now=${2:-} ends
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    if ! is_num "$now"; then
+        now=$(date +%s 2>/dev/null || true)
+    fi
+    is_num "$now" || return 1
+    ends=$((now + HOUR_SECONDS))
+    HOUR_LOCAL_STARTED_AT=$(hour_iso "$now" || true)
+    HOUR_LOCAL_ENDS_AT=$(hour_iso "$ends" || true)
+    printf 'started_at=%s\nends_at=%s\nstarted_epoch=%s\nends_epoch=%s\n' \
+        "$HOUR_LOCAL_STARTED_AT" "$HOUR_LOCAL_ENDS_AT" "$now" "$ends" \
+        >"$wt/$HOUR_FILE" 2>/dev/null || return 1
+    return 0
+}
+
+hour_window() {
+    # hour_window NAME [ACCOUNT] -> the live session's paid-hour window into
+    # HOUR_* (#129). ACCOUNT=1 says account_read already ran and its answer may
+    # describe this session; the server's admittedAt/expiresAt is preferred
+    # then. Otherwise the tool's own `.supervisor-hour` record is the only
+    # source. A session with neither is `unknown`, never `active`: the account
+    # balance and the process start say nothing about when the hour began.
+    local name=${1-} account=${2:-0}
+    local wt="$ROOT/.worktrees/$name" file now
+    local started ends start_epoch ends_epoch local_ends
+    local server_start='' server_ends='' source=''
+    HOUR_STARTED_AT=''
+    HOUR_ENDS_AT=''
+    HOUR_REMAINING=''
+    HOUR_STATE=unknown
+    HOUR_SOURCE=''
+    HOUR_LOCAL_STARTED_AT=''
+    HOUR_LOCAL_ENDS_AT=''
+    HOUR_DISAGREE=0
+
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+
+    file="$wt/$HOUR_FILE"
+    local_ends=''
+    if [ -f "$file" ]; then
+        started=$(sed -n 's/^started_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends=$(sed -n 's/^ends_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        start_epoch=$(sed -n 's/^started_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends_epoch=$(sed -n 's/^ends_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        is_num "$start_epoch" || start_epoch=$(hour_epoch "$started" || true)
+        is_num "$ends_epoch" || ends_epoch=$(hour_epoch "$ends" || true)
+        if is_num "$ends_epoch"; then
+            local_ends=$ends_epoch
+            [ -n "$started" ] ||
+                started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+            [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+            HOUR_LOCAL_STARTED_AT=$started
+            HOUR_LOCAL_ENDS_AT=$ends
+        fi
+    fi
+
+    if [ "$account" = 1 ] && [ -n "$ACCOUNT_SESSION_END" ] &&
+        [ -n "$ACCOUNT_SESSION_START" ]; then
+        server_start=$ACCOUNT_SESSION_START
+        server_ends=$(hour_epoch "$ACCOUNT_SESSION_END" || true)
+    fi
+
+    if is_num "$server_ends"; then
+        source=account
+        ends_epoch=$server_ends
+        start_epoch=$(hour_epoch "$server_start" || true)
+        started=$server_start
+        ends=$ACCOUNT_SESSION_END
+        [ -n "$started" ] ||
+            started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+        [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+    elif is_num "$local_ends"; then
+        source=local
+        ends_epoch=$local_ends
+        started=$HOUR_LOCAL_STARTED_AT
+        ends=$HOUR_LOCAL_ENDS_AT
+    fi
+
+    if [ -n "$source" ] && is_num "$ends_epoch"; then
+        HOUR_SOURCE=$source
+        HOUR_STARTED_AT=$started
+        HOUR_ENDS_AT=$ends
+        if [ "$ends_epoch" -gt "$now" ]; then
+            HOUR_STATE=active
+            HOUR_REMAINING=$((ends_epoch - now))
+        else
+            HOUR_STATE=expired
+            HOUR_REMAINING=0
+        fi
+    fi
+
+    # Both sources present: a disagreement is reported, not corrected. The
+    # local record is written at the proven send, a moment after admission, so
+    # up to HOUR_SKEW seconds of difference is normal; beyond that, or an
+    # active/expired conflict, the two windows are both kept.
+    if is_num "$server_ends" && is_num "$local_ends"; then
+        local diff server_state local_state
+        diff=$((server_ends - local_ends))
+        [ "$diff" -ge 0 ] || diff=$((-diff))
+        [ "$diff" -le "$HOUR_SKEW" ] || HOUR_DISAGREE=1
+        if [ "$server_ends" -gt "$now" ]; then
+            server_state=active
+        else
+            server_state=expired
+        fi
+        if [ "$local_ends" -gt "$now" ]; then
+            local_state=active
+        else
+            local_state=expired
+        fi
+        [ "$server_state" = "$local_state" ] || HOUR_DISAGREE=1
+    fi
+    return 0
+}
+
+hour_reuse_verdict() {
+    # hour_reuse_verdict -> yes|no|unknown for a `/new` into this session. Only
+    # the window decides: while it is active the next message is admitted
+    # without a charge, after expiresAt it is a new admission and a new charge,
+    # and no window is `unknown` rather than an assumption either way.
+    case "$HOUR_STATE" in
+        active) printf 'yes' ;;
+        expired) printf 'no' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+hour_reuse_reason() {
+    # hour_reuse_reason -> why the reuse verdict is not `yes`, empty for yes
+    case "$HOUR_STATE" in
+        expired) printf 'expired' ;;
+        active) ;;
+        *) printf 'no-record' ;;
+    esac
 }
 
 refusal_notes() {
@@ -1661,6 +1924,35 @@ pr_json_array() {
     done <<<"$(printf '%s\n' "${1:-}" |
         sed -E 's/^pr=#([0-9]+) ([^ ]+)( (.*))?$/\1\t\2\t\4/')"
     printf ']'
+}
+
+hour_window_json() {
+    # hour_window_json -> the `hour` object sessions and status share (#129).
+    # `local` is the tool's own record when there is one, so an account window
+    # that disagrees with it is visible beside it instead of replacing it.
+    local local_json=null disagree=false
+    if [ -n "$HOUR_LOCAL_ENDS_AT" ]; then
+        local_json=$(printf '{"started_at": %s, "ends_at": %s}' \
+            "$(json_nullable_str "$HOUR_LOCAL_STARTED_AT")" \
+            "$(json_nullable_str "$HOUR_LOCAL_ENDS_AT")")
+    fi
+    [ "$HOUR_DISAGREE" = 0 ] || disagree=true
+    printf '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
+        "$(json_nullable_str "$HOUR_STARTED_AT")" \
+        "$(json_nullable_str "$HOUR_ENDS_AT")" \
+        "$(json_nullable_num "$HOUR_REMAINING")" \
+        "$(json_str "$HOUR_STATE")" \
+        "$(json_nullable_str "$HOUR_SOURCE")" \
+        "$local_json" "$disagree"
+}
+
+hour_reuse_json() {
+    # hour_reuse_json -> status's one-line reuse verdict as one object. The
+    # remaining_seconds is the window's own, null when nothing was recorded.
+    printf '{"verdict": %s, "reason": %s, "remaining_seconds": %s}' \
+        "$(json_str "$(hour_reuse_verdict)")" \
+        "$(json_nullable_str "$(hour_reuse_reason)")" \
+        "$(json_nullable_num "$HOUR_REMAINING")"
 }
 
 # ---- state classification and evidence ----
@@ -3822,6 +4114,14 @@ start() {
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+    # The first proven submission opens the paid hour. Record the window it
+    # bought next to the worktree, so a later reuse knows when /new stops being
+    # free instead of assuming 60 minutes from the process start (#129).
+    if hour_record "$wt"; then
+        ready_note "$wt" "hour=started_at=${HOUR_LOCAL_STARTED_AT:--} ends_at=${HOUR_LOCAL_ENDS_AT:--}"
+        note "hour_started_at=${HOUR_LOCAL_STARTED_AT:--}"
+        note "hour_ends_at=${HOUR_LOCAL_ENDS_AT:--}"
+    fi
     # The switch has done its work: the snapshot goes back now, before any
     # later step can fail with the client's key still on this launch's model.
     model_key_put_back "$wt"
@@ -4134,6 +4434,17 @@ status() {
         fi
     fi
 
+    # The paid hour behind `reuse` (#129): the account's admittedAt/expiresAt
+    # for a live session when the server answers, otherwise the window start
+    # recorded at the first proven submission. account_read is bounded by its
+    # own timeout and answers `unconfigured` without a token, so it can never
+    # hang a status or make one fail.
+    if [ "$running" = 1 ] && account_read; then
+        hour_window "$name" 1
+    else
+        hour_window "$name" 0
+    fi
+
     # The hours reading is the live pane when it carries one, otherwise the
     # ledger's last line with its age. A live read is what this run observed;
     # a cached one is never printed without that age (#108).
@@ -4148,6 +4459,26 @@ status() {
     fi
     if [ "$json" = 0 ]; then
         printf '%s\n' "$hours"
+        case "$HOUR_STATE" in
+            active)
+                printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_REMAINING" "$HOUR_SOURCE"
+                ;;
+            expired)
+                printf 'hour=expired ends_at=%s source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_SOURCE"
+                ;;
+            *) printf 'hour=unknown\n' ;;
+        esac
+        if [ "$HOUR_DISAGREE" = 1 ]; then
+            printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
+                "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
+        fi
+        case "$HOUR_STATE" in
+            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+            expired) printf 'reuse=no reason=expired\n' ;;
+            *) printf 'reuse=unknown reason=no-record\n' ;;
+        esac
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -4238,6 +4569,8 @@ status() {
     printf '    "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
+    printf '  "hour": %s,\n' "$(hour_window_json)"
+    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -4401,7 +4734,7 @@ sessions() {
     local no_gh=0 json=0 name wt worktree running state idle activity now idle_secs
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
-    local finished=no finished_count=0 source=pane
+    local finished=no finished_count=0 source=pane acct=0
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -4418,6 +4751,15 @@ sessions() {
     esac
     tmux=$(tmux_bin 2>/dev/null || true)
     now=$(date +%s)
+
+    # One account answer for the whole table, and only while there is exactly
+    # one live session: the API names the account's active session by its
+    # window, not by the tool's session name, so with several live rows the
+    # answer cannot be attributed to one of them (#129).
+    acct=0
+    if [ "$(live_session_count)" = 1 ] && account_read; then
+        acct=1
+    fi
 
     while IFS= read -r name; do
         [ -n "$name" ] || continue
@@ -4539,6 +4881,15 @@ sessions() {
             hours=-
         fi
 
+        # The paid-hour window: the account's row for a live session when the
+        # table could read one, otherwise the record start wrote. A stopped
+        # row never borrows the live session's account answer.
+        if [ "$running" = yes ]; then
+            hour_window "$name" "$acct"
+        else
+            hour_window "$name" 0
+        fi
+
         if [ -n "$prs" ] && [ "$branch" != '-' ]; then
             pr=$(printf '%s\n' "$prs" |
                 awk -v b="$branch" '$1 == b { print $2; exit }')
@@ -4571,7 +4922,8 @@ sessions() {
             printf '      "value": %s,\n' "$(json_nullable_str "$HOURS_VALUE")"
             printf '      "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
             printf '      "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
-            printf '    }\n'
+            printf '    },\n'
+            printf '    "hour": %s\n' "$(hour_window_json)"
             printf '  }'
         elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
             [ -n "$pr" ] || pr=-

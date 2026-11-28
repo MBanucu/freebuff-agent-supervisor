@@ -180,3 +180,32 @@ pr_json_array() {
     printf ']'
 }
 
+hour_window_json() {
+    # hour_window_json -> the `hour` object sessions and status share (#129).
+    # `local` is the tool's own record when there is one, so an account window
+    # that disagrees with it is visible beside it instead of replacing it.
+    local local_json=null disagree=false
+    if [ -n "$HOUR_LOCAL_ENDS_AT" ]; then
+        local_json=$(printf '{"started_at": %s, "ends_at": %s}' \
+            "$(json_nullable_str "$HOUR_LOCAL_STARTED_AT")" \
+            "$(json_nullable_str "$HOUR_LOCAL_ENDS_AT")")
+    fi
+    [ "$HOUR_DISAGREE" = 0 ] || disagree=true
+    printf '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
+        "$(json_nullable_str "$HOUR_STARTED_AT")" \
+        "$(json_nullable_str "$HOUR_ENDS_AT")" \
+        "$(json_nullable_num "$HOUR_REMAINING")" \
+        "$(json_str "$HOUR_STATE")" \
+        "$(json_nullable_str "$HOUR_SOURCE")" \
+        "$local_json" "$disagree"
+}
+
+hour_reuse_json() {
+    # hour_reuse_json -> status's one-line reuse verdict as one object. The
+    # remaining_seconds is the window's own, null when nothing was recorded.
+    printf '{"verdict": %s, "reason": %s, "remaining_seconds": %s}' \
+        "$(json_str "$(hour_reuse_verdict)")" \
+        "$(json_nullable_str "$(hour_reuse_reason)")" \
+        "$(json_nullable_num "$HOUR_REMAINING")"
+}
+
