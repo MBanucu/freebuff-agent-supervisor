@@ -172,8 +172,12 @@ account_read() {
     # read as an unknown figure or as a network failure. Everything else is
     # named and left to the caller, which falls back to the pane. The figures
     # are the daily remaining and limit divided by five, the unit the TUI
-    # prints, plus the daily reset.
-    local file token body rc=0 code
+    # prints, plus the daily reset. The account answers with the whole
+    # account on one line, many keys after the daily object carrying a
+    # `limit` of their own, so the body is cut down to `"daily":{...}`
+    # before a figure is read and a pair with `remaining` over `limit` is
+    # `novalue` rather than a reading.
+    local file token body rc=0 code flat daily
     ACCOUNT_STATE=''
     ACCOUNT_REMAINING=''
     ACCOUNT_LIMIT=''
@@ -206,18 +210,29 @@ account_read() {
         esac
         return 1
     fi
-    ACCOUNT_REMAINING=$(printf '%s\n' "$body" |
-        sed -n 's/.*"remaining"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' |
-        head -n 1)
-    ACCOUNT_LIMIT=$(printf '%s\n' "$body" |
-        sed -n 's/.*"limit"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' |
-        head -n 1)
-    ACCOUNT_RESET=$(printf '%s\n' "$body" |
-        sed -n 's/.*"resetAt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
-        head -n 1)
+    # The daily object is not always first and the line continues after it
+    # with `prices`, wallets and per-model limits: flatten the body and keep
+    # only the first `"daily":{...}`, so a later `remaining` (1056 in the
+    # live answer) or a per-model `limit` cannot be read as the budget. No
+    # daily object means no budget to read.
+    flat=$(printf '%s' "$body" | tr -d '\n')
+    daily=$(printf '%s\n' "$flat" |
+        grep -o '"daily"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1 || true)
+    ACCOUNT_REMAINING=$(printf '%s\n' "$daily" |
+        grep -o '"remaining"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+        head -n 1 | sed 's/.*:[[:space:]]*//')
+    ACCOUNT_LIMIT=$(printf '%s\n' "$daily" |
+        grep -o '"limit"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+        head -n 1 | sed 's/.*:[[:space:]]*//')
+    ACCOUNT_RESET=$(printf '%s\n' "$daily" |
+        grep -o '"resetAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
     # The API spells the reset with milliseconds; the tool prints whole seconds.
     ACCOUNT_RESET=$(printf '%s' "$ACCOUNT_RESET" | sed 's/\.[0-9]*Z$/Z/')
-    if ! is_num "$ACCOUNT_REMAINING" || ! is_num "$ACCOUNT_LIMIT"; then
+    # A remaining larger than the limit it came from is a mismatched pair,
+    # not a reading: it must never reach the display or the start gate.
+    if ! is_num "$ACCOUNT_REMAINING" || ! is_num "$ACCOUNT_LIMIT" ||
+        [ "$ACCOUNT_REMAINING" -gt "$ACCOUNT_LIMIT" ]; then
         ACCOUNT_STATE=novalue
         ACCOUNT_REMAINING=''
         ACCOUNT_LIMIT=''
@@ -225,6 +240,170 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    return 0
+}
+
+account_model_values() {
+    # account_model_values TEXT ID -> one `s:`, `n:` or `o:` line per value
+    # TEXT keys as ID: the string, the number and the flat object after it.
+    # awk's index() is a literal search, so a `/` or `.` in a model id is not
+    # a pattern, and only an id-keyed value is understood; anything else is
+    # absent, never guessed.
+    local text=${1-} id=${2-}
+    printf '%s' "$text" | awk -v id="$id" '
+        {
+            s = $0
+            key = "\"" id "\""
+            from = 1
+            while ((i = index(substr(s, from), key)) > 0) {
+                i = from + i - 1
+                rest = substr(s, i + length(key))
+                from = i + length(key)
+                sub(/^[[:space:]]*:[[:space:]]*/, "", rest)
+                c = substr(rest, 1, 1)
+                if (c == "\"") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "\"")
+                    if (j > 0) print "s:" substr(rest, 1, j - 1)
+                } else if (c == "{") {
+                    rest = substr(rest, 2)
+                    j = index(rest, "}")
+                    if (j > 0) print "o:" substr(rest, 1, j - 1)
+                } else {
+                    n = ""
+                    for (k = 1; k <= length(rest); k++) {
+                        ch = substr(rest, k, 1)
+                        if (ch ~ /[0-9.+-]/) n = n ch
+                        else break
+                    }
+                    if (n != "") print "n:" n
+                }
+            }
+        }'
+}
+
+account_price_hours() {
+    # account_price_hours PRICE -> the hours an hour on the model costs, in
+    # the picker's vocabulary: `free` at zero and `2x` for ten Freebucks. The
+    # account prices a session in Freebucks and the daily pool runs five to
+    # the hour, the same /5 account_read divides by.
+    local price=${1:-0} value
+    value=$(awk -v n="$price" 'BEGIN {
+        v = n / 5
+        if (v == int(v)) printf "%d", v
+        else printf "%.1f", v
+    }')
+    if [ "$value" = 0 ]; then
+        printf 'free'
+    else
+        printf '%sx' "$value"
+    fi
+}
+
+account_daily_json() {
+    # account_daily_json RECENT LIMIT RESET -> the `daily` member models
+    # --json emits for one account row: null when the account gave no pool,
+    # otherwise its used count, cap and refill.
+    local recent=${1-} limit=${2-} reset=${3-}
+    if ! is_num "$limit"; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"recent_count": %s, "limit": %s, "reset_at": %s}' \
+        "$(json_nullable_num "$recent")" "$limit" "$(json_nullable_str "$reset")"
+}
+
+account_models() {
+    # account_models -> 0 when the account's catalog was read from ACCOUNT_URL,
+    # 1 with ACCOUNT_STATE naming why not (#135). ACCOUNT_MODELS carries one
+    # `name<TAB>hours<TAB>price<TAB>recent<TAB>limit<TAB>reset` line per model
+    # in catalog order, with `-` for a field the account did not give. It is
+    # the one GET account_read already makes, with the same token and
+    # timeout: `catalog` maps a model id to its display name,
+    # `freebucks.prices` prices that id in Freebucks and `rateLimitsByModel`
+    # gives its daily pool. A price wins over a pool, so a free model with a
+    # pool stays `free`; no price and a pool is the per-day cap the picker
+    # calls `daily`; neither is a row that needs a plan, `paid`. The tool
+    # ships no JSON parser, so the body is flattened and read with grep, sed
+    # and awk string searches, like account_read: a shape it does not know is
+    # `novalue` and the pane still answers.
+    local file token body rc=0 code flat catalog prices id name price slice
+    local recent limit reset hours line
+    ACCOUNT_STATE=''
+    ACCOUNT_MODELS=''
+    file=$(account_credentials_file)
+    token=$(account_token "$file")
+    if [ -z "$token" ]; then
+        ACCOUNT_STATE=unconfigured
+        return 1
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        ACCOUNT_STATE=nocurl
+        return 1
+    fi
+    if body=$(curl -fsS -m "$ACCOUNT_TIMEOUT" -w '\n%{http_code}' \
+        -H "Authorization: Bearer $token" "$ACCOUNT_URL" 2>/dev/null); then
+        rc=0
+    else
+        rc=$?
+    fi
+    code=$(printf '%s\n' "$body" | tail -n 1)
+    body=$(printf '%s\n' "$body" | sed '$d')
+    if [ "$rc" -ne 0 ]; then
+        case "$code" in
+            401) ACCOUNT_STATE=unauthorized ;;
+            *) ACCOUNT_STATE=request ;;
+        esac
+        return 1
+    fi
+    flat=$(printf '%s' "$body" | tr -d '\r\n')
+    catalog=$(printf '%s\n' "$flat" |
+        grep -o '"catalog"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)
+    if [ -z "$catalog" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        [ -n "$name" ] || name=$id
+        price=$(account_model_values "$prices" "$id" |
+            sed -n 's/^n://p' | head -n 1 || true)
+        # The pool is the only object the body keys by a model id, so the
+        # first one carrying a `limit` is that model's daily cap.
+        slice=$(account_model_values "$flat" "$id" |
+            sed -n 's/^o://p' | grep -F 'limit' | head -n 1 || true)
+        recent=$(printf '%s\n' "$slice" |
+            grep -o '"recentCount"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        limit=$(printf '%s\n' "$slice" |
+            grep -o '"limit"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            head -n 1 | sed 's/^.*:[[:space:]]*//' || true)
+        reset=$(printf '%s\n' "$slice" |
+            grep -o '"resetAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//' || true)
+        reset=$(printf '%s' "$reset" | sed 's/\.[0-9]*Z$/Z/')
+        if [ -n "$price" ]; then
+            hours=$(account_price_hours "$price")
+        elif is_num "$limit"; then
+            hours=daily
+        else
+            hours=paid
+        fi
+        line="$name"$'\t'"$hours"$'\t'"${price:--}"$'\t'"${recent:--}"$'\t'"${limit:--}"$'\t'"${reset:--}"
+        if [ -n "$ACCOUNT_MODELS" ]; then
+            ACCOUNT_MODELS="$ACCOUNT_MODELS"$'\n'"$line"
+        else
+            ACCOUNT_MODELS=$line
+        fi
+    done <<<"$(printf '%s\n' "$catalog" |
+        grep -oE '"[^"]*"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*"(.*)"$/\1\t\2/')"
+    if [ -z "$ACCOUNT_MODELS" ]; then
+        ACCOUNT_STATE=novalue
+        return 1
+    fi
     return 0
 }
 

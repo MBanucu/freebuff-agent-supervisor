@@ -470,6 +470,26 @@ live_session_count() {
     printf '%s' "${count:-0}"
 }
 
+booting_session_count() {
+    # booting_session_count -> live fb-* sessions that have not proven their
+    # first submission yet, i.e. clients still paying their cold start. Only
+    # those race a new launch (#138): a session that submitted its brief long
+    # ago already holds its slot and takes no notice of another client coming
+    # up. A live session with no log at all counts as booting, because its
+    # state is unknown and the delay is cheaper than the race.
+    local name count=0 session_log
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        session_log="$ROOT/.worktrees/${name#fb-}/.supervisor.log"
+        if [ -f "$session_log" ] &&
+            grep -q 'submit=yes' "$session_log" 2>/dev/null; then
+            continue
+        fi
+        count=$((count + 1))
+    done <<<"$(live_sessions)"
+    printf '%s' "$count"
+}
+
 finished_live() {
     # finished_live NAME [TMUX] -> 0 when the TUI is alive but its run is over.
     # The vendor counts live sessions against the concurrent-session limit, not
@@ -817,20 +837,31 @@ hours() {
 }
 
 models() {
-    # models [NAME] [--json] -> the models the client's /model picker offers,
-    # read from a live session. The client has no catalog command and no
-    # --model flag, so the picker is the catalog: it is opened with /model,
-    # walked to the end of the list (the frame draws one page and the arrow
-    # keys scroll the rest into view), and closed with Escape, which leaves
-    # the session as it was. Nothing is submitted, so the walk spends no
-    # hours. Only a resting session is touched: a turn in flight or a refused
-    # session gets no keys at all.
-    local name="" json=0 tmux="" session="" wt="" pane="" opened=0 free_only=0
-    local listed="" rows="" n pr sel step=0 count=0 first=1
+    # models [NAME] [--free] [--json] [--source pane|account] -> the models the
+    # client offers. The pane source is the default: the client has no catalog
+    # command and no --model flag, so the picker is the catalog, opened with
+    # /model, walked to the end of the list (the frame draws one page and the
+    # arrow keys scroll the rest into view) and closed with Escape, which
+    # leaves the session as it was. Nothing is submitted, so the walk spends
+    # no hours. Only a resting session is touched: a turn in flight or a
+    # refused session gets no keys at all. --source account asks the account
+    # API instead (#135), so it needs no session and no tmux; it falls back to
+    # the pane when there is no token, no curl, no network or no catalog it can
+    # read, and names a rejected token rather than an unknown list.
+    local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
+    local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
+    local count=0 free_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
             --free) free_only=1; shift ;;
+            --source)
+                case "${2:-}" in
+                    pane|account) want=$2 ;;
+                    *) die 'models: --source must be pane or account' ;;
+                esac
+                shift 2
+                ;;
             -h|--help) usage; exit 0 ;;
             -*) die "models: unsupported argument: $1" ;;
             *)
@@ -839,6 +870,54 @@ models() {
                 ;;
         esac
     done
+    if [ "$want" = account ]; then
+        [ -z "$name" ] || die 'models: --source account needs no NAME'
+        if account_models; then
+            rows=$ACCOUNT_MODELS
+            if [ "$free_only" = 1 ]; then
+                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+            fi
+            count=$(printf '%s\n' "$rows" | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" |
+                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            if [ "$json" = 1 ]; then
+                printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
+                    "$count" "$free_n"
+                while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$first" = 1 ] || printf ',\n'
+                    first=0
+                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                        "$(json_str "$n")" "$(json_str "$h")" \
+                        "$(json_nullable_str "$pr")" \
+                        "$(account_daily_json "$recent" "$limit" "$reset")"
+                done <<<"$rows"
+                printf '\n  ]\n}\n'
+                return 0
+            fi
+            while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                printf 'model=%s hours=%s\n' "$n" "$h"
+            done <<<"$rows"
+            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            return 0
+        fi
+        if [ "$ACCOUNT_STATE" = unauthorized ]; then
+            # The server answered and said no: a token is a fixable thing,
+            # so the list is named as that rather than as an unknown one.
+            if [ "$json" = 1 ]; then
+                printf '{"session": null, "count": 0, "free": 0, "source": "account", "status": "unauthorized", "models": []}\n'
+            else
+                note 'model=none session=- source=account status=unauthorized'
+                note "hint=log in again with the Freebuff client to refresh $(account_credentials_file)"
+            fi
+            exit 2
+        fi
+        # No verdict on the catalog (no token, no curl, a timeout, a body
+        # without one): the pane is still an observation, so name the state
+        # and read it as the default source does.
+        note_account=$ACCOUNT_STATE
+    fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$name" ]; then
         valid_name "$name" || die "models: invalid name"
@@ -848,6 +927,7 @@ models() {
         session=$(live_sessions | head -n 1)
     fi
     if [ -z "$session" ]; then
+        [ -z "$note_account" ] || note "account=$note_account"
         note 'model=none'
         die "models: no live fb-* session to read the picker from; start one first"
     fi
@@ -911,9 +991,17 @@ models() {
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
     fi
+    free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
+        [ -n "$n" ] || continue
+        [ "$(model_hours_cost "$pr")" = free ] || continue
+        printf '.\n'
+    done | grep -c . || true)
     if [ "$json" = 1 ]; then
-        printf '{\n  "session": %s,\n  "count": %s,\n  "models": [\n' \
-            "$(json_str "$session")" "$count"
+        printf '{\n  "session": %s,\n  "count": %s,\n  "free": %s,\n  "source": "pane",\n' \
+            "$(json_str "$session")" "$count" "$free_n"
+        [ -z "$note_account" ] ||
+            printf '  "account": %s,\n' "$(json_str "$note_account")"
+        printf '  "models": [\n'
         while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
@@ -925,6 +1013,7 @@ models() {
         printf '\n  ]\n}\n'
         return 0
     fi
+    [ -z "$note_account" ] || note "account=$note_account"
     while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         printf 'model=%s hours=%s\n' "$n" "$(model_hours_cost "$pr")"
