@@ -465,6 +465,14 @@ start() {
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+    # The first proven submission opens the paid hour. Record the window it
+    # bought next to the worktree, so a later reuse knows when /new stops being
+    # free instead of assuming 60 minutes from the process start (#129).
+    if hour_record "$wt"; then
+        ready_note "$wt" "hour=started_at=${HOUR_LOCAL_STARTED_AT:--} ends_at=${HOUR_LOCAL_ENDS_AT:--}"
+        note "hour_started_at=${HOUR_LOCAL_STARTED_AT:--}"
+        note "hour_ends_at=${HOUR_LOCAL_ENDS_AT:--}"
+    fi
     # The switch has done its work: the snapshot goes back now, before any
     # later step can fail with the client's key still on this launch's model.
     model_key_put_back "$wt"

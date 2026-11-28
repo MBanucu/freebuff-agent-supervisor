@@ -35,6 +35,15 @@ what the pane is doing.
       "value": null,
       "age_seconds": null,
       "source": null
+    },
+    "hour": {
+      "started_at": "2026-11-27T10:00:00Z",
+      "ends_at": "2026-11-27T11:00:00Z",
+      "remaining_seconds": 1234,
+      "state": "active",
+      "source": "local",
+      "local": {"started_at": "2026-11-27T10:00:00Z", "ends_at": "2026-11-27T11:00:00Z"},
+      "disagree": false
     }
   }
 ]
@@ -55,16 +64,36 @@ the pane, and `age_seconds` is `0` for a reading made this run. When neither
 the pane nor `.supervisor-hours` has a fraction, all three are `null` and the
 human view says `-`; a ledger reading keeps its `source` and reports how old
 it is, so a stale number is never passed off as current. Every reading is
-appended to `.supervisor-hours` as
+  appended to `.supervisor-hours` as
 `ts=<epoch> hours=N/M source=panel|footer session=fb-X`.
+
+The `hour` object is the session's paid-hour window, not the account budget:
+the 60 minutes a session buys at its first message. `state` is `active` while
+`ends_at` is in the future, `expired` after it, and `unknown` when neither
+source has a window. `source` is `account` when the account API answered with
+the live session's row, `local` when the window came from
+`.supervisor-hour` (written by `start` at the first proven submission), and
+`null` when there is no record at all. `local` repeats the tool's own record
+when there is one, so a server window that disagrees is visible beside it
+rather than replacing it, and `disagree` is `true` when their ends differ by
+more than 60 seconds or one says active while the other says expired. The
+`remaining_seconds` is 0 for an expired window and `null` for `unknown`.
+
+`status` adds a `reuse` object: `verdict` is `yes` while the hour is active,
+`no` with `reason` `expired` after it, and `unknown` with reason `no-record`
+when there is no window. It is the same question `/new` asks, since a message
+sent inside the hour is admitted without a new charge; the human line reads
+`reuse=yes remaining=1234s`, `reuse=no reason=expired` or
+`reuse=unknown reason=no-record`. Neither object is inferred from the account
+balance or from how long the TUI process has run.
 
 `status NAME --json` is one object with the same fields plus the detail view's:
 `running` and `dirty` as booleans, `input` (`raw|canonical|unknown`),
 `session_state`, `turn_state`, `turn_outcome`, `commit`, `wake_lock`, the
 `model` object (`name` and `hours`, both `null` when none was recorded), the
-`hours` object, the `result_*` keys from `.agent-result`, the pane tail as a
-`pane` string, and the classifier's decision as the `evidence` object
-documented below.
+`hours` object, the `hour` and `reuse` objects, the `result_*` keys from
+`.agent-result`, the pane tail as a `pane` string, and the classifier's
+decision as the `evidence` object documented below.
 
 `turn_state` is the turn log's verdict (`working`, `finished`, `failed` or
 `unknown`) and `turn_outcome` its `outputType` (`lastMessage` or `error`).

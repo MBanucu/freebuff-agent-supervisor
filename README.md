@@ -419,6 +419,21 @@ where `session_state` comes from: `pane` (the default, the terminal), `log`
 reported) or `auto` (the log first, then Concord, the pane when neither has a
 verdict, naming the loser when they disagree).
 
+A session also prints its paid hour: `hour=active ends_at=... remaining=1234s
+source=account|local` while the window the first message bought is open,
+`hour=expired ends_at=...` after it, and `hour=unknown` when there is no
+record. `reuse=yes remaining=1234s`, `reuse=no reason=expired` and
+`reuse=unknown reason=no-record` are that window as the one question a `/new`
+asks: a message inside the hour is admitted without another charge, and after
+`expiresAt` it is a new admission. The window is written to
+`.worktrees/<name>/.supervisor-hour` once `start` proves the first
+submission; the account API's `admittedAt`/`expiresAt` is preferred for a live
+session when it answers, and a disagreement beyond a minute is printed as
+`hour_disagree=yes` with the local window beside it. The tool never guesses
+from the account balance or from when tmux started, so a session it did not
+start, or one whose first send was not proven, is `unknown` and not `active`.
+`--json` carries the same data as an `hour` object and a `reuse` object.
+
 `hours [NAME]` reads the remaining Freebuff hour budget from a live pane,
 never from a guess or a file: the welcome panel's `N/M hours remaining` first,
 then the footer fraction next to the model (`DeepSeek V4.1 Flash 10/17 •
@@ -440,7 +455,10 @@ rejected token reads as the fixable state it is instead of a bare unknown
 figure. A missing or tokenless credentials file, a missing `curl` or a server
 that does not answer prints `account=unconfigured|nocurl|request` and falls
 back to the pane; no token means no request. `--json` carries `remaining`,
-`limit` and `reset_at` alongside `hours`, `session` and `source`.
+`limit` and `reset_at` alongside `hours`, `session` and `source`. This daily
+budget is not the same number as a session's paid hour: `hours` says how much
+the account has left, while `status`'s `hour` and `reuse` say whether this
+session's 60 minutes are still open.
 
 `models [NAME]` lists what the client offers, because it offers no catalog
 command: the `/model` picker is the catalog. It opens the picker in a live,

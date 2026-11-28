@@ -71,6 +71,27 @@ HOURS_VALUE=''
 HOURS_AGE=''
 HOURS_SOURCE=''
 HOURS_FRESH=0
+# The paid hour a session buys at its first message (#129). The window is
+# written next to the worktree when start proves that first submission, so a
+# later reuse can tell whether /new is still free. The account API's own
+# admittedAt/expiresAt wins for a live session when it answers; the record is
+# the fallback and the only source for a session the tool launched before this
+# existed. A local and a server window that differ by more than HOUR_SKEW
+# seconds are both reported, never silently corrected.
+HOUR_FILE='.supervisor-hour'
+HOUR_SECONDS=3600
+HOUR_SKEW=60
+# Set by hour_window: the window in use, the local record beside it, the
+# remaining seconds, the state (active|expired|unknown), the source
+# (account|local|empty) and whether the two sources disagreed.
+HOUR_STARTED_AT=''
+HOUR_ENDS_AT=''
+HOUR_REMAINING=''
+HOUR_STATE=unknown
+HOUR_SOURCE=''
+HOUR_LOCAL_STARTED_AT=''
+HOUR_LOCAL_ENDS_AT=''
+HOUR_DISAGREE=0
 # The account's own usage (#124): one authenticated GET answers what the pane
 # scrape works around, so the figure is the account's rather than a session's.
 # The token is the client's default.authToken and no fingerprint field or
@@ -85,6 +106,11 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The account answer can also carry the live session's paid-hour row, in the
+# CLI's own field names (`admittedAt`/`expiresAt`). Empty when the answer has
+# no such row, which is not an error: the daily figures still stand.
+ACCOUNT_SESSION_START=''
+ACCOUNT_SESSION_END=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
@@ -287,6 +313,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       this run's reading of the account usage;
       when the pane carries none, the last ledger line is shown with its age
       (hours=N/M age=47m), and no history at all is hours=-.
+      hour=active|expired|unknown is the paid hour the session bought at its
+      first message, and reuse=yes|no|unknown is that window as a verdict for
+      /new: yes while it is open (remaining=1234s), no with reason=expired
+      after the boundary, unknown with reason=no-record when neither the
+      account API nor the start record has one.
       --lines N   pane lines to show (default: 25)
       --no-gh     do not ask gh for the PR
       --json      emit the same fields as one JSON object, plus an evidence
@@ -321,7 +352,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
       selects the live STATE column the same way status does (pane, log,
-      concord or auto).
+      concord or auto). --json also carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its width
+      and does not gain an HOUR column.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -561,6 +594,15 @@ Notes:
     per read, so status and sessions can still show the last account usage
     after the session that showed it is gone. A ledger reading is always
     labelled with its age; a number without an age came from this run.
+  - The paid hour behind reuse starts at the session's first message, not at
+    start. Once the brief is proven submitted, start records the window in
+    .worktrees/<name>/.supervisor-hour (started_at, ends_at). status and
+    sessions prefer the account API's admittedAt/expiresAt for a live
+    session; when the two disagree by more than a minute both are reported
+    (hour_disagree=yes in the human view, the local object and disagree in
+    JSON) rather than one being corrected. A session the tool did not start,
+    or one whose first send was not proven, is unknown; the account balance
+    and the process start are never used to guess the boundary.
   - A brief is hashed into .supervisor-briefs.jsonl (last 20 kept) before it
     is typed; a repeat inside that window is a hard error and sends nothing,
     because Freebuff treats a repeated message as scripted use and counts a
