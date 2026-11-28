@@ -349,13 +349,23 @@ spawn-freebuff-agent gc --dry-run
 ```
 
 `watch` prints
-`state=working|idle|done|blocked|failed|refused|unknown|missing`, and exits
-`0` when the result file says `done` or the pane has been idle past the
+`state=working|released|idle|done|blocked|failed|refused|unknown|missing`, and
+exits `0` when the result file says `done` or the pane has been idle past the
 window, `1` on `--timeout`, `2` when the session is gone, `3` when the result
 file says `blocked` and `4` when it says `failed`. It never stops anything.
-`autostop` is `watch` followed by a stop and an evidence record; a `done`,
-`blocked` or `failed` result is stopped and the exit status is watch's (0, 3
-or 4). `start --auto-stop` runs it detached.
+`released` is the client's released-session overlay: the model slot is gone
+and the pane offers `Enter: retry`, which the hours and concurrent-session
+refusals do not. `--retry-released` makes the watcher press that Enter: one
+key per attempt, then a bounded proof that the overlay is gone and a turn (or
+the fresh idle prompt) is back. `--max-retries N` bounds the attempts
+(default 2), and each is recorded as `released=yes retry=1/2` followed by
+`retried=yes` or `retried=no reason=…` in `.supervisor.log`; an exhausted set
+prints `retried=no reason=exhausted` with `sent=no`. The retry never types into the
+hours, concurrent-session or other refusal frames, and a run it salvaged
+carries `retries=N` in `.agent-result` so it is not read as a clean first
+attempt. `autostop` is `watch` followed by a stop and an evidence record; a
+`done`, `blocked` or `failed` result is stopped and the exit status is watch's
+(0, 3 or 4). `start --auto-stop` runs it detached.
 
 `monitor` follows every live `fb-*` session at once and records what changes,
 not what is steady: each scan classifies each session with the same state
@@ -425,7 +435,9 @@ source=account|local` while the window the first message bought is open,
 record. `reuse=yes remaining=1234s`, `reuse=no reason=expired` and
 `reuse=unknown reason=no-record` are that window as the one question a `/new`
 asks: a message inside the hour is admitted without another charge, and after
-`expiresAt` it is a new admission. The window is written to
+`expiresAt` it is a new admission. A live pane on the released-session overlay
+is `reuse=no reason=released` with the `--retry-released` hint, because no
+new message can be admitted until that session is retried. The window is written to
 `.worktrees/<name>/.supervisor-hour` once `start` proves the first
 submission; the account API's `admittedAt`/`expiresAt` is preferred for a live
 session when it answers, and a disagreement beyond a minute is printed as
@@ -531,7 +543,10 @@ the daily refill. Neither overlay is waited out as a submit timeout.
 `send NAME -- TEXT` passes text that starts with a dash. It refuses to type
 into a pane showing the concurrent-session, hours or released-session overlay,
 where Enter takes over another session, opens the model picker or retries a
-released one instead of submitting the text, and says which overlay it saw.
+released one instead of submitting the text, and says which overlay it saw. A
+released pane is refused with `reason=released` and a hint naming `watch NAME
+--retry-released`; `status` says `reuse=no reason=released` for the same pane
+instead of claiming the paid hour can take a `/new`.
 
 `stop` is a hard kill. `stop --graceful` sends `Escape` to end the turn, waits
 up to `--wait` seconds (default 20) for the pane to reach `done`, `idle` or

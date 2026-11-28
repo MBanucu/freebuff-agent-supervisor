@@ -84,7 +84,10 @@ more than 60 seconds or one says active while the other says expired. The
 when there is no window. It is the same question `/new` asks, since a message
 sent inside the hour is admitted without a new charge; the human line reads
 `reuse=yes remaining=1234s`, `reuse=no reason=expired` or
-`reuse=unknown reason=no-record`. Neither object is inferred from the account
+`reuse=unknown reason=no-record`. A live pane on the released-session overlay
+is `no` with reason `released` and `remaining_seconds` null: the model slot is
+gone, so no message can be admitted until the session is retried with
+`watch NAME --retry-released`. Neither object is inferred from the account
 balance or from how long the TUI process has run.
 
 `status NAME --json` is one object with the same fields plus the detail view's:
@@ -115,6 +118,11 @@ has `hours` and `source` null but keeps `session` and `age`.
 ```json
 {"hours":"10/17","session":"fb-103","age":42,"source":"footer"}
 ```
+
+`session_state` is one of `done`, `blocked`, `failed`, `refused`, `working`,
+`released`, `idle`, `unknown` or `missing`; `released` is the client's
+released-session overlay (`This session was released` / `Enter: retry`), which
+is distinct from the hours and concurrent-session refusals.
 
 `--source pane|log|concord|auto` selects where `session_state` comes from. The
 Concord fields are additive: `concord_status` is the raw status the agent

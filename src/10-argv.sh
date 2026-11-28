@@ -44,8 +44,17 @@ REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Deskto
 HOURS_OVERLAY_RE='Not enough hours'
 # A released session has no composer: its overlay offers Enter (retry with a
 # model, which starts a new session) and Escape, so typed text goes into the
-# overlay and is lost. send refuses it instead of typing (#121).
+# overlay and is lost. send refuses it instead of typing (#121), and the
+# classifier names it `released` so a stuck wave is visible without reading
+# the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# How a `watch --retry-released` attempt works: one Enter, then a bounded
+# proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
+# A retry never types into another overlay, and the attempts are bounded so a
+# vendor daily cap cannot be hammered with Enters (#177).
+RELEASED_RETRY_MAX=2
+RELEASED_RETRY_POLLS=3
+RELEASED_RETRY_BACKOFF=2
 # Freebuff's trust gate runs in the plain terminal before the TUI mounts: a
 # worktree with .agents/ (or an mcp.json) prints this and waits. The resting
 # prompt cannot appear while it is open, so the readiness wait must name it
@@ -454,14 +463,28 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it.
+      into it; a released pane is refused with reason=released and the hint
+      that names --retry-released.
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
-      Report working/idle/done/blocked/failed/refused/unknown/missing
+                              [--retry-released [--max-retries N]]
+      Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
       past the window, 1 on timeout, 2 when the session is gone, 3 when the
       agent reported blocked and 4 when it reported failed. Never stops
       anything.
+      --retry-released
+                  when a poll sees the released-session overlay (its
+                  `This session was released` / `Enter: retry` pair), send
+                  one Enter and prove the pane left the frame and a turn
+                  began. Each attempt is logged as `released=yes retry=N/M`
+                  and its outcome as `retried=yes|no`; an exhausted set is
+                  `retried=no reason=exhausted` with `sent=no`. The hours and
+                  concurrent-session overlays are refusals and are never
+                  typed into. Off by default.
+      --max-retries N
+                  attempts for --retry-released (default: 2); needs
+                  --retry-released
 
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
       Watch, then stop fb-<name> and record the run evidence. This is what
