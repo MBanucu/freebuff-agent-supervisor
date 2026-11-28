@@ -36,6 +36,11 @@ referrer headers a meta tag cannot express (see the threat model). `--watch N` r
 without JavaScript. Without it, a single snapshot is written and the command
 exits.
 
+The header's `generated` stamp is UTC and marks the moment the inventory read
+began; `N s ago at render` next to it is how long that read took before the
+page was drawn. Neither ticks: without a script there is nothing to tick, and
+the wording says when they were taken instead of implying a live count.
+
 An empty repository renders `no sessions` instead of an empty table. Every
 rendered value is HTML-escaped, because branch names, PR URLs, commit subjects
 and the `tests` line are arbitrary text. The page is read-only: it offers no
@@ -113,6 +118,25 @@ and redirects to `/?gc=<key>`; that GET shows it once, and a refresh shows the
 plain dashboard. `--read-only` renders a page with zero `<form>` elements and
 still answers every POST `403`, so a reader is never offered a button whose
 only outcome is a refusal.
+
+### Staleness and refresh
+
+The dashboard is one render per request, so it is fresh when it loads and
+frozen afterwards. Its header carries the UTC time its data was captured and
+how old that data was at render, plus a `Refresh` link that reloads `/`. The
+page sets the `fb_token` cookie when it is first reached with `?token=`, and
+the cookie's path is `/`, so the link carries the auth without putting the
+token back in the URL — with an explicit `--token` and with a generated one
+alike.
+
+`gui --serve --refresh N` (default `0`, off) additionally emits
+`<meta http-equiv="refresh" content="N">`, so a kiosk tab reloads itself with
+no script. `N` under 5 is refused with exit 2: every reload shells out to
+`sessions`, and polling a phone faster than that is self-inflicted load. When
+the page has forms, it warns above the cards that a reload discards unsaved
+form text (#53, #54). In `--read-only` mode the tag is emitted too and there
+is no warning: that page has no form, so a reload costs only the `sessions`
+read.
 
 ### The send form
 

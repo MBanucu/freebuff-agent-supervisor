@@ -438,7 +438,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
-                              [--source S] [--send-max N]
+                              [--refresh N] [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
       GET / is the --snapshot page, GET /api/sessions is `sessions --json`
       verbatim and GET /api/session/<name>/pane is `status --json`. POST
@@ -452,10 +452,15 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       requires its confirmation checkbox, refuses text longer than
       --send-max, answers 409 when the session is not live and 429 for a
       second send to the same session within 5 s, and logs the length only.
-      Binds 127.0.0.1:7788 by default;
-      a non-loopback host is refused unless --token is given. Without --token
-      one is generated and printed once. Every POST needs the token even on
-      loopback; --read-only answers them 403. Only loopback Host names (and
+      Binds 127.0.0.1:7788 by default; a non-loopback host is refused unless
+      --token is given. Without --token one is generated and printed once.
+      Every POST needs the token even on loopback; --read-only answers them
+      403. The page shows when its data was captured in UTC and how old it
+      was at render, plus a Refresh link that reloads / through the cookie.
+      --refresh N reloads the page itself every N seconds with a meta
+      refresh (0, the default, is off; N below 5 is refused, because every
+      reload shells out to sessions). Read-only still emits the tag: no form
+      is there to lose text to a reload. Only loopback Host names (and
       --host) are served; a foreign Host is 421, so a rebinding name gets
       nothing. --allow-host adds a name a proxy keeps, repeatable. No TLS:
       put a reverse proxy in front for LAN or Tailscale access.
