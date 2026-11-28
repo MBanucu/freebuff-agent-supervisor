@@ -265,6 +265,17 @@ status() {
         fi
     fi
 
+    # The paid hour behind `reuse` (#129): the account's admittedAt/expiresAt
+    # for a live session when the server answers, otherwise the window start
+    # recorded at the first proven submission. account_read is bounded by its
+    # own timeout and answers `unconfigured` without a token, so it can never
+    # hang a status or make one fail.
+    if [ "$running" = 1 ] && account_read; then
+        hour_window "$name" 1
+    else
+        hour_window "$name" 0
+    fi
+
     # The hours reading is the live pane when it carries one, otherwise the
     # ledger's last line with its age. A live read is what this run observed;
     # a cached one is never printed without that age (#108).
@@ -279,6 +290,26 @@ status() {
     fi
     if [ "$json" = 0 ]; then
         printf '%s\n' "$hours"
+        case "$HOUR_STATE" in
+            active)
+                printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_REMAINING" "$HOUR_SOURCE"
+                ;;
+            expired)
+                printf 'hour=expired ends_at=%s source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_SOURCE"
+                ;;
+            *) printf 'hour=unknown\n' ;;
+        esac
+        if [ "$HOUR_DISAGREE" = 1 ]; then
+            printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
+                "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
+        fi
+        case "$HOUR_STATE" in
+            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+            expired) printf 'reuse=no reason=expired\n' ;;
+            *) printf 'reuse=unknown reason=no-record\n' ;;
+        esac
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -369,6 +400,8 @@ status() {
     printf '    "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
+    printf '  "hour": %s,\n' "$(hour_window_json)"
+    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -512,7 +545,7 @@ sessions() {
     local no_gh=0 json=0 name wt worktree running state idle activity now idle_secs
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
-    local finished=no finished_count=0 source=pane
+    local finished=no finished_count=0 source=pane acct=0
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -529,6 +562,15 @@ sessions() {
     esac
     tmux=$(tmux_bin 2>/dev/null || true)
     now=$(date +%s)
+
+    # One account answer for the whole table, and only while there is exactly
+    # one live session: the API names the account's active session by its
+    # window, not by the tool's session name, so with several live rows the
+    # answer cannot be attributed to one of them (#129).
+    acct=0
+    if [ "$(live_session_count)" = 1 ] && account_read; then
+        acct=1
+    fi
 
     while IFS= read -r name; do
         [ -n "$name" ] || continue
@@ -650,6 +692,15 @@ sessions() {
             hours=-
         fi
 
+        # The paid-hour window: the account's row for a live session when the
+        # table could read one, otherwise the record start wrote. A stopped
+        # row never borrows the live session's account answer.
+        if [ "$running" = yes ]; then
+            hour_window "$name" "$acct"
+        else
+            hour_window "$name" 0
+        fi
+
         if [ -n "$prs" ] && [ "$branch" != '-' ]; then
             pr=$(printf '%s\n' "$prs" |
                 awk -v b="$branch" '$1 == b { print $2; exit }')
@@ -682,7 +733,8 @@ sessions() {
             printf '      "value": %s,\n' "$(json_nullable_str "$HOURS_VALUE")"
             printf '      "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
             printf '      "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
-            printf '    }\n'
+            printf '    },\n'
+            printf '    "hour": %s\n' "$(hour_window_json)"
             printf '  }'
         elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
             [ -n "$pr" ] || pr=-

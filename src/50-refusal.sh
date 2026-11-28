@@ -183,6 +183,8 @@ account_read() {
     ACCOUNT_LIMIT=''
     ACCOUNT_RESET=''
     ACCOUNT_HOURS=''
+    ACCOUNT_SESSION_START=''
+    ACCOUNT_SESSION_END=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -240,6 +242,31 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    # The same answer can carry the live session's paid-hour row, in the CLI's
+    # own field names. It is optional: an answer without one still gives the
+    # daily figures. The row is the first flat object carrying `admittedAt`, so
+    # a later `expiresAt` in another object is never paired with it (the same
+    # trap #153 fixed for `remaining`/`limit`). Milliseconds are dropped: the
+    # tool reports whole seconds.
+    local row
+    row=$(printf '%s\n' "$flat" |
+        grep -o '{[^{}]*"admittedAt"[^{}]*}' | head -n 1 || true)
+    if [ -n "$row" ]; then
+        ACCOUNT_SESSION_START=$(printf '%s\n' "$row" |
+            grep -o '"admittedAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_END=$(printf '%s\n' "$row" |
+            grep -o '"expiresAt"[[:space:]]*:[[:space:]]*"[^"]*"' |
+            head -n 1 | sed 's/^.*:[[:space:]]*"//; s/"$//')
+        ACCOUNT_SESSION_START=$(printf '%s' "$ACCOUNT_SESSION_START" |
+            sed 's/\.[0-9]*Z$/Z/')
+        ACCOUNT_SESSION_END=$(printf '%s' "$ACCOUNT_SESSION_END" |
+            sed 's/\.[0-9]*Z$/Z/')
+        if [ -z "$ACCOUNT_SESSION_START" ] || [ -z "$ACCOUNT_SESSION_END" ]; then
+            ACCOUNT_SESSION_START=''
+            ACCOUNT_SESSION_END=''
+        fi
+    fi
     return 0
 }
 
@@ -283,6 +310,198 @@ hours_read() {
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
     return 0
+}
+
+hour_iso() {
+    # hour_iso EPOCH -> the UTC second-precision stamp the JSON contract uses
+    # (`2026-11-27T10:00:00Z`). GNU date first, then BSD date, then awk's
+    # strftime: the tool may run under a date with only one of them, and a
+    # record is still better than none.
+    local epoch=${1-} out=''
+    is_num "$epoch" || return 1
+    out=$(date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -r "$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(TZ=UTC awk -v e="$epoch" \
+            'BEGIN { printf "%s", strftime("%Y-%m-%dT%H:%M:%SZ", e) }' \
+            2>/dev/null || true)
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+hour_epoch() {
+    # hour_epoch ISO -> epoch seconds, or 1 when no date here can parse it.
+    # Millisecond spellings are accepted because the account API sends
+    # `2026-11-27T11:00:00.000Z`; every path gets the same whole-second form.
+    local iso=${1-} out=''
+    [ -n "$iso" ] || return 1
+    iso=$(printf '%s' "$iso" | sed 's/\.[0-9]*Z$/Z/')
+    out=$(date -u -d "$iso" +%s 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        out=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null || true)
+    fi
+    if [ -z "$out" ]; then
+        out=$(printf '%s\n' "$iso" | TZ=UTC awk -F'[-T:Z]' '
+            NF >= 6 {
+                t = mktime($1 " " $2 " " $3 " " $4 " " $5 " " $6)
+                if (t < 0) exit 1
+                printf "%d", t
+                exit 0
+            }' 2>/dev/null || true)
+    fi
+    is_num "$out" || return 1
+    printf '%s' "$out"
+}
+
+hour_record() {
+    # hour_record WORKTREE [START_EPOCH] -> write the paid-hour window the
+    # first proven submission opened. start is the only writer: the hour
+    # begins at admission, not at `tmux new-session`, so this is called after
+    # the send is proven and is never estimated from process uptime. The epoch
+    # is stored beside the stamp, so a date that can format but not parse still
+    # leaves a usable record. Sets HOUR_LOCAL_STARTED_AT/HOUR_LOCAL_ENDS_AT.
+    local wt=${1-} now=${2:-} ends
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    if ! is_num "$now"; then
+        now=$(date +%s 2>/dev/null || true)
+    fi
+    is_num "$now" || return 1
+    ends=$((now + HOUR_SECONDS))
+    HOUR_LOCAL_STARTED_AT=$(hour_iso "$now" || true)
+    HOUR_LOCAL_ENDS_AT=$(hour_iso "$ends" || true)
+    printf 'started_at=%s\nends_at=%s\nstarted_epoch=%s\nends_epoch=%s\n' \
+        "$HOUR_LOCAL_STARTED_AT" "$HOUR_LOCAL_ENDS_AT" "$now" "$ends" \
+        >"$wt/$HOUR_FILE" 2>/dev/null || return 1
+    return 0
+}
+
+hour_window() {
+    # hour_window NAME [ACCOUNT] -> the live session's paid-hour window into
+    # HOUR_* (#129). ACCOUNT=1 says account_read already ran and its answer may
+    # describe this session; the server's admittedAt/expiresAt is preferred
+    # then. Otherwise the tool's own `.supervisor-hour` record is the only
+    # source. A session with neither is `unknown`, never `active`: the account
+    # balance and the process start say nothing about when the hour began.
+    local name=${1-} account=${2:-0}
+    local wt="$ROOT/.worktrees/$name" file now
+    local started ends start_epoch ends_epoch local_ends
+    local server_start='' server_ends='' source=''
+    HOUR_STARTED_AT=''
+    HOUR_ENDS_AT=''
+    HOUR_REMAINING=''
+    HOUR_STATE=unknown
+    HOUR_SOURCE=''
+    HOUR_LOCAL_STARTED_AT=''
+    HOUR_LOCAL_ENDS_AT=''
+    HOUR_DISAGREE=0
+
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+
+    file="$wt/$HOUR_FILE"
+    local_ends=''
+    if [ -f "$file" ]; then
+        started=$(sed -n 's/^started_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends=$(sed -n 's/^ends_at=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        start_epoch=$(sed -n 's/^started_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        ends_epoch=$(sed -n 's/^ends_epoch=//p' "$file" 2>/dev/null |
+            head -n 1 || true)
+        is_num "$start_epoch" || start_epoch=$(hour_epoch "$started" || true)
+        is_num "$ends_epoch" || ends_epoch=$(hour_epoch "$ends" || true)
+        if is_num "$ends_epoch"; then
+            local_ends=$ends_epoch
+            [ -n "$started" ] ||
+                started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+            [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+            HOUR_LOCAL_STARTED_AT=$started
+            HOUR_LOCAL_ENDS_AT=$ends
+        fi
+    fi
+
+    if [ "$account" = 1 ] && [ -n "$ACCOUNT_SESSION_END" ] &&
+        [ -n "$ACCOUNT_SESSION_START" ]; then
+        server_start=$ACCOUNT_SESSION_START
+        server_ends=$(hour_epoch "$ACCOUNT_SESSION_END" || true)
+    fi
+
+    if is_num "$server_ends"; then
+        source=account
+        ends_epoch=$server_ends
+        start_epoch=$(hour_epoch "$server_start" || true)
+        started=$server_start
+        ends=$ACCOUNT_SESSION_END
+        [ -n "$started" ] ||
+            started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+        [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+    elif is_num "$local_ends"; then
+        source=local
+        ends_epoch=$local_ends
+        started=$HOUR_LOCAL_STARTED_AT
+        ends=$HOUR_LOCAL_ENDS_AT
+    fi
+
+    if [ -n "$source" ] && is_num "$ends_epoch"; then
+        HOUR_SOURCE=$source
+        HOUR_STARTED_AT=$started
+        HOUR_ENDS_AT=$ends
+        if [ "$ends_epoch" -gt "$now" ]; then
+            HOUR_STATE=active
+            HOUR_REMAINING=$((ends_epoch - now))
+        else
+            HOUR_STATE=expired
+            HOUR_REMAINING=0
+        fi
+    fi
+
+    # Both sources present: a disagreement is reported, not corrected. The
+    # local record is written at the proven send, a moment after admission, so
+    # up to HOUR_SKEW seconds of difference is normal; beyond that, or an
+    # active/expired conflict, the two windows are both kept.
+    if is_num "$server_ends" && is_num "$local_ends"; then
+        local diff server_state local_state
+        diff=$((server_ends - local_ends))
+        [ "$diff" -ge 0 ] || diff=$((-diff))
+        [ "$diff" -le "$HOUR_SKEW" ] || HOUR_DISAGREE=1
+        if [ "$server_ends" -gt "$now" ]; then
+            server_state=active
+        else
+            server_state=expired
+        fi
+        if [ "$local_ends" -gt "$now" ]; then
+            local_state=active
+        else
+            local_state=expired
+        fi
+        [ "$server_state" = "$local_state" ] || HOUR_DISAGREE=1
+    fi
+    return 0
+}
+
+hour_reuse_verdict() {
+    # hour_reuse_verdict -> yes|no|unknown for a `/new` into this session. Only
+    # the window decides: while it is active the next message is admitted
+    # without a charge, after expiresAt it is a new admission and a new charge,
+    # and no window is `unknown` rather than an assumption either way.
+    case "$HOUR_STATE" in
+        active) printf 'yes' ;;
+        expired) printf 'no' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+hour_reuse_reason() {
+    # hour_reuse_reason -> why the reuse verdict is not `yes`, empty for yes
+    case "$HOUR_STATE" in
+        expired) printf 'expired' ;;
+        active) ;;
+        *) printf 'no-record' ;;
+    esac
 }
 
 refusal_notes() {

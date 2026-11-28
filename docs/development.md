@@ -24,7 +24,7 @@ starts a real agent.
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
-| `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API. |
+| `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API, and the paid-hour window behind `reuse`. |
 | `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models`, and the client's global model key it writes. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
@@ -216,6 +216,13 @@ last 20, and refuses to send text whose hash is still in that window; refused
 hashes are kept past the window and never sent again. It is a safety guard
 against the vendor's repeated-message filter, not a cache: deleting it resets
 the guard instead of fixing a refusal.
+
+`.supervisor-hour` is the per-session paid-hour record inside a worktree,
+written by `start` when the first submission is proven as `started_at`,
+`ends_at` plus their epochs. `status` and `sessions` read it, and the account
+API's `admittedAt`/`expiresAt` outranks it for a live session; it is run
+evidence, not a cache, so deleting it turns the window into `unknown` instead
+of a guess.
 
 `.supervisor-hours` is the hours ledger, also excluded from git. A pane that
 draws the account's usage (`hours_quota`) is appended as
