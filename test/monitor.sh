@@ -200,6 +200,21 @@ check test "$rc" -eq 0
 
 # ---- --file-issues: redaction, dedup, caps and a gh that cannot answer ----
 
+# The suite never sees the real gh: the stub is first on PATH and GH_BIN names
+# it. An unexpected subcommand fails closed, so a call this stub does not know
+# is a test failure rather than a silent success (#45).
+check test "$(command -v gh)" = "$GH_BIN"
+case "$GH_BIN" in
+    "$TMP"/gh-bin/gh) check true ;;
+    *) check false ;;
+esac
+: >"$GH_LOG"
+if "$GH_BIN" repo view >"$TMP/gh-bad" 2>&1; then bad_rc=0; else bad_rc=$?; fi
+check test "$bad_rc" -ne 0
+check contains "$(cat "$TMP/gh-bad")" 'unexpected command: repo view'
+check contains "$(cat "$GH_LOG")" 'repo view'
+: >"$GH_LOG"
+
 # The label query answers from $FAKE_GH_LIST and every call fails when
 # $FAKE_GH_FAIL exists; both are opt-in files in the shared harness.
 rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore" "$FAKE_GH_FAIL"
@@ -256,6 +271,10 @@ check test "$rc" -eq 0
 check contains "$out" 'filed name=test-mon fingerprint='
 check contains "$out" 'url=https://example.test/issues/1'
 check test "$(grep -c '^issue create' "$GH_LOG")" -eq 1
+check contains "$(cat "$GH_LOG")" 'label create state-unknown -R owner/repo --force'
+check contains "$(cat "$GH_LOG")" \
+    'issue create -R owner/repo --label state-unknown --title monitor: unknown pane state (fp '
+check contains "$(cat "$GH_LOG")" '--body'
 check contains "$(cat "$GH_LOG")" "freebuff-state-fp: $fp1"
 check grep -q " fp=$fp1 " "$REPO/.state-monitor-issues"
 
@@ -324,6 +343,7 @@ check test "$rc" -eq 0
 check contains "$out" 'skipped=gh-unavailable'
 check contains "$(cat "$ERR")" 'files nothing'
 check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+check test -z "$(grep '^label create' "$GH_LOG" || true)"
 rm -f "$FAKE_GH_FAIL"
 
 # --json keeps the stream parseable: a filing decision is one object.
