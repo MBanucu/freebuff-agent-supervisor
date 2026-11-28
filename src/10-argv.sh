@@ -85,6 +85,24 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The same answer carries the account's rate table (#133): `prices` is one
+# `key:units` pair per model, and an hour on a model costs units/5 hours, the
+# division the daily figures already use (10 units is 2 hours, 0 is free).
+# ACCOUNT_PRICES holds those pairs as `key=units` lines, ACCOUNT_PRICE the one
+# a lookup found.
+ACCOUNT_PRICES=''
+ACCOUNT_PRICE=''
+# Set by hours_remaining: the hours a launch may spend, the `N/M` they are
+# shown as, and whether they came from the account or a pane. REMAINING_STATE
+# names why there was no figure: the account's own state, or `nopane`.
+REMAINING_HOURS=''
+REMAINING_SHOWN=''
+REMAINING_SOURCE=''
+REMAINING_STATE=''
+# Set by model_cost_hours: what an hour on the chosen model costs, and whether
+# the account's prices map or the picker's own price line answered.
+MODEL_COST_HOURS=''
+MODEL_COST_SOURCE=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
@@ -258,7 +276,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          unknown name fails before anything is sent. The
                          client keeps its model in one global key, so the
                          value found before the switch is put back once the
-                         brief is submitted.
+                         brief is submitted. A model that costs more hours
+                         than the budget has left is refused before the
+                         brief is typed, with the picker entries that fit:
+                         the rate is the account's prices map and the
+                         picker's own line when that names no model, and
+                         the budget is the account's figure or the one the
+                         picker draws.
       --no-gh            do not label or comment on the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created

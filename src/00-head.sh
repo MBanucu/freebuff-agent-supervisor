@@ -32,8 +32,9 @@
 #     result_key, result_state, state_is_terminal, refusal_recorded,
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
-#     account_credentials_file, account_token, account_hours_div, account_read,
-#     hours_read, refusal_notes
+#     account_credentials_file, account_token, account_hours_div,
+#     account_price_slug, account_slug_same, account_price, account_read,
+#     hours_over_budget, hours_remaining, hours_read, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, stylesheet_file,
@@ -54,7 +55,8 @@
 #     refuse_sent_brief, compose_brief, brief_jitter_max
 #   the model picker and the key it writes:
 #     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
-#     picker_price, model_hours_cost, model_state, model_footer, model_resolve,
+#     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
+#     model_state, model_footer, model_resolve,
 #     picker_wait, model_choose, model_settings_path, model_lock_dir,
 #     model_key_value, model_key_snapshot, model_key_write, model_key_drop,
 #     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back

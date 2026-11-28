@@ -165,6 +165,58 @@ account_hours_div() {
     }'
 }
 
+account_price_slug() {
+    # account_price_slug TEXT -> the words of a model name in lower case, one
+    # space between them, so a picker name and a prices key can be compared:
+    # `DeepSeek V4.1 Flash` and `fbc/deepseek-v4-flash` both reduce to words.
+    printf '%s' "${1-}" | tr '[:upper:]' '[:lower:]' |
+        sed -E 's/[^a-z0-9]+/ /g; s/^ +//; s/ +$//'
+}
+
+account_slug_same() {
+    # account_slug_same KEY MODEL -> 0 when the two name the same model: the
+    # non-numeric words on each side are the same set. Version digits are not
+    # compared, because the picker draws `V4.1` where the account key says
+    # `v4`; a word only one side has (`Fast`, `Slow`, `free`) is a different
+    # model and must never match.
+    awk -v a="$(account_price_slug "${1-}")" \
+        -v b="$(account_price_slug "${2-}")" '
+        function words(s, w,   n, i, t) {
+            n = split(s, t, " ")
+            for (i = 1; i <= n; i++) if (t[i] !~ /^[0-9]+$/) w[t[i]] = 1
+        }
+        BEGIN {
+            if (a == "" || b == "") exit 1
+            words(a, x); words(b, y)
+            for (k in x) if (!(k in y)) exit 1
+            for (k in y) if (!(k in x)) exit 1
+            exit 0
+        }'
+}
+
+account_price() {
+    # account_price MODEL -> 0 with ACCOUNT_PRICE set to the units an hour on
+    # MODEL costs, 1 with it empty when the prices map names no model for it,
+    # or names two. One match is the account's own answer; two is a guess
+    # about which price the launch would be billed at, so the picker's own
+    # line is left to speak instead (#133).
+    local key cost matches=0
+    ACCOUNT_PRICE=''
+    [ -n "$ACCOUNT_PRICES" ] || return 1
+    while IFS='=' read -r key cost; do
+        [ -n "$key" ] || continue
+        is_num "$cost" || continue
+        account_slug_same "${key##*/}" "${1-}" || continue
+        matches=$((matches + 1))
+        ACCOUNT_PRICE=$cost
+    done <<<"$ACCOUNT_PRICES"
+    if [ "$matches" -ne 1 ]; then
+        ACCOUNT_PRICE=''
+        return 1
+    fi
+    return 0
+}
+
 account_read() {
     # account_read -> 0 when the account's own usage was read from
     # ACCOUNT_URL, 1 with ACCOUNT_STATE naming why not. A 401 is its own
@@ -177,12 +229,14 @@ account_read() {
     # `limit` of their own, so the body is cut down to `"daily":{...}`
     # before a figure is read and a pair with `remaining` over `limit` is
     # `novalue` rather than a reading.
-    local file token body rc=0 code flat daily
+    local file token body rc=0 code flat daily prices
     ACCOUNT_STATE=''
     ACCOUNT_REMAINING=''
     ACCOUNT_LIMIT=''
     ACCOUNT_RESET=''
     ACCOUNT_HOURS=''
+    ACCOUNT_PRICES=''
+    ACCOUNT_PRICE=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -240,6 +294,56 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    # The same answer carries the rate table (#133): one `key:units` pair per
+    # model, and units/5 is what an hour on it costs. The values are numbers,
+    # so the first `}` closes the map; a body that nests objects in there
+    # yields no pair, which leaves the picker's own price line to speak.
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1 || true)
+    if [ -n "$prices" ]; then
+        ACCOUNT_PRICES=$(printf '%s\n' "$prices" |
+            grep -o '"[^"]*"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*([0-9]+)$/\1=\2/' || true)
+    fi
+    return 0
+}
+
+hours_over_budget() {
+    # hours_over_budget COST REMAINING -> 0 when COST is more than REMAINING.
+    # Both are hours and either can carry one decimal (a figure that does not
+    # divide by five keeps it), so the comparison is arithmetic.
+    awk -v c="${1:-0}" -v r="${2:-0}" 'BEGIN { exit !(c > r) }'
+}
+
+hours_remaining() {
+    # hours_remaining PANE -> 0 with REMAINING_HOURS, REMAINING_SHOWN and
+    # REMAINING_SOURCE set, 1 with REMAINING_STATE naming why there is no
+    # figure. The account's daily remaining is the reading (#124); an absent
+    # token, an absent curl or a server that does not answer falls back to
+    # the pane's own usage, which the picker draws as `N/M hours remaining`
+    # above its list (#133). A stale ledger is not a budget to refuse a
+    # launch on, so it is not consulted here.
+    local pane=${1-} fraction
+    REMAINING_HOURS=''
+    REMAINING_SHOWN=''
+    REMAINING_SOURCE=''
+    REMAINING_STATE=''
+    if account_read; then
+        REMAINING_HOURS=$(account_hours_div "$ACCOUNT_REMAINING")
+        REMAINING_SHOWN=$ACCOUNT_HOURS
+        REMAINING_SOURCE=account
+        return 0
+    fi
+    REMAINING_STATE=$ACCOUNT_STATE
+    fraction=$(hours_panel "$pane")
+    [ -n "$fraction" ] || fraction=$(hours_footer "$pane")
+    if [ -z "$fraction" ]; then
+        [ -n "$REMAINING_STATE" ] || REMAINING_STATE=nopane
+        return 1
+    fi
+    REMAINING_HOURS=${fraction%%/*}
+    REMAINING_SHOWN=$fraction
+    REMAINING_SOURCE=pane
     return 0
 }
 

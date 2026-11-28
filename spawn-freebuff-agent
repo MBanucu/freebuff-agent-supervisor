@@ -32,8 +32,9 @@
 #     result_key, result_state, state_is_terminal, refusal_recorded,
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
-#     account_credentials_file, account_token, account_hours_div, account_read,
-#     hours_read, refusal_notes
+#     account_credentials_file, account_token, account_hours_div,
+#     account_price_slug, account_slug_same, account_price, account_read,
+#     hours_over_budget, hours_remaining, hours_read, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, stylesheet_file,
@@ -54,7 +55,8 @@
 #     refuse_sent_brief, compose_brief, brief_jitter_max
 #   the model picker and the key it writes:
 #     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
-#     picker_price, model_hours_cost, model_state, model_footer, model_resolve,
+#     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
+#     model_state, model_footer, model_resolve,
 #     picker_wait, model_choose, model_settings_path, model_lock_dir,
 #     model_key_value, model_key_snapshot, model_key_write, model_key_drop,
 #     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
@@ -166,6 +168,24 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The same answer carries the account's rate table (#133): `prices` is one
+# `key:units` pair per model, and an hour on a model costs units/5 hours, the
+# division the daily figures already use (10 units is 2 hours, 0 is free).
+# ACCOUNT_PRICES holds those pairs as `key=units` lines, ACCOUNT_PRICE the one
+# a lookup found.
+ACCOUNT_PRICES=''
+ACCOUNT_PRICE=''
+# Set by hours_remaining: the hours a launch may spend, the `N/M` they are
+# shown as, and whether they came from the account or a pane. REMAINING_STATE
+# names why there was no figure: the account's own state, or `nopane`.
+REMAINING_HOURS=''
+REMAINING_SHOWN=''
+REMAINING_SOURCE=''
+REMAINING_STATE=''
+# Set by model_cost_hours: what an hour on the chosen model costs, and whether
+# the account's prices map or the picker's own price line answered.
+MODEL_COST_HOURS=''
+MODEL_COST_SOURCE=''
 # Turn text sits above the visible prompt, so refusal detection reads this
 # many lines of scrollback rather than the 12-line chrome window.
 REFUSAL_WINDOW=40
@@ -339,7 +359,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          unknown name fails before anything is sent. The
                          client keeps its model in one global key, so the
                          value found before the switch is put back once the
-                         brief is submitted.
+                         brief is submitted. A model that costs more hours
+                         than the budget has left is refused before the
+                         brief is typed, with the picker entries that fit:
+                         the rate is the account's prices map and the
+                         picker's own line when that names no model, and
+                         the budget is the account's figure or the one the
+                         picker draws.
       --no-gh            do not label or comment on the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
@@ -1113,6 +1139,58 @@ account_hours_div() {
     }'
 }
 
+account_price_slug() {
+    # account_price_slug TEXT -> the words of a model name in lower case, one
+    # space between them, so a picker name and a prices key can be compared:
+    # `DeepSeek V4.1 Flash` and `fbc/deepseek-v4-flash` both reduce to words.
+    printf '%s' "${1-}" | tr '[:upper:]' '[:lower:]' |
+        sed -E 's/[^a-z0-9]+/ /g; s/^ +//; s/ +$//'
+}
+
+account_slug_same() {
+    # account_slug_same KEY MODEL -> 0 when the two name the same model: the
+    # non-numeric words on each side are the same set. Version digits are not
+    # compared, because the picker draws `V4.1` where the account key says
+    # `v4`; a word only one side has (`Fast`, `Slow`, `free`) is a different
+    # model and must never match.
+    awk -v a="$(account_price_slug "${1-}")" \
+        -v b="$(account_price_slug "${2-}")" '
+        function words(s, w,   n, i, t) {
+            n = split(s, t, " ")
+            for (i = 1; i <= n; i++) if (t[i] !~ /^[0-9]+$/) w[t[i]] = 1
+        }
+        BEGIN {
+            if (a == "" || b == "") exit 1
+            words(a, x); words(b, y)
+            for (k in x) if (!(k in y)) exit 1
+            for (k in y) if (!(k in x)) exit 1
+            exit 0
+        }'
+}
+
+account_price() {
+    # account_price MODEL -> 0 with ACCOUNT_PRICE set to the units an hour on
+    # MODEL costs, 1 with it empty when the prices map names no model for it,
+    # or names two. One match is the account's own answer; two is a guess
+    # about which price the launch would be billed at, so the picker's own
+    # line is left to speak instead (#133).
+    local key cost matches=0
+    ACCOUNT_PRICE=''
+    [ -n "$ACCOUNT_PRICES" ] || return 1
+    while IFS='=' read -r key cost; do
+        [ -n "$key" ] || continue
+        is_num "$cost" || continue
+        account_slug_same "${key##*/}" "${1-}" || continue
+        matches=$((matches + 1))
+        ACCOUNT_PRICE=$cost
+    done <<<"$ACCOUNT_PRICES"
+    if [ "$matches" -ne 1 ]; then
+        ACCOUNT_PRICE=''
+        return 1
+    fi
+    return 0
+}
+
 account_read() {
     # account_read -> 0 when the account's own usage was read from
     # ACCOUNT_URL, 1 with ACCOUNT_STATE naming why not. A 401 is its own
@@ -1125,12 +1203,14 @@ account_read() {
     # `limit` of their own, so the body is cut down to `"daily":{...}`
     # before a figure is read and a pair with `remaining` over `limit` is
     # `novalue` rather than a reading.
-    local file token body rc=0 code flat daily
+    local file token body rc=0 code flat daily prices
     ACCOUNT_STATE=''
     ACCOUNT_REMAINING=''
     ACCOUNT_LIMIT=''
     ACCOUNT_RESET=''
     ACCOUNT_HOURS=''
+    ACCOUNT_PRICES=''
+    ACCOUNT_PRICE=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -1188,6 +1268,56 @@ account_read() {
         return 1
     fi
     ACCOUNT_HOURS="$(account_hours_div "$ACCOUNT_REMAINING")/$(account_hours_div "$ACCOUNT_LIMIT")"
+    # The same answer carries the rate table (#133): one `key:units` pair per
+    # model, and units/5 is what an hour on it costs. The values are numbers,
+    # so the first `}` closes the map; a body that nests objects in there
+    # yields no pair, which leaves the picker's own price line to speak.
+    prices=$(printf '%s\n' "$flat" |
+        grep -o '"prices"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1 || true)
+    if [ -n "$prices" ]; then
+        ACCOUNT_PRICES=$(printf '%s\n' "$prices" |
+            grep -o '"[^"]*"[[:space:]]*:[[:space:]]*[0-9][0-9]*' |
+            sed -E 's/^"([^"]*)"[[:space:]]*:[[:space:]]*([0-9]+)$/\1=\2/' || true)
+    fi
+    return 0
+}
+
+hours_over_budget() {
+    # hours_over_budget COST REMAINING -> 0 when COST is more than REMAINING.
+    # Both are hours and either can carry one decimal (a figure that does not
+    # divide by five keeps it), so the comparison is arithmetic.
+    awk -v c="${1:-0}" -v r="${2:-0}" 'BEGIN { exit !(c > r) }'
+}
+
+hours_remaining() {
+    # hours_remaining PANE -> 0 with REMAINING_HOURS, REMAINING_SHOWN and
+    # REMAINING_SOURCE set, 1 with REMAINING_STATE naming why there is no
+    # figure. The account's daily remaining is the reading (#124); an absent
+    # token, an absent curl or a server that does not answer falls back to
+    # the pane's own usage, which the picker draws as `N/M hours remaining`
+    # above its list (#133). A stale ledger is not a budget to refuse a
+    # launch on, so it is not consulted here.
+    local pane=${1-} fraction
+    REMAINING_HOURS=''
+    REMAINING_SHOWN=''
+    REMAINING_SOURCE=''
+    REMAINING_STATE=''
+    if account_read; then
+        REMAINING_HOURS=$(account_hours_div "$ACCOUNT_REMAINING")
+        REMAINING_SHOWN=$ACCOUNT_HOURS
+        REMAINING_SOURCE=account
+        return 0
+    fi
+    REMAINING_STATE=$ACCOUNT_STATE
+    fraction=$(hours_panel "$pane")
+    [ -n "$fraction" ] || fraction=$(hours_footer "$pane")
+    if [ -z "$fraction" ]; then
+        [ -n "$REMAINING_STATE" ] || REMAINING_STATE=nopane
+        return 1
+    fi
+    REMAINING_HOURS=${fraction%%/*}
+    REMAINING_SHOWN=$fraction
+    REMAINING_SOURCE=pane
     return 0
 }
 
@@ -2615,6 +2745,53 @@ model_hours_cost() {
     printf 'free'
 }
 
+model_cost_hours() {
+    # model_cost_hours NAME PRICE -> 0 with MODEL_COST_HOURS set to what an
+    # hour on NAME costs, 1 when the model spends none of the hour budget at
+    # all (a Paid plan or a sessions-per-day cap). The account's prices map is
+    # the rate when it names this model; otherwise the picker's own line is,
+    # with `free` costing nothing and `2x` costing two. MODEL_COST_SOURCE says
+    # which of the two answered.
+    local price=${2-} cost
+    MODEL_COST_HOURS=''
+    MODEL_COST_SOURCE=''
+    if account_price "${1-}"; then
+        MODEL_COST_HOURS=$(account_hours_div "$ACCOUNT_PRICE")
+        MODEL_COST_SOURCE=account
+        return 0
+    fi
+    cost=$(model_hours_cost "$price")
+    case "$cost" in
+        free) MODEL_COST_HOURS=0 ;;
+        *x) MODEL_COST_HOURS=${cost%x} ;;
+        *) return 1 ;;
+    esac
+    MODEL_COST_SOURCE=picker
+    return 0
+}
+
+model_fit_names() {
+    # model_fit_names PANE REMAINING -> the picker entries a budget of
+    # REMAINING hours can pay for, one per line. An entry whose price line
+    # carries no hour multiplier, and a Paid or daily plan, spend none of the
+    # budget and fit; an `Nx` entry fits when N is not more than REMAINING.
+    # The list is read from the picker frame the switch already captured, so
+    # naming it costs no keys.
+    local pane=${1-} remaining=${2:-0} sel name price cost
+    picker_entries "$pane" | while IFS=$'\t' read -r sel name price; do
+        [ -n "$name" ] || continue
+        cost=$(model_hours_cost "$price")
+        case "$cost" in
+            *x)
+                if ! hours_over_budget "${cost%x}" "$remaining"; then
+                    printf '%s\n' "$name"
+                fi
+                ;;
+            *) printf '%s\n' "$name" ;;
+        esac
+    done
+}
+
 model_state() {
     # model_state WORKTREE -> `NAME<TAB>HOURS` for the model start recorded in
     # .supervisor.log, empty when the run chose none. The line is the one
@@ -3122,7 +3299,7 @@ start() {
     local submit_timeout="$SUBMIT_TIMEOUT" trust_agents=0
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
-    local model_want="" model_key_set=""
+    local model_want="" model_key_set="" fits=""
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -3279,10 +3456,10 @@ start() {
     # The account's own usage is one GET away (#124), so a launch that would
     # land on an empty budget is refused before it spends a worktree or a
     # concurrent-session slot. Only a definitive zero refuses, and only when
-    # no --model was named: a free model spends no hours and its picker price
-    # is the only place that is known. An absent token, an absent curl or a
-    # server that does not answer is never a reason to block a launch; those
-    # keep the pane-side refusal below.
+    # no --model was named: a chosen model's rate is only known after the
+    # switch, so that launch is gated below instead. An absent token, an
+    # absent curl or a server that does not answer is never a reason to block
+    # a launch; those keep the pane-side refusal below.
     if [ "$nostart" = 0 ] && [ -z "$model_want" ] && account_read &&
         [ "$ACCOUNT_REMAINING" = 0 ]; then
         note 'refused=hours'
@@ -3509,6 +3686,43 @@ start() {
         # the pair is what makes a key left behind visible after the fact.
         model_key_set=$(model_key_value "$(model_settings_path)")
         ready_note "$wt" "model_key=set value=${model_key_set:-none}"
+        # The rate and the budget are both known now (#133), so a switch onto
+        # a model the remaining hours cannot pay for is refused here, before
+        # the brief is typed, instead of spending a submit to learn what the
+        # account already said. The budget is the account's figure when it
+        # answers and the picker's own `N/M hours remaining` line when it
+        # does not; the rate is the account's prices map when it names this
+        # model and the picker's own price line when it does not. A model
+        # that spends none of the budget always passes, and an unknown budget
+        # never blocks a launch.
+        if hours_remaining "$MODEL_FRAME"; then
+            model_cost_hours "$MODEL_RESOLVED" "$MODEL_PRICE" || true
+            if [ -n "$MODEL_COST_HOURS" ] &&
+                hours_over_budget "$MODEL_COST_HOURS" "$REMAINING_HOURS"; then
+                # The entries the budget can pay for, from the frame the
+                # switch already read: naming them costs no keys.
+                fits=$(model_fit_names "$MODEL_FRAME" "$REMAINING_HOURS" |
+                    head -n 5 |
+                    awk 'NR > 1 { printf ", " } { printf "%s", $0 }' || true)
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                ready_note "$wt" "refused=hours want=$MODEL_RESOLVED cost=${MODEL_COST_HOURS}h remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
+                note "session=$session"
+                note 'refused=hours'
+                note "hours=$REMAINING_SHOWN"
+                if [ "$REMAINING_SOURCE" = account ] && [ -n "$ACCOUNT_RESET" ]; then
+                    note "reset=$ACCOUNT_RESET"
+                fi
+                note "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE")"
+                note "model_hours=$MODEL_COST_HOURS remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
+                if [ -n "$fits" ]; then
+                    note "hint=launch one of: $fits"
+                else
+                    note "hint=$(basename "$0") models --free lists the entries that spend no hours"
+                fi
+                note 'sent=no'
+                die "start: an hour on $MODEL_RESOLVED costs $MODEL_COST_HOURS and only $REMAINING_HOURS are left ($REMAINING_SHOWN, source=$REMAINING_SOURCE); no brief was sent${fits:+ — launch one of: $fits}. Stopped it, worktree kept ($wt)."
+            fi
+        fi
     fi
 
     # A brief that is byte-identical across sessions reads as scripted use to
