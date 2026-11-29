@@ -317,6 +317,16 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          PR base are separate: a tree cut from a feature
                          branch still opens its PR against main.
       --task-file FILE   use a custom brief instead of the generic one
+      --claims PATHS     check the paths this session intends to edit
+                         against a Concord workspace before anything is
+                         created (`concord check`). PATHS is comma- or
+                         space-separated; a path an active task already
+                         claims fails the launch with the claimant named,
+                         and the paths are also written into .task.md so the
+                         agent claims them. Without the concord binary the
+                         launch prints claims=skipped reason=no-concord and
+                         behaves as if the flag were absent
+                         (FREEBUFF_CONCORD points at another binary).
       --title TEXT       issue title (otherwise read with gh)
       --url URL          issue URL (otherwise read with gh)
       --sdk-dir DIR      write sdk.dir into local.properties
@@ -487,6 +497,19 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   concord=<reason>) so a missing or corrupt file never
                   becomes `unknown` by accident
       --window N  pane lines the classifier reads (default: 40)
+
+  spawn-freebuff-agent claims [--base REF] [--task ID] [FILES...]
+      Check changed files (or FILES) for an overlap with the active claims in
+      a Concord workspace. This is the CI or pre-push path: the files default
+      to the diff against --base plus the index, worktree and untracked
+      files. Prints claims=ok files=N, or claims=overlap with
+      claimant=<task> (agent) and exits 1. Without the concord binary it
+      prints claims=skipped reason=no-concord and exits 0, so the hook stays
+      optional; a concord that cannot check is claims=skipped
+      reason=check-error and also exits 0.
+      --base REF  diff to check when FILES is omitted (default: origin/main,
+                  then main)
+      --task ID   exclude this task's own claim (passed to concord check)
 
   spawn-freebuff-agent list
       List worktrees with session state, running flag and idle time.
@@ -977,6 +1000,8 @@ Environment:
                          a launch that races another client's boot (default:
                          2N; 0 disables both waits)
   FREEBUFF_TTYD       ttyd executable for gui --ttyd (default: ttyd on PATH)
+  FREEBUFF_CONCORD    Concord CLI for --claims and the claims command
+                      (default: concord on PATH; absent means skip)
   FREEBUFF_WAKE_LOCK  1 acquires the Termux wake lock for every start, like
                       --wake-lock
   FREEBUFF_SUPERVISOR_ROOT  repository root override (tests)

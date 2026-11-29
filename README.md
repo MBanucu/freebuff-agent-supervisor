@@ -105,6 +105,17 @@ names the `.agents` directory, types nothing and keeps the worktree. Answer
 `y` once in an interactive launch there to record the trust, or pass
 `--trust-agents`. `--dry-run` prints `trust_agents=yes|no`.
 
+`--claims PATHS` checks the paths this session intends to edit against the
+[Concord](https://github.com/Get-Concord-AI/concord-mcp) workspace before
+anything is created. PATHS is comma- or space-separated; `concord check` exits
+1 when an active task claims one of them, so the launch prints
+`claims=overlap` with `claimant=<task> (agent)` and stops without spending a
+worktree or a branch. The paths are also appended to `.task.md`, so the agent
+claims the same ones with its own `concord work start` and the next session's
+check names it. Without the `concord` binary the launch prints
+`claims=skipped reason=no-concord` and behaves exactly as if the flag were
+absent; `FREEBUFF_CONCORD` points the lookup at another binary.
+
 Every sent brief is hashed and appended to `.supervisor-briefs.jsonl` in the
 repository root, which `start` also adds to `.git/info/exclude`. The last 20
 hashes are kept: before a worktree is created, `start` refuses text whose hash
@@ -518,6 +529,7 @@ spawn-freebuff-agent finish 103-example          # commit, merge, check, push, P
 spawn-freebuff-agent pool add --slots 2
 spawn-freebuff-agent pool assign slot-1 --issue 104
 spawn-freebuff-agent pool status --json
+spawn-freebuff-agent claims --base origin/main  # CI / pre-push overlap check
 spawn-freebuff-agent gc --dry-run
 ```
 
@@ -552,6 +564,19 @@ attempt. `autostop` is `watch` followed by a stop and an evidence record; a
 hour ends and then stops it, so the hold cannot outlive the hour it was kept
 for. `start --auto-stop` runs it detached, with `--keep-warm` when the launch
 had it.
+
+`claims` is the CI or pre-push form of the same guard: it maps the changed
+files (the diff against `--base`, default `origin/main` then `main`, plus the
+index, worktree and untracked files) to `concord check`, or checks the FILES
+it is given. `claims=overlap` names the claimant and exits 1; `--task ID`
+excludes that task's own claim. A missing Concord prints `claims=skipped
+reason=no-concord` and exits 0, so the hook is safe to install before Concord
+is:
+
+```bash
+# .git/hooks/pre-push
+spawn-freebuff-agent claims --base origin/main || exit 1
+```
 
 `monitor` follows every live `fb-*` session at once and records what changes,
 not what is steady: each scan classifies each session with the same state

@@ -22,7 +22,7 @@ starts a real agent.
 | `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
-| `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop and the capacity pre-flight. |
+| `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop, the capacity pre-flight, `start --claims` and the `claims` overlap check (#69). |
 | `test/released.sh` | Area: the released-session overlay as `released`, `watch --retry-released` and its bounded Enter attempts (#177). |
 | `test/tail.sh` | Area: `tail` — the one-shot pane tail without a TTY, the follow loop's new-line rule (prefix and overlap), `--until done`, and the exit codes (#30). |
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
@@ -89,6 +89,7 @@ Find the area that owns the behaviour:
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
 | `autostop`, `gc`, `sessions`, graceful stop, capacity | `test/lifecycle-sessions.sh` |
+| `start --claims`, the `claims` overlap check | `test/lifecycle-sessions.sh` |
 | The released-session overlay, `watch --retry-released` | `test/released.sh` |
 | Following a pane without a TTY, the follow loop's new lines | `test/tail.sh` |
 | Brief ledger, refusals | `test/brief-refusals.sh` |
@@ -276,8 +277,11 @@ same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
   `.worktrees/test-999` path (`$WT`);
 - the fake tmux (`$TMP/bin/tmux`, driven by `$FAKE_DIR`), the fake `stty`
   that reports raw mode, the stub `freebuff` that exits 0, the fail-closed
-  `gh` stub in `$TMP/gh-bin` (first on `PATH`, and named by `GH_BIN`) and the
-  fake `curl` that answers the account API from `$FAKE_DIR`;
+  `gh` stub in `$TMP/gh-bin` (first on `PATH`, and named by `GH_BIN`), the
+  fake `curl` that answers the account API from `$FAKE_DIR`, and the fake
+  `concord` in `$TMP/concord-bin` (opt-in through `FREEBUFF_CONCORD`, answering
+  `check` from `$FAKE_DIR/concord_claims` so an area can see no Concord at
+  all);
 - the captured pane fixtures `IDLE_PANE`, `BUSY_PANE`, `REFUSED_PANE`,
   `STRIKE_PANE`, `BANNER_IDLE_PANE`, `TURN_PANE`, `SWALLOWED_PANE` and the
   rest, plus the larger real captures under `testdata/panes/` and the

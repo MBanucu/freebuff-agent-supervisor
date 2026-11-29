@@ -34,6 +34,7 @@ if [ $# -gt 0 ]; then
 fi
 case "$cmd" in
     start) start "$@" ;;
+    claims) claims "$@" ;;
     # Internal: the pipe-pane writer `start --record=builtin` runs. Not in
     # usage, because nobody calls it by hand.
     record-writer) record_writer "$@" ;;

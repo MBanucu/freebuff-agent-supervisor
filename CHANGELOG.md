@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `start --claims` checks the paths a session intends to edit with
+  `concord check` before spending a worktree, fails with the claimant named,
+  and records the paths in `.task.md`; the new `claims` command makes the same
+  check over changed files for CI or a pre-push hook. Both are no-ops without
+  Concord installed (#69).
 - `tail NAME [--follow]` prints a session's pane for a pipe, a log file or a
   CI job without a TTY; `--follow` prints only the lines that changed,
   `--until done` stops when `.agent-result` appears, and a missing session is

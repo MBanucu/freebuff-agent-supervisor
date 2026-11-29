@@ -396,6 +396,59 @@ exit "$(cat "$d/curl_status" 2>/dev/null || printf '0')"
 FAKE
 chmod +x "$TMP/account-bin/curl"
 
+# ---- fake concord: the overlap check start and claims run (#69) ----
+# Opt-in through FREEBUFF_CONCORD rather than PATH, so a developer's real
+# Concord is never reached and an area that does not ask sees no Concord at
+# all (the flag's accepted case: no behaviour change). The shim answers
+# `check` the way Concord does, reading the active claims from
+# $FAKE_DIR/concord_claims (`task<TAB>agent<TAB>file`): exit 1 with the
+# claimant named when one of the requested files is claimed, 0 otherwise, and
+# `--task ID` excludes that task's own claims.
+mkdir -p "$TMP/concord-bin"
+: >"$FAKE_DIR/concord_claims"
+: >"$FAKE_DIR/concord_calls"
+cat >"$TMP/concord-bin/concord" <<'FAKE'
+#!/usr/bin/env bash
+d=${FAKE_TMUX_DIR:?}
+printf '%s\n' "$*" >>"$d/concord_calls"
+case "${1:-}" in
+    check) ;;
+    *)
+        printf 'fake concord: unexpected command: %s\n' "$*" >&2
+        exit 64
+        ;;
+esac
+shift
+task=''
+files=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --task) task=${2:-}; shift 2 ;;
+        *) files+=("$1"); shift ;;
+    esac
+done
+[ "${#files[@]}" -gt 0 ] || exit 0
+hits=$(
+    awk -F'\t' -v skip="$task" -v want="$(printf '%s\n' "${files[@]}")" '
+        BEGIN {
+            n = split(want, a, "\n")
+            for (i = 1; i <= n; i++) w[a[i]] = 1
+        }
+        $1 != "" && $1 != skip && w[$3] {
+            printf "%s\t%s\t%s\n", $1, $2, $3
+        }
+    ' "${FAKE_CONCORD_CLAIMS:-$d/concord_claims}"
+)
+[ -n "$hits" ] || exit 0
+count=$(printf '%s\n' "$hits" | grep -c .)
+printf '%s\n' "$hits" | while IFS=$'\t' read -r t a f; do
+    printf 'collide with %s active task(s): %s (%s): same file(s): %s\n' \
+        "$count" "$t" "$a" "$f"
+done
+exit 1
+FAKE
+chmod +x "$TMP/concord-bin/concord"
+
 # ---- fake tmux for lifecycle checks (#3, #4) ----
 
 : >"$FAKE_DIR/tty"
@@ -697,6 +750,7 @@ fake_session() {
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/launch"
     : >"$FAKE_DIR/pipe"
+    : >"$FAKE_DIR/concord_calls"
     rm -f "$FAKE_DIR/pipe_cmd"
 }
 
@@ -708,6 +762,7 @@ fake_clear() {
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/launch"
     : >"$FAKE_DIR/pipe"
+    : >"$FAKE_DIR/concord_calls"
     rm -f "$FAKE_DIR/pipe_cmd"
 }
 

@@ -770,3 +770,71 @@ check test ! -e "$WREPO/.worktrees/warm-mark/.supervisor-warm"
 check test -d "$WREPO/.worktrees/warm-mark"
 
 fake_clear
+
+# ---- claims: the optional Concord overlap check (#69) ----
+# The shim in lib.sh answers `concord check` from $FAKE_DIR/concord_claims, so
+# no Concord install, MCP client or network is involved. The first session's
+# claim is what its agent writes to the workspace after reading the brief
+# (`concord work start`, now named in .task.md); the second launch only has
+# to name it. FREEBUFF_CONCORD is the opt-in switch, so a developer's real
+# Concord is never reached.
+export FREEBUFF_CONCORD="$TMP/concord-bin/concord"
+: >"$FAKE_DIR/concord_claims"
+
+# No claim yet: --claims checks the paths before the worktree exists, records
+# them in .task.md for the agent to claim, and otherwise changes nothing.
+if bash "$TOOL" --root "$REPO" start --issue 1300 --name test-claims \
+    --branch test/claims --title T --url U --no-start \
+    --claims 'src/claimed.sh, src/other.sh' >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/claims.out")" 'claims=ok files=2'
+check contains "$(cat "$REPO/.worktrees/test-claims/.task.md")" '## Claims'
+check contains "$(cat "$REPO/.worktrees/test-claims/.task.md")" '`src/claimed.sh`'
+check contains "$(cat "$REPO/.worktrees/test-claims/.task.md")" '`src/other.sh`'
+check contains "$(cat "$FAKE_DIR/concord_calls")" 'check src/claimed.sh src/other.sh'
+
+# A second session on a path the first task claims fails before a worktree is
+# spent, and the claimant is named rather than left in a raw log line.
+printf 'T-first\tagent-a\tsrc/claimed.sh\n' >"$FAKE_DIR/concord_claims"
+if bash "$TOOL" --root "$REPO" start --issue 1301 --name test-claims-two \
+    --branch test/claims-two --title T --url U --no-start \
+    --claims 'src/claimed.sh src/unclaimed.sh' >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/claims.out")" 'claims=overlap files=2'
+check contains "$(cat "$TMP/claims.out")" 'claimant=T-first (agent-a)'
+check test ! -e "$REPO/.worktrees/test-claims-two"
+check test -z "$(git -C "$REPO" show-ref --verify --quiet refs/heads/test/claims-two && echo made || true)"
+
+# No Concord: a named skip, exit 0, and the worktree is created exactly as
+# without the flag. This is the accepted no-behaviour-change case.
+if FREEBUFF_CONCORD=/nonexistent/concord bash "$TOOL" --root "$REPO" start \
+    --issue 1302 --name test-claims-off --branch test/claims-off --title T --url U \
+    --no-start --claims src/new.sh >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/claims.out")" 'claims=skipped reason=no-concord'
+check test -d "$REPO/.worktrees/test-claims-off"
+
+# The CI / pre-push path maps changed files (here an untracked one) to
+# `concord check`, and --task excludes the run's own claim.
+: >"$FAKE_DIR/concord_claims"
+mkdir -p "$REPO/src"
+printf 'x\n' >"$REPO/src/new.sh"
+out=$(bash "$TOOL" --root "$REPO" claims --base main)
+# The untracked file is the only change against main, so the mapped set is
+# exactly it; the test does not need the names echoed to prove that.
+check contains "$out" 'claims=ok files=1'
+printf 'T-mine\tagent-b\tsrc/new.sh\n' >"$FAKE_DIR/concord_claims"
+if bash "$TOOL" --root "$REPO" claims --base main >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/claims.out")" 'claims=overlap'
+check contains "$(cat "$TMP/claims.out")" 'claimant=T-mine (agent-b)'
+out=$(bash "$TOOL" --root "$REPO" claims --base main --task T-mine)
+check contains "$out" 'claims=ok'
+# And without Concord the hook is a clean no-op, so it can be installed today.
+if FREEBUFF_CONCORD=/nonexistent/concord bash "$TOOL" --root "$REPO" claims \
+    --base main >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/claims.out")" 'claims=skipped reason=no-concord'
+rm -f "$REPO/src/new.sh"
+rmdir "$REPO/src" 2>/dev/null || true
+unset FREEBUFF_CONCORD
