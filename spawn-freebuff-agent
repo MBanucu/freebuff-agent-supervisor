@@ -7635,9 +7635,9 @@ sessions() {
         [ -d "$wt" ] && tree=yes
 
         # Phase 1: files only. No git, gh or tmux, so a reader can paint these
-        # rows before the slow reads finish. branch and model are absent here
-        # for now: they still need a git call per row (#230) and a log grep
-        # per row (#231), so they arrive as phase-2 patches until those land.
+        # rows before the slow reads finish. branch is absent here because a
+        # phase-1 read must not touch git — it arrives as a phase-2 patch, and
+        # so does model, which still needs a log grep per row (#231).
         if [ "$p1" = 1 ]; then
             if [ "$tree" = yes ]; then
                 worktree=yes
