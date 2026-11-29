@@ -64,6 +64,9 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
 ```
 
 - `GET /` renders one card per session, including `worktree=missing` orphans.
+- `GET /session/<name>` is the read-only pane view a card's heading opens: one
+  `capture-pane`, never `sessions`. Its bounds, refresh and read-only rules are
+  in [the live pane view](#the-live-pane-view) below.
 - `GET /tty/<name>` redirects to a ttyd viewer for that session, with `--ttyd`.
 - `GET /api/sessions` returns `sessions --json` verbatim, with the server's
   `--source`.
@@ -167,6 +170,42 @@ The bearer path keeps the `{"text": "..."}` JSON body and needs no checkbox:
 reading the token was already deliberate. The cap, the live check and the
 cooldown apply to it the same way, and the text is still one argv element for
 `send`, never a shell.
+
+### The live pane view
+
+A card's heading links to `GET /session/<name>`, so clicking a tile opens the
+session without leaving the dashboard. The page is one `tmux capture-pane` — 64
+to 131 ms measured on the phone — and never `sessions`: that read is the
+dashboard's, it can take two minutes with several agents running, and a tile
+click must not wait for it. The header carries the worktree path, its branch
+(read from the worktree's gitdir, not from a `git` process), and the state and
+idle seconds from one `status NAME --json` bounded by the same timeout as the
+capture; a field whose read fails is left out rather than guessed.
+
+- **`?lines=N` is how much tail the page shows**: default 55, and a value is
+  clamped to 300 so a URL cannot ask for the whole scrollback. A value that is
+  not a whole number, or is below 1, is `400`: a capture from line 0 is the
+  scrollback, not a tail, and answering it with something plausible would hide
+  the mistake. The browser wraps or truncates the text with CSS; the server
+  sends at most the lines it captured.
+- **`--session-refresh N` reloads this page every N seconds** (default `2`, `0`
+  turns it off). Each reload is exactly one `capture-pane`, which is why the
+  interval is a startup decision rather than a query parameter: it is a promise
+  about how much load one tab puts on the phone. A value that is neither `0`
+  nor at least 1 is refused at startup with exit 2. The dashboard's reload is a
+  separate flag, `--refresh N`, off by default and refusing anything under 5,
+  because a dashboard render shells out to `sessions` and a pane view does not.
+- **A session that ends while the page is open** keeps the frame it has: a pane
+  that vanishes between the running check and the capture renders a page that
+  names the stop (`fb-<name> stopped while this page was read`) and stops
+  reloading, rather than replacing the frame with an empty view. A request for
+  a session that is not running is `409`, not a blank page presented as live.
+- **The page itself types nothing.** It carries the card's Stop, graceful Stop
+  and Send forms — the same routes, nonce, length cap and cooldown — but has no
+  terminal input: typing into an agent stays the ttyd path only (`--ttyd
+  --interactive`). Those three forms are dropped on a session that is already
+  in a terminal state, and a `--read-only` server drops them from this page as
+  it does from every card while answering their routes `403`.
 
 ### Live terminal through ttyd
 
