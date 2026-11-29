@@ -19,6 +19,33 @@ launch_branch() {
     printf '%s' "$branch"
 }
 
+launch_base() {
+    # launch_base WORKTREE -> the base ref .task.md records the worktree was
+    # cut from (`Branch: ... (based on `x`)`), empty when the brief was custom
+    # and names none. resume reads it to tell a tree that has work of its own
+    # from one that never left its base (#169).
+    local file="$1/.task.md" base=''
+    if [ -f "$file" ]; then
+        base=$(sed -n 's/^Repo: .*(based on `\([^`]*\)`).*$/\1/p' "$file" |
+            head -n 1 || true)
+    fi
+    printf '%s' "$base"
+}
+
+launch_pr_base() {
+    # launch_pr_base WORKTREE -> the PR base the brief names, so a rewrite of
+    # an existing .task.md (reuse after an issue change) keeps the split
+    # between the branch point and the PR base. Falls back to the branch point
+    # for a brief written before that split existed.
+    local file="$1/.task.md" base=''
+    if [ -f "$file" ]; then
+        base=$(awk '/open a PR against$/ { getline; print; exit }' "$file" 2>/dev/null |
+            sed -n 's/^`\([^`]*\)`.*$/\1/p' || true)
+    fi
+    [ -n "$base" ] || base=$(launch_base "$1")
+    printf '%s' "$base"
+}
+
 worktree_branch() {
     # worktree_branch WORKTREE -> the branch to report. The worktree's HEAD
     # wins; a detached HEAD (rev-parse answers `HEAD`) or an unreadable one
@@ -163,6 +190,11 @@ status() {
 
     state=$(result_state "$wt")
     [ -n "$state" ] || state=unknown
+    # A tree the watcher stopped on idle, with no result and uncommitted work,
+    # is not done and not merely unknown: it is stalled and resumable (#169).
+    if [ "$state" = unknown ] && worktree_stalled "$wt"; then
+        state=stalled
+    fi
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
     # The model is what start recorded at launch, the same evidence the wake
@@ -305,11 +337,19 @@ status() {
             printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
                 "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
         fi
-        case "$HOUR_STATE" in
-            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
-            expired) printf 'reuse=no reason=expired\n' ;;
-            *) printf 'reuse=unknown reason=no-record\n' ;;
-        esac
+        if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+            # A released pane cannot take a new message however much of the
+            # paid hour is left: the session's model slot is gone, and the
+            # next step is the retry, not a /new (#177).
+            printf 'reuse=no reason=released hint=watch %s --retry-released\n' \
+                "$name"
+        else
+            case "$HOUR_STATE" in
+                active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+                expired) printf 'reuse=no reason=expired\n' ;;
+                *) printf 'reuse=unknown reason=no-record\n' ;;
+            esac
+        fi
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -401,7 +441,11 @@ status() {
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
     printf '  "hour": %s,\n' "$(hour_window_json)"
-    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+        printf '  "reuse": {"verdict": "no", "reason": "released", "remaining_seconds": null},\n'
+    else
+        printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    fi
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -697,6 +741,9 @@ sessions() {
         elif [ "$worktree" = yes ]; then
             state=$(result_state "$wt")
             [ -n "$state" ] || state=stopped
+            if [ "$state" = stopped ] && worktree_stalled "$wt"; then
+                state=stalled
+            fi
             [ -z "$(refusal_recorded "$wt")" ] || state=refused
         else
             state=-

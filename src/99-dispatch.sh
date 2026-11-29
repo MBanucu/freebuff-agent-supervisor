@@ -34,6 +34,7 @@ if [ $# -gt 0 ]; then
 fi
 case "$cmd" in
     start) start "$@" ;;
+    resume) resume "$@" ;;
     status) status "$@" ;;
     list|ls) list_agents "$@" ;;
     sessions|ps) sessions "$@" ;;
@@ -49,6 +50,7 @@ case "$cmd" in
     monitor) monitor "$@" ;;
     gc) gc "$@" ;;
     stop) stop "$@" ;;
+    finish) finish "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;
