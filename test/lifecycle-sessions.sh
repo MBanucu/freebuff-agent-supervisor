@@ -420,16 +420,85 @@ check test ! -s "$TMP/wake.log"
 # Put PATH back so the areas after this one see the fixture they expect.
 export PATH="$PATH_SAVED"
 
-# ---- send: the `--` form and a pane with no composer (#121) ----
+# ---- send: the `--` form, the submission gate and a pane with no composer ----
 
 # `send NAME -- TEXT` used to type the separator itself and drop the message.
 # The text arrives as one argv element and nothing else is typed but Enter.
 fake_session test-999 "$IDLE_PANE"
+rm -f "$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
 out=$(bash "$TOOL" --root "$REPO" send test-999 -- '-also a follow-up')
-check test -z "$out"
+check contains "$out" 'send=fb-test-999 sent=yes proof=turn-began elapsed='
 check grep -qF -- $'-also a follow-up\t' "$FAKE_DIR/sent"
 check test "$(grep -c . "$FAKE_DIR/sent")" = 2
+
+# A follow-up that starts a turn is proven the way a brief is: the composer
+# cleared and the turn is in flight. One literal send and one Enter.
+fake_session test-999 "$IDLE_PANE"
+rm -f "$FAKE_DIR/pane_after_send"
+: >"$FAKE_DIR/sent"
+out=$(bash "$TOOL" --root "$REPO" send test-999 'continue')
+check contains "$out" 'send=fb-test-999 sent=yes proof=turn-began'
+check test "$(grep -c -- '-l' "$FAKE_DIR/sent")" = 1
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+
+# A swallowed Enter is sent=no reason=no-turn: the pane the check read is
+# printed, the invocation exits non-zero and the Enter is never retyped.
+fake_session test-999 "$IDLE_PANE"
+printf '%s\n' "$SWALLOWED_PANE" >"$FAKE_DIR/pane_after_send"
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" send test-999 'swallowed follow-up' \
+    --submit-timeout 1 --poll 0.1 >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/send.out")" 'send=fb-test-999 sent=no proof=none'
+check contains "$(cat "$TMP/send.out")" 'reason=no-turn'
+check contains "$(cat "$TMP/send.out")" '--- pane lines the check read ---'
+check test "$(grep -c -- '-l' "$FAKE_DIR/sent")" = 1
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+rm -f "$FAKE_DIR/pane_after_send"
+
+# A pane that is already mid-turn takes the follow-up as a queue: sent=yes,
+# proof=queued and queued=yes. That is acceptance, not a failure.
+fake_session test-999 "$BUSY_PANE"
+rm -f "$FAKE_DIR/pane_after_send"
+: >"$FAKE_DIR/sent"
+out=$(bash "$TOOL" --root "$REPO" send test-999 'a queued note' --json)
+check json_ok "$out"
+check contains "$out" '"name": "test-999"'
+check contains "$out" '"sent": true'
+check contains "$out" '"proof": "queued"'
+check contains "$out" '"queued": true'
+check contains "$out" '"reason": null'
+check contains "$out" '"chars": 13'
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+
+# --stdin with three lines is one message, typed literally, and one Enter.
+fake_session test-999 "$IDLE_PANE"
+rm -f "$FAKE_DIR/pane_after_send"
+: >"$FAKE_DIR/sent"
+out=$(printf 'line one\nline two\nline three\n' |
+    bash "$TOOL" --root "$REPO" send test-999 --stdin)
+check contains "$out" 'sent=yes proof=turn-began'
+check contains "$(cat "$FAKE_DIR/sent")" $'line one\nline two\nline three'
+check test "$(grep -c -- $'\t-l\t' "$FAKE_DIR/sent")" = 1
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+
+# --file reads a long instruction the same way, and a missing one is refused
+# before any key is typed.
+printf 'first paragraph\n\nsecond paragraph\n' >"$TMP/instruction.txt"
+fake_session test-999 "$IDLE_PANE"
+rm -f "$FAKE_DIR/pane_after_send"
+: >"$FAKE_DIR/sent"
+out=$(bash "$TOOL" --root "$REPO" send test-999 --file "$TMP/instruction.txt")
+check contains "$out" 'sent=yes proof=turn-began'
+check contains "$(cat "$FAKE_DIR/sent")" $'first paragraph\n\nsecond paragraph'
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" send test-999 --file "$TMP/no-such-note" \
+    >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/send.out")" '--file: no such file'
+check test ! -s "$FAKE_DIR/sent"
 
 # A `--` with nothing after it is a missing text, not a message of "--".
 : >"$FAKE_DIR/sent"
@@ -446,6 +515,14 @@ if bash "$TOOL" --root "$REPO" send test-999 'continue' >"$TMP/send.out" 2>&1; t
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" 'released-session overlay'
 check contains "$(cat "$TMP/send.out")" 'press Enter in the pane'
+check test ! -s "$FAKE_DIR/sent"
+
+# A stopped session is refused by name before any key is typed.
+fake_clear
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" send gone-session 'nope' >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/send.out")" 'send: session fb-gone-session is not running'
 check test ! -s "$FAKE_DIR/sent"
 
 # A detached worktree answers `HEAD`; the launch record keeps the branch the

@@ -192,7 +192,8 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         -H 'Content-Type: application/json' -d "$payload" \
         "$base/api/session/test-999/send" || true)
     check test "$code" = 202
-    check test -z "$(cat "$TMP/gui.body")"
+    # send now proves the follow-up, so the accepted call answers with its line
+    check contains "$(cat "$TMP/gui.body")" 'send=fb-test-999 sent=yes'
     check grep -qF -- "-l"$'\t'"$send_text"$'\t' "$FAKE_DIR/sent"
     check test ! -e "$pwned"
 
