@@ -4556,6 +4556,10 @@ model_choose() {
         return 1
     fi
     if [ -z "$want" ]; then
+        # picker_wait reads the frame in its own local, so the automatic target
+        # is taken from a fresh read: an empty MODEL_FRAME would report every
+        # zero-hour model as absent (the #269 switch found no target at all).
+        model_frame_get "$tmux" "$session"
         if ! model_queue_target "$MODEL_FRAME" "$exclude"; then
             MODEL_NO_TARGET=1
             MODEL_ERROR='no zero-hour model outside the queued set'

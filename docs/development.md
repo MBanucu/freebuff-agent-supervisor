@@ -31,6 +31,7 @@ starts a real agent.
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
 | `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API, and the paid-hour window behind `reuse`. |
 | `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
+| `test/queue.sh` | Area: the bounded capacity-queue policy (#269) — the ETA short-circuit, the ledger's two-switch budget and its exhausted verdict, the zero-keys rules, and the launch's clean-model preference (#270). |
 | `test/reuse.sh` | Area: `reuse` / `send --new` — `/new` into a live session, the generation and result archive, the pane and hour guards, and the brief ledger. |
 | `test/record.sh` | Area: the session cast (#180, #182) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, the fields status and `.agent-result` carry, redaction on read after `--unredacted`, and `recordings` pruning. |
 | `test/replay.sh` | Area: the cast index and seek (#181, #206) — `recordings` rows, sorting and the stale cutoff, and `replay`'s seek, clip, skew, stripped text and no-player fallback. |
@@ -99,6 +100,7 @@ Find the area that owns the behaviour:
 | Hours read from a pane or the account API | `test/hours.sh` |
 | Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
 | Leaving a queued model: `send --model`, Escape, picker walk, re-send | `test/send-model.sh` |
+| The queue wait, switch budget, exhausted verdict and its silence | `test/queue.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | Finishing a dead worktree, its merge/conflict and the PR | `test/finish.sh` |
 | Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |
@@ -204,7 +206,7 @@ change this table too. A part the table does not name is `pair`.
 | `40-wakelock.sh` | `lifecycle-sessions` |
 | `50-refusal.sh` | `brief-refusals hours model-choice` |
 | `60-json.sh` | `cli-json snapshot-gui wait-actions` |
-| `70-evidence.sh` | `state-evidence` |
+| `70-evidence.sh` | `state-evidence queue` |
 | `75-brief.sh` | `readiness-submission brief-refusals` |
 | `78-picker.sh` | `model-choice` |
 | `79-model-key.sh` | `model-choice` |
@@ -213,7 +215,7 @@ change this table too. A part the table does not name is `pair`.
 | `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice replay` |
 | `90-watch.sh` | `released monitor state-evidence lifecycle-sessions` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
-| `94-send.sh` | `reuse lifecycle-sessions tail` |
+| `94-send.sh` | `reuse lifecycle-sessions send-model queue tail` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |
