@@ -63,4 +63,16 @@ jobs:
         # machine; this job has the machine to itself.
         # --jobs 4: the areas are independent, one process each, and the job
         # was using a quarter of this four-core runner for five minutes (#222).
-        run: ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
+        # On a pull request only the areas the diff touches run (#220). A push
+        # to main and a manual run still check every area, because an
+        # area-only run does not prove the areas it did not run: a red main is
+        # the signal that an area-only pull request missed something. A
+        # docs-only diff prints `areas=none` and the job is green having run
+        # nothing, which is intended and visible in the log.
+        run: |
+          if [ -n "${GITHUB_BASE_REF:-}" ]; then
+            ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 \
+              --changed "origin/$GITHUB_BASE_REF"
+          else
+            ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
+          fi
