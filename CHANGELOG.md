@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The live pane view behind a card's heading is documented: `/session/<name>`
+  is one `capture-pane` and never `sessions`, `?lines=` defaults to 55 and
+  clamps at 300, `--session-refresh` defaults to 2 s and `0` turns it off, and
+  a session that ends mid-page keeps its frame instead of an empty view. The
+  threat model says what that view exposes to a token holder (#252).
+
 - `--queue-wait N` puts one bounded policy on the vendor's capacity queue for
   `start`, `send`, `reuse` and `watch`: wait up to N seconds (default 120)
   without a key, leave the model for a clean zero-hour entry, and re-send the
