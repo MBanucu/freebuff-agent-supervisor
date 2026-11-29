@@ -807,11 +807,28 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Attach to the tmux session (detach with Ctrl-b d).
 
   spawn-freebuff-agent send NAME TEXT
+  spawn-freebuff-agent send NAME -- TEXT
+  spawn-freebuff-agent send NAME --file PATH|--stdin
+                                 [--submit-timeout N] [--poll N] [--json]
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
-      text that starts with a dash. It refuses a pane on the
-      concurrent-session, hours or released-session overlay instead of typing
-      into it; a released pane is refused with reason=released and the hint
-      that names --retry-released. `send --new ...` is an alias for reuse.
+      text that starts with a dash; --file and --stdin carry a long or
+      multi-line instruction, typed literally and submitted with one Enter.
+      The Enter is not proof: send prints
+      `send=fb-NAME sent=yes|no proof=... elapsed=...s`, with reason=no-turn
+      when the composer never cleared or no turn began (nothing is retyped and
+      the pane is left for inspection). A pane already mid-turn queues the
+      text: that is sent=yes proof=queued queued=yes, not a failure. A pane on
+      the concurrent-session, hours or released-session overlay is refused
+      instead of typed into; a released pane is refused with reason=released
+      and the hint that names --retry-released. `send --new ...` is an
+      alias for reuse. --json emits name, sent, proof, queued, reason and
+      chars.
+      --file PATH         read the text from PATH instead of the argument
+      --stdin             read the text from standard input (one message)
+      --submit-timeout N  seconds after the Enter to see the text accepted
+                          (default: 20)
+      --poll N            seconds between submission checks (default: 0.5)
+      --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent send NAME --resume TEXT [--new-hour] [--assume-hour]
                                                [--max-sessions N]
@@ -1096,6 +1113,11 @@ Notes:
     change) and prints sent=yes with the signal that proved it. A send that
     never proves submission prints sent=no with the pane, stops the session
     and exits non-zero; the brief is not retyped.
+  - A follow-up is gated the same way. send types the text as one message,
+    presses Enter once and prints `send=fb-NAME sent=yes proof=... elapsed=...s`;
+    a swallowed Enter is sent=no reason=no-turn with the pane, never retyped
+    and never stopped. A pane that is already mid-turn queues the text and
+    says queued=yes instead of failing, because that turn is the agent's own.
   - A running agent runs shell commands with its normal approvals. Do not
     attach and type while it is working.
   - Every hours=N/M observation is appended to .supervisor-hours, one line
@@ -9453,7 +9475,18 @@ send() {
     # not a follow-up in the same conversation. `send NAME --resume TEXT` is
     # the #204 follow-up for a stopped session: relaunch the worktree and type
     # the sentence as its first message.
-    local name='' text='' tmux pane arg
+    #
+    # The Enter is not proof (#203). Like a launch, send types the text as one
+    # literal argv, presses Enter once and then waits for the submission gate:
+    # the composer must clear and a turn must begin (or the chat title must
+    # change). A swallowed Enter is sent=no reason=no-turn, never retyped, and
+    # the pane is left for inspection. A pane already mid-turn queues the text
+    # instead of starting a turn; that is accepted as queued=yes, not a
+    # failure, because the turn it waits behind is the agent's own.
+    local name='' text='' text_set=0 source='' file='' tmux pane arg line
+    local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
+    local title_before sent queued_json refusal
+    local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
     local new_hour=0 assume_hour=0 max_sessions=0
     for arg in "$@"; do
@@ -9477,26 +9510,58 @@ send() {
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help) usage; exit 0 ;;
-            --) shift; text="$*"; break ;;
-            --resume) resume_mode=1 ;;
-            --new-hour) new_hour=1 ;;
-            --assume-hour) assume_hour=1 ;;
+            --json) json=1; shift ;;
+            --stdin) from_stdin=1; shift ;;
+            --file) file=${2:-}; shift 2 ;;
+            --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
+            --poll) poll=${2:-}; shift 2 ;;
+            --) shift; text="$*"; text_set=1; break ;;
+            --resume) resume_mode=1; shift ;;
+            --new-hour) new_hour=1; shift ;;
+            --assume-hour) assume_hour=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
             *)
                 if [ -z "$name" ]; then
                     name=$1
-                elif [ -z "$text" ]; then
+                elif [ "$text_set" = 0 ]; then
                     text=$1
+                    text_set=1
                 else
                     die "send: unexpected argument: $1 (quote the text as one argument)"
                 fi
+                shift
                 ;;
         esac
-        shift
     done
     [ -n "$name" ] || die "send: NAME is required"
     valid_name "$name" || die "send: invalid name"
-    [ -n "$text" ] || die "send: TEXT is required"
+    if [ "$from_stdin" = 1 ] && [ -n "$file" ]; then
+        die "send: give --file or --stdin, not both"
+    fi
+    if [ "$text_set" = 1 ] && { [ -n "$file" ] || [ "$from_stdin" = 1 ]; }; then
+        die "send: give TEXT or --file/--stdin, not both"
+    fi
+    if [ "$from_stdin" = 1 ]; then
+        source=stdin
+        # Command substitution drops the trailing newlines a shell here-doc or
+        # an editor leaves behind, so three stdin lines are three lines and not
+        # four; the text is still typed literally, in one keystroke call.
+        text=$(cat) || die "send: could not read stdin"
+    elif [ -n "$file" ]; then
+        source=file
+        [ -f "$file" ] || die "send: --file: no such file: $file"
+        text=$(cat -- "$file") || die "send: could not read $file"
+    fi
+    case "$source" in
+        stdin) [ -n "$text" ] || die "send: --stdin read no text" ;;
+        file) [ -n "$text" ] || die "send: --file $file is empty" ;;
+        *) [ -n "$text" ] || die "send: TEXT is required" ;;
+    esac
+    is_num "$submit_timeout" ||
+        die "send: --submit-timeout must be a number of seconds"
+    [ "$submit_timeout" -ge 1 ] ||
+        die "send: --submit-timeout must be at least 1 second"
+    is_duration "$poll" || die "send: --poll must be a positive number of seconds"
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -9515,28 +9580,101 @@ send() {
         return 0
     fi
     tmux=$(tmux_bin) || die "send: tmux not found"
+    session="fb-$name"
     # A session killed outside `stop` still has a cast to settle: close the
     # record before the refusal, so the file is gzipped and named rather than
     # left as a bare sample nobody looks for.
-    "$tmux" has-session -t "fb-$name" 2>/dev/null || {
+    "$tmux" has-session -t "$session" 2>/dev/null || {
         record_finish "$ROOT/.worktrees/$name"
-        die "send: session fb-$name is not running"
+        die "send: session $session is not running"
     }
     # The overlay's Enter takes over and stops another live session, and the
     # hours overlay's Enter opens the model picker. Never type into either: a
     # follow-up is not worth killing a sibling agent or losing the text.
-    pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
     if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
-        die "send: fb-$name is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
+        die "send: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
     fi
     # A released session draws no composer: Enter retries with the model
     # picker's choice and starts a new session, so the text would be lost.
     if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
-        die "send: fb-$name is on the released-session overlay; no keys were sent reason=released (press Enter in the pane, or run watch $name --retry-released, then send again)"
+        die "send: $session is on the released-session overlay; no keys were sent reason=released (press Enter in the pane, or run watch $name --retry-released, then send again)"
     fi
-    "$tmux" send-keys -t "fb-$name" -l "$text"
+    # A pane already drawing a turn is a queue, not a refusal: the text joins
+    # the composer behind the agent's own turn. Read it from the pane, not from
+    # session_state, because a finished result file would otherwise hide it.
+    if turn_began "$pane"; then
+        queued=1
+    fi
+    # The chat title before the send is the baseline the proof compares against.
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$text"
     sleep 0.2
-    "$tmux" send-keys -t "fb-$name" C-m
+    "$tmux" send-keys -t "$session" C-m
+
+    await_submission "$tmux" "$session" "$title_before" \
+        "$submit_timeout" "$poll" || submit_rc=$?
+    sent=no
+    sent_json=false
+    proof=$SUBMIT_PROOF
+    if [ "$submit_rc" -eq 0 ]; then
+        sent=yes
+        sent_json=true
+        # The signal that proved it is the queue, not a turn this send began.
+        [ "$queued" = 0 ] || proof=queued
+    elif [ "$submit_rc" -eq 2 ]; then
+        reason=refused
+        proof=''
+    else
+        reason=no-turn
+        proof=''
+    fi
+    queued_json=false
+    if [ "$sent" = yes ] && [ "$queued" = 1 ]; then
+        queued_json=true
+    fi
+    if [ "$json" = 1 ]; then
+        printf '{"name": %s, "sent": %s, "proof": %s, "queued": %s, "reason": %s, "chars": %s}\n' \
+            "$(json_str "$name")" "$sent_json" "$(json_nullable_str "$proof")" \
+            "$queued_json" "$(json_nullable_str "$reason")" "${#text}"
+    else
+        line="send=$session sent=$sent"
+        if [ "$sent" = yes ]; then
+            line+=" proof=$proof elapsed=${SUBMIT_ELAPSED}s"
+            [ "$queued" = 0 ] || line+=' queued=yes'
+        else
+            line+=" proof=none elapsed=${SUBMIT_ELAPSED}s reason=$reason"
+        fi
+        note "$line"
+    fi
+    if [ "$submit_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the follow-up'
+        if [ "$json" = 1 ]; then
+            printf '%s\n' '--- pane lines the check read ---' >&2
+            printf '%s\n' "$pane" >&2
+        else
+            printf '%s\n' '--- pane lines the check read ---'
+            printf '%s\n' "$pane"
+        fi
+        die "send: Freebuff refused the follow-up: $refusal (not resent; the pane is left for inspection)"
+    fi
+    if [ "$submit_rc" -ne 0 ]; then
+        # The Enter was swallowed: the composer still holds the text, or the
+        # session rested without a turn. Nothing is retyped and the session is
+        # not stopped: the pane is left for inspection, exactly as a launch's
+        # unproven brief is.
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        if [ "$json" = 1 ]; then
+            printf '%s\n' '--- pane lines the check read ---' >&2
+            printf '%s\n' "$pane" >&2
+        else
+            printf '%s\n' '--- pane lines the check read ---'
+            printf '%s\n' "$pane"
+        fi
+        die "send: the follow-up did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the composer still holds the text or no turn began. No keys were retyped and the pane is left for inspection."
+    fi
 }
 
 reuse() {
