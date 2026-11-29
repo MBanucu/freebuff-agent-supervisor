@@ -128,6 +128,42 @@ check contains "$out" 'session_state=working'
 check contains "$out" 'explain: rule=busy-marker'
 check contains "$out" 'thinking...'
 check contains "$out" 'explain: check: busy-marker pattern='
+
+# ---- a capacity queue is its own state (#267) ----
+# The vendor parks the turn and keeps drawing the busy marker, so the queue
+# line, not the marker, is the evidence. The model, the position and the ETA
+# come from that line; the pane is the frame observed on 2026-11-29.
+fake_session test-999 "$(pane_corpus_fixture queueing)"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=queueing'
+check contains "$out" 'queue_model=Beam 1.0'
+check contains "$out" 'queue_position=453'
+check contains "$out" 'queue_eta_s=300'
+out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'explain: rule=capacity-queue'
+check contains "$out" 'explain: queue_model=Beam 1.0'
+check contains "$out" 'explain: queue_position=453'
+check contains "$out" 'explain: queue_eta_s=300'
+check contains "$out" 'explain: check: queue pattern='
+
+# A queue line left in scrollback after the model changed is not this turn: the
+# footer names the model the chat is on, so the mismatch keeps `working` and
+# emits no queue fields.
+fake_session test-999 "$(pane_corpus_fixture queueing |
+    sed 's/^ Beam 1.0 • high/ DeepSeek V4.1 Flash • high/')"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=working'
+out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check test -z "$(printf '%s\n' "$out" | grep -F 'explain: queue_model=' || true)"
+check contains "$out" 'explain: check: queue-model "Beam 1.0" vs footer "DeepSeek V4.1 Flash": no'
+
+# A resting prompt under an old queue line is idle, not queueing: with no busy
+# marker there is no turn to be parked in a queue.
+fake_session test-999 "$(printf '%s\n' "Beam 1.0 is busy — you're #453 in the queue (about 300s)…"; pane_corpus_fixture idle)"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=idle'
+check test -z "$(printf '%s\n' "$out" | grep -F 'queue_model=' || true)"
+
 fake_session test-999 "$APPROVAL_PANE"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
 check contains "$out" 'session_state=working'

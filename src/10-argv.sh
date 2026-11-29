@@ -93,6 +93,11 @@ RELEASED_RETRY_BACKOFF=2
 # instead of spending --ready-timeout. It is a user decision about running
 # repository-supplied code; start never answers it.
 TRUST_PROMPT='Load and run these?'
+# A capacity queue is not a turn in flight. The vendor parks the turn and keeps
+# drawing the same busy marker, so a queued pane reads as `working` forever and
+# spends the hour waiting (#267). The line above the marker names the model it
+# is waiting for and the position, which is the evidence the classifier needs.
+QUEUE_RE='(is busy|is rate-limited right now)[^…]*(in the queue|holding your place in the queue)'
 # A refusal is written here as well as to .supervisor.log. The file is what
 # keeps status at refused after the sentence has scrolled away; stop removes
 # it, so a refusal lasts until the session is explicitly stopped.

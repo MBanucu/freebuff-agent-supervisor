@@ -119,6 +119,20 @@ PANE_RULE=''
 PANE_MATCHED=''
 PANE_CHECKS=''
 
+queue_names_agree() {
+    # queue_names_agree FOOTER QUEUE -> 0 when the footer names the model the
+    # queue line does. The footer may carry the account usage after the name
+    # (`DeepSeek V4.1 Flash 10/17`), so one name containing the other is the
+    # same model.
+    local a b
+    a=$(model_norm "${1-}")
+    b=$(model_norm "${2-}")
+    [ -n "$a" ] && [ -n "$b" ] || return 1
+    case $a in *"$b"*) return 0 ;; esac
+    case $b in *"$a"*) return 0 ;; esac
+    return 1
+}
+
 classify_chrome() {
     # classify_chrome PANE CHROME -> sets PANE_STATE (empty when nothing
     # matched), PANE_RULE, PANE_MATCHED and the checks that were run. The
@@ -150,6 +164,37 @@ classify_chrome() {
         fi
     else
         PANE_CHECKS+='check: refusal-prose: no'
+    fi
+
+    # A queued pane keeps drawing the busy marker, so this rule has to come
+    # before it: the queue line is what says the turn is parked (#267). The
+    # line names the model being waited for, and the footer names the model
+    # this chat is on, so a queue line from before a model switch is scrollback
+    # and stays `working` instead.
+    local queue_line queue_model queue_position queue_eta_s footer_model
+    queue_line=$(first_match "$QUEUE_RE" "$pane")
+    PANE_CHECKS+=$'\n'"check: queue pattern=\"$QUEUE_RE\": $([ -n "$queue_line" ] && printf yes || printf no)"
+    if [ -n "$queue_line" ] && first_match "$BUSY_RE" "$chrome" >/dev/null; then
+        queue_model=$(printf '%s\n' "$queue_line" |
+            sed -E 's/[[:space:]]+(is busy|is rate-limited).*$//')
+        queue_position=$(printf '%s\n' "$queue_line" |
+            grep -oE '#[0-9]+' | head -n 1 | tr -d '#')
+        queue_eta_s=$(printf '%s\n' "$queue_line" |
+            grep -oE 'about [0-9]+s' | head -n 1 | grep -oE '[0-9]+' | head -n 1)
+        footer_model=$(model_footer "$pane")
+        if [ -z "$footer_model" ] ||
+            queue_names_agree "$footer_model" "$queue_model"; then
+            PANE_STATE=queueing
+            PANE_RULE=capacity-queue
+            PANE_MATCHED=$queue_line
+            PANE_CHECKS+=$'\n'"queue_model=$queue_model"
+            [ -z "$queue_position" ] ||
+                PANE_CHECKS+=$'\n'"queue_position=$queue_position"
+            [ -z "$queue_eta_s" ] ||
+                PANE_CHECKS+=$'\n'"queue_eta_s=$queue_eta_s"
+            return 0
+        fi
+        PANE_CHECKS+=$'\n'"check: queue-model \"$queue_model\" vs footer \"$footer_model\": no"
     fi
 
     matched=$(first_match "$BUSY_RE" "$chrome")
@@ -603,7 +648,7 @@ emit_evidence() {
 
 classify_state() {
     # classify_state NAME [WINDOW] [SOURCE] -> evidence block; line one is
-    # `state=done|refused|working|released|idle|unknown|missing`. SOURCE is
+    # `state=done|refused|working|queueing|released|idle|unknown|missing`. SOURCE is
     # pane (the default), log, concord or auto. Read-only: captures and reads files
     # only, never sends, stops or writes. A first pane scan that no rule claims
     # is captured again after a pause, and only the same normalised window
@@ -738,7 +783,7 @@ classify_state() {
 }
 
 session_state() {
-    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|released|
+    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|queueing|released|
     # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
     # its meaning; sessions passes its own --source through.
     local block first
