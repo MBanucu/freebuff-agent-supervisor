@@ -52,10 +52,13 @@ check contains "$SNAP" 'card state-failed'
 check contains "$SNAP" 'card state-working'
 # a done card carries no idle line; a live working card still carries one (#57)
 card_of() {
-    awk -v want="<h2>$1</h2>" '
+    # A card is found by its heading, which is plain in a snapshot and a link
+    # to the live view on the served page (#248).
+    awk -v want="<h2>$1</h2>" \
+        -v linked="<h2><a href=\"/session/$1\">$1</a></h2>" '
         /<article class="card/ { buf=$0; hit=0; next }
         { buf=buf "\n" $0 }
-        index($0, want) { hit=1 }
+        index($0, want) || index($0, linked) { hit=1 }
         /<\/article>/ { if (hit) print buf; buf=""; hit=0 }
     '
 }
@@ -89,6 +92,20 @@ check test "$done_after" = "$done_card"
 check test "$(printf '%s' "$done_after" | grep -c '<dt>state</dt>')" = 0
 live_after=$(printf '%s\n' "$SNAP2" | card_of test-two)
 check contains "$live_after" 'idle, since '
+# The served page is the same renderer with the link prefix (#248): a tile's
+# heading opens its live view, and an orphan with no worktree keeps a plain
+# heading because it has no session to open.
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/served.html" --no-gh \
+    --session-links >/dev/null
+SERVED=$(cat "$TMP/served.html")
+served_live=$(printf '%s\n' "$SERVED" | card_of test-two)
+check contains "$served_live" '<h2><a href="/session/test-two">test-two</a></h2>'
+served_ghost=$(printf '%s\n' "$SERVED" | card_of ghost)
+check contains "$served_ghost" '<h2>ghost</h2>'
+check test "$(printf '%s' "$served_ghost" | grep -c '/session/')" = 0
+# A file nobody serves stays link-free: a static snapshot has no /session
+# route, and its bytes are what other issues compare.
+check test "$(printf '%s' "$SNAP" | grep -c '/session/')" = 0
 # arbitrary text is escaped, never markup
 check contains "$SNAP" 'ok &lt;b&gt;&amp;&quot;quoted&quot;&lt;/b&gt;'
 check test "$(printf '%s' "$SNAP" | grep -c '<b>')" = 0

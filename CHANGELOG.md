@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- On the served dashboard a card's heading is a link to that session's live
+  view, so a tile is a door and not just a label; a row with no worktree has
+  nothing to open and keeps its plain heading, and a `gui --snapshot` file has
+  no `/session` route, so its bytes are exactly what they were (#248).
+
 - The live pane view behind a card's heading is documented: `/session/<name>`
   is one `capture-pane` and never `sessions`, `?lines=` defaults to 55 and
   clamps at 300, `--session-refresh` defaults to 2 s and `0` turns it off, and

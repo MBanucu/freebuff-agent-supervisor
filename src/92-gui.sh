@@ -3,6 +3,7 @@
 snapshot_html() {
     # snapshot_html FILE JSON META [LINK_PREFIX] [NOTE] [FORM_NONCE] [FLASH]
     #               [SEND_MAX] [REFRESH_LINK] [GENERATED] [GENERATED_EPOCH]
+    #               [SESSION_PREFIX]
     # -> one self-contained page. `sessions --json` is the input: fixed keys,
     # one per line, so the reader below is a field scan rather than a general
     # JSON parser. META is empty for a page that does not reload itself and a
@@ -18,14 +19,18 @@ snapshot_html() {
     # this page's data was captured, taken before `sessions` runs, so the
     # header's age is that capture lag and not an always-zero delta between two
     # render reads (#55).
+    # SESSION_PREFIX is `/session/` on the served page, where each tile's
+    # heading links to that session's live view (#248); a static snapshot has
+    # no such route, so it keeps the plain heading and its bytes.
     # The CSS is inlined from gui/page.css, shared with gui/server.py's action
     # pages, so the page stays a single file with no external asset.
     local file="$1" json="$2" meta=${3:-} link_prefix=${4:-} note_text=${5:-}
     local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
+    local session_prefix=${12:-}
     local line key value name state idle watcher worktree result branch pr
     local model_name model_hours phrase in_model=0
-    local tests="" commit="" wt total=0 live=0 trees=0 cards='' card
+    local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
     local cls pr_html refresh='' css_file age=0 rendered
     css_file=$(stylesheet_file)
     [ -f "$css_file" ] ||
@@ -71,7 +76,16 @@ snapshot_html() {
                 fi
                 cls=$(state_class "$state")
                 card="<article class=\"card state-$cls\">"$'\n'
-                card+="<header><h2>$(html_escape "$name")</h2>"
+                # A tile is a door on the served page (#248). A row with no
+                # worktree has no session to open, so it stays a plain
+                # heading whatever the page is.
+                if [ -n "$session_prefix" ] && [ "$worktree" = yes ] &&
+                    valid_name "$name"; then
+                    heading="<a href=\"$(html_escape "$session_prefix$name")\">$(html_escape "$name")</a>"
+                else
+                    heading=$(html_escape "$name")
+                fi
+                card+="<header><h2>$heading</h2>"
                 if [ "$worktree" != yes ]; then
                     card+="<span class=\"tag\">no worktree</span>"
                 fi
@@ -275,6 +289,7 @@ gui() {
     local links='' note_text='' ttyd=0 interactive=0 source=pane
     local form_nonce='' flash_file='' flash_text='' send_max=2000
     local meta_refresh='' refresh_link='' page_refresh captured_epoch captured
+    local session_prefix=''
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -286,6 +301,9 @@ gui() {
             --interactive) interactive=1; passthrough+=(--interactive); shift ;;
             --source) source=${2:-}; passthrough+=(--source "${2:-}"); shift 2 ;;
             --terminal-links) links=/tty/; shift ;;
+            # The served page links each tile's heading to its live view; a
+            # snapshot does not pass this, so its bytes are unchanged (#248).
+            --session-links) session_prefix=/session/; shift ;;
             --terminal-note) note_text=${2:-}; shift 2 ;;
             --form-nonce) form_nonce=${2:-}; shift 2 ;;
             --flash-file) flash_file=${2:-}; shift 2 ;;
@@ -358,7 +376,7 @@ gui() {
         fi
         snapshot_html "$snapshot" "$json" "$page_refresh" "$links" \
             "$note_text" "$form_nonce" "$flash_text" "$send_max" \
-            "$refresh_link" "$captured" "$captured_epoch"
+            "$refresh_link" "$captured" "$captured_epoch" "$session_prefix"
         if [ "$first" = 1 ]; then
             note "snapshot=$snapshot"
             [ -z "$watch" ] || note "watch_seconds=$watch"

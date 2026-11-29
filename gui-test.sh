@@ -361,7 +361,10 @@ check grep -qi '^set-cookie: fb_token=s3cret' "$TMP/stale.h"
 code=$(curl -sS --max-time 10 -b "$jar" -o "$TMP/reload.html" \
     -w '%{http_code}' "$base/" || true)
 check test "$code" = 200
-check contains "$(cat "$TMP/reload.html")" '<h2>test-999</h2>'
+# The heading is the door to the live view on the served page (#248); the
+# snapshot renderer keeps a plain heading, which test/snapshot-gui.sh pins.
+check contains "$(cat "$TMP/reload.html")" \
+    '<h2><a href="/session/test-999">test-999</a></h2>'
 
 # A cookie POST with no nonce is refused, not silently a no-op.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \

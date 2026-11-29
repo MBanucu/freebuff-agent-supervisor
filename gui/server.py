@@ -1301,7 +1301,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dashboard(self, extra, flash_text=""):
         # Reuse the snapshot renderer instead of keeping a second markup: the
-        # page the browser gets is byte-for-byte what `gui --snapshot` writes.
+        # page the browser gets is the markup `gui --snapshot` writes, plus the
+        # per-tile live-view links a file has nowhere to point at (#248).
         with tempfile.TemporaryDirectory(prefix="freebuff-gui-") as tmp:
             path = os.path.join(tmp, "dashboard.html")
             argv = ["gui", "--snapshot", path,
@@ -1325,6 +1326,9 @@ class Handler(BaseHTTPRequestHandler):
             # cookie is one `sessions` read and needs neither a form nor the
             # token in the URL. `--refresh` adds the kiosk meta reload.
             argv.append("--refresh-link")
+            # Every tile's heading opens its live view here; a `--snapshot`
+            # file has no /session route, so it keeps the plain heading (#248).
+            argv.append("--session-links")
             if self.server.refresh:
                 argv += ["--meta-refresh", str(self.server.refresh)]
             if flash_text:
