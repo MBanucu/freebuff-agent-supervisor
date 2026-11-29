@@ -75,9 +75,13 @@
 #     record_disk_bytes, record_mtime
 #   start and resume:
 #     start, resume, worktree_has_own_commits
+#   the cast index and replay:
+#     record_cast_file, record_cast_meta, record_event_stamp,
+#     record_event_matches, record_seek_event, record_cast_transcript,
+#     record_cast_clip, is_offset, recordings_rows, recordings, replay
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
-#     worktree_branch, status, recordings_scan, replay, recordings, list_agents,
+#     worktree_branch, status, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:

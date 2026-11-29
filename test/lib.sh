@@ -196,7 +196,7 @@ suite_lock_release() {
 # every area reads, so no single area can check it.
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released brief-refusals readiness-submission wait-actions hours model-choice
-    monitor reuse record export finish suite-lock runner-areas)
+    monitor reuse record replay export finish suite-lock runner-areas)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -225,11 +225,12 @@ suite_area_src() {
         78-picker.sh) printf 'model-choice\n' ;;
         79-model-key.sh) printf 'model-choice\n' ;;
         80-mirror.sh) printf 'snapshot-gui\n' ;;
-        85-start.sh) printf 'lifecycle-sessions readiness-submission record model-choice\n' ;;
-        88-views.sh) printf 'cli-json state-evidence lifecycle-sessions hours model-choice\n' ;;
+        85-start.sh) printf 'lifecycle-sessions readiness-submission record model-choice replay\n' ;;
+        88-views.sh) printf 'cli-json state-evidence lifecycle-sessions hours model-choice replay\n' ;;
         90-watch.sh) printf 'released monitor state-evidence lifecycle-sessions\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
         94-send.sh) printf 'reuse lifecycle-sessions\n' ;;
+        95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
         99-dispatch.sh) printf 'cli-json\n' ;;
         *) printf 'pair\n' ;;

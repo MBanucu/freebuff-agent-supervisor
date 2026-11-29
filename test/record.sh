@@ -347,7 +347,9 @@ check test "$(cksum "$CAST_REDACT")" = "$raw_before"
 check test -z "$(cat "$TMP/redact-replay.err")"
 
 # --unredacted is explicit, warns on stderr and says so in the header.
-if bash "$TOOL" --root "$REPO" replay test-redact --unredacted >"$TMP/raw-replay.out" 2>"$TMP/raw-replay.err"; then rc=0; else rc=$?; fi
+# --text keeps the raw transcript on stdout instead of handing the cast to a
+# player that may be installed beside the suite's stub.
+if bash "$TOOL" --root "$REPO" replay test-redact --unredacted --text >"$TMP/raw-replay.out" 2>"$TMP/raw-replay.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/raw-replay.out")" 'replay=unredacted name=test-redact'
 check contains "$(cat "$TMP/raw-replay.out")" "$SECRET_TOKEN"
@@ -362,8 +364,11 @@ check contains "$out" '"recordings":'
 check contains "$out" '"total_bytes":'
 check contains "$out" '"name": "test-redact"'
 check contains "$out" '<token>'
+# The fused index still carries the event count beside the redacted excerpt.
+check contains "$out" '"events":'
 out=$(bash "$TOOL" --root "$REPO" recordings test-redact)
-check contains "$out" 'name=test-redact record=session.cast'
+check contains "$out" 'name=test-redact branch='
+check contains "$out" 'events='
 check contains "$out" 'casts=1 total_bytes='
 out=$(bash "$TOOL" --root "$REPO" status test-redact --no-gh --json)
 check json_ok "$out"
