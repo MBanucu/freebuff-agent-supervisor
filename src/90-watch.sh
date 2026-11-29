@@ -59,7 +59,7 @@ reap() {
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         # Closing the pipe first flushes the last chunk the pane wrote; the
         # writer then exits on EOF, before the kill can take it with the pty.
-        record_detach "$tmux" "$session"
+        record_detach "$tmux" "$session" || true
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
     else
