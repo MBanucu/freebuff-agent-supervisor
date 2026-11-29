@@ -85,6 +85,9 @@
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
 #     attach, send, worktree_issue, reuse, stop
+#   finishing a dead worktree:
+#     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
+#     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail
@@ -715,6 +718,31 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       to end, then stops, recording the pane state. It refuses to kill a
       session that is still working when the wait expires.
 
+  spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
+                                  [--no-build] [--dry-run] [--json]
+      Finish a worktree whose agent turn ended, without a vendor session and
+      without spending a paid hour: commit whatever is staged or dirty (the
+      subject comes from the brief's issue and title, with ` (#issue)`, and
+      the body only says why the commit exists), merge the base ref, rebuild
+      the artifact with `./build.sh` and `./build.sh --check`, run the area
+      the branch touched, then push the branch and open the PR. It refuses a
+      live session (use send or stop first), a clean worktree with no commits
+      of its own (`finish: nothing to finish`), an open PR for the branch
+      (`pr=N url=...`), a missing gh or remote, and an issue it cannot name.
+      A merge conflict stops with `finish=no reason=conflict files=...` and
+      leaves the conflict in place: it never picks a side with -X ours or
+      -X theirs. A failing area opens no PR and prints its FAIL lines. The
+      count and the area are attached to the PR body, and a successful run
+      writes .agent-result with state=done, so status reads the PR. Prints
+      `finish=pr url=... checks=N pr=N` (or `finish=no reason=...`).
+      --issue N     the issue the commit and PR name (default: the brief's)
+      --area A      run test/A.sh instead of the areas the branch touched
+      --no-merge    skip the merge of the base ref
+      --no-build    skip the rebuild and its --check
+      --dry-run     print the five steps, with the composed commit subject,
+                    and change nothing
+      --json        emit one JSON object instead of the key=value line
+
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
       Stop finished sessions, sessions idle past N hours (default: 12),
       sessions stuck on the concurrent-session overlay, and fb-* sessions
@@ -814,6 +842,11 @@ Notes:
     report the value recorded at start, not a claim that it is still held.
   - Completion is either the agent's .agent-result file (stock brief) or an
     idle pane after the window; the pane heuristic is tied to the TUI.
+  - `finish` merges the base ref it finds (origin/main, else main) and never
+    fetches, so run git fetch first when the branch should include newer
+    commits. A rebuild that changes the artifact is committed as
+    `chore: rebuild the artifact (#N)`, and a merge conflict is left in the
+    tree for a reviewer rather than resolved by picking a side.
   - The tool never deletes a worktree or branch. Use git worktree remove and
     git branch -D explicitly when the PR is done.
 USAGE
@@ -941,8 +974,8 @@ ensure_excludes() {
     # `.agent-result.<generation>` is the archived result a reuse leaves
     # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
-        "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
-        "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$RESULT_FILE.*" '.supervisor.log' "$REFUSAL_FILE" "$GH_STATE_FILE" \
+        "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
         "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
@@ -7477,6 +7510,618 @@ stop() {
         "pane_state=$state interrupted=$interrupted waited=${wait}s"
 }
 
+# ---- finish ----
+# A dead worktree finished without a vendor session (#178): commit what the
+# agent left, merge the base, rebuild the artifact, run the area the branch
+# touched, then push and open the PR. Every step is plain git and ./build.sh;
+# nothing here types into a pane, so no vendor slot and no paid hour is spent.
+#
+# The result is one line (or one object with --json): finish=pr|no|dry-run
+# followed by the fields that answer "where did it get to". A refusal leaves
+# the tree alone, except a merge conflict, which is deliberately left in
+# place for a reviewer: finish never picks a side with -X ours/-X theirs.
+#
+# These are set by finish and read by finish_emit; empty values are left out of
+# the human line and become null in the object.
+FINISH_RESULT=''
+FINISH_REASON=''
+FINISH_COMMIT=''
+FINISH_SUBJECT=''
+FINISH_MERGED='no'
+FINISH_BUILD='no'
+FINISH_CHECKS=''
+FINISH_CHECKS_FAILED=''
+FINISH_CHECKS_NOTE=''
+FINISH_PR=''
+FINISH_URL=''
+FINISH_FILES=''
+FINISH_STEPS=''
+FINISH_SESSION=''
+FINISH_REBUILT=''
+
+finish_reset() {
+    # finish_reset -> the empty result, so a function that runs twice in one
+    # process (a test sourcing the tool) cannot inherit a previous verdict.
+    FINISH_RESULT=''
+    FINISH_REASON=''
+    FINISH_COMMIT=''
+    FINISH_SUBJECT=''
+    FINISH_MERGED=no
+    FINISH_BUILD=no
+    FINISH_CHECKS=''
+    FINISH_CHECKS_FAILED=''
+    FINISH_CHECKS_NOTE=''
+    FINISH_PR=''
+    FINISH_URL=''
+    FINISH_FILES=''
+    FINISH_STEPS=''
+    FINISH_SESSION=''
+    FINISH_REBUILT=''
+}
+
+finish_task_title() {
+    # finish_task_title FILE -> the title the generated brief's first line
+    # carries, empty when there is no brief or it is not that shape. The brief
+    # is the only record of the issue title that costs no network call.
+    local line rest
+    if [ -f "${1:-}" ]; then
+        line=$(sed -n '1p' "$1" 2>/dev/null || true)
+        case "$line" in
+            '# Task: issue #'*)
+                rest=${line#'# Task: issue #'}
+                case "$rest" in
+                    *' '*)
+                        rest=${rest#* }
+                        printf '%s' "${rest#— }"
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+}
+
+finish_base_name() {
+    # finish_base_name WORKTREE -> the base the brief names, else main. The
+    # `origin/` prefix is dropped: the PR takes a branch name, not a ref.
+    local wt=$1 base=''
+    if [ -f "$wt/.task.md" ]; then
+        base=$(sed -n 's/^Repo: .*Branch: `[^`]*` (based on `\([^`]*\)`).*$/\1/p' \
+            "$wt/.task.md" 2>/dev/null | head -n 1 || true)
+    fi
+    base=${base#origin/}
+    printf '%s' "${base:-main}"
+}
+
+finish_base_ref() {
+    # finish_base_ref WORKTREE BASE -> origin/BASE when it resolves, else BASE,
+    # else nothing. finish merges the ref it finds and never fetches: the
+    # network is the operator's call, and a merge of a stale ref is visible in
+    # the diff rather than hidden by a pull.
+    local wt=$1 base=$2 ref
+    for ref in "origin/$base" "$base"; do
+        if git -C "$wt" rev-parse --verify --quiet "$ref^{commit}" >/dev/null 2>&1; then
+            printf '%s' "$ref"
+            return 0
+        fi
+    done
+    return 1
+}
+
+finish_areas() {
+    # finish_areas WORKTREE REF -> the area names the branch touched, one per
+    # line, de-duplicated. A deleted test file is not an area to run, and
+    # test/lib.sh is the harness every area sources, not a topic.
+    local wt=$1 ref=${2:-} f a
+    {
+        if [ -n "$ref" ]; then
+            git -C "$wt" diff --name-only --diff-filter=d "$ref...HEAD" \
+                2>/dev/null || true
+        else
+            git -C "$wt" show --pretty=format: --name-only HEAD 2>/dev/null || true
+        fi
+    } | while IFS= read -r f; do
+        case "$f" in
+            test/*.sh)
+                a=${f#test/}
+                a=${a%.sh}
+                [ "$a" = lib ] || printf '%s\n' "$a"
+                ;;
+        esac
+    done | sort -u
+}
+
+finish_subject() {
+    # finish_subject ISSUE TITLE NAME -> the commit subject this repository
+    # uses, `type: sentence (#issue)`. The brief's title already carries the
+    # type; only a title with none gets one, and the issue is appended once.
+    local issue=$1 title=$2 name=$3 subject
+    subject=${title:-finish $name}
+    case "$subject" in
+        *"(#$issue)"*) ;;
+        *) subject="$subject (#$issue)" ;;
+    esac
+    case "$subject" in
+        feat:*|feat\(*|fix:*|fix\(*|docs:*|docs\(*|test:*|test\(*|refactor:*|\
+        refactor\(*|chore:*|chore\(*|perf:*|perf\(*|build:*|build\(*|\
+        ci:*|ci\(*|style:*|style\(*)
+            ;;
+        *) subject="feat: $subject" ;;
+    esac
+    printf '%s' "$subject"
+}
+
+finish_pr_body() {
+    # finish_pr_body NAME BRANCH BASE ISSUE CHECKS -> the PR body: the issue
+    # link, one sentence on what happened, and the checks that ran. The commits
+    # are the changelog, so no summary of them is invented here.
+    local name=$1 branch=$2 base=$3 issue=$4 checks=$5 row
+    printf 'Closes #%s\n\n' "$issue"
+    printf 'Finishes `%s` on `%s` without a new vendor session. The agent ended its turn before it committed, merged and opened a PR, so `finish` committed the worktree as it stood, merged `%s`, rebuilt the artifact and ran the area the branch touched.\n\n' \
+        "$name" "$branch" "$base"
+    printf '## Tests\n\n'
+    if [ -z "$checks" ] || [ "$checks" = 'no test area touched' ]; then
+        printf '- No test area was touched; the artifact check (`./build.sh --check`) was the gate.\n'
+        return 0
+    fi
+    printf '%s\n' "$checks" | tr ';' $'\n' | while IFS= read -r row; do
+        row=${row# }
+        [ -z "$row" ] || printf -- '- `%s`\n' "$row"
+    done
+}
+
+finish_emit() {
+    # finish_emit JSON NAME BRANCH BASE -> the result as one key=value line or
+    # one JSON object. Both carry the same fields, so a reviewer and a script
+    # read the same verdict.
+    local json=$1 name=$2 branch=$3 base=$4 files='[]' steps='[]' f line joined
+    if [ "$json" = 1 ]; then
+        if [ -n "$FINISH_FILES" ]; then
+            joined=''
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                joined+="${joined:+, }$(json_str "$f")"
+            done <<<"$FINISH_FILES"
+            files="[$joined]"
+        fi
+        if [ -n "$FINISH_STEPS" ]; then
+            joined=''
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                joined+="${joined:+, }$(json_str "$line")"
+            done <<<"$FINISH_STEPS"
+            steps="[$joined]"
+        fi
+        printf '{\n'
+        printf '  "finish": %s,\n' "$(json_str "$FINISH_RESULT")"
+        printf '  "name": %s,\n' "$(json_str "$name")"
+        printf '  "branch": %s,\n' "$(json_str "$branch")"
+        printf '  "base": %s,\n' "$(json_str "$base")"
+        printf '  "subject": %s,\n' "$(json_nullable_str "$FINISH_SUBJECT")"
+        printf '  "commit": %s,\n' "$(json_nullable_str "$FINISH_COMMIT")"
+        printf '  "merged": %s,\n' "$(json_str "$FINISH_MERGED")"
+        printf '  "build": %s,\n' "$(json_str "$FINISH_BUILD")"
+        printf '  "checks": %s,\n' "$(json_nullable_num "$FINISH_CHECKS")"
+        printf '  "checks_failed": %s,\n' \
+            "$(json_nullable_num "$FINISH_CHECKS_FAILED")"
+        printf '  "checks_line": %s,\n' "$(json_nullable_str "$FINISH_CHECKS_NOTE")"
+        printf '  "pr": %s,\n' "$(json_nullable_str "$FINISH_PR")"
+        printf '  "url": %s,\n' "$(json_nullable_str "$FINISH_URL")"
+        printf '  "reason": %s,\n' "$(json_nullable_str "$FINISH_REASON")"
+        printf '  "files": %s,\n' "$files"
+        printf '  "steps": %s\n' "$steps"
+        printf '}\n'
+        return 0
+    fi
+    # `finish=no reason=... files=...` stays one contiguous shape: it is the
+    # line a reviewer greps, and a conflict's files belong beside the reason.
+    printf 'finish=%s' "$FINISH_RESULT"
+    [ -z "$FINISH_REASON" ] || printf ' reason=%s' "$FINISH_REASON"
+    if [ -n "$FINISH_FILES" ]; then
+        line=$(printf '%s\n' "$FINISH_FILES" | tr '\n' ',' | sed 's/,$//')
+        printf ' files=%s' "$line"
+    fi
+    printf ' name=%s branch=%s base=%s commit=%s merged=%s build=%s checks=%s' \
+        "$name" "$branch" "$base" "${FINISH_COMMIT:--}" "$FINISH_MERGED" \
+        "$FINISH_BUILD" "${FINISH_CHECKS:--}"
+    [ -z "$FINISH_CHECKS_FAILED" ] || printf ' checks_failed=%s' "$FINISH_CHECKS_FAILED"
+    [ -z "$FINISH_PR" ] || printf ' pr=%s' "$FINISH_PR"
+    [ -z "$FINISH_URL" ] || printf ' url=%s' "$FINISH_URL"
+    [ -z "$FINISH_REBUILT" ] || printf ' rebuilt=%s' "$FINISH_REBUILT"
+    [ -z "$FINISH_SESSION" ] || printf ' session=%s' "$FINISH_SESSION"
+    [ -z "$FINISH_SUBJECT" ] || printf " subject='%s'" "$FINISH_SUBJECT"
+    printf '\n'
+    if [ "$FINISH_RESULT" = dry-run ] && [ -n "$FINISH_STEPS" ]; then
+        while IFS= read -r line; do
+            [ -z "$line" ] || printf 'step=%s\n' "$line"
+        done <<<"$FINISH_STEPS"
+    fi
+}
+
+finish() {
+    local name='' issue='' area='' no_merge=0 no_build=0 dry=0 json=0
+    local wt branch base_name base_ref slug='' gh tmux out body pr_line title=''
+    local clean=1 own=0 brief_issue='' subject='' areas='' a='' line='' summary=''
+    local n='' m='' run_rc=0 total_checks=0 total_failed=0 run_failed=0
+    local step_merge='' step_build='' areas_label=''
+    local -a gh_args=()
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --issue) issue=${2:-}; shift 2 ;;
+            --area) area=${2:-}; shift 2 ;;
+            --no-merge) no_merge=1; shift ;;
+            --no-build) no_build=1; shift ;;
+            --dry-run) dry=1; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "finish: unsupported argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "finish: unexpected argument: $1 (quote a name with spaces)"
+                name=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "finish: NAME is required"
+    valid_name "$name" || die "finish: invalid name"
+    if [ -n "$issue" ]; then
+        is_num "$issue" || die "finish: --issue must be a number"
+    fi
+    if [ -n "$area" ]; then
+        case "$area" in
+            *[!A-Za-z0-9_-]*) die "finish: --area may only contain letters, digits, _ and -" ;;
+        esac
+    fi
+
+    finish_reset
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || die "finish: no worktree at $wt"
+    branch=$(worktree_branch "$wt")
+    [ "$branch" != '?' ] || die "finish: cannot read the branch of $wt"
+    base_name=$(finish_base_name "$wt")
+    base_ref=$(finish_base_ref "$wt" "$base_name" || true)
+
+    # .task.md, .agent-result, local.properties and the rest of the run
+    # evidence are never project content, so they are ignored before anything
+    # is staged. This is the one write --dry-run shares with the real run: it
+    # keeps the "nothing to finish" verdict honest about a clean tree.
+    ensure_excludes
+
+    # A live session can still write the tree under us: finishing is for a run
+    # whose turn ended. Name the session; send and stop are the way out.
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+        FINISH_RESULT=no
+        FINISH_REASON=live
+        FINISH_SESSION="fb-$name"
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=use send $name or stop $name first; finish only takes a worktree whose turn ended"
+        return 2
+    fi
+
+    # Nothing to finish: a clean tree with no commit of its own. The count is
+    # against the base the brief names, so the agent's commits are the only
+    # thing that can make it non-zero.
+    if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null || true)" ]; then
+        clean=0
+    fi
+    if [ -n "$base_ref" ]; then
+        own=$(git -C "$wt" rev-list --count "$base_ref..HEAD" 2>/dev/null || printf '0')
+    fi
+    is_num "$own" || own=0
+    if [ "$clean" = 1 ] && [ "$own" = 0 ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=nothing
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note 'finish: nothing to finish (clean tree, no commits of its own)'
+        return 2
+    fi
+
+    # The deliverable is a PR, so gh and a remote are required before anything
+    # is committed. An open PR on the branch means the worktree was finished
+    # already: report where it is instead of pushing again.
+    gh=${GH_BIN:-gh}
+    if ! command -v "$gh" >/dev/null 2>&1; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-gh
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=install gh (or set GH_BIN); finish opens the PR with it"
+        return 2
+    fi
+    slug=$(repo_slug || true)
+    if [ -z "$slug" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-remote
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=finish pushes to origin and opens the PR there; add a remote first"
+        return 2
+    fi
+    pr_line=$("$gh" pr list -R "$slug" --head "$branch" --state open \
+        --json number,url --jq '.[0] | "\(.number)\t\(.url)"' 2>/dev/null || true)
+    pr_line=$(printf '%s\n' "$pr_line" | head -n 1)
+    if [ -n "$pr_line" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=pr-exists
+        FINISH_PR=${pr_line%%$'\t'*}
+        FINISH_URL=${pr_line#*$'\t'}
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 2
+    fi
+
+    # The subject names the issue and its title. The brief's title is used only
+    # when the resolved issue is the brief's own, so --issue cannot pair one
+    # issue's number with another issue's title.
+    brief_issue=$(worktree_issue "$wt")
+    [ -n "$issue" ] || issue=$brief_issue
+    if [ -z "$issue" ]; then
+        issue=${branch##*/}
+        is_num "$issue" || issue=''
+    fi
+    if [ -z "$issue" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-issue
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=pass --issue N (the brief and the branch name carry none)"
+        return 2
+    fi
+    if [ "$issue" = "$brief_issue" ]; then
+        title=$(finish_task_title "$wt/.task.md")
+    fi
+    subject=$(finish_subject "$issue" "$title" "$name")
+
+    # The area to run: --area, else every test/<area>.sh the branch touched,
+    # else the artifact check, which is the one area a rebuild always needs.
+    if [ -n "$area" ]; then
+        areas=$area
+    else
+        areas=$(finish_areas "$wt" "$base_ref")
+    fi
+    if [ -z "$areas" ] && [ -f "$wt/test/build-sync.sh" ]; then
+        areas=build-sync
+    fi
+    if [ -n "$areas" ]; then
+        while IFS= read -r a; do
+            [ -n "$a" ] || continue
+            [ -f "$wt/test/$a.sh" ] || die "finish: no area at test/$a.sh in $wt"
+        done <<<"$areas"
+    fi
+
+    if [ "$dry" = 1 ]; then
+        FINISH_RESULT=dry-run
+        FINISH_SUBJECT=$subject
+        FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+        if [ "$no_merge" = 1 ]; then
+            FINISH_MERGED=no
+            step_merge='2 merge skipped'
+        else
+            FINISH_MERGED=yes
+            step_merge="2 merge ref=${base_ref:-$base_name}"
+        fi
+        if [ "$no_build" = 1 ]; then
+            FINISH_BUILD=skipped
+            step_build='3 build skipped'
+        else
+            FINISH_BUILD=ok
+            step_build='3 build cmd=./build.sh && ./build.sh --check'
+        fi
+        areas_label=$(printf '%s\n' "$areas" | tr '\n' ',' | sed 's/,$//')
+        FINISH_STEPS=$(printf '%s\n' \
+            "1 commit cmd=git add -A && git commit -m $subject" \
+            "$step_merge" \
+            "$step_build" \
+            "4 checks area=${areas_label:-none}" \
+            "5 publish cmd=git push -u origin $branch && gh pr create --base $base_name --head $branch")
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 0
+    fi
+
+    # 1. Commit whatever the agent left, with the subject from the issue and
+    # its title and a body that says only why the commit exists.
+    FINISH_SUBJECT=$subject
+    FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+    if [ "$clean" = 0 ]; then
+        body=$(printf 'The agent ended its turn before it wrote a result file or opened a PR, so finish recorded the worktree as it stood.\n\nIssue: #%s\n' \
+            "$issue")
+        if ! out=$(git -C "$wt" add -A 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=commit
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        if ! out=$(git -C "$wt" commit -q -m "$subject" -m "$body" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=commit
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD)
+    fi
+
+    # 2. Merge the base. A conflict stops here, names the files and leaves the
+    # conflict in place for a reviewer: picking a side is a review decision.
+    if [ "$no_merge" = 1 ]; then
+        FINISH_MERGED=no
+    elif [ -z "$base_ref" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-base
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=fetch the base and merge it yourself, or pass --no-merge"
+        return 2
+    elif git -C "$wt" merge-base --is-ancestor "$base_ref" HEAD 2>/dev/null; then
+        FINISH_MERGED=up-to-date
+    else
+        if ! out=$(git -C "$wt" merge --no-edit "$base_ref" 2>&1); then
+            FINISH_FILES=$(git -C "$wt" diff --name-only --diff-filter=U \
+                2>/dev/null || true)
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=conflict
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            [ "$json" = 1 ] || note "hint=resolve the conflict in $wt, then run finish again"
+            return 2
+        fi
+        FINISH_MERGED=yes
+    fi
+
+    # 3. Rebuild and prove the artifact is what src/ builds. A rebuild that
+    # writes the artifact is committed, or the PR would ship a stale one.
+    FINISH_BUILD=skipped
+    if [ "$no_build" = 0 ]; then
+        if [ -f "$wt/build.sh" ]; then
+            if ! out=$(cd "$wt" && bash ./build.sh 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_BUILD=failed
+                FINISH_RESULT=no
+                FINISH_REASON=build
+                finish_emit "$json" "$name" "$branch" "$base_name"
+                return 2
+            fi
+            if ! out=$(cd "$wt" && bash ./build.sh --check 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_BUILD=stale
+                FINISH_RESULT=no
+                FINISH_REASON=build
+                finish_emit "$json" "$name" "$branch" "$base_name"
+                return 2
+            fi
+            FINISH_BUILD=ok
+        else
+            FINISH_BUILD=absent
+        fi
+    fi
+    if [ "$FINISH_BUILD" = ok ] &&
+        [ -n "$(git -C "$wt" status --porcelain 2>/dev/null || true)" ]; then
+        if ! out=$(git -C "$wt" add -A 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=build
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        if ! out=$(git -C "$wt" commit -q -m "chore: rebuild the artifact (#$issue)" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=build
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        FINISH_REBUILT=yes
+        FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD)
+    fi
+
+    # 4. Run the area the way the runner does, in the worktree, and count its
+    # checks. A standalone area does not print a summary, so the harness's own
+    # counters are read after it finishes; a run that dies part-way leaves no
+    # summary and is a failure, never a pass by default.
+    if [ -z "$areas" ]; then
+        FINISH_CHECKS=skipped
+        FINISH_CHECKS_NOTE='no test area touched'
+    else
+        while IFS= read -r a; do
+            [ -n "$a" ] || continue
+            run_rc=0
+            # set -e first: an area file that cannot be sourced must fail the
+            # gate, not report the harness's untouched zero as a pass.
+            out=$(cd "$wt" && bash -c '
+                set -e
+                . test/lib.sh
+                . "test/$1.sh"
+                printf "finish-area-summary: ok %s checks (%s failed)\n" \
+                    "$total" "$failed"
+            ' finish-area "$a" 2>&1) || run_rc=$?
+            summary=$(printf '%s\n' "$out" |
+                sed -n 's/^finish-area-summary: //p' | tail -n 1)
+            if [ "$run_rc" -ne 0 ] || [ -z "$summary" ]; then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_CHECKS_NOTE+="${FINISH_CHECKS_NOTE:+; }test/$a.sh: no checks ran"
+                run_failed=1
+                continue
+            fi
+            n=$(printf '%s' "$summary" |
+                sed -n 's/^ok \([0-9][0-9]*\) checks (\([0-9][0-9]*\) failed)$/\1/p')
+            m=$(printf '%s' "$summary" |
+                sed -n 's/^ok \([0-9][0-9]*\) checks (\([0-9][0-9]*\) failed)$/\2/p')
+            if [ -z "$n" ] || [ -z "$m" ]; then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_CHECKS_NOTE+="${FINISH_CHECKS_NOTE:+; }test/$a.sh: unreadable summary"
+                run_failed=1
+                continue
+            fi
+            total_checks=$((total_checks + n))
+            total_failed=$((total_failed + m))
+            FINISH_CHECKS_NOTE+="${FINISH_CHECKS_NOTE:+; }test/$a.sh: $summary"
+            if [ "$m" -ne 0 ]; then
+                # The failure lines go to stderr, so a reviewer sees what to
+                # fix without rerunning the area by hand.
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                run_failed=1
+            fi
+        done <<<"$areas"
+        FINISH_CHECKS=$total_checks
+        FINISH_CHECKS_FAILED=$total_failed
+        if [ "$run_failed" = 1 ]; then
+            FINISH_RESULT=no
+            FINISH_REASON=checks
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            [ "$json" = 1 ] || note "hint=fix the failing checks; the worktree and branch are kept"
+            return 2
+        fi
+    fi
+
+    # 5. Publish: push the branch, then open the PR with the count in its body.
+    if ! out=$(git -C "$wt" push -u origin "$branch" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        FINISH_RESULT=no
+        FINISH_REASON=push
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 2
+    fi
+    body=$(finish_pr_body "$name" "$branch" "$base_name" "$issue" \
+        "$FINISH_CHECKS_NOTE")
+    gh_args=(pr create -R "$slug" --base "$base_name" --head "$branch" \
+        --title "$subject" --body "$body")
+    if ! out=$(cd "$wt" && "$gh" "${gh_args[@]}" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        FINISH_RESULT=no
+        FINISH_REASON=pr
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 2
+    fi
+    FINISH_URL=$(printf '%s\n' "$out" |
+        sed -n 's#^\(https\?://[^[:space:]]*\)$#\1#p' | tail -n 1)
+    case "$FINISH_URL" in
+        http://*|https://*) ;;
+        *)
+            FINISH_URL=''
+            FINISH_RESULT=no
+            FINISH_REASON=pr
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+            ;;
+    esac
+    FINISH_PR=${FINISH_URL##*/}
+
+    # The run is finished, so the worktree says so. The recorded refusal is
+    # cleared (its sentence stays in .supervisor.log): a worktree that opened a
+    # PR is no longer a refused session, and status must not keep saying so.
+    clear_refusal "$wt"
+
+    # status reads state=done and the PR from .agent-result, which is excluded
+    # and never committed.
+    # and the PR from .agent-result, which is excluded and never committed.
+    {
+        printf 'state=done\n'
+        printf 'pr=%s\n' "$FINISH_URL"
+        printf 'commit=%s\n' "$FINISH_COMMIT"
+        printf 'tests=%s\n' "${FINISH_CHECKS_NOTE:-none}"
+    } >"$wt/$RESULT_FILE"
+
+    FINISH_RESULT=pr
+    finish_emit "$json" "$name" "$branch" "$base_name"
+    return 0
+}
 # ---- the dispatch ----
 # The --root peel, the help shortcut and the case over $cmd.
 # --root is accepted before the subcommand so tests can point at a temp repo.
@@ -7528,6 +8173,7 @@ case "$cmd" in
     monitor) monitor "$@" ;;
     gc) gc "$@" ;;
     stop) stop "$@" ;;
+    finish) finish "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;
