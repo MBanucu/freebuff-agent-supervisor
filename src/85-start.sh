@@ -133,11 +133,13 @@ record_header() {
 }
 
 record_write_state() {
-    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT]
+    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT EMPTY]
     # -> the sidecar status reads. Written whole then renamed, so a reader
     # never sees half of it and a second stop cannot leave two records.
+    # EMPTY=1 marks a cast that holds nothing but its header: it is named, but
+    # no duration or size is ever reported for it (#199).
     local wt=${1-} mode=${2-} file=${3-} started_ns=${4-} started_at=${5-}
-    local duration=${6-} bytes=${7-} closed_at=${8-} tmp
+    local duration=${6-} bytes=${7-} closed_at=${8-} empty=${9-} tmp
     [ -n "$wt" ] && [ -d "$wt" ] || return 1
     tmp="$wt/$RECORD_STATE.tmp"
     {
@@ -147,6 +149,7 @@ record_write_state() {
         [ -z "$duration" ] || printf 'duration=%s\n' "$duration"
         [ -z "$bytes" ] || printf 'bytes=%s\n' "$bytes"
         [ -z "$closed_at" ] || printf 'closed_at=%s\n' "$closed_at"
+        [ "$empty" != 1 ] || printf 'empty=1\n'
     } >"$tmp" 2>/dev/null || {
         rm -f "$tmp" 2>/dev/null || true
         return 1
@@ -163,7 +166,7 @@ record_state() {
     # empty when the run recorded nothing. The sidecar start wrote answers
     # after the cast is closed; while the session is live the file itself
     # answers, with the age of its start as the duration.
-    local wt=${1-} state file='' duration='' bytes='' started_ns='' now_ns diff
+    local wt=${1-} state file='' duration='' bytes='' started_ns='' now_ns diff empty=''
     RECORD_NAME=''
     RECORD_DURATION=''
     RECORD_BYTES=''
@@ -174,6 +177,7 @@ record_state() {
         started_ns=$(sed -n 's/^started_ns=//p' "$state" 2>/dev/null | head -n 1 || true)
         duration=$(sed -n 's/^duration=//p' "$state" 2>/dev/null | head -n 1 || true)
         bytes=$(sed -n 's/^bytes=//p' "$state" 2>/dev/null | head -n 1 || true)
+        empty=$(sed -n 's/^empty=//p' "$state" 2>/dev/null | head -n 1 || true)
     fi
     case "$file" in
         ''|-) file='' ;;
@@ -188,6 +192,13 @@ record_state() {
     fi
     [ -n "$file" ] || return 0
     RECORD_NAME=$file
+    # A header-only cast is named, never given numbers: the duration and the
+    # size would read as evidence a run that captured nothing did not leave.
+    if [ "$empty" = 1 ]; then
+        RECORD_DURATION=''
+        RECORD_BYTES=''
+        return 0
+    fi
     is_num "$started_ns" || started_ns=''
     is_num "$duration" || duration=''
     if [ -z "$duration" ] && [ -n "$started_ns" ]; then
@@ -223,11 +234,11 @@ record_log() {
 record_detach() {
     # record_detach TMUX SESSION -> close the pane pipe with no command, which
     # flushes the last chunk and makes the writer exit before the session is
-    # killed. A session with no pipe is fine: tmux ignores the empty command.
+    # killed. A session with no pipe is fine and exits 0. The status is
+    # returned, so start can name a close it could not do (#199).
     local tmux=${1-} session=${2-}
     [ -n "$tmux" ] && [ -n "$session" ] || return 0
-    "$tmux" pipe-pane -t "$session" 2>/dev/null || true
-    return 0
+    "$tmux" pipe-pane -t "$session" 2>/dev/null
 }
 
 record_annotate_result() {
@@ -252,17 +263,39 @@ record_annotate_result() {
     return 0
 }
 
+record_cast_lines() {
+    # record_cast_lines FILE -> the number of lines in a cast, gzipped or not.
+    # One line is a header and nothing else: the cast a writer that never read
+    # a byte leaves (#199).
+    local file=${1-} n=''
+    [ -f "$file" ] || return 0
+    case "$file" in
+        *.gz)
+            command -v gzip >/dev/null 2>&1 || return 0
+            n=$(gzip -dc "$file" 2>/dev/null | wc -l | tr -d ' ' || true)
+            ;;
+        *) n=$(wc -l <"$file" 2>/dev/null | tr -d ' ' || true) ;;
+    esac
+    is_num "$n" || n=''
+    printf '%s\n' "$n"
+    return 0
+}
+
 record_finish() {
-    # record_finish WORKTREE -> settle the cast a session left. The pipe is
-    # already closed by then; the bare file is gzipped when gzip is there, the
-    # duration and size are written beside the worktree, and the three fields
-    # are put into .agent-result. Without gzip the bare file stays and is
+    # record_finish WORKTREE -> settle the cast a session left. The writer is
+    # ended first, so nothing appends to the file this is about to gzip. The
+    # bare file is gzipped when gzip is there, the duration and size are
+    # written beside the worktree, and the three fields are put into
+    # .agent-result. A cast that holds only its header is named as empty
+    # instead, with neither number. Without gzip the bare file stays and is
     # still readable, and no cookbook installs a dependency for this.
     local wt=${1-} state='' file mode='' started_ns='' started_at='' now_ns diff
     local duration='' bytes='' closed_at='' old_duration='' old_closed_at=''
+    local empty=0 lines=''
     [ -n "$wt" ] && [ -d "$wt" ] || return 0
     [ -f "$wt/$RECORD_FILE" ] || [ -f "$wt/$RECORD_FILE.gz" ] ||
         [ -f "$wt/$RECORD_STATE" ] || return 0
+    record_writer_stop "$wt"
     state="$wt/$RECORD_STATE"
     if [ -f "$state" ]; then
         mode=$(sed -n 's/^mode=//p' "$state" 2>/dev/null | head -n 1 || true)
@@ -299,17 +332,29 @@ record_finish() {
     fi
     bytes=$(wc -c <"$wt/$file" 2>/dev/null | tr -d ' ' || true)
     is_num "$bytes" || bytes=''
+    # A header and no event is not a recording. The file is still named so a
+    # reviewer can see there is one, but the duration and size would read as
+    # evidence a run that captured nothing never left (#199).
+    lines=$(record_cast_lines "$wt/$file")
+    if is_num "$lines" && [ "$lines" -le 1 ]; then
+        empty=1
+        duration=''
+    fi
     if [ -z "$closed_at" ]; then
         closed_at=$(date +%s 2>/dev/null || true)
         is_num "$closed_at" || closed_at=''
     fi
     record_write_state "$wt" "${mode:-builtin}" "$file" \
-        "$started_ns" "$started_at" "$duration" "$bytes" "$closed_at" || true
+        "$started_ns" "$started_at" "$duration" "$bytes" "$closed_at" \
+        "$empty" || true
     record_annotate_result "$wt"
+    if [ "$empty" = 1 ]; then
+        ready_note "$wt" "record=empty bytes=$bytes"
+        return 0
+    fi
     ready_note "$wt" "record=closed file=$file${duration:+ duration=${duration}s}${bytes:+ bytes=$bytes}"
     return 0
 }
-
 record_marker() {
     # record_marker WORKTREE TEXT -> one asciicast marker event in the open
     # cast. `reuse` writes one per generation, so the second task is visible
@@ -335,11 +380,80 @@ record_marker() {
     return 0
 }
 
+record_writer_args() {
+    # record_writer_args PID -> the command line of PID, empty when it is
+    # gone. The writer's pid is checked against this before it is signalled,
+    # so a pid recycled between the launch and the stop is never killed.
+    local pid=${1-}
+    case "$pid" in ''|0|*[!0-9]*) return 0 ;; esac
+    if [ -r "/proc/$pid/cmdline" ]; then
+        tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true
+    else
+        ps -p "$pid" -o args= 2>/dev/null || true
+    fi
+}
+
+record_writer_pid_set() {
+    # record_writer_pid_set WORKTREE PID -> the writer's own pid beside the
+    # cast, so stop can end the process it started. tmux names nothing that
+    # can find the pipe command afterwards, and a `pgrep` on the command line
+    # is not something a phone reliably has.
+    local wt=${1-} pid=${2-} file
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    case "$pid" in ''|0|*[!0-9]*) return 0 ;; esac
+    file="$wt/$RECORD_WRITER_PID"
+    printf '%s\n' "$pid" >"$file" 2>/dev/null || true
+    return 0
+}
+
+record_writer_pid_clear() {
+    # record_writer_pid_clear WORKTREE PID -> drop the pid file when it is
+    # still this writer's. A newer writer's pid is left alone.
+    local wt=${1-} pid=${2-} file
+    [ -n "$wt" ] || return 0
+    file="$wt/$RECORD_WRITER_PID"
+    [ "$(sed -n '1p' "$file" 2>/dev/null | tr -d ' ')" = "$pid" ] || return 0
+    rm -f "$file" 2>/dev/null || true
+    return 0
+}
+
+record_writer_stop() {
+    # record_writer_stop WORKTREE -> end the pane writer the launch started,
+    # so no `record-writer` outlives the stop that closed its pipe (#199).
+    # Polite first, because the writer normally leaves on EOF a moment after
+    # the pipe is closed; a writer that ignores it is killed, and the pid is
+    # checked against its command line so a recycled pid is left alone.
+    local wt=${1-} file pid i
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    file="$wt/$RECORD_WRITER_PID"
+    [ -f "$file" ] || return 0
+    pid=$(sed -n '1p' "$file" 2>/dev/null | tr -d ' ')
+    rm -f "$file" 2>/dev/null || true
+    case "$pid" in ''|0|1|*[!0-9]*) return 0 ;; esac
+    [ "$pid" != "$$" ] || return 0
+    case "$(record_writer_args "$pid")" in
+        *record-writer*) ;;
+        *) return 0 ;;
+    esac
+    kill "$pid" 2>/dev/null || return 0
+    i=0
+    while [ "$i" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    kill -9 "$pid" 2>/dev/null || true
+    return 0
+}
+
 record_writer() {
     # record_writer --file CAST --start-ns NS --max-bytes N --worktree WT ->
     # the pane's stdout becomes asciicast events, one per line read, until EOF,
     # the byte cap or a failed write. tmux runs it as the pipe-pane command and
     # closes the pipe when it exits; a TUI that keeps running never notices.
+    # A failed read is never retried: EOF, EAGAIN on a pipe that cannot be read
+    # yet and a closed socket all end the writer, and exiting is what closes
+    # the pipe. Looping over a fd that will not answer is what spun a core
+    # after stop (#199).
     local file='' start_ns='' max='' wt='' chunk='' nl=0 now_ns diff t line total=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -357,13 +471,21 @@ record_writer() {
     local LC_ALL=C
     total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
     is_num "$total" || total=0
+    record_writer_pid_set "$wt" "$$"
     while :; do
         chunk=''
-        if IFS= read -r chunk; then
+        # stderr is dropped: a read that cannot happen prints its own error on
+        # every attempt, and the reason below is the one that gets logged.
+        if IFS= read -r chunk 2>/dev/null; then
             nl=1
         else
             nl=0
-            [ -n "$chunk" ] || break
+            if [ -z "$chunk" ]; then
+                record_log "$wt" 'stopped reason=read'
+                break
+            fi
+            # A refused read that still delivered a tail: write it, then end.
+            # Retrying a read the fd already refused is the spin.
         fi
         now_ns=$(record_ns_now)
         diff=$((now_ns - start_ns))
@@ -384,7 +506,113 @@ record_writer() {
         total=$((total + ${#line} + 1))
         [ "$nl" = 1 ] || break
     done
+    record_writer_pid_clear "$wt" "$$"
     return 0
+}
+
+record_cast_read() {
+    # record_cast_read FILE -> the cast's raw bytes, decompressing the gzip
+    # copy stop leaves. gzip is optional everywhere else, so a machine that
+    # cannot decompress says why instead of replaying a binary file.
+    local file=${1-}
+    [ -n "$file" ] && [ -f "$file" ] || return 1
+    case "$file" in
+        *.gz)
+            command -v gzip >/dev/null 2>&1 || {
+                printf 'gzip is required to read %s\n' "$file" >&2
+                return 1
+            }
+            gzip -dc -- "$file"
+            ;;
+        *) cat -- "$file" ;;
+    esac
+}
+
+record_cast_text() {
+    # record_cast_text FILE [LINES] -> the output bytes the cast recorded, in
+    # event order, with json_str's escapes decoded. Marker events and the
+    # header carry no output and are skipped. LINES keeps the last LINES lines
+    # for an excerpt. This is a reader, never a writer: the cast on disk stays
+    # exactly as the pane wrote it.
+    local file=${1-} lines=${2-} text
+    text=$(record_cast_read "$file") || return 1
+    text=$(printf '%s\n' "$text" | awk '
+        function hex(h,   i, n, d) {
+            n = 0
+            h = tolower(h)
+            for (i = 1; i <= length(h); i++) {
+                d = index("0123456789abcdef", substr(h, i, 1)) - 1
+                if (d < 0) return -1
+                n = n * 16 + d
+            }
+            return n
+        }
+        /^\[[0-9]+\.[0-9]+, "o", / {
+            s = $0
+            sub(/^\[[0-9]+\.[0-9]+, "o", /, "", s)
+            sub(/\]$/, "", s)
+            s = substr(s, 2, length(s) - 2)
+            out = ""
+            while (length(s) > 0) {
+                c = substr(s, 1, 1)
+                if (c != "\\") { out = out c; s = substr(s, 2); continue }
+                e = substr(s, 2, 1)
+                s = substr(s, 3)
+                if (e == "n") out = out "\n"
+                else if (e == "t") out = out "\t"
+                else if (e == "r") out = out "\r"
+                else if (e == "b") out = out sprintf("%c", 8)
+                else if (e == "f") out = out sprintf("%c", 12)
+                else if (e == "u") {
+                    out = out sprintf("%c", hex(substr(s, 1, 4)))
+                    s = substr(s, 5)
+                }
+                else out = out e
+            }
+            printf "%s", out
+        }
+    ')
+    if is_num "$lines" && [ "$lines" -gt 0 ]; then
+        printf '%s\n' "$text" | tail -n "$lines"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+record_disk_bytes() {
+    # record_disk_bytes -> the bytes every worktree's cast occupies. One cast
+    # per worktree: the gzip copy is what stop leaves, and the bare one is a
+    # session that is still live or a stop without gzip.
+    local wt file total=0 bytes
+    [ -d "$ROOT/.worktrees" ] || {
+        printf '0'
+        return 0
+    }
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        file=''
+        if [ -f "$wt/$RECORD_FILE.gz" ]; then
+            file="$wt/$RECORD_FILE.gz"
+        elif [ -f "$wt/$RECORD_FILE" ]; then
+            file="$wt/$RECORD_FILE"
+        fi
+        [ -n "$file" ] || continue
+        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || continue
+        total=$((total + bytes))
+    done
+    printf '%s' "$total"
+}
+
+record_mtime() {
+    # record_mtime FILE -> the file's modification time in epoch seconds. The
+    # stat and date spellings differ across a phone and a laptop, so both are
+    # tried; nothing is guessed when neither answers.
+    local file=${1-} ts
+    ts=$(stat -c %Y -- "$file" 2>/dev/null || true)
+    is_num "$ts" || ts=$(date -r "$file" +%s 2>/dev/null || true)
+    is_num "$ts" || return 1
+    printf '%s' "$ts"
 }
 
 # ---- start ----
@@ -400,15 +628,17 @@ start() {
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
+    local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
-            --name) name=${2:-}; shift 2 ;;
-            --branch) branch=${2:-}; shift 2 ;;
-            --base) base=${2:-}; shift 2 ;;
+            --name) name=${2:-}; name_set=1; shift 2 ;;
+            --branch) branch=${2:-}; branch_set=1; shift 2 ;;
+            --base) base=${2:-}; base_set=1; shift 2 ;;
+            --slot) slot_want=${2:-}; shift 2 ;;
             --pr-base) pr_base=${2:-}; shift 2 ;;
             --task-file) task_file=${2:-}; shift 2 ;;
             --title) title=${2:-}; shift 2 ;;
@@ -493,6 +723,26 @@ start() {
     # The environment switch is for a shell that always wants the lock on a
     # phone, so every launch does not have to repeat the flag.
     [ "${FREEBUFF_WAKE_LOCK:-}" != 1 ] || wake_lock=1
+
+    # `start --slot N --issue N` is the pool's one-line form: it creates the
+    # slot if it is missing and hands the launch to pool assign, which keeps
+    # the session's cwd fixed and swaps the branch in place (#131).
+    if [ -n "$slot_want" ]; then
+        is_num "$slot_want" || die "start: --slot must be a number"
+        [ "$slot_want" -ge 1 ] || die "start: --slot must be at least 1"
+        local -a pool_flags=(--issue "$issue")
+        [ "$branch_set" = 0 ] || pool_flags+=(--branch "$branch")
+        [ "$base_set" = 0 ] || pool_flags+=(--base "$base")
+        [ "$name_set" = 0 ] || pool_flags+=(--name "$name")
+        [ -z "$prompt_text" ] || pool_flags+=(--prompt "$prompt_text")
+        [ -z "$pr_base" ] || pool_flags+=(--pr-base "$pr_base")
+        [ "$no_gh" = 0 ] || pool_flags+=(--no-gh)
+        [ "$dry" = 0 ] || pool_flags+=(--dry-run)
+        [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
+        pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
+        pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
+        return 0
+    fi
 
     # --reuse is the warm pool's consumer: it assigns this brief to the live
     # session instead of spending a worktree and an admission. It is the same
@@ -791,6 +1041,13 @@ start() {
         if [ "$record_mode" = builtin ]; then
             record_geometry "$tmux" "$session"
             if record_header "$wt/$RECORD_FILE" "$RECORD_WIDTH" "$RECORD_HEIGHT"; then
+                # tmux keeps a pane's pipe registration for the life of the
+                # session and `-o` only opens when none is set, so a session
+                # name reused after a crash can still be piped to a command
+                # that died. The stale pipe is closed first, and a close that
+                # fails is named rather than swallowed (#199).
+                record_detach "$tmux" "$session" ||
+                    record_log "$wt" 'stopped reason=pipe-stale'
                 pipe_cmd=$(printf '%q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
                     "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
                     "$record_start_ns" "$record_max" "$wt")

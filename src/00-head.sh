@@ -71,9 +71,14 @@
 #     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
 #     record_geometry, record_header, record_write_state, record_state,
 #     record_log, record_detach, record_annotate_result, record_finish,
-#     record_marker, record_writer
+#     record_marker, record_writer, record_cast_read, record_cast_text,
+#     record_disk_bytes, record_mtime
 #   start and resume:
 #     start, resume, worktree_has_own_commits
+#   the cast index and replay:
+#     record_cast_file, record_cast_meta, record_event_stamp,
+#     record_event_matches, record_seek_event, record_cast_transcript,
+#     record_cast_clip, is_offset, recordings_rows, recordings, replay
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
 #     worktree_branch, status, list_agents,
@@ -84,10 +89,15 @@
 #   the state monitor:
 #     monitor_field, monitor_history, monitor_first_seen, monitor_record,
 #     monitor_print, monitor_append, monitor_window, monitor_evidence,
-#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     monitor_scan, monitor, redact_escape, redact_text, redact_window,
+#     state_issue_note,
 #     state_issue_ledger, state_issue_known, state_issue_record,
 #     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
 #     state_issue_version, state_issue_body, state_issue_file
+#   exporting a conversation:
+#     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known,
+#     chat_meta_mtime, chat_latest, chat_message_count, export_fail,
+#     export_raw, export_chat
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
@@ -95,6 +105,10 @@
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
+#   the slot pool:
+#     slot_record_path, slot_is, slot_field, slot_task_name,
+#     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner,
+#     slot_review_name, pool_launch, pool_assign, pool_add, pool_status, pool
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail

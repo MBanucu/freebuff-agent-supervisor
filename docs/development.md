@@ -13,12 +13,13 @@ starts a real agent.
 | Path | What lives there |
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
-| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `99-dispatch.sh`. |
+| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `95-replay.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
-| `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. |
+| `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
+| `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
 | `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop and the capacity pre-flight. |
@@ -29,10 +30,13 @@ starts a real agent.
 | `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API, and the paid-hour window behind `reuse`. |
 | `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
 | `test/reuse.sh` | Area: `reuse` / `send --new` — `/new` into a live session, the generation and result archive, the pane and hour guards, and the brief ledger. |
-| `test/record.sh` | Area: the session cast (#180) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, and the fields status and `.agent-result` carry. |
+| `test/record.sh` | Area: the session cast (#180, #182) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, the fields status and `.agent-result` carry, redaction on read after `--unredacted`, and `recordings` pruning. |
+| `test/replay.sh` | Area: the cast index and seek (#181, #206) — `recordings` rows, sorting and the stale cutoff, and `replay`'s seek, clip, skew, stripped text and no-player fallback. |
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`. |
+| `test/pool.sh` | Area: the slot pool (#131) — `pool add`, the in-place branch swap, the seal gate, the per-task review worktree and its evidence, the generation bump, the finish gate and `pool status`. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
+| `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It shells out to the CLI, which stays the single source of state. |
 | `docs/freebuff-integration.md` | Research roadmap for MCP, hooks and completion notifications. Nothing in it is implemented. |
@@ -51,7 +55,7 @@ places:
 
 1. **The function.** Add `cmdname() { ... }` beside the related functions in
    the part that owns the area (`src/85-start.sh`, `src/88-views.sh`,
-   `src/94-send.sh`, ...), then run `./build.sh`. Parse flags with the same `while [ $# -gt 0 ]` /
+   `src/89-export.sh`, `src/94-send.sh`, ...), then run `./build.sh`. Parse flags with the same `while [ $# -gt 0 ]` /
    `case` shape as its neighbours, reject unknown flags with `die`, and keep
    the output plain `key=value` lines. `--json`, when present, is additive and
    must not change the human output.
@@ -79,6 +83,7 @@ Find the area that owns the behaviour:
 | Behaviour | Area file |
 | --- | --- |
 | CLI flags, exclude list, `--json` shape | `test/cli-json.sh` |
+| Reading a chat from the store, export formats and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
 | `autostop`, `gc`, `sessions`, graceful stop, capacity | `test/lifecycle-sessions.sh` |
@@ -90,8 +95,10 @@ Find the area that owns the behaviour:
 | Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | Finishing a dead worktree, its merge/conflict and the PR | `test/finish.sh` |
+| Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |
 | `reuse` / `send --new`, generations and the hour guard | `test/reuse.sh` |
 | Session cast, `--record`, the writer's output and the byte cap | `test/record.sh` |
+| Cast index rows, `--stale`, and `replay`'s seek and clip | `test/replay.sh` |
 
 A check is one `check` call:
 
@@ -115,8 +122,8 @@ round-trip fields goes in `test/cli-json.sh`; a check about what
 
 Do not create a new area file for one check. If the topic is genuinely new,
 add a file with a one-line `# Area:` header, source `test/lib.sh` from it, and
-add its name to the `for area in ...` list in `spawn-freebuff-agent-test.sh`
-(the runner's single summary line depends on that list).
+add its name to `SUITE_AREAS` in `test/lib.sh` (the runner's single summary
+line depends on that list).
 
 ## Running checks
 
@@ -125,15 +132,28 @@ add its name to the `for area in ...` list in `spawn-freebuff-agent-test.sh`
 ./gui-test.sh                    # gui server suite
 ```
 
-The CLI suite also runs one area on its own, as the runner's header documents:
+While you edit, run only the areas your change touches, through the real
+runner:
 
 ```bash
-. test/lib.sh && . test/state-evidence.sh
+./spawn-freebuff-agent-test.sh --changed             # against origin/main
+./spawn-freebuff-agent-test.sh --changed origin/main
+./spawn-freebuff-agent-test.sh --areas monitor,reuse
 ```
 
-That is a fast loop while editing, not a gate: a standalone area prints its
-`FAIL` lines but no summary, and its exit status is the last command's, not
-the failed-check count. Both runners take a shared lock
+Both print `areas=... source=...` before the header, so a log says what ran
+(`areas=monitor,reuse source=areas`). `--changed` reads `git diff --name-only
+BASE...HEAD` plus the index, worktree and untracked files, and maps each path
+with the table below. A path with no single area — `test/lib.sh`,
+`src/00-head.sh`, `testdata/`, the GUI suite, CI — prints `areas=all
+source=pair` and runs both suites in order, because shared code can break
+anything. An empty diff falls back to the pair too, so `--changed` never
+reports a run that checked nothing; a docs-only diff prints `areas=none`.
+`--areas nope` exits 2 and names the area. An area-only run takes the same
+lock and header, prints the area-only `ok N checks` line and exits 1 on a
+failed check. The whole pair is still the commit gate and what CI runs.
+
+Both runners take a shared lock
 (`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so worktrees that start a suite
 at the same time queue rather than compete for the CPUs: the second run prints
 `<suite>: waiting for another suite (pid N)` and starts when the first ends.
@@ -141,8 +161,38 @@ at the same time queue rather than compete for the CPUs: the second run prints
 seconds (default 900, then it runs anyway and says so), and `--no-wait` skips
 the lock entirely — which is what CI runs, because CI has its own machine. `./spawn-freebuff-agent-test.sh` is the command CI
 runs and the one whose `ok N checks` line and exit status count. A few
-area checks are timing-sensitive (the pane-idle waits), so a lone run can fail
-where the full suite passes; rerun the full suite before believing it.
+area checks are timing-sensitive (the pane-idle waits), so an area run can
+fail where the full suite passes; rerun the full suite before believing it.
+
+### The src part -> area table
+
+This mirrors `suite_area_src` in `test/lib.sh`; a change to that function must
+change this table too. A part the table does not name is `pair`.
+
+| `src/` part | Areas to run |
+| --- | --- |
+| `00-head.sh` | pair (every area reads it) |
+| `10-argv.sh` | `cli-json` |
+| `20-discovery.sh` | `cli-json lifecycle-sessions` |
+| `30-preflight.sh` | `cli-json` |
+| `40-wakelock.sh` | `lifecycle-sessions` |
+| `50-refusal.sh` | `brief-refusals hours model-choice` |
+| `60-json.sh` | `cli-json snapshot-gui wait-actions` |
+| `70-evidence.sh` | `state-evidence` |
+| `75-brief.sh` | `readiness-submission brief-refusals` |
+| `78-picker.sh` | `model-choice` |
+| `79-model-key.sh` | `model-choice` |
+| `80-mirror.sh` | `snapshot-gui` |
+| `85-start.sh` | `lifecycle-sessions readiness-submission record model-choice replay` |
+| `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice replay` |
+| `90-watch.sh` | `released monitor state-evidence lifecycle-sessions` |
+| `92-gui.sh` | `wait-actions snapshot-gui` |
+| `94-send.sh` | `reuse lifecycle-sessions` |
+| `95-replay.sh` | `replay record` |
+| `96-finish.sh` | `finish` |
+| `99-dispatch.sh` | `cli-json` |
+| `build.sh`, the artifact | `build-sync` |
+| `test/<area>.sh` | that area |
 
 A quick syntax check that needs nothing installed:
 
@@ -234,6 +284,15 @@ holds the run evidence: `.supervisor.log` (readiness, submission, stop and
 autostop transitions, and the `pane|` lines a readiness timeout read),
 `.turn-log-cursor` (where `notify` has read the client's turn log to), and
 when applicable `.refusal` and `.agent-result`.
+
+`.worktrees/slot-N` is a **slot** (#131): a long-lived worktree whose checkout
+moves between tasks, so its live TUI keeps one cwd while `pool assign` swaps
+the content with `git checkout`. `.supervisor-slot` beside it records the
+current `task`, `issue`, `branch` and `generation`; `pool status` and
+`sessions --json` read it. The old task is not deleted: it is spun out as a
+normal task worktree at `.worktrees/<old-task>` (with its `.task.md`,
+`.agent-result` and `.supervisor-gh` copied there), which is where review and
+`status <old-task>` happen.
 The directory is ignored by `.gitignore`; review happens through the branch
 and PR, not by committing the worktree.
 

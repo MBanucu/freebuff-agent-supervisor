@@ -488,7 +488,7 @@ stop() {
     fi
 
     if [ "$graceful" = 0 ]; then
-        record_detach "$tmux" "fb-$name"
+        record_detach "$tmux" "fb-$name" || true
         "$tmux" kill-session -t "fb-$name"
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"

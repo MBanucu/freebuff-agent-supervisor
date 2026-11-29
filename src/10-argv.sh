@@ -20,6 +20,13 @@ SOURCE_CHOICES=${SOURCE_VALUES// /|}
 # Written next to a worktree at launch: issue and slug, so a transition later
 # (blocked, done, stopped) can label the right issue without asking the pane.
 GH_STATE_FILE='.supervisor-gh'
+# The slot pool (#131): a slot is a long-lived worktree at a stable path whose
+# checkout changes between tasks, so the live TUI keeps one cwd while the
+# content under it moves. The name namespace cannot collide with a task name:
+# every slot is `slot-N`. The record beside the worktree names the task it
+# currently holds, the branch, the issue and the generation.
+SLOT_PREFIX='slot-'
+SLOT_RECORD='.supervisor-slot'
 # The session cast (#180): `start --record` writes a timed asciicast v2 file
 # beside the worktree, so a turn that died leaves what the TUI drew instead of
 # the 55-line sample the pane ever offered. It is on by default; `auto` uses
@@ -31,6 +38,10 @@ RECORD_FILE='session.cast'
 # the session ended, the duration and size. status reads it after the cast is
 # gzipped or the worktree is the only thing left.
 RECORD_STATE='.supervisor-record'
+# The pid the builtin writer writes beside the cast, so stop can end the
+# process tmux was handed. The `.pid` suffix is already ignored by the
+# repository's .gitignore, and start excludes it in the worktree below.
+RECORD_WRITER_PID='.supervisor-record.pid'
 RECORD_MAX_BYTES=8388608
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
@@ -352,6 +363,15 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --reuse NAME       spend the launch on a warm session instead of a new
                          worktree: the brief is assigned with `reuse`, so the
                          session must still be the same issue and branch.
+      --slot N           assign this issue to slot-N instead of creating a new
+                         worktree. The slot is created if it does not exist,
+                         and `pool assign slot-N --issue N` then runs: the
+                         previous task is sealed, the slot is switched to the
+                         new branch in place (its live TUI keeps the same cwd)
+                         and the previous branch is spun out into a review
+                         worktree at `.worktrees/<old-task>`. Combining --slot
+                         with --reuse, --no-start or a custom --task-file is
+                         not supported.
       --no-start         create the worktree and brief, do not launch
       --record[=auto|builtin|off]
                          record the session as an asciicast v2 file at
@@ -527,6 +547,86 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   launch should pick from when the account's hours are short
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
+
+  spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
+                                [--format md|json|txt] [--out FILE] [--raw]
+                                [--tool-output-lines N]
+      Read a session's conversation from the client's local chat store, which
+      is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
+      TUI, no network and no gh. NAME is the worktree/session name, and the
+      default chat is the newest by chat-meta.json's messagesMtimeMs,
+      falling back to the ISO8601 directory name.
+      md (default) renders user and assistant turns with their timestamps,
+      tool calls as fenced JSON, and tool output truncated to
+      --tool-output-lines; an unknown block or message variant is kept as
+      fenced JSON. json emits the normalised message array (with --all, one
+      {chat, messages} object per chat); txt is the same without markdown.
+      --chat TIMESTAMP  read this chat instead of the newest
+      --latest          the newest chat (the default)
+      --all             every chat in the project directory; already one
+                        document, or an array when --format json
+      --format F        md, json or txt (default md)
+      --out FILE        write there instead of stdout; the file is created
+                        0600 because a transcript can carry secrets
+      --raw             copy chat-messages.json untouched instead of
+                        rendering it; needs no python3
+      --tool-output-lines N
+                        tool output lines to keep in md and txt (default 40)
+      Without --out the document is stdout and the summary is stderr, so
+      `export NAME --format json | ...` stays valid JSON. Prints
+      path=... messages=... bytes=... chat=...; with --all one line per chat
+      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      NAME is not one of this repository's worktrees, 5 when the store or
+      its layout is missing (the message names the expected path), and 6 as
+      state=partial when chat-messages.json cannot be parsed after a brief
+      retry — no half-written document is emitted.
+  spawn-freebuff-agent recordings [NAME] [--json] [--stale] [--older-than N]
+                    [--prune [--older-than N|--max-bytes N]]
+      List the session casts under .worktrees/, newest first, as the index
+      row name=... branch=... issue=... start=... duration=... bytes=...
+      events=N result=..., then casts=<n> total_bytes=<n>: the disk the
+      casts alone occupy, so a phone filling up is visible. start is the
+      cast header's UTC timestamp; duration and bytes are the values status
+      reads from the #180 sidecar, and events counts the cast's event lines.
+      NAME limits the list to one worktree. --json emits the same rows plus
+      cast, record, age_seconds, live and a short excerpt per cast; the
+      excerpt is always redacted. --stale keeps only casts started more than
+      --older-than days ago (default 14).
+      --prune     delete casts only, oldest first, and print
+                  pruned=N bytes=M kept=K. It never deletes a live session's
+                  cast, a worktree or .supervisor.log. --older-than N
+                  deletes casts older than N days; --max-bytes N deletes
+                  oldest first until the casts are under the cap and never
+                  deletes the newest one. stop leaves every cast in place:
+                  retention is this explicit command, so a cron line such as
+                  `recordings --prune --older-than 14` is the operator's
+                  choice.
+
+  spawn-freebuff-agent replay NAME [--at EVENT] [--speed N] [--text]
+                                 [--from T] [--to T] [--json] [--unredacted]
+      Play NAME's session cast, in event order. --at seeks to the last
+      .supervisor.log line carrying EVENT before the cast's end, prints
+      `at=<seconds> event=<line>` and plays from there; `sent=yes`,
+      `refused=hours` and `released=yes` are the useful ones. The seek
+      aligns log timestamps with the cast header's `timestamp` and prints
+      `skew=<seconds>s` when the two disagree by more than a minute. An
+      event the recording does not contain exits 3 with
+      `replay: no <event> in this recording`. --from T / --to T clip the
+      range in seconds, and --speed N sets playback speed (default 1).
+      The cast is a complete terminal recording, so the read is redacted by
+      default with the same list the issue-filing path uses: $HOME as ~,
+      worktree paths as <worktree>, emails as <email>, bearer tokens,
+      authToken values, sk- keys and long hex or base64 runs as <token>, and
+      accessTier/email fields blanked. It prints `replay=redacted name=...
+      file=...` and the stripped transcript; --text asks for that transcript
+      explicitly. Without asciinema on PATH, --unredacted falls back to the
+      raw transcript with a note.
+      --unredacted
+                  print the raw bytes for a local replay. This is never
+                  implied by another flag: it warns on stderr, names itself
+                  in the first output line and is the only way to reach the
+                  raw player (a redacted player would rewrite the cast).
+      --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -763,6 +863,55 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                     and change nothing
       --json        emit one JSON object instead of the key=value line
 
+  spawn-freebuff-agent pool add [--slots N] [--base REF] [--issue N]
+                                [--name SLOT] [--dry-run] [--json]
+      Create N long-lived slot worktrees at .worktrees/slot-1..N, detached at
+      --base, ready to hand a task to. A slot is the one live session whose
+      checkout swaps between tasks, so its cwd never changes. With --issue,
+      the first slot is assigned immediately. Slots are cheap: no session is
+      launched until a slot is assigned. Prints `slot=<name> worktree=<path>
+      created=yes|no` per slot and `slots=N`.
+      --slots N   number of slots (default: 1)
+      --base REF  ref a new slot is detached at (default: main)
+      --issue N   assign this issue to the first slot after creating it
+      --name SLOT name the one slot instead of slot-1 (needs --slots 1)
+      --dry-run   print what would be created; create nothing
+      --json      emit one array of {slot, worktree, created}
+
+  spawn-freebuff-agent pool assign SLOT --issue N [--branch B] [--base REF]
+                                         [--name TASK] [--seal=MODE]
+                                         [--prompt TEXT] [--submit-timeout N]
+                                         [--poll N] [--max-sessions N]
+                                         [--no-gh] [--dry-run] [--json]
+      Give SLOT the next task without moving its live TUI: finish-gate the
+      pane (a working slot or an overlay is refused, no key is typed), seal
+      the old task (clean, or --seal), snapshot its evidence, check the new
+      branch out in the same directory, add the old branch as a review
+      worktree at .worktrees/<old-task> with the old .task.md/.agent-result,
+      write the new brief, and send `/new <brief>` to the still-live pane.
+      If the slot is stopped, the TUI is relaunched in the same directory
+      first, and the first brief is sent without a /new prefix. Nothing is
+      deleted: the slot is reused and the review worktree is the old task's
+      worktree, exactly as a normal run would have left it.
+      --seal=MODE refuse (default) when the slot is dirty and name the files;
+                  commit records `wip: <task> (sealed for slot reuse)` on the
+                  old branch; stash keeps the work in a labelled stash
+      --branch B  branch for the new task (default: issue/N)
+      --name T    task/review name (default: issue-N)
+      --base REF  ref a new branch is cut from (default: main)
+      --prompt TEXT  send this text instead of the default brief
+      --no-gh     do not move the issue label or write .supervisor-gh
+      --dry-run   print the plan; change nothing and type nothing
+      --json      one JSON object instead of the key=value line
+      A same-issue re-assign of the branch the slot already has bumps the
+      generation in place instead of making a second review worktree.
+
+  spawn-freebuff-agent pool status [--json]
+      List every slot with the task it currently holds, its branch,
+      generation, live state, whether the TUI is running, its warm hold and
+      the paid-hour state. A stopped slot is still listed: its worktree is
+      kept for the next assign.
+
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
                           [--keep-warm]
       Stop finished sessions, sessions idle past N hours (default: 12),
@@ -778,6 +927,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       accepted, but a worktree-less session is stopped by plain gc now.
 
 Environment:
+  FREEBUFF_CONFIG_DIR the Freebuff config root (default:
+                      ${XDG_CONFIG_HOME:-$HOME/.config}/manicode); export and
+                      the turn log read the chat store below it
   FREEBUFF_BIN        freebuff executable (default: freebuff on PATH)
   FREEBUFF_TMUX       tmux executable (default: tmux on PATH, then nix-shell)
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on

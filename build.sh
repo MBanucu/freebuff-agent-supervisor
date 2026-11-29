@@ -31,10 +31,13 @@ PARTS=(
     80-mirror.sh
     85-start.sh
     88-views.sh
+    89-export.sh
     90-watch.sh
     92-gui.sh
     94-send.sh
+    95-replay.sh
     96-finish.sh
+    97-pool.sh
     99-dispatch.sh
 )
 

@@ -59,7 +59,7 @@ reap() {
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         # Closing the pipe first flushes the last chunk the pane wrote; the
         # writer then exits on EOF, before the kill can take it with the pty.
-        record_detach "$tmux" "$session"
+        record_detach "$tmux" "$session" || true
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
     else
@@ -821,16 +821,25 @@ redact_escape() {
     printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\]/\\&/g'
 }
 
-redact_window() {
-    # redact_window (stdin) -> text fit to leave the machine: $HOME becomes
-    # ~, a worktree path <worktree>, an email <email>, and a long hex or
-    # base64 run <token>. Paths are replaced by their literal text, so no
-    # character in a real path is ever read as a pattern. Only the reported
-    # window should come through here; the fingerprint travels in the marker.
+redact_text() {
+    # redact_text (stdin) -> text fit to leave the machine. This is the one
+    # redaction list, shared by the issue-filing window and by every cast read
+    # (replay and recordings excerpts), so a pattern added here cannot protect
+    # one path only. $HOME becomes ~, a worktree path <worktree>, an email
+    # <email>, a bearer token, an authToken value, an sk- key, a long hex or
+    # base64 run <token>, and the account's accessTier/email fields are
+    # blanked. Paths are replaced by their literal text, so no character in a
+    # real path is ever read as a pattern.
     local -a rules=(-e 's/[[:space:]]+$//'
+        -e 's/([Bb]earer)[[:space:]]+[A-Za-z0-9._~+/=-]+/\1 <token>/g'
+        -e 's/"authToken"[[:space:]]*:[[:space:]]*"[^"]*"/"authToken": "<token>"/g'
+        -e 's/"accessTier"[[:space:]]*:[[:space:]]*"[^"]*"/"accessTier": "<redacted>"/g'
+        -e 's/"email"[[:space:]]*:[[:space:]]*"[^"]*"/"email": "<email>"/g'
+        -e 's/(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}/\1<token>/g'
         -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}/<email>/g'
         -e 's/[0-9a-fA-F]{16,}/<token>/g'
-        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g')
+        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g'
+        -e 's|/data/data/com[.]termux/files/home|~|g')
     local home root
     home="${HOME:-}"
     root=$(redact_escape "$ROOT/.worktrees")
@@ -841,6 +850,12 @@ redact_window() {
         rules=(-e "s|$(redact_escape "$home")|~|g" "${rules[@]}")
     fi
     sed -E "${rules[@]}"
+}
+
+redact_window() {
+    # redact_window (stdin) -> the issue-filing window. Only the reported
+    # window should come through here; the fingerprint travels in the marker.
+    redact_text
 }
 
 state_issue_note() {
