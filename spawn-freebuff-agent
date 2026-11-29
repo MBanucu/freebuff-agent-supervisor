@@ -6857,8 +6857,31 @@ worktree_branch() {
     # wins; a detached HEAD (rev-parse answers `HEAD`) or an unreadable one
     # falls back to the launch record, so a retry does not turn the column
     # into `HEAD` while the branch is still the one the work belongs to.
-    local branch
-    branch=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    #
+    # The answer is a file, not a process (#230): `.worktrees/<name>/.git`
+    # names the gitdir, whose HEAD is `ref: refs/heads/<branch>` while a branch
+    # is checked out. A git call per row cost 0.25s each across the table's
+    # worktrees, and the table asks once per row; reading the two files costs
+    # nothing. A detached HEAD leaves a raw sha in that file, which matches no
+    # `ref:` prefix and so falls through to git, exactly as before.
+    local branch='' gitdir='' head=''
+    if [ -d "${1-}" ]; then
+        if [ -f "$1/.git" ]; then
+            read -r gitdir <"$1/.git" 2>/dev/null || true
+            gitdir=${gitdir#gitdir: }
+        elif [ -d "$1/.git" ]; then
+            gitdir="$1/.git"
+        fi
+        if [ -n "$gitdir" ] && [ -f "$gitdir/HEAD" ]; then
+            read -r head <"$gitdir/HEAD" 2>/dev/null || true
+            case "$head" in
+                'ref: refs/heads/'*) branch=${head#'ref: refs/heads/'} ;;
+            esac
+        fi
+    fi
+    if [ -z "$branch" ]; then
+        branch=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    fi
     case "$branch" in
         ''|HEAD) branch=$(launch_branch "$1") ;;
     esac
@@ -7612,9 +7635,9 @@ sessions() {
         [ -d "$wt" ] && tree=yes
 
         # Phase 1: files only. No git, gh or tmux, so a reader can paint these
-        # rows before the slow reads finish. branch and model are absent here
-        # for now: they still need a git call per row (#230) and a log grep
-        # per row (#231), so they arrive as phase-2 patches until those land.
+        # rows before the slow reads finish. branch is absent here because a
+        # phase-1 read must not touch git — it arrives as a phase-2 patch, and
+        # so does model, which still needs a log grep per row (#231).
         if [ "$p1" = 1 ]; then
             if [ "$tree" = yes ]; then
                 worktree=yes

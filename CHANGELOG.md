@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `sessions` reads each row's branch from the worktree's own gitdir `HEAD`
+  instead of running `git rev-parse` per row, which was 0.25s of every row's
+  phase 2 across a large worktree set. A detached HEAD, an unreadable gitdir
+  and the `HEAD` sentinel still fall back to the launch record (#230).
 - `watch` reports the state it reached with a separate verdict instead of
   calling every non-done outcome a timeout: `state=working verdict=timeout`
   when `--timeout` stops it, and `state=released-retry attempts=N/M
