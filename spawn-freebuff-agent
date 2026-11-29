@@ -138,8 +138,17 @@ REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Deskto
 HOURS_OVERLAY_RE='Not enough hours'
 # A released session has no composer: its overlay offers Enter (retry with a
 # model, which starts a new session) and Escape, so typed text goes into the
-# overlay and is lost. send refuses it instead of typing (#121).
+# overlay and is lost. send refuses it instead of typing (#121), and the
+# classifier names it `released` so a stuck wave is visible without reading
+# the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# How a `watch --retry-released` attempt works: one Enter, then a bounded
+# proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
+# A retry never types into another overlay, and the attempts are bounded so a
+# vendor daily cap cannot be hammered with Enters (#177).
+RELEASED_RETRY_MAX=2
+RELEASED_RETRY_POLLS=3
+RELEASED_RETRY_BACKOFF=2
 # Freebuff's trust gate runs in the plain terminal before the TUI mounts: a
 # worktree with .agents/ (or an mcp.json) prints this and waits. The resting
 # prompt cannot appear while it is open, so the readiness wait must name it
@@ -577,7 +586,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it. `send --new ...` is an alias for reuse.
+      into it; a released pane is refused with reason=released and the hint
+      that names --retry-released. `send --new ...` is an alias for reuse.
 
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
@@ -615,11 +625,24 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
-      Report working/idle/done/blocked/failed/refused/unknown/missing
+                              [--retry-released [--max-retries N]]
+      Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
       past the window, 1 on timeout, 2 when the session is gone, 3 when the
       agent reported blocked and 4 when it reported failed. Never stops
       anything.
+      --retry-released
+                  when a poll sees the released-session overlay (its
+                  `This session was released` / `Enter: retry` pair), send
+                  one Enter and prove the pane left the frame and a turn
+                  began. Each attempt is logged as `released=yes retry=N/M`
+                  and its outcome as `retried=yes|no`; an exhausted set is
+                  `retried=no reason=exhausted` with `sent=no`. The hours and
+                  concurrent-session overlays are refusals and are never
+                  typed into. Off by default.
+      --max-retries N
+                  attempts for --retry-released (default: 2); needs
+                  --retry-released
 
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
       Watch, then stop fb-<name> and record the run evidence. This is what
@@ -2306,6 +2329,19 @@ classify_chrome() {
         return 0
     fi
 
+    # A released session draws its overlay above a composer that may also look
+    # like a resting prompt, so the overlay is named before the prompt rule.
+    # This is not a refusal: the session is gone for now, but one Enter can
+    # start it again, and the retry is what watch --retry-released exists for.
+    matched=$(first_match "$RELEASED_OVERLAY_RE" "$chrome")
+    PANE_CHECKS+=$'\n'"check: released-overlay pattern=\"$RELEASED_OVERLAY_RE\": $([ -n "$matched" ] && printf yes || printf no)"
+    if [ -n "$matched" ]; then
+        PANE_STATE=released
+        PANE_RULE=released-overlay
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
     # The resting prompt means no turn is running, so it outranks the
     # protected strings: the startup `Can't reach Freebuff` banner lands in the
     # same 12-line window and would otherwise pin a finished session at
@@ -2735,8 +2771,8 @@ emit_evidence() {
 
 classify_state() {
     # classify_state NAME [WINDOW] [SOURCE] -> evidence block; line one is
-    # `state=done|refused|working|idle|unknown|missing`. SOURCE is pane (the
-    # default), log, concord or auto. Read-only: captures and reads files
+    # `state=done|refused|working|released|idle|unknown|missing`. SOURCE is
+    # pane (the default), log, concord or auto. Read-only: captures and reads files
     # only, never sends, stops or writes. A first pane scan that no rule claims
     # is captured again after a pause, and only the same normalised window
     # twice becomes `unknown`.
@@ -2870,8 +2906,8 @@ classify_state() {
 }
 
 session_state() {
-    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|idle|
-    # unknown|missing. SOURCE defaults to pane, so every existing caller keeps
+    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|released|
+    # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
     # its meaning; sessions passes its own --source through.
     local block first
     block=$(classify_state "$1" "$REFUSAL_WINDOW" "${2:-pane}")
@@ -4869,11 +4905,19 @@ status() {
             printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
                 "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
         fi
-        case "$HOUR_STATE" in
-            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
-            expired) printf 'reuse=no reason=expired\n' ;;
-            *) printf 'reuse=unknown reason=no-record\n' ;;
-        esac
+        if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+            # A released pane cannot take a new message however much of the
+            # paid hour is left: the session's model slot is gone, and the
+            # next step is the retry, not a /new (#177).
+            printf 'reuse=no reason=released hint=watch %s --retry-released\n' \
+                "$name"
+        else
+            case "$HOUR_STATE" in
+                active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+                expired) printf 'reuse=no reason=expired\n' ;;
+                *) printf 'reuse=unknown reason=no-record\n' ;;
+            esac
+        fi
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -4965,7 +5009,11 @@ status() {
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
     printf '  "hour": %s,\n' "$(hour_window_json)"
-    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+        printf '  "reuse": {"verdict": "no", "reason": "released", "remaining_seconds": null},\n'
+    else
+        printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    fi
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -5645,7 +5693,7 @@ reap() {
     # reap NAME REASON [EXTRA] -> record evidence under .worktrees, then kill
     local name="$1" reason="$2" extra="${3:-}" session="fb-$name"
     local wt="$ROOT/.worktrees/$name" log branch="" tmux pr=unknown slug dirty=no
-    local pane=""
+    local pane="" retries
     tmux=$(tmux_bin 2>/dev/null || true)
     log="$wt/.supervisor.log"
     if [ ! -d "$wt" ]; then
@@ -5685,6 +5733,12 @@ reap() {
         fi
     } >>"$log"
 
+    # A retried run is not a clean first attempt. The retry count lives in the
+    # log already; when the agent wrote a result file, it carries the count
+    # too, so the salvaged tree says so wherever it is read from.
+    retries=$(retries_from_log "$wt")
+    result_record_retries "$wt" "$retries"
+
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
@@ -5705,15 +5759,113 @@ reap() {
 $extra}"
 }
 
+released_frame() {
+    # released_frame PANE -> 0 when the pane still draws the released-session
+    # overlay. Only that pair is safe to retry: the hours and concurrent-session
+    # overlays are refusals, and their Enter takes over a session or opens the
+    # model picker instead of starting this one (#121, #177).
+    printf '%s\n' "${1-}" | grep -qiE "$RELEASED_OVERLAY_RE"
+}
+
+released_retry_once() {
+    # released_retry_once TMUX SESSION POLL -> 0 proved, 1 no proof, 2 another
+    # overlay appeared. One Enter is sent, then the pane is read for at most
+    # RELEASED_RETRY_POLLS polls: it must leave the released frame and show a
+    # turn in flight, a renamed chat, or the fresh resting prompt the retry
+    # starts. Sets RELEASED_RETRY_PROOF, RELEASED_RETRY_REASON and
+    # RELEASED_RETRY_ELAPSED for the caller's log line.
+    local tmux="$1" session="$2" poll="$3"
+    local before_title pane chrome title i=0
+    RELEASED_RETRY_PROOF=''
+    RELEASED_RETRY_REASON=''
+    RELEASED_RETRY_ELAPSED=0.0
+    before_title=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" C-m
+
+    while [ "$i" -lt "$RELEASED_RETRY_POLLS" ]; do
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        if ! released_frame "$pane"; then
+            if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
+                # The retry landed on a refusal instead of a new session. Do
+                # not type into it: that is the #121 failure this path exists
+                # not to repeat.
+                RELEASED_RETRY_REASON=refused
+                RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
+                return 2
+            fi
+            if turn_began "$pane"; then
+                RELEASED_RETRY_PROOF=turn-began
+            else
+                chrome=$(printf '%s\n' "$pane" | tail -n 12)
+                title=$(chat_title "$chrome")
+                if composer_cleared "$pane" && [ -n "$title" ] &&
+                    [ "$title" != "$before_title" ]; then
+                    RELEASED_RETRY_PROOF=chat-title
+                elif composer_cleared "$pane" &&
+                    printf '%s\n' "$chrome" | grep -qF 'Enter a coding task'; then
+                    RELEASED_RETRY_PROOF=idle-prompt
+                fi
+            fi
+            if [ -n "$RELEASED_RETRY_PROOF" ]; then
+                RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
+                return 0
+            fi
+        fi
+        i=$((i + 1))
+        [ "$i" -ge "$RELEASED_RETRY_POLLS" ] || sleep "$poll"
+    done
+    RELEASED_RETRY_REASON=no-turn
+    RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
+    return 1
+}
+
+retries_from_log() {
+    # retries_from_log WORKTREE -> the highest retry attempt recorded in its
+    # .supervisor.log, 0 when there is none. The log is the run's durable
+    # evidence, so a later watch, reap or status can learn that this tree was
+    # salvaged instead of a clean first attempt.
+    local log="$1/.supervisor.log" count
+    [ -f "$log" ] || {
+        printf '0'
+        return 0
+    }
+    count=$(sed -n 's/.* retry=\([0-9][0-9]*\)\/[0-9][0-9]*.*/\1/p' "$log" |
+        sort -n | tail -n 1)
+    printf '%s' "${count:-0}"
+}
+
+result_record_retries() {
+    # result_record_retries WORKTREE COUNT -> put `retries=N` in .agent-result
+    # when the agent wrote one, so a salvaged tree does not read like a clean
+    # first attempt. The result file belongs to the agent and is only edited
+    # when it is already there; an absent one stays absent.
+    local wt="$1" count="${2:-0}" file tmp
+    is_num "$count" || return 0
+    [ "$count" -gt 0 ] || return 0
+    file="$wt/$RESULT_FILE"
+    [ -f "$file" ] || return 0
+    tmp="$file.tmp.$$"
+    awk -v n="$count" '
+        /^retries=/ { if (!done) print "retries=" n; done = 1; next }
+        { print }
+        END { if (!done) print "retries=" n }
+    ' "$file" >"$tmp" && mv "$tmp" "$file"
+}
+
 watch_run() {
-    # watch_run NAME IDLE_SECONDS POLL TIMEOUT -> 0 done/idle, 1 timeout,
-    # 2 missing, 3 blocked, 4 failed. The result file's own state is the
-    # contract; a killed watcher's exit is not read as the run's outcome.
+    # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF]] -> 0
+    # done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed. The result file's
+    # own state is the contract; a killed watcher's exit is not read as the
+    # run's outcome. RETRY_MAX above zero turns on the released-session retry:
+    # one Enter per attempt, a bounded proof, and a named outcome in the log.
     local name="$1" idle_limit="$2" poll="$3" timeout="$4"
+    local retry_max="${5:-0}" retry_backoff="${6:-$RELEASED_RETRY_BACKOFF}"
     local tmux session start now state last_state="" pane hash last_hash=""
-    local idle_since="" elapsed
+    local idle_since="" elapsed wt retries=0 retry_exhausted=0 retry_rc=0
+    is_num "$retry_max" || retry_max=0
     tmux=$(tmux_bin) || die "watch: tmux not found"
     session="fb-$name"
+    wt="$ROOT/.worktrees/$name"
     start=$(date +%s)
 
     while :; do
@@ -5725,16 +5877,22 @@ watch_run() {
         state=$(session_state "$name")
         case "$state" in
             done)
+                [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
+                result_record_retries "$wt" "$retries"
                 note 'state=done'
                 return 0
                 ;;
             blocked)
+                [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
+                result_record_retries "$wt" "$retries"
                 note 'state=blocked'
-                gh_state "$ROOT/.worktrees/$name" blocked \
+                gh_state "$wt" blocked \
                     "🤖 **subagent blocked** — session \`fb-$name\` is waiting on input; \`spawn-freebuff-agent status $name\` shows the pane." || true
                 return 3
                 ;;
             failed)
+                [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
+                result_record_retries "$wt" "$retries"
                 note 'state=failed'
                 return 4
                 ;;
@@ -5746,6 +5904,44 @@ watch_run() {
         if [ "$state" != "$last_state" ]; then
             note "state=$state"
             last_state=$state
+        fi
+        if [ "$state" = released ] && [ "$retry_max" -gt 0 ] &&
+            [ "$retry_exhausted" = 0 ]; then
+            while [ "$retries" -lt "$retry_max" ]; do
+                # The first attempt always happens: a timeout that expires as
+                # the released frame is seen must not turn the retry off.
+                now=$(date +%s)
+                if [ "$retries" -gt 0 ] && [ "$timeout" -gt 0 ] &&
+                    [ $((now - start)) -ge "$timeout" ]; then
+                    break
+                fi
+                retries=$((retries + 1))
+                ready_note "$wt" \
+                    "released=yes retry=$retries/$retry_max session=$session"
+                retry_rc=0
+                released_retry_once "$tmux" "$session" "$poll" || retry_rc=$?
+                if [ "$retry_rc" -eq 0 ]; then
+                    ready_note "$wt" \
+                        "retried=yes proof=$RELEASED_RETRY_PROOF retry=$retries/$retry_max elapsed=${RELEASED_RETRY_ELAPSED}s session=$session"
+                    result_record_retries "$wt" "$retries"
+                    break
+                fi
+                if [ "$retry_rc" -eq 2 ]; then
+                    ready_note "$wt" \
+                        "retried=no reason=$RELEASED_RETRY_REASON retry=$retries/$retry_max sent=no session=$session"
+                    retry_exhausted=1
+                    break
+                fi
+                if [ "$retries" -ge "$retry_max" ]; then
+                    ready_note "$wt" \
+                        "retried=no reason=exhausted retry=$retries/$retry_max sent=no session=$session"
+                    retry_exhausted=1
+                else
+                    ready_note "$wt" \
+                        "retried=no reason=$RELEASED_RETRY_REASON retry=$retries/$retry_max session=$session"
+                    sleep "$retry_backoff"
+                fi
+            done
         fi
         if [ "$state" = idle ]; then
             pane=$("$tmux" capture-pane -p -t "$session" 2>/dev/null || true)
@@ -5770,11 +5966,14 @@ watch_run() {
 
 watch() {
     local name="" idle=120 poll=5 timeout=0
+    local retry_released=0 max_retries="$RELEASED_RETRY_MAX" max_set=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-seconds) idle=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --timeout) timeout=${2:-}; shift 2 ;;
+            --retry-released) retry_released=1; shift ;;
+            --max-retries) max_retries=${2:-}; max_set=1; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             -*) die "watch: unsupported argument: $1" ;;
             *) name=$1; shift ;;
@@ -5785,7 +5984,14 @@ watch() {
     is_num "$idle" || die "watch: --idle-seconds must be a number"
     is_num "$poll" || die "watch: --poll must be a number"
     is_num "$timeout" || die "watch: --timeout must be a number"
-    watch_run "$name" "$idle" "$poll" "$timeout"
+    is_num "$max_retries" || die "watch: --max-retries must be a number"
+    [ "$max_retries" -ge 0 ] ||
+        die "watch: --max-retries must not be negative"
+    if [ "$max_set" = 1 ] && [ "$retry_released" = 0 ]; then
+        die "watch: --max-retries needs --retry-released"
+    fi
+    watch_run "$name" "$idle" "$poll" "$timeout" \
+        "$([ "$retry_released" = 1 ] && printf '%s' "$max_retries" || printf 0)"
 }
 
 autostop() {
@@ -6982,7 +7188,7 @@ send() {
     # A released session draws no composer: Enter retries with the model
     # picker's choice and starts a new session, so the text would be lost.
     if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
-        die "send: fb-$name is on the released-session overlay; no keys were sent (its Enter retries with a model and starts a new session; press Enter in the pane, then send again)"
+        die "send: fb-$name is on the released-session overlay; no keys were sent reason=released (press Enter in the pane, or run watch $name --retry-released, then send again)"
     fi
     "$tmux" send-keys -t "fb-$name" -l "$text"
     sleep 0.2
