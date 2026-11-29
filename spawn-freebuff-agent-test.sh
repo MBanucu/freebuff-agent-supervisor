@@ -102,7 +102,13 @@ fi
 # times. FB_ARTIFACT_CHECKED is passed to those children explicitly and never
 # exported: an area that runs the runner itself (runner-areas does, to prove
 # this refusal) must meet the check, not inherit a pass.
-if [ -z "${FB_ARTIFACT_CHECKED:-}" ] && [ -x "$HERE/build.sh" ] &&
+# Read once into a local and clear it before any area runs: a --jobs child gets
+# it on its command line, which puts it in that child's environment, and a
+# suite the area launches itself would inherit a pass for a tree nobody
+# checked. That is how the stale-artifact fixture passed on stale code (#291).
+artifact_checked=${FB_ARTIFACT_CHECKED:-}
+unset FB_ARTIFACT_CHECKED
+if [ -z "$artifact_checked" ] && [ -x "$HERE/build.sh" ] &&
     [ -f "$HERE/spawn-freebuff-agent" ]; then
     build_out=''
     if ! build_out=$("$HERE/build.sh" --check 2>&1); then
