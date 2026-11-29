@@ -265,7 +265,7 @@ suite_changed_areas() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         case $f in
-            test/lib.sh|testdata/*) pair=1 ;;
+            test/lib.sh|testdata/*|test/fixtures/*) pair=1 ;;
             test/*.sh)
                 name=${f#test/}
                 name=${name%.sh}
@@ -831,6 +831,45 @@ launch_brief() {
 PANE_DIR="$ROOT/testdata/panes"
 pane_fixture() {
     cat "$PANE_DIR/$1"
+}
+
+# The lifecycle corpus (#256): one capture per vendor pane state, each with a
+# `# key=value` header naming its state, the marker that recognises it and the
+# key or action that cleared it. The first non-`#` line begins the pane, so a
+# fixture is served without its header. `pane_corpus` is the name list later
+# classification tests assert against; a truncated or unlabelled file fails in
+# `pane_corpus_check` instead of weakening those tests.
+PANE_CORPUS_DIR="$ROOT/test/fixtures/panes"
+pane_corpus() {
+    local file
+    for file in "$PANE_CORPUS_DIR"/*.pane; do
+        [ -f "$file" ] || continue
+        printf 'fixture=%s\n' "$(basename -- "$file" .pane)"
+    done
+}
+
+pane_corpus_field() {
+    # pane_corpus_field NAME KEY -> the fixture header's value, empty when
+    # absent. The header is comments only, so it never reaches the pane.
+    sed -n "s/^# $2=//p" "$PANE_CORPUS_DIR/$1.pane" 2>/dev/null | head -n 1
+}
+
+pane_corpus_fixture() {
+    # pane_corpus_fixture NAME -> the capture bytes, header comments removed.
+    awk 'body || !/^#/ { body = 1; print }' "$PANE_CORPUS_DIR/$1.pane"
+}
+
+pane_corpus_check() {
+    # pane_corpus_check NAME -> 0 when the capture is non-empty, labelled with
+    # its state and clearing action, and contains the marker it names.
+    local name=$1 body marker
+    body=$(pane_corpus_fixture "$name") || return 1
+    marker=$(pane_corpus_field "$name" marker) || return 1
+    [ -n "$body" ] || return 1
+    [ -n "$marker" ] || return 1
+    [ -n "$(pane_corpus_field "$name" state)" ] || return 1
+    [ -n "$(pane_corpus_field "$name" cleared)" ] || return 1
+    grep -qF -- "$marker" <<<"$body"
 }
 
 # Panes as captured from Freebuff 0.2.38.

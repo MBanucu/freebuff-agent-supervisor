@@ -1,0 +1,13 @@
+# state=released-retry
+# marker=Your free session ended, so the agent stopped here.
+# cleared=one Enter re-admitted a free session; a message then resumed the turn
+# source=#255 observation, 180x55, 2026-11-29
+Your free session ended, so the agent stopped here. Send a message to start a new session and continue.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                  │
+│  ▍Enter a coding task or / for commands                                                                                                                                          │
+│                                                                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: Read .task.md
+ ← for history · ? for help

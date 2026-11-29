@@ -1,0 +1,14 @@
+# state=queueing
+# marker=Beam 1.0 is busy — you're #453 in the queue (about 300s)…
+# cleared=no key; the row is a state to leave by changing model (#266)
+# source=#256 observation, 180x55, 2026-11-29
+  • Thinking
+    Beam 1.0 is busy — you're #453 in the queue (about 300s)…
+working...                                                                                                                                                            5m 0s  ■ Esc
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                  │
+│  ▍Add to the current task (/ for commands)                                                                                                                                       │
+│                                                                                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Beam 1.0 • high · /tmp/x/proj · /model to change · Chat: Read .task.md
+ ← for history · ? for help
