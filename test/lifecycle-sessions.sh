@@ -139,9 +139,9 @@ printf '2026-01-01T00:00:00Z model=DeepSeek V4.1 Flash Fast price=free elapsed=1
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'MODEL'
 check contains "$out" 'DeepSeek V4.1 Flash Fast (free)'
-# a row with no recorded model says so, and WAKE/HOURS stay the last two
+# a row with no recorded model says so, and WAKE/WARM/HOURS stay the last three
 check test "$(printf '%s\n' "$out" | awk '$1 == "ghost" { print $8 }')" = -
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-1) }')" = -
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-2) }')" = -
 out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
 check contains "$out" '"model": {'
@@ -360,8 +360,8 @@ check contains "$out" 'wake_lock=acquired'
 out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-wake)
 check contains "$out" '"wake_lock": "acquired"'
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-wake" { print $(NF-1) }')" = acquired
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-wake-two" { print $(NF-1) }')" = acquired
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-wake" { print $(NF-2) }')" = acquired
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-wake-two" { print $(NF-2) }')" = acquired
 
 # FREEBUFF_WAKE_LOCK=1 is the same switch for a shell that always wants it.
 : >"$TMP/wake.log"
@@ -468,4 +468,183 @@ if [ -n "$RESULT_SAVED" ]; then
 else
     rm -f "$WT/.agent-result"
 fi
+fake_clear
+
+# ---- the warm pool (#130) ----
+# A finished session can be kept alive until the paid hour it already bought
+# ends. The marker is run evidence; the hour record is the boundary. A second
+# repo keeps these rows and the launch below out of the inventory above.
+WREPO="$TMP/warm-repo"
+git init -q "$WREPO"
+git -C "$WREPO" config user.email test@example.invalid
+git -C "$WREPO" config user.name Test
+git -C "$WREPO" config commit.gpgsign false
+printf 'warm\n' >"$WREPO/README.md"
+git -C "$WREPO" add README.md
+git -C "$WREPO" commit -qm init
+git -C "$WREPO" branch -M main
+git -C "$WREPO" remote add origin https://github.com/owner/repo.git
+
+warm_setup() {
+    # warm_setup NAME END [RESULT] -> a worktree with a warm marker and a paid
+    # hour record ending at END. A warm session is a finished run, so the
+    # result defaults to done.
+    local wt="$WREPO/.worktrees/$1"
+    mkdir -p "$wt"
+    printf 'warm=yes\n' >"$wt/.supervisor-warm"
+    printf 'state=%s\n' "${3:-done}" >"$wt/.agent-result"
+    printf 'started_epoch=%s\nends_epoch=%s\n' "$(( $2 - 3600 ))" "$2" \
+        >"$wt/.supervisor-hour"
+}
+
+NOW=$(date +%s)
+warm_setup warm-open $((NOW + 600))
+warm_setup warm-expired $((NOW - 60))
+fake_session warm-open "$IDLE_PANE"
+fake_add_session warm-expired
+
+# gc without --keep-warm still stops a finished warm session: the default is
+# unchanged, and the flag is the opt-in.
+out=$(bash "$TOOL" --root "$WREPO" gc --dry-run --idle-hours 1)
+check contains "$out" 'would-stop name=warm-open reason=done'
+
+# With --keep-warm a dry run skips the open hour and names the expired one it
+# would stop, and kills nothing.
+out=$(bash "$TOOL" --root "$WREPO" gc --keep-warm --dry-run --idle-hours 1)
+check contains "$out" 'skip name=warm-open reason=warm remaining='
+check contains "$out" 'until='
+check contains "$out" 'would-stop name=warm-expired reason=warm-expired'
+check test ! -s "$FAKE_DIR/killed"
+check test -f "$WREPO/.worktrees/warm-open/.supervisor-warm"
+check test -f "$WREPO/.worktrees/warm-expired/.supervisor-warm"
+
+out=$(bash "$TOOL" --root "$WREPO" gc --keep-warm --idle-hours 1)
+check contains "$out" 'skip name=warm-open reason=warm'
+check contains "$out" 'stop name=warm-expired reason=warm-expired'
+check test "$(grep -c . "$FAKE_DIR/killed")" = 1
+check grep -qxF 'fb-warm-expired' "$FAKE_DIR/killed"
+# The stopped hold is over; the open one still keeps its marker.
+check test ! -e "$WREPO/.worktrees/warm-expired/.supervisor-warm"
+check test -f "$WREPO/.worktrees/warm-open/.supervisor-warm"
+# No worktree is removed in any case.
+check test -d "$WREPO/.worktrees/warm-open"
+check test -d "$WREPO/.worktrees/warm-expired"
+
+# The inventory carries the hold and the counts agree: one live warm row,
+# one stopped worktree, and finished=1 warm=1 beside the JSON booleans.
+out=$(bash "$TOOL" --root "$WREPO" sessions --no-gh)
+check contains "$out" 'WARM'
+check contains "$out" 'yes until='
+check contains "$out" 'finished=1 warm=1'
+out=$(bash "$TOOL" --root "$WREPO" sessions --no-gh --json)
+check json_ok "$out"
+check test "$(printf '%s\n' "$out" | grep -c '"warm": true' || true)" = 1
+check test "$(printf '%s\n' "$out" | grep -c '"warm": false' || true)" = 1
+check contains "$out" '"hour": {"started_at"'
+
+# ---- start --evict-warm: expired first, then least remaining (#130) ----
+# Three warm sessions and one finished non-warm holder fill five slots at
+# --max-sessions 3, so three evictions are needed. The working warm session
+# has the least time left and the plain holder has even less: neither may be
+# evicted.
+fake_clear
+warm_setup evict-expired $((NOW - 30))
+warm_setup evict-soon $((NOW + 120))
+warm_setup evict-late $((NOW + 900))
+warm_setup evict-busy $((NOW + 60))
+rm -f "$WREPO/.worktrees/evict-busy/.agent-result"
+warm_setup evict-plain $((NOW + 30))
+rm -f "$WREPO/.worktrees/evict-plain/.supervisor-warm"
+fake_session evict-expired "$IDLE_PANE"
+fake_add_session evict-soon
+fake_add_session evict-late
+fake_add_session evict-busy
+fake_add_session evict-plain
+# One fake pane serves every session, so a wrapper answers the busy row while
+# the new launch sees the resting prompt it needs to become ready.
+mkdir -p "$TMP/warm-bin"
+cat >"$TMP/warm-bin/tmux" <<FAKE
+#!/usr/bin/env bash
+if [ "\${1:-}" = capture-pane ]; then
+    case " \$* " in
+        *" fb-evict-busy "*) cat "\${FAKE_DIR:?}/busy_pane"; exit 0 ;;
+    esac
+fi
+exec "$TMP/bin/tmux" "\$@"
+FAKE
+chmod +x "$TMP/warm-bin/tmux"
+printf '%s\n' "$BUSY_PANE" >"$FAKE_DIR/busy_pane"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/ready"
+
+if PATH="$TMP/bin:$PATH" FREEBUFF_TMUX="$TMP/warm-bin/tmux" \
+    FREEBUFF_START_JITTER=0 \
+    bash "$TOOL" --root "$WREPO" start --issue 3001 --name warm-new \
+    --branch test/warm-new --title T --url U --max-sessions 3 \
+    --evict-warm --no-gh >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" \
+    'evicted=fb-evict-expired reason=warm-expired'
+check contains "$(cat "$TMP/start.out")" 'evicted=fb-evict-soon reason=warm-evict'
+check contains "$(cat "$TMP/start.out")" 'evicted=fb-evict-late reason=warm-evict'
+check test "$(grep -c '^evicted=' "$TMP/start.out")" = 3
+# The order is the contract, not just the set: expired, least remaining, then
+# the next least; the working pane and the non-warm holder are untouched.
+check test "$(sed -n '1p' "$FAKE_DIR/killed")" = fb-evict-expired
+check test "$(sed -n '2p' "$FAKE_DIR/killed")" = fb-evict-soon
+check test "$(sed -n '3p' "$FAKE_DIR/killed")" = fb-evict-late
+check test -z "$(grep -xF 'fb-evict-busy' "$FAKE_DIR/killed" || true)"
+check test -z "$(grep -xF 'fb-evict-plain' "$FAKE_DIR/killed" || true)"
+check test "$(grep -c . "$FAKE_DIR/killed")" = 3
+# The evicted runs keep their worktrees; only the tmux session is gone.
+check test -d "$WREPO/.worktrees/evict-expired"
+check test ! -e "$WREPO/.worktrees/evict-expired/.supervisor-warm"
+check test -d "$WREPO/.worktrees/warm-new"
+check test ! -e "$WREPO/.worktrees/warm-new/.supervisor-warm"
+check test "$(grep -c . "$FAKE_DIR/session")" = 3
+
+# Without --evict-warm the limit still refuses and lists what holds a slot.
+if PATH="$TMP/bin:$PATH" bash "$TOOL" --root "$WREPO" start --issue 3002 \
+    --name warm-refused --branch test/warm-refused --title T --url U \
+    --max-sessions 3 --no-gh >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'holding_slot=evict-plain'
+check contains "$(cat "$TMP/start.out")" '--evict-warm'
+check test ! -e "$WREPO/.worktrees/warm-refused"
+
+# ---- start --keep-warm and autostop --keep-warm ----
+fake_clear
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/ready"
+if PATH="$TMP/bin:$PATH" FREEBUFF_START_JITTER=0 \
+    bash "$TOOL" --root "$WREPO" start --issue 3003 --name warm-mark \
+    --branch test/warm-mark --title T --url U --keep-warm --no-gh \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+# Without a bound the hold is allowed but warns about the next admission.
+check contains "$(cat "$TMP/start.out")" 'warn=keep-warm-without-max-sessions'
+check contains "$(cat "$TMP/start.out")" 'warm=yes until='
+check test -f "$WREPO/.worktrees/warm-mark/.supervisor-warm"
+check contains "$(cat "$WREPO/.worktrees/warm-mark/.supervisor.log")" 'warm=kept'
+
+# The watcher keeps the finished session until the window closes and then
+# stops it, so an idle hold cannot outlive the hour it was kept for.
+printf 'state=done\n' >"$WREPO/.worktrees/warm-mark/.agent-result"
+NOW=$(date +%s)
+printf 'started_epoch=%s\nends_epoch=%s\n' "$((NOW - 3598))" "$((NOW + 2))" \
+    >"$WREPO/.worktrees/warm-mark/.supervisor-hour"
+fake_session warm-mark "$IDLE_PANE"
+if bash "$TOOL" --root "$WREPO" autostop warm-mark --keep-warm \
+    --idle-seconds 0 --poll 1 --timeout 20 >"$TMP/autostop.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/autostop.out")" 'warm=kept'
+check contains "$(cat "$TMP/autostop.out")" 'reason=warm-expired'
+check grep -qxF 'fb-warm-mark' "$FAKE_DIR/killed"
+check test ! -e "$WREPO/.worktrees/warm-mark/.supervisor-warm"
+check test -d "$WREPO/.worktrees/warm-mark"
+
 fake_clear

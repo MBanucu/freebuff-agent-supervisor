@@ -566,6 +566,7 @@ sessions() {
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
     local finished=no finished_count=0 source=pane acct=0
+    local warm=no warm_show=no warm_count=0
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -629,11 +630,11 @@ sessions() {
     if [ "$json" = 1 ]; then
         printf '[\n'
     elif [ -n "$prs" ]; then
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH PR MODEL WAKE HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH PR MODEL WAKE WARM HOURS
     else
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH MODEL WAKE HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH MODEL WAKE WARM HOURS
     fi
 
     for name in "${names[@]}"; do
@@ -670,9 +671,16 @@ sessions() {
         running=no
         idle=-
         finished=no
+        warm=no
         if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
             running=yes
             live=$((live + 1))
+            # The hold is the marker plus a live session: the marker alone is
+            # run evidence, not a slot anyone is keeping.
+            if [ -d "$wt" ] && warm_marked "$wt"; then
+                warm=yes
+                warm_count=$((warm_count + 1))
+            fi
             state=$(session_state "$name" "$source")
             # A finished run whose TUI is still alive holds a vendor slot. The
             # count is what a refused start points at; `gc` is what frees it.
@@ -720,6 +728,14 @@ sessions() {
         else
             hour_window "$name" 0
         fi
+        # A warm row names the boundary it is kept to. `-` is an unknown
+        # window, not an open one: gc --keep-warm skips that row rather than
+        # stopping it on a guess.
+        if [ "$warm" = yes ]; then
+            warm_show="yes until=${HOUR_ENDS_AT:--}"
+        else
+            warm_show=no
+        fi
 
         if [ -n "$prs" ] && [ "$branch" != '-' ]; then
             pr=$(printf '%s\n' "$prs" |
@@ -738,6 +754,11 @@ sessions() {
                 printf '    "finished": true,\n'
             else
                 printf '    "finished": false,\n'
+            fi
+            if [ "$warm" = yes ]; then
+                printf '    "warm": true,\n'
+            else
+                printf '    "warm": false,\n'
             fi
             printf '    "watcher": %s,\n' "$(json_nullable_str "$watcher")"
             printf '    "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
@@ -758,21 +779,24 @@ sessions() {
             printf '  }'
         elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
             [ -n "$pr" ] || pr=-
-            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %s\n' \
+            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
                 "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                "$branch" "$pr" "$model_show" "${wake_lock:--}" "$hours"
+                "$branch" "$pr" "$model_show" "${wake_lock:--}" \
+                "$warm_show" "$hours"
         else
-            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %s\n' \
+            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
                 "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                "$branch" "$model_show" "${wake_lock:--}" "$hours"
+                "$branch" "$model_show" "${wake_lock:--}" \
+                "$warm_show" "$hours"
         fi
     done
 
     if [ "$json" = 1 ]; then
         printf '\n]\n'
     else
-        printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s\n' \
-            "$total" "$live" "$trees" "$((total - trees))" "$finished_count"
+        printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
+            "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
+            "$warm_count"
     fi
 }
 

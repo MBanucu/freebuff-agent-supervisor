@@ -826,6 +826,38 @@ hour_reuse_reason() {
     esac
 }
 
+warm_record() {
+    # warm_record WORKTREE -> mark this run's finished slot as deliberately
+    # kept (#130). The marker is what sessions reports and what gc --keep-warm
+    # and start --evict-warm read; the boundary stays in .supervisor-hour, so
+    # a warm hold ends at the same hour reuse already guards.
+    local wt=${1-}
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    printf 'warm=yes\nsince=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$wt/$WARM_FILE" 2>/dev/null ||
+        return 1
+    return 0
+}
+
+warm_marked() {
+    # warm_marked WORKTREE -> 0 when the run asked to keep its slot warm.
+    # The marker alone is not a live hold: callers also check the session.
+    local wt=${1-} file
+    [ -n "$wt" ] || return 1
+    file="$wt/$WARM_FILE"
+    [ -f "$file" ] || return 1
+    grep -qx 'warm=yes' "$file" 2>/dev/null
+}
+
+warm_clear() {
+    # warm_clear WORKTREE -> the stop ends the hold with the slot it kept.
+    # Called wherever a session is reaped or killed, so a later start --reuse
+    # cannot read a warm marker for a session that is no longer running.
+    local wt=${1-}
+    [ -n "$wt" ] || return 0
+    rm -f "$wt/$WARM_FILE" 2>/dev/null || true
+}
+
 refusal_notes() {
     # refusal_notes SENTENCE PANE TMUX SESSION -> the refusal lines start
     # prints. Every refusal is `refused=` plus the sentence. The overlays also

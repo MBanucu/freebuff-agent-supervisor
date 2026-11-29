@@ -119,6 +119,20 @@ leave the second pane drawn but in canonical mode; a session that already
 submitted its brief delays nothing. `FREEBUFF_START_JITTER` overrides the bound
 (`0` disables the wait).
 
+`--keep-warm` keeps a finished session alive until the paid hour it bought
+ends, instead of letting the run be stopped at once. The hold is opt-in and off
+by default: an idle warm session keeps its vendor slot and its hour keeps
+running. With `--auto-stop` the watcher stops it at `hour.ends_at`; without
+one, `gc --keep-warm` or a later `start --evict-warm` frees the slot. The flag
+is allowed without `--max-sessions` but warns, because the next launch can
+still be refused by the vendor. `start --evict-warm` uses the pool as a
+budget: at the `--max-sessions` limit it stops a warm session before refusing,
+expired hours first and then the one with the least remaining time, and it
+never evicts a `working` session or one it did not mark warm. `start --reuse
+NAME` is the other half: it assigns the brief to a warm session with `reuse`
+instead of creating a worktree, so it requires the same issue and branch the
+session was launched with.
+
 Use `--task-file FILE` when an issue needs a custom scope instead of the
 generic issue brief. `--dry-run` prints the plan and changes nothing;
 `--no-start` creates only the worktree, branch and `.task.md`.
@@ -386,7 +400,10 @@ window, `1` on `--timeout`, `2` when the session is gone, `3` when the result
 file says `blocked` and `4` when it says `failed`. It never stops anything.
 `autostop` is `watch` followed by a stop and an evidence record; a `done`,
 `blocked` or `failed` result is stopped and the exit status is watch's (0, 3
-or 4). `start --auto-stop` runs it detached.
+or 4). `autostop --keep-warm` keeps that finished session until its paid hour
+ends and then stops it, so the hold cannot outlive the hour it was kept for.
+`start --auto-stop` runs it detached, with `--keep-warm` when the launch had
+it.
 
 `monitor` follows every live `fb-*` session at once and records what changes,
 not what is steady: each scan classifies each session with the same state
@@ -558,23 +575,20 @@ or `-`; the pid is the one `start --auto-stop` wrote to
 `.supervisor.log`), the result state, the branch, the open PR, the MODEL
 column (`Name (free)`, `Name (2x)`, `Name (paid)`, `Name (daily)` or `-` for a
 run that chose none), the WAKE column (`acquired`, `unavailable`, `failed` or
-`-` for a run that did not ask for the lock) and the HOURS column (`N/M` for a
-reading made this run, `N/M age=47m` for the `.supervisor-hours` ledger, `-`
-with neither). A mixed pool is therefore auditable from one table, instead of
-by grepping each worktree's log. It
+`-` for a run that did not ask for the lock), the WARM column (`yes
+until=<hour.ends_at>` for a live hold, `no` otherwise) and the HOURS column
+(`N/M` for a reading made this run, `N/M age=47m` for the `.supervisor-hours`
+ledger, `-` with neither). A mixed pool is therefore auditable from one table,
+instead of by grepping each worktree's log. It
 starts from `tmux list-sessions`, so a session with no worktree appears there
 instead of only being found when `gc` kills it; `list` also names such
 orphans.
-`--no-gh` skips the PR column. The last line counts what was listed —
-`.supervisor.log`), the result state, the branch, the open PR and the WAKE
-column (`acquired`, `unavailable`, `failed` or `-` for a run that did not ask
-for the lock). It starts from
-`tmux list-sessions`, so a session with no worktree appears there instead of
-only being found when `gc --all` kills it; `list` also names such orphans.
 `--no-gh` skips the PR column, and `--source` selects the live STATE column
 the same way `status` does. The last line counts what was listed —
-`sessions=`, `running=`, `worktrees=`, `orphans=` and `finished=`, the live
-sessions whose run is already over. Freebuff counts live TUIs against its
+`sessions=`, `running=`, `worktrees=`, `orphans=`, `finished=` (the live
+sessions whose run is already over) and `warm=` (the live finished sessions
+whose slot is deliberately kept). The two counts describe different things:
+a warm session is still finished. Freebuff counts live TUIs against its
 concurrent-session limit, not runs, so a `done` session still holds a slot
 until `gc` stops it. A `start` refused by that overlay names them
 (`holding_slot=a,b`) and prints the command that frees them, instead of leaving
@@ -591,7 +605,10 @@ released one instead of submitting the text, and says which overlay it saw.
 
 `reuse NAME [--issue N] [--prompt TEXT]` (alias: `send --new`) sends
 `/new <brief>` into a live session, clearing the old conversation while the
-paid hour and the concurrent slot stay open. Use it for a review fix, a retry
+paid hour and the concurrent slot stay open. `start --reuse NAME` is the same
+assignment with a launch's flags, for consuming a session kept with
+`--keep-warm`: it types nothing extra, refuses a session that is not warm, and
+requires the same issue and branch the worktree was launched with. Use it for a review fix, a retry
 after a failed test, or a follow-up on the same issue, where the previous
 transcript is the problem rather than the task. It works only on an `idle`,
 `done`, `blocked` or `failed` pane: a `working` turn is `send`'s job and an
@@ -620,8 +637,11 @@ commit by accident.
 `gc` stops sessions that are `done`, `blocked` or `failed`, stuck on the
 concurrent-session overlay, idle for more than `--idle-hours` (default 12), or
 whose worktree no longer exists. Busy, approval and `unknown` panes are
-skipped with a reason, and `--dry-run` only reports. `gc` never removes
-worktrees or branches. `--prune-worktrees` opts in to the cleanup commands for
+skipped with a reason, and `--dry-run` only reports. `gc --keep-warm` skips a
+finished warm session while its hour is still open (`skip ... reason=warm`)
+and stops one whose hour has expired; an unknown window is skipped, because it
+is not evidence of an expiry. Without the flag a warm session is stopped like
+any other finished one. `gc` never removes worktrees or branches. `--prune-worktrees` opts in to the cleanup commands for
 sessions it stopped: it prints them and never runs them, and it never offers
 one for a `refused` launch, whose branch was never pushed and whose worktree
 may hold the only copy of the agent's edits.
@@ -634,7 +654,10 @@ git branch -d issue/103-example
 A session whose run is over is still a live TUI to the vendor, so it keeps
 holding a concurrent-session slot until something stops it. `sessions` counts
 these as `finished=`, and `gc` is the command that frees them: their result is
-already recorded, so nothing is lost by stopping them.
+already recorded, so nothing is lost by stopping them. A session kept with
+`--keep-warm` is the exception: its `warm=` count and WARM column mark the
+slot as deliberately held until `hour.ends_at`, which is what a following
+`start --reuse` or `reuse` spends.
 
 `stop` only kills the tmux session; the worktree and branch remain.
 

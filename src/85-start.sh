@@ -10,6 +10,7 @@ start() {
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
+    local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -38,6 +39,13 @@ start() {
                     ''|*[!0-9]*) shift ;;
                     *) slot_wait=$2; shift 2 ;;
                 esac
+                ;;
+            --keep-warm) keep_warm=1; shift ;;
+            --evict-warm) evict_warm=1; shift ;;
+            --reuse)
+                reuse_name=${2:-}
+                [ -n "$reuse_name" ] || die "start: --reuse must name a session"
+                shift 2
                 ;;
             --dry-run) dry=1; shift ;;
             --no-start) nostart=1; shift ;;
@@ -76,9 +84,49 @@ start() {
     if [ "$max_sessions" = 0 ] && [ "$wait_slot" = 1 ]; then
         die "start: --wait-slot needs --max-sessions N (nothing to wait for otherwise)"
     fi
+    valid_name "$reuse_name" 2>/dev/null || [ -z "$reuse_name" ] ||
+        die "start: --reuse name may only contain letters, digits, _ and -"
     # The environment switch is for a shell that always wants the lock on a
     # phone, so every launch does not have to repeat the flag.
     [ "${FREEBUFF_WAKE_LOCK:-}" != 1 ] || wake_lock=1
+
+    # --reuse is the warm pool's consumer: it assigns this brief to the live
+    # session instead of spending a worktree and an admission. It is the same
+    # contract as the reuse command, so it requires the issue and the branch
+    # the worktree was launched with; the handler below sends nothing itself.
+    if [ -n "$reuse_name" ]; then
+        wt="$ROOT/.worktrees/$reuse_name"
+        [ -d "$wt" ] ||
+            die "start: --reuse $reuse_name has no worktree ($wt)"
+        warm_marked "$wt" ||
+            die "start: --reuse $reuse_name is not warm (no $WARM_FILE); launch it with --keep-warm first, or use the reuse command directly"
+        current_branch=$(worktree_branch "$wt")
+        [ "$current_branch" = "$branch" ] ||
+            die "start: --reuse $reuse_name is on branch $current_branch, not $branch; a warm session is reused only on the branch it was launched with"
+        current_issue=$(worktree_issue "$wt")
+        [ "$current_issue" = "$issue" ] ||
+            die "start: --reuse $reuse_name belongs to issue #${current_issue:-unknown}, not #$issue; start a new session for #$issue, or reuse the command with --allow-issue-change"
+        if [ "$dry" = 1 ]; then
+            note "reuse=$reuse_name"
+            note "session=fb-$reuse_name"
+            note "issue=$issue"
+            note "branch=$current_branch"
+            note "task=$wt/.task.md"
+            return 0
+        fi
+        local -a reuse_flags=(--issue "$issue" --submit-timeout "$submit_timeout" \
+            --poll "$ready_poll" --max-sessions "$max_sessions")
+        [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
+        [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
+        reuse "$reuse_name" "${reuse_flags[@]}"
+        return 0
+    fi
+
+    # A warm hold without a bound is allowed, but it is the case the budget
+    # warns about: the session keeps a slot the next launch may need.
+    if [ "$keep_warm" = 1 ] && [ "$max_sessions" = 0 ]; then
+        note 'warn=keep-warm-without-max-sessions hint=the next launch can still be refused by the vendor; pass --max-sessions N to bound the pool'
+    fi
 
     # A missing command has to be named before a worktree is spent on it, and a
     # client that exists but cannot execute must not look like a slow launch
@@ -160,6 +208,8 @@ start() {
         if [ "$max_sessions" -gt 0 ]; then
             note "max_sessions=$max_sessions live=$(live_session_count) wait_slot=$wait_slot"
         fi
+        [ "$keep_warm" = 0 ] || note 'keep_warm=yes'
+        [ "$evict_warm" = 0 ] || note 'evict_warm=yes'
         return 0
     fi
 
@@ -183,11 +233,27 @@ start() {
     # limit is reached: the pane stops on the overlay and never takes input.
     # Check before spending a worktree, and wait for a slot if asked.
     if [ "$max_sessions" -gt 0 ]; then
-        local live deadline
+        local live deadline capacity_tmux held
         live=$(live_session_count)
+        # Eviction is opt-in and only from the pool: a warm session whose hour
+        # has expired first, then the one with the least remaining time. A
+        # working session is never a candidate, and a plain run that was not
+        # marked warm is never touched. --no-start needs no slot, so it never
+        # kills anything.
+        if [ "$live" -ge "$max_sessions" ] && [ "$evict_warm" = 1 ] &&
+            [ "$nostart" = 0 ]; then
+            capacity_tmux=$(tmux_bin 2>/dev/null || true)
+            while [ "$live" -ge "$max_sessions" ] && [ -n "$capacity_tmux" ]; do
+                warm_evict_one "$capacity_tmux" || break
+                note "evicted=fb-$WARM_EVICT_NAME reason=$WARM_EVICT_REASON"
+                live=$(live_session_count)
+            done
+        fi
         if [ "$live" -ge "$max_sessions" ]; then
             if [ "$wait_slot" = 0 ]; then
-                die "start: $live fb-* session(s) already live (--max-sessions $max_sessions); stop one or pass --wait-slot"
+                held=$(finished_live_names "${capacity_tmux:-}")
+                [ -z "$held" ] || note "holding_slot=$held"
+                die "start: $live fb-* session(s) already live (--max-sessions $max_sessions); stop one, pass --evict-warm to stop a warm one, or pass --wait-slot. Nothing was created."
             fi
             deadline=$(( $(date +%s) + slot_wait ))
             note "waiting-for-slot=yes live=$live max=$max_sessions timeout=${slot_wait}s"
@@ -510,6 +576,17 @@ start() {
         note "hour_started_at=${HOUR_LOCAL_STARTED_AT:--}"
         note "hour_ends_at=${HOUR_LOCAL_ENDS_AT:--}"
     fi
+    # The hold is written only now: a run that never proved its submission has
+    # no hour to keep and no finished slot to protect. The marker is what
+    # sessions, gc --keep-warm and a later start --evict-warm read.
+    if [ "$keep_warm" = 1 ]; then
+        if warm_record "$wt"; then
+            ready_note "$wt" "warm=kept until=${HOUR_LOCAL_ENDS_AT:--}"
+            note "warm=yes until=${HOUR_LOCAL_ENDS_AT:--}"
+        else
+            note 'warm=no reason=marker-failed'
+        fi
+    fi
     # The switch has done its work: the snapshot goes back now, before any
     # later step can fail with the client's key still on this launch's model.
     model_key_put_back "$wt"
@@ -530,6 +607,8 @@ start() {
 
     if [ "$autostop" = 1 ]; then
         local script log watcher_pid
+        local -a watcher_flags=(--idle-seconds "$idle" --poll "$poll")
+        [ "$keep_warm" = 0 ] || watcher_flags+=(--keep-warm)
         case "$0" in
             */*) script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0") ;;
             *) script=$(command -v "$0" 2>/dev/null || printf '%s' "$0") ;;
@@ -541,10 +620,10 @@ start() {
         # still ignores SIGHUP, but the watcher stays in the caller's group.
         if command -v setsid >/dev/null 2>&1; then
             setsid "$script" --root "$ROOT" autostop "$name" \
-                --idle-seconds "$idle" --poll "$poll" </dev/null >>"$log" 2>&1 &
+                "${watcher_flags[@]}" </dev/null >>"$log" 2>&1 &
         else
             nohup "$script" --root "$ROOT" autostop "$name" \
-                --idle-seconds "$idle" --poll "$poll" </dev/null >>"$log" 2>&1 &
+                "${watcher_flags[@]}" </dev/null >>"$log" 2>&1 &
         fi
         watcher_pid=$!
         # watcher_state greps .supervisor.log; a note on stdout would never be
