@@ -194,6 +194,39 @@ not a claim that the lock is still held: `termux-wake-lock` has no status query.
 Battery-optimisation exemption and the phantom-process monitor are separate
 operator settings the tool does not change.
 
+### Recording the session
+
+`start` records the pane by default, so a turn that dies leaves what the TUI
+drew instead of the 55-line sample a pane capture ever offered. The recording
+is an [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) file at
+`.worktrees/<name>/session.cast`:
+
+```bash
+spawn-freebuff-agent start --issue 103                    # auto
+spawn-freebuff-agent start --issue 103 --record=builtin   # this tool's writer
+spawn-freebuff-agent start --issue 103 --record=off       # a phone with no disk
+```
+
+`--record` defaults to `auto`: when `asciinema` is installed the client runs
+under `asciinema rec --overwrite --append <file>`, and otherwise the tool pipes
+the pane through its own writer, one `[<time>, "o", "<data>"]` event per line
+the TUI writes, with a monotonic `date +%s%N` time and the pane's own
+`stty size` geometry in the header. The builtin writer is part of the one
+shipped file, so recording adds no dependency. `FREEBUFF_ASCIINEMA` points the
+lookup at another recorder.
+
+`--record-max-bytes N` (default 8 MiB) closes the pipe at a line boundary with
+a final `[<time>, "m", "truncated at N bytes"]` marker; the session keeps
+running. A writer that cannot write, or a tmux without `pipe-pane`, logs
+`record=stopped reason=...` in `.supervisor.log` and the launch goes on:
+recording never fails a session. `stop`, `--graceful`, the autostop watcher and
+`gc` close the pipe so the last chunk is flushed before the kill, then gzip the
+file to `session.cast.gz` when `gzip` is installed. `reuse` (and `send --new`)
+appends a `reuse generation=N` marker to the same file instead of starting a
+second one. `.agent-result` gains `record=session.cast.gz duration=<seconds>
+bytes=<size>`, and `status` prints the same line and carries the three fields
+in `--json`. Both files are run evidence and are excluded from git.
+
 `--auto-stop` starts a detached watcher after the prompt is sent. It stops
 `fb-<name>` as soon as the agent writes `.agent-result`, or when the pane has
 been idle for `--idle-seconds` (default 120) with `--poll` seconds between
@@ -301,6 +334,8 @@ watcher=pid:123             # autostop watcher: pid:N, dead or -
 wake_lock=acquired          # recorded at start; absent without --wake-lock
 model=DeepSeek V4.1 Flash Fast hours=free   # recorded at start; absent
                             # without --model
+record=session.cast.gz duration=52 bytes=8123   # the session cast; absent
+                            # when the run recorded nothing
 session_state=done          # live: done, blocked, failed, idle, working, refused,
                             #       unknown or missing
 ```
@@ -740,11 +775,13 @@ policy](docs/vendor-policy.md).
   filed state issue) and `.state-monitor-ignore` (the fingerprints `--ignore-fp`
   silences), plus `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
   `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
-  `.supervisor-hours`, `.state-monitor.jsonl`, `.state-monitor-issues`,
+  `.supervisor-hours`, `.supervisor-record`, `session.cast`,
+  `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
   `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
   redacted chrome window is sent to `gh`, which is the only other thing that
   leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
-  which `stop` removes.
+  which `stop` removes. The session cast is the pane's own bytes, so it stays
+  local like `.supervisor.log`.
 - A running agent uses its normal shell approvals. Do not attach and type while
   it is working; use `send` for a deliberate follow-up.
 - Auto-stop and `gc` only kill `fb-<name>`, after appending the pane tail,

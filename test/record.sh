@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# Area: the session cast (#180) — `start --record` and its asciicast output,
+# the vendor recorder and the builtin fallback, the byte cap, stop's gzip and
+# the fields status and .agent-result carry.
+
+# shellcheck shell=bash
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+
+# The cast's name is the shipped constant; the test spells it once here.
+RECORD_FILE='session.cast'
+
+# The cast's event times come from the stub clock, so a replay is byte for
+# byte comparable instead of a race with the wall clock.
+_record_path_before=$PATH
+fake_clock 1000000000000000000 1000000000
+PATH="$FAKE_CLOCK_BIN:$TMP/bin:$PATH"
+export PATH
+export FREEBUFF_BIN="$TMP/bin/freebuff"
+unset FREEBUFF_ASCIINEMA
+rm -f "$FAKE_DIR/ready_after" "$FAKE_DIR/pane_after_send"
+: >"$FAKE_DIR/ready"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+# An accepted launch leaves the pane on a turn in flight, which is the proof
+# the send waits for; launch_brief resets it for the next launch.
+printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
+fake_clear
+
+cast_replay() {
+    # cast_replay FILE -> the output bytes the cast recorded, in event order.
+    # A tiny reader for the one shape record_writer writes: `[t, "o", "..."]`
+    # with json_str's escapes. Marker events carry no output, and \u00XX is
+    # decoded for the control characters json_str escapes (ESC and friends).
+    awk '
+        function hex(h,   i, n, d) {
+            n = 0
+            h = tolower(h)
+            for (i = 1; i <= length(h); i++) {
+                d = index("0123456789abcdef", substr(h, i, 1)) - 1
+                if (d < 0) return -1
+                n = n * 16 + d
+            }
+            return n
+        }
+        /^\[[0-9]+\.[0-9]+, "o", / {
+            s = $0
+            sub(/^\[[0-9]+\.[0-9]+, "o", /, "", s)
+            sub(/\]$/, "", s)
+            s = substr(s, 2, length(s) - 2)
+            out = ""
+            while (length(s) > 0) {
+                c = substr(s, 1, 1)
+                if (c != "\\") { out = out c; s = substr(s, 2); continue }
+                e = substr(s, 2, 1)
+                s = substr(s, 3)
+                if (e == "n") out = out "\n"
+                else if (e == "t") out = out "\t"
+                else if (e == "r") out = out "\r"
+                else if (e == "u") {
+                    out = out sprintf("%c", hex(substr(s, 1, 4)))
+                    s = substr(s, 5)
+                }
+                else out = out e
+            }
+            printf "%s", out
+        }
+    ' "$1"
+}
+
+cast_lines_ok() {
+    # cast_lines_ok FILE -> 0 when every line of the cast parses as JSON
+    local line bad=0
+    while IFS= read -r line; do
+        json_ok "$line" || bad=$((bad + 1))
+    done <"$1"
+    [ "$bad" = 0 ]
+}
+
+# ---- the builtin writer: one timed event per line, replayed in order ---- #
+
+if launch_brief test-rec 2101 --no-gh --record=builtin >"$TMP/rec-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_REC="$REPO/.worktrees/test-rec"
+CAST="$WT_REC/$RECORD_FILE"
+check test -f "$CAST"
+check contains "$(cat "$TMP/rec-start.out")" \
+    'record=started mode=builtin file=session.cast'
+check contains "$(cat "$WT_REC/.supervisor-record")" 'mode=builtin'
+check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-rec'
+
+header=$(head -n 1 "$CAST")
+check json_ok "$header"
+check contains "$header" '"version": 2'
+check contains "$header" '"width": 180'
+check contains "$header" '"height": 55'
+check contains "$header" '"TERM":'
+check contains "$header" '"SHELL_VERSION":'
+check contains "$header" '"tool": {"name": "spawn-freebuff-agent"'
+
+# ANSI escapes, quotes, backslashes, a tab and a final line with no newline:
+# the bytes are what a replay must return, in order.
+esc=$(printf '\033')
+expected=$(printf 'first %s[1;31mred%s[0m\nquote " backslash \\ tab\tend\nno newline' "$esc" "$esc")
+fake_pipe_write "$expected"
+fake_pipe_write $'second line\n'
+printf '%s' "$expected" >"$TMP/rec.expected"
+printf '%s' 'second line
+' >>"$TMP/rec.expected"
+cast_replay "$CAST" >"$TMP/rec.replay"
+check cmp -s "$TMP/rec.replay" "$TMP/rec.expected"
+check cast_lines_ok "$CAST"
+times=$(sed -n 's/^\[\([0-9][0-9]*\.[0-9][0-9]*\), .*/\1/p' "$CAST")
+check test -n "$times"
+check test "$(printf '%s\n' "$times" | sort -n)" = "$times"
+
+# The cast is runtime evidence, never project content.
+check test -z "$(git -C "$WT_REC" status --short)"
+check contains "$(cat "$ROOT/.gitignore")" 'session.cast'
+
+# ---- stop flushes, gzips and names the file in both records ---- #
+
+printf 'state=done\npr=https://example.test/pr/9\n' >"$WT_REC/.agent-result"
+if bash "$TOOL" --root "$REPO" stop test-rec >"$TMP/rec-stop.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$FAKE_DIR/pipe")" 'close fb-test-rec'
+if command -v gzip >/dev/null 2>&1; then
+    check contains "$(cat "$TMP/rec-stop.out")" 'record=closed file=session.cast.gz'
+    check test -f "$WT_REC/session.cast.gz"
+    check test ! -e "$WT_REC/session.cast"
+    gzip -dc "$WT_REC/session.cast.gz" >"$TMP/rec.gz"
+    cast_replay "$TMP/rec.gz" >"$TMP/rec.gz.replay"
+    check cmp -s "$TMP/rec.gz.replay" "$TMP/rec.expected"
+    OUT_REC='session.cast.gz'
+else
+    check test -f "$WT_REC/session.cast"
+    OUT_REC='session.cast'
+fi
+check contains "$(cat "$WT_REC/.agent-result")" "record=$OUT_REC"
+check contains "$(cat "$WT_REC/.agent-result")" 'duration='
+check contains "$(cat "$WT_REC/.agent-result")" 'bytes='
+check contains "$(cat "$WT_REC/.agent-result")" 'state=done'
+
+out=$(bash "$TOOL" --root "$REPO" status test-rec --no-gh)
+check contains "$out" "record=$OUT_REC duration="
+out=$(bash "$TOOL" --root "$REPO" status test-rec --no-gh --json)
+check json_ok "$out"
+check contains "$out" "\"record\": \"$OUT_REC\""
+check contains "$out" '"duration":'
+check contains "$out" '"bytes":'
+
+# ---- a session killed outside stop still leaves a readable cast ---- #
+
+if launch_brief test-kill 2102 --no-gh --record=builtin >"$TMP/kill-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_KILL="$REPO/.worktrees/test-kill"
+fake_pipe_write $'still writing\n'
+"$FREEBUFF_TMUX" kill-session -t fb-test-kill
+check test -f "$WT_KILL/$RECORD_FILE"
+check cast_lines_ok "$WT_KILL/$RECORD_FILE"
+check test "$(cast_replay "$WT_KILL/$RECORD_FILE")" = 'still writing'
+# stop on the dead session settles what it left instead of forgetting it.
+if bash "$TOOL" --root "$REPO" stop test-kill >"$TMP/kill-stop.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test -f "$WT_KILL/$RECORD_FILE.gz" -o -f "$WT_KILL/$RECORD_FILE"
+check contains "$(cat "$TMP/kill-stop.out")" 'stopped=no (fb-test-kill not running)'
+
+# ---- the byte cap truncates at a line boundary and the TUI keeps running ---- #
+
+if launch_brief test-max 2103 --no-gh --record=builtin --record-max-bytes 4096 \
+    >"$TMP/max-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_MAX="$REPO/.worktrees/test-max"
+big=$(printf '%6000s' '' | tr ' ' x)
+fake_pipe_write "$big"$'\n'
+check contains "$(cat "$WT_MAX/$RECORD_FILE")" 'truncated at 4096 bytes'
+check cast_lines_ok "$WT_MAX/$RECORD_FILE"
+check test "$(wc -c <"$WT_MAX/$RECORD_FILE" | tr -d ' ')" -lt 4500
+check test "$("$FREEBUFF_TMUX" has-session -t fb-test-max >/dev/null 2>&1; echo $?)" = 0
+check contains "$(cat "$WT_MAX/.supervisor.log")" 'record=stopped reason=max-bytes'
+if bash "$TOOL" --root "$REPO" stop test-max >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
+# ---- auto: the vendor recorder when installed, the builtin otherwise ---- #
+
+cat >"$TMP/bin/asciinema" <<'FAKE'
+#!/usr/bin/env bash
+exit 0
+FAKE
+chmod +x "$TMP/bin/asciinema"
+: >"$FAKE_DIR/pipe"
+if launch_brief test-auto 2104 --no-gh --record=auto >"$TMP/auto-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_AUTO="$REPO/.worktrees/test-auto"
+check contains "$(cat "$FAKE_DIR/launch")" ' rec --overwrite --append '
+check contains "$(cat "$FAKE_DIR/launch")" "$WT_AUTO/$RECORD_FILE"
+check contains "$(cat "$FAKE_DIR/launch")" '-c '
+check contains "$(cat "$WT_AUTO/.supervisor-record")" 'mode=asciinema'
+check test "$(grep -c '^open' "$FAKE_DIR/pipe" || true)" = 0
+
+# The lookup is overrideable like tmux and freebuff, so a machine that has a
+# real asciinema still proves the fallback: a value that does not execute.
+rm -f "$TMP/bin/asciinema"
+: >"$FAKE_DIR/launch"
+export FREEBUFF_ASCIINEMA=/nonexistent/asciinema
+: >"$FAKE_DIR/pipe"
+if launch_brief test-fallback 2105 --no-gh --record=auto >"$TMP/fallback-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_FALLBACK="$REPO/.worktrees/test-fallback"
+check test -z "$(grep -F 'asciinema rec' "$FAKE_DIR/launch" || true)"
+check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-fallback'
+check test -f "$WT_FALLBACK/$RECORD_FILE"
+check contains "$(cat "$WT_FALLBACK/.supervisor-record")" 'mode=builtin'
+unset FREEBUFF_ASCIINEMA
+if bash "$TOOL" --root "$REPO" stop test-fallback >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
+# ---- off records nothing and the launch is untouched ---- #
+
+: >"$FAKE_DIR/pipe"
+if launch_brief test-off 2106 --no-gh --record=off >"$TMP/off-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_OFF="$REPO/.worktrees/test-off"
+check test ! -e "$WT_OFF/$RECORD_FILE"
+check test ! -e "$WT_OFF/.supervisor-record"
+check test ! -s "$FAKE_DIR/pipe"
+check contains "$(cat "$TMP/off-start.out")" 'started=yes'
+check test -z "$(grep -F 'record=' "$TMP/off-start.out" || true)"
+if bash "$TOOL" --root "$REPO" stop test-off >/dev/null 2>&1; then rc=0; else rc=$?; fi
+
+# The dry-run names the recorder without creating anything.
+out=$(bash "$TOOL" --root "$REPO" start --issue 2107 --name test-dry --dry-run \
+    --record=builtin 2>&1)
+check contains "$out" "record=builtin file=$REPO/.worktrees/test-dry/$RECORD_FILE"
+out=$(bash "$TOOL" --root "$REPO" start --issue 2108 --name test-dry-off --dry-run \
+    --record=off 2>&1)
+check contains "$out" 'record=off'
+
+# ---- reuse appends a marker to the same file, not a second recording ---- #
+
+if launch_brief test-mark 2109 --no-gh --record=builtin >"$TMP/mark-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_MARK="$REPO/.worktrees/test-mark"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/pane_after_send"
+if bash "$TOOL" --root "$REPO" reuse test-mark --submit-timeout 5 --poll 0.5 \
+    >"$TMP/mark-reuse.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$WT_MARK/$RECORD_FILE")" '"m", "reuse generation=2"'
+check test "$(find "$WT_MARK" -maxdepth 1 -name 'session.cast*' | wc -l | tr -d ' ')" = 1
+check cast_lines_ok "$WT_MARK/$RECORD_FILE"
+if bash "$TOOL" --root "$REPO" stop test-mark >/dev/null 2>&1; then rc=0; else rc=$?; fi
+
+# The stub clock is this area's, not the suite's: later areas read real time.
+PATH=$_record_path_before
+export PATH
+unset FREEBUFF_ASCIINEMA

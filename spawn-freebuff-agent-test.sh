@@ -37,7 +37,7 @@ suite_header 'cli suite'
 
 for area in build-sync cli-json snapshot-gui state-evidence lifecycle-sessions \
     released brief-refusals readiness-submission wait-actions hours model-choice \
-    monitor reuse finish suite-lock; do
+    monitor reuse record finish suite-lock; do
     # shellcheck source=/dev/null
     . "$HERE/test/$area.sh"
 done

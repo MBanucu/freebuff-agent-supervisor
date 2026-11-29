@@ -53,11 +53,17 @@ reap() {
     result_record_retries "$wt" "$retries"
 
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        # Closing the pipe first flushes the last chunk the pane wrote; the
+        # writer then exits on EOF, before the kill can take it with the pty.
+        record_detach "$tmux" "$session"
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
     else
         note "stopped=no (session already gone) reason=$reason log=$log"
     fi
+    # Settle the cast either way: a session that died on its own still leaves
+    # a readable recording, and the worktree is where the reviewer looks.
+    record_finish "$wt"
     # The stop is what ends a refusal; the sentence stays in the log above.
     clear_refusal "$wt"
 

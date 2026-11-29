@@ -21,7 +21,7 @@
 #   argv and usage:
 #     usage, die, note, is_num, is_duration, valid_name
 #   tmux, freebuff, stty and git discovery:
-#     repo_slug, tmux_bin, freebuff_bin, stty_bin, exclude_path,
+#     repo_slug, tmux_bin, freebuff_bin, stty_bin, tool_path, exclude_path,
 #     ensure_excludes
 #   the preflight:
 #     preflight_termux, preflight_pkg, preflight_hint, preflight_run,
@@ -67,6 +67,11 @@
 #     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
 #   the issue mirror:
 #     gh_state_color, gh_state
+#   the session cast:
+#     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
+#     record_geometry, record_header, record_write_state, record_state,
+#     record_log, record_detach, record_annotate_result, record_finish,
+#     record_marker, record_writer
 #   start and resume:
 #     start, resume, worktree_has_own_commits
 #   status, list, sessions, hours and models:
