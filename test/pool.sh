@@ -134,9 +134,14 @@ check test "$(git -C "$WR2102" log -1 --format=%s)" = \
 check contains "$(cat "$WR2102/README.md")" 'scrap'
 check test "$(git -C "$WR2102" rev-parse --abbrev-ref HEAD)" = issue/2102
 
-# After two assignments the pool is one live slot plus two review worktrees.
-# The main worktree, the slot and the two review worktrees.
-trees=$(git -C "$REPO" worktree list --porcelain | grep -c '^worktree ')
+# After two assignments the pool is one live slot plus two review worktrees:
+# the main worktree, the slot and the two review worktrees, and nothing per
+# assignment beyond them. The count is over this area's own paths, because
+# every area shares lib.sh's temp repo and the earlier ones leave worktrees
+# behind: an unfiltered count only holds when this file runs alone.
+trees=$(git -C "$REPO" worktree list --porcelain |
+    grep -c -e "^worktree $REPO\$" -e '/\.worktrees/slot-1$' \
+        -e '/\.worktrees/issue-2101$' -e '/\.worktrees/issue-2102$')
 check test "$trees" -eq 4
 for branch in issue/2101 issue/2102 issue/2103; do
     check git -C "$REPO" show-ref --verify --quiet "refs/heads/$branch"
