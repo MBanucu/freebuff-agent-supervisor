@@ -53,8 +53,17 @@ REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Deskto
 HOURS_OVERLAY_RE='Not enough hours'
 # A released session has no composer: its overlay offers Enter (retry with a
 # model, which starts a new session) and Escape, so typed text goes into the
-# overlay and is lost. send refuses it instead of typing (#121).
+# overlay and is lost. send refuses it instead of typing (#121), and the
+# classifier names it `released` so a stuck wave is visible without reading
+# the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# How a `watch --retry-released` attempt works: one Enter, then a bounded
+# proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
+# A retry never types into another overlay, and the attempts are bounded so a
+# vendor daily cap cannot be hammered with Enters (#177).
+RELEASED_RETRY_MAX=2
+RELEASED_RETRY_POLLS=3
+RELEASED_RETRY_BACKOFF=2
 # Freebuff's trust gate runs in the plain terminal before the TUI mounts: a
 # worktree with .agents/ (or an mcp.json) prints this and waits. The resting
 # prompt cannot appear while it is open, so the readiness wait must name it
@@ -274,6 +283,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --name NAME        worktree/session name (default: issue-N)
       --branch BRANCH    new branch (default: issue/N)
       --base REF         base ref (default: main)
+      --pr-base REF      ref the brief tells the agent to open its PR
+                         against (default: --base). The branch point and the
+                         PR base are separate: a tree cut from a feature
+                         branch still opens its PR against main.
       --task-file FILE   use a custom brief instead of the generic one
       --title TEXT       issue title (otherwise read with gh)
       --url URL          issue URL (otherwise read with gh)
@@ -340,6 +353,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --dry-run          print the plan, change nothing
       --help             this text
 
+  spawn-freebuff-agent resume NAME [--prompt TEXT]
+      Relaunch Freebuff in the worktree that is already there, on the branch
+      it is already on: no new worktree, no new branch, and .supervisor.log
+      is kept and appended to. It is the way back into a run the vendor let
+      go idle with uncommitted work and no .agent-result; `start` cannot do
+      it, because it refuses an existing worktree and branch.
+      The default prompt is the missing finish, not the issue again: read
+      .task.md and the uncommitted diff, finish what is left, run the area
+      file and both suites, commit, push, open the PR against main and write
+      .agent-result. Readiness and submission are proven exactly as start
+      does, and a failed resume is named the same way (ready=no reason=...,
+      sent=no). On success it prints
+      resumed=yes name=... branch=... worktree=...
+      A live session is refused (use send), and so is a worktree with no
+      commit of its own and a clean tree (nothing to resume).
+      --prompt TEXT      send this message instead of the resume brief
+      --ready-timeout N  as start (default: 120)
+      --ready-poll N     as start (default: 0.5)
+      --submit-timeout N as start (default: 20)
+      --no-check         skip the preflight (tmux, freebuff, stty, git)
+
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
       Show the session, input mode, result state, pane tail, branch, last
@@ -383,6 +417,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start and
       the last account hours reading (N/M for a live read, N/M age=47m for
       the .supervisor-hours ledger, - when there is neither).
+      A worktree the watcher stopped on its idle window, with no result file
+      and uncommitted work, reads `stalled` rather than `done` or `stopped`:
+      the run did not finish, it went quiet, and `resume` is the way back in.
       Sessions with no worktree are listed here instead of only being
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
@@ -494,7 +531,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it. `send --new ...` is an alias for reuse.
+      into it; a released pane is refused with reason=released and the hint
+      that names --retry-released. `send --new ...` is an alias for reuse.
 
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
@@ -532,11 +570,24 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
-      Report working/idle/done/blocked/failed/refused/unknown/missing
+                              [--retry-released [--max-retries N]]
+      Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
       past the window, 1 on timeout, 2 when the session is gone, 3 when the
       agent reported blocked and 4 when it reported failed. Never stops
       anything.
+      --retry-released
+                  when a poll sees the released-session overlay (its
+                  `This session was released` / `Enter: retry` pair), send
+                  one Enter and prove the pane left the frame and a turn
+                  began. Each attempt is logged as `released=yes retry=N/M`
+                  and its outcome as `retried=yes|no`; an exhausted set is
+                  `retried=no reason=exhausted` with `sent=no`. The hours and
+                  concurrent-session overlays are refusals and are never
+                  typed into. Off by default.
+      --max-retries N
+                  attempts for --retry-released (default: 2); needs
+                  --retry-released
 
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
       Watch, then stop fb-<name> and record the run evidence. This is what
@@ -611,6 +662,31 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --graceful sends Escape, waits up to N seconds (default: 20) for the turn
       to end, then stops, recording the pane state. It refuses to kill a
       session that is still working when the wait expires.
+
+  spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
+                                  [--no-build] [--dry-run] [--json]
+      Finish a worktree whose agent turn ended, without a vendor session and
+      without spending a paid hour: commit whatever is staged or dirty (the
+      subject comes from the brief's issue and title, with ` (#issue)`, and
+      the body only says why the commit exists), merge the base ref, rebuild
+      the artifact with `./build.sh` and `./build.sh --check`, run the area
+      the branch touched, then push the branch and open the PR. It refuses a
+      live session (use send or stop first), a clean worktree with no commits
+      of its own (`finish: nothing to finish`), an open PR for the branch
+      (`pr=N url=...`), a missing gh or remote, and an issue it cannot name.
+      A merge conflict stops with `finish=no reason=conflict files=...` and
+      leaves the conflict in place: it never picks a side with -X ours or
+      -X theirs. A failing area opens no PR and prints its FAIL lines. The
+      count and the area are attached to the PR body, and a successful run
+      writes .agent-result with state=done, so status reads the PR. Prints
+      `finish=pr url=... checks=N pr=N` (or `finish=no reason=...`).
+      --issue N     the issue the commit and PR name (default: the brief's)
+      --area A      run test/A.sh instead of the areas the branch touched
+      --no-merge    skip the merge of the base ref
+      --no-build    skip the rebuild and its --check
+      --dry-run     print the five steps, with the composed commit subject,
+                    and change nothing
+      --json        emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
       Stop finished sessions, sessions idle past N hours (default: 12),
@@ -710,7 +786,14 @@ Notes:
     battery; release it yourself with termux-wake-unlock. status and sessions
     report the value recorded at start, not a claim that it is still held.
   - Completion is either the agent's .agent-result file (stock brief) or an
-    idle pane after the window; the pane heuristic is tied to the TUI.
+    idle pane after the window; the pane heuristic is tied to the TUI. An
+    idle stop that leaves uncommitted work and no result file is `stalled`,
+    and resume is what finishes it in place.
+  - `finish` merges the base ref it finds (origin/main, else main) and never
+    fetches, so run git fetch first when the branch should include newer
+    commits. A rebuild that changes the artifact is committed as
+    `chore: rebuild the artifact (#N)`, and a merge conflict is left in the
+    tree for a reviewer rather than resolved by picking a side.
   - The tool never deletes a worktree or branch. Use git worktree remove and
     git branch -D explicitly when the PR is done.
 USAGE

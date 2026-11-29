@@ -29,7 +29,8 @@
 #   the wake lock:
 #     wake_lock_state, wake_lock_acquire
 #   state files and refusals:
-#     result_key, result_state, state_is_terminal, refusal_recorded,
+#     result_key, result_state, state_is_terminal, worktree_stalled,
+#     refusal_recorded,
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
 #     account_credentials_file, account_token, account_hours_div, account_read,
@@ -56,7 +57,7 @@
 #     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
 #     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
 #     refuse_sent_brief, task_generation, set_task_generation, archive_result,
-#     compose_brief, brief_jitter_max
+#     compose_brief, compose_resume_brief, brief_jitter_max
 #   the model picker and the key it writes:
 #     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
 #     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
@@ -66,10 +67,11 @@
 #     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
 #   the issue mirror:
 #     gh_state_color, gh_state
-#   start:
-#     start
+#   start and resume:
+#     start, resume, worktree_has_own_commits
 #   status, list, sessions, hours and models:
-#     print_explanation, launch_branch, worktree_branch, status, list_agents,
+#     print_explanation, launch_branch, launch_base, launch_pr_base,
+#     worktree_branch, status, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
@@ -85,6 +87,9 @@
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
 #     attach, send, worktree_issue, reuse, stop
+#   finishing a dead worktree:
+#     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
+#     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail
@@ -144,8 +149,17 @@ REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Deskto
 HOURS_OVERLAY_RE='Not enough hours'
 # A released session has no composer: its overlay offers Enter (retry with a
 # model, which starts a new session) and Escape, so typed text goes into the
-# overlay and is lost. send refuses it instead of typing (#121).
+# overlay and is lost. send refuses it instead of typing (#121), and the
+# classifier names it `released` so a stuck wave is visible without reading
+# the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# How a `watch --retry-released` attempt works: one Enter, then a bounded
+# proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
+# A retry never types into another overlay, and the attempts are bounded so a
+# vendor daily cap cannot be hammered with Enters (#177).
+RELEASED_RETRY_MAX=2
+RELEASED_RETRY_POLLS=3
+RELEASED_RETRY_BACKOFF=2
 # Freebuff's trust gate runs in the plain terminal before the TUI mounts: a
 # worktree with .agents/ (or an mcp.json) prints this and waits. The resting
 # prompt cannot appear while it is open, so the readiness wait must name it
@@ -365,6 +379,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --name NAME        worktree/session name (default: issue-N)
       --branch BRANCH    new branch (default: issue/N)
       --base REF         base ref (default: main)
+      --pr-base REF      ref the brief tells the agent to open its PR
+                         against (default: --base). The branch point and the
+                         PR base are separate: a tree cut from a feature
+                         branch still opens its PR against main.
       --task-file FILE   use a custom brief instead of the generic one
       --title TEXT       issue title (otherwise read with gh)
       --url URL          issue URL (otherwise read with gh)
@@ -431,6 +449,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --dry-run          print the plan, change nothing
       --help             this text
 
+  spawn-freebuff-agent resume NAME [--prompt TEXT]
+      Relaunch Freebuff in the worktree that is already there, on the branch
+      it is already on: no new worktree, no new branch, and .supervisor.log
+      is kept and appended to. It is the way back into a run the vendor let
+      go idle with uncommitted work and no .agent-result; `start` cannot do
+      it, because it refuses an existing worktree and branch.
+      The default prompt is the missing finish, not the issue again: read
+      .task.md and the uncommitted diff, finish what is left, run the area
+      file and both suites, commit, push, open the PR against main and write
+      .agent-result. Readiness and submission are proven exactly as start
+      does, and a failed resume is named the same way (ready=no reason=...,
+      sent=no). On success it prints
+      resumed=yes name=... branch=... worktree=...
+      A live session is refused (use send), and so is a worktree with no
+      commit of its own and a clean tree (nothing to resume).
+      --prompt TEXT      send this message instead of the resume brief
+      --ready-timeout N  as start (default: 120)
+      --ready-poll N     as start (default: 0.5)
+      --submit-timeout N as start (default: 20)
+      --no-check         skip the preflight (tmux, freebuff, stty, git)
+
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
       Show the session, input mode, result state, pane tail, branch, last
@@ -474,6 +513,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start and
       the last account hours reading (N/M for a live read, N/M age=47m for
       the .supervisor-hours ledger, - when there is neither).
+      A worktree the watcher stopped on its idle window, with no result file
+      and uncommitted work, reads `stalled` rather than `done` or `stopped`:
+      the run did not finish, it went quiet, and `resume` is the way back in.
       Sessions with no worktree are listed here instead of only being
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
@@ -585,7 +627,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash. It refuses a pane on the
       concurrent-session, hours or released-session overlay instead of typing
-      into it. `send --new ...` is an alias for reuse.
+      into it; a released pane is refused with reason=released and the hint
+      that names --retry-released. `send --new ...` is an alias for reuse.
 
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
@@ -623,11 +666,24 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
-      Report working/idle/done/blocked/failed/refused/unknown/missing
+                              [--retry-released [--max-retries N]]
+      Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
       past the window, 1 on timeout, 2 when the session is gone, 3 when the
       agent reported blocked and 4 when it reported failed. Never stops
       anything.
+      --retry-released
+                  when a poll sees the released-session overlay (its
+                  `This session was released` / `Enter: retry` pair), send
+                  one Enter and prove the pane left the frame and a turn
+                  began. Each attempt is logged as `released=yes retry=N/M`
+                  and its outcome as `retried=yes|no`; an exhausted set is
+                  `retried=no reason=exhausted` with `sent=no`. The hours and
+                  concurrent-session overlays are refusals and are never
+                  typed into. Off by default.
+      --max-retries N
+                  attempts for --retry-released (default: 2); needs
+                  --retry-released
 
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
       Watch, then stop fb-<name> and record the run evidence. This is what
@@ -702,6 +758,31 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --graceful sends Escape, waits up to N seconds (default: 20) for the turn
       to end, then stops, recording the pane state. It refuses to kill a
       session that is still working when the wait expires.
+
+  spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
+                                  [--no-build] [--dry-run] [--json]
+      Finish a worktree whose agent turn ended, without a vendor session and
+      without spending a paid hour: commit whatever is staged or dirty (the
+      subject comes from the brief's issue and title, with ` (#issue)`, and
+      the body only says why the commit exists), merge the base ref, rebuild
+      the artifact with `./build.sh` and `./build.sh --check`, run the area
+      the branch touched, then push the branch and open the PR. It refuses a
+      live session (use send or stop first), a clean worktree with no commits
+      of its own (`finish: nothing to finish`), an open PR for the branch
+      (`pr=N url=...`), a missing gh or remote, and an issue it cannot name.
+      A merge conflict stops with `finish=no reason=conflict files=...` and
+      leaves the conflict in place: it never picks a side with -X ours or
+      -X theirs. A failing area opens no PR and prints its FAIL lines. The
+      count and the area are attached to the PR body, and a successful run
+      writes .agent-result with state=done, so status reads the PR. Prints
+      `finish=pr url=... checks=N pr=N` (or `finish=no reason=...`).
+      --issue N     the issue the commit and PR name (default: the brief's)
+      --area A      run test/A.sh instead of the areas the branch touched
+      --no-merge    skip the merge of the base ref
+      --no-build    skip the rebuild and its --check
+      --dry-run     print the five steps, with the composed commit subject,
+                    and change nothing
+      --json        emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
       Stop finished sessions, sessions idle past N hours (default: 12),
@@ -801,7 +882,14 @@ Notes:
     battery; release it yourself with termux-wake-unlock. status and sessions
     report the value recorded at start, not a claim that it is still held.
   - Completion is either the agent's .agent-result file (stock brief) or an
-    idle pane after the window; the pane heuristic is tied to the TUI.
+    idle pane after the window; the pane heuristic is tied to the TUI. An
+    idle stop that leaves uncommitted work and no result file is `stalled`,
+    and resume is what finishes it in place.
+  - `finish` merges the base ref it finds (origin/main, else main) and never
+    fetches, so run git fetch first when the branch should include newer
+    commits. A rebuild that changes the artifact is committed as
+    `chore: rebuild the artifact (#N)`, and a merge conflict is left in the
+    tree for a reviewer rather than resolved by picking a side.
   - The tool never deletes a worktree or branch. Use git worktree remove and
     git branch -D explicitly when the PR is done.
 USAGE
@@ -941,8 +1029,8 @@ ensure_excludes() {
     # `.agent-result.<generation>` is the archived result a reuse leaves
     # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
-        "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
-        "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$RESULT_FILE.*" '.supervisor.log' "$REFUSAL_FILE" "$GH_STATE_FILE" \
+        "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
         "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
@@ -1161,11 +1249,33 @@ state_is_terminal() {
     # state_is_terminal STATE -> 0 when the run is over and the session can no
     # longer take a turn. Idle time is meaningless there: a done card reading
     # `idle 5495s` is a contradiction, not a clock (#57). `refused` is not in
-    # this set: stop clears the refusal and the pane is still live.
+    # this set: stop clears the refusal and the pane is still live. Neither is
+    # `stalled`: that run did not finish, it only stopped being driven.
     case "${1:-}" in
         done|blocked|failed|stopped) return 0 ;;
     esac
     return 1
+}
+
+worktree_stalled() {
+    # worktree_stalled WORKTREE -> 0 when the watcher's idle window is the last
+    # thing that happened, no .agent-result was written and the tree still has
+    # uncommitted work. That run did not finish, it went quiet, so status and
+    # sessions call it `stalled` instead of `done` and the table stops
+    # claiming a finish the tree does not have (#169). Only a resume that
+    # proved its submission supersedes the stop: an attempt that failed leaves
+    # the tree exactly as stalled as it found it.
+    local wt=$1 last
+    if [ -f "$wt/$RESULT_FILE" ]; then
+        return 1
+    fi
+    last=$(grep -E '^=== .* stop .* reason=|resume=yes' \
+        "$wt/.supervisor.log" 2>/dev/null | tail -n 1 || true)
+    case "$last" in
+        *'reason=idle'*) ;;
+        *) return 1 ;;
+    esac
+    [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]
 }
 
 refusal_recorded() {
@@ -2296,6 +2406,19 @@ classify_chrome() {
         return 0
     fi
 
+    # A released session draws its overlay above a composer that may also look
+    # like a resting prompt, so the overlay is named before the prompt rule.
+    # This is not a refusal: the session is gone for now, but one Enter can
+    # start it again, and the retry is what watch --retry-released exists for.
+    matched=$(first_match "$RELEASED_OVERLAY_RE" "$chrome")
+    PANE_CHECKS+=$'\n'"check: released-overlay pattern=\"$RELEASED_OVERLAY_RE\": $([ -n "$matched" ] && printf yes || printf no)"
+    if [ -n "$matched" ]; then
+        PANE_STATE=released
+        PANE_RULE=released-overlay
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
     # The resting prompt means no turn is running, so it outranks the
     # protected strings: the startup `Can't reach Freebuff` banner lands in the
     # same 12-line window and would otherwise pin a finished session at
@@ -2725,8 +2848,8 @@ emit_evidence() {
 
 classify_state() {
     # classify_state NAME [WINDOW] [SOURCE] -> evidence block; line one is
-    # `state=done|refused|working|idle|unknown|missing`. SOURCE is pane (the
-    # default), log, concord or auto. Read-only: captures and reads files
+    # `state=done|refused|working|released|idle|unknown|missing`. SOURCE is
+    # pane (the default), log, concord or auto. Read-only: captures and reads files
     # only, never sends, stops or writes. A first pane scan that no rule claims
     # is captured again after a pause, and only the same normalised window
     # twice becomes `unknown`.
@@ -2860,8 +2983,8 @@ classify_state() {
 }
 
 session_state() {
-    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|idle|
-    # unknown|missing. SOURCE defaults to pane, so every existing caller keeps
+    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|released|
+    # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
     # its meaning; sessions passes its own --source through.
     local block first
     block=$(classify_state "$1" "$REFUSAL_WINDOW" "${2:-pane}")
@@ -2895,7 +3018,11 @@ idle_seconds() {
 # Composing it, waiting for a ready pane, proving the send, and the hash
 # ledger that refuses to type a repeat.
 write_task() {
+    # write_task FILE SLUG ISSUE TITLE URL BRANCH BASE [PR_BASE] -> the brief.
+    # The branch point and the PR base are told apart: a resumed tree can be
+    # cut from a feature branch and still open its PR against main (#169).
     local file="$1" slug="${2:-}" issue="$3" title="$4" url="$5" branch="$6" base="$7"
+    local pr_base="${8:-$7}"
     cat >"$file" <<EOF
 # Task: issue #$issue — $title
 
@@ -2926,7 +3053,7 @@ Report exactly what was run.
 ## Finish
 
 Commit with a conventional message, push \`$branch\`, and open a PR against
-\`$base\` with \`gh pr create\`. The PR body must link #$issue and list what
+\`$pr_base\` with \`gh pr create\`. The PR body must link #$issue and list what
 was tested. Report the PR URL, branch, commit and tests in your final message.
 
 As your last action, write \`.agent-result\` in this worktree root. Use one
@@ -3358,6 +3485,21 @@ compose_brief() {
     fi
     [ -z "$generation" ] || text="$text generation=$generation"
     printf '%s' "$text"
+}
+
+compose_resume_brief() {
+    # compose_resume_brief NAME BRANCH WORKTREE [PROMPT] -> the text a resume
+    # types. PROMPT replaces it entirely. The default is the missing finish,
+    # not the issue again: .task.md in the worktree still holds the brief and
+    # the tree still holds the work, so resending the launch brief would only
+    # repeat it (#169). It names the session, branch and worktree for the same
+    # reason the stock brief does: no two sends are byte-identical.
+    local name=$1 branch=$2 wt=$3 prompt=${4:-}
+    if [ -n "$prompt" ]; then
+        printf '%s' "$prompt"
+        return 0
+    fi
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Run the area file the change touches, then both suites (./spawn-freebuff-agent-test.sh and ./gui-test.sh). Commit with a conventional message, push $branch, open the PR against main with gh pr create, and write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
 }
 
 # ---- the model picker ----
@@ -3998,7 +4140,7 @@ gh_state() {
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
 start() {
-    local issue="" name="" branch="" base="main" title="" url="" task_file=""
+    local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
     local wake_lock=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
@@ -4014,6 +4156,7 @@ start() {
             --name) name=${2:-}; shift 2 ;;
             --branch) branch=${2:-}; shift 2 ;;
             --base) base=${2:-}; shift 2 ;;
+            --pr-base) pr_base=${2:-}; shift 2 ;;
             --task-file) task_file=${2:-}; shift 2 ;;
             --title) title=${2:-}; shift 2 ;;
             --url) url=${2:-}; shift 2 ;;
@@ -4054,8 +4197,10 @@ start() {
     esac
     name=${name:-"issue-$issue"}
     branch=${branch:-"issue/$issue"}
+    pr_base=${pr_base:-$base}
     valid_name "$name" || die "start: name may only contain letters, digits, _ and -"
     [ -n "$branch" ] || die "start: branch is empty"
+    [ -n "$pr_base" ] || die "start: --pr-base is empty"
     is_num "$idle" || die "start: --idle-seconds must be a number"
     is_num "$poll" || die "start: --poll must be a number"
     is_num "$ready_timeout" || die "start: --ready-timeout must be a number of seconds"
@@ -4134,6 +4279,7 @@ start() {
         note "worktree=$wt"
         note "branch=$branch"
         note "base=$base"
+        [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
         note "session=$session"
         note "task=$wt/.task.md"
         note "result=$result"
@@ -4229,11 +4375,12 @@ start() {
         [ -f "$task_file" ] || die "start: task file not found: $task_file"
         cp "$task_file" "$wt/.task.md"
     else
-        write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" "$branch" "$base"
+        write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" "$branch" "$base" "$pr_base"
     fi
 
     note "created=$wt"
     note "branch=$branch"
+    [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
     note "task=$wt/.task.md"
     note "result=$result"
 
@@ -4552,6 +4699,194 @@ start() {
     fi
 }
 
+# ---- resume ----
+# The way back into a tree that was stopped before it finished: the same
+# worktree on the same branch, appending to the same .supervisor.log, with no
+# new worktree and no new branch (#169).
+worktree_has_own_commits() {
+    # worktree_has_own_commits WORKTREE -> 0 when HEAD carries a commit the
+    # base it was cut from does not. The base is the one .task.md records; a
+    # custom brief names none, so main and origin/main are the fallback and a
+    # tree with neither is treated as having its own work rather than being
+    # called empty on a guess.
+    local wt=$1 base count candidate
+    base=$(launch_base "$wt")
+    if [ -z "$base" ]; then
+        for candidate in main origin/main; do
+            if git -C "$wt" rev-parse --verify --quiet "$candidate^{commit}" >/dev/null 2>&1; then
+                base=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "$base" ] || return 0
+    count=$(git -C "$wt" rev-list --count "$base..HEAD" 2>/dev/null || true)
+    is_num "${count-}" || count=0
+    [ "$count" -gt 0 ]
+}
+
+resume() {
+    # resume NAME [--prompt TEXT] -> relaunch the TUI in the worktree that is
+    # already there, on the branch it is already on. The brief a resume types
+    # is the missing finish rather than the issue again, and the send goes
+    # through the same readiness and submission proofs as a launch, so a
+    # failed resume is named the same way (ready=no reason=..., sent=no).
+    local name="" prompt_text="" no_check=0
+    local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
+    local submit_timeout="$SUBMIT_TIMEOUT"
+    local wt session branch tmux fb cmd sent brief_hash_value
+    local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --prompt) prompt_text=${2:-}; shift 2 ;;
+            --ready-timeout) ready_timeout=${2:-}; shift 2 ;;
+            --ready-poll) ready_poll=${2:-}; shift 2 ;;
+            --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
+            --no-check) no_check=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "resume: unsupported argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "resume: at most one NAME"
+                name=$1; shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "resume: NAME is required"
+    valid_name "$name" || die "resume: invalid name"
+    is_num "$ready_timeout" || die "resume: --ready-timeout must be a number of seconds"
+    [ "$ready_timeout" -ge 1 ] || die "resume: --ready-timeout must be at least 1 second"
+    is_duration "$ready_poll" || die "resume: --ready-poll must be a positive number of seconds"
+    is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
+    [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
+
+    wt="$ROOT/.worktrees/$name"
+    session="fb-$name"
+    [ -d "$wt" ] || die "resume: no worktree at $wt (start the issue first)"
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        die "resume: $session is running; use send"
+    fi
+    branch=$(worktree_branch "$wt")
+    # A tree whose branch never left its base and has nothing uncommitted has
+    # nothing to finish: typing the brief again would be a second launch of
+    # the issue, which the ledger would refuse anyway.
+    if [ -z "$(git -C "$wt" status --short 2>/dev/null || true)" ] &&
+        ! worktree_has_own_commits "$wt"; then
+        die "resume: nothing to resume in $wt: no commit of its own on $branch and a clean tree (the branch is still at its base)"
+    fi
+
+    if [ "$no_check" = 0 ] && [ "${FREEBUFF_SKIP_PREFLIGHT:-}" != 1 ]; then
+        preflight tmux freebuff stty git
+    fi
+    tmux=$(tmux_bin) || die "resume: tmux not found; install tmux or set FREEBUFF_TMUX"
+    fb=$(freebuff_bin) || die "resume: freebuff not found; set FREEBUFF_BIN"
+
+    sent=$(compose_resume_brief "$name" "$branch" "$wt" "$prompt_text")
+    brief_hash_value=$(brief_hash "$sent")
+    refuse_sent_brief "$brief_hash_value"
+
+    # The log outlives the session and is where a stopped run is read from, so
+    # a resume appends to it instead of starting a new one.
+    printf '%s resume=start name=%s branch=%s session=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" "$session" \
+        >>"$wt/.supervisor.log"
+
+    printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
+    "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
+
+    wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
+    if [ "$ready_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the launch'
+        refusal_record "$wt" "$refusal"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "ready=no reason=refused elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session"
+        note "session=$session"
+        note "refusal=$refusal"
+        note 'sent=no'
+        die "resume: Freebuff refused the launch before the brief was sent: $refusal (no keys typed; worktree kept at $wt)"
+    fi
+    if [ "$ready_rc" -eq 3 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        trust_dir="$wt/.agents"
+        if [ ! -d "$trust_dir" ] && [ -d "$ROOT/.worktrees/.agents" ]; then
+            trust_dir="$ROOT/.worktrees/.agents"
+        fi
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "ready=no reason=trust-prompt elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session dir=$trust_dir"
+        note "session=$session"
+        note 'trust_prompt=yes'
+        note "trust_dir=$trust_dir"
+        note 'sent=no'
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        die "resume: Freebuff stopped at its trust prompt for $trust_dir in $session: answer y once in an interactive launch in $wt (freebuff --cwd $wt), or start the session with --trust-agents. No key was typed; stopped it, worktree kept ($wt)."
+    fi
+    if [ "$ready_rc" -ne 0 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        printf '%s\n' '--- last pane lines ---'
+        printf '%s\n' "$pane"
+        ready_pane_dump "$wt" "$pane"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "ready=no reason=${READY_REASON:-unknown} elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none}"
+        note "session=$session"
+        note "ready=no reason=${READY_REASON:-unknown}"
+        note 'sent=no'
+        die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=${READY_REASON:-unknown}, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed."
+    fi
+
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$sent"
+    sleep 0.5
+    "$tmux" send-keys -t "$session" C-m
+
+    await_submission "$tmux" "$session" "$title_before" \
+        "$submit_timeout" "$ready_poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the brief'
+        refusal_record "$wt" "$refusal"
+        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
+        note "session=$session"
+        note "refusal=$refusal"
+        note 'sent=no'
+        die "resume: Freebuff refused the brief: $refusal (not resent; worktree kept at $wt)"
+    fi
+    if [ "$submit_rc" -ne 0 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        ready_note "$wt" "submit=no elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        note "session=$session"
+        note 'sent=no'
+        note 'submit_proof=none'
+        note "submit_elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s"
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        die "resume: the prompt did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --ready-poll $ready_poll). No keys were retyped, stopped it, worktree kept ($wt)."
+    fi
+
+    brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # The proven resume is the event that ends the stall: an attempt that fails
+    # above leaves the tree as resumable as it found it.
+    printf '%s resume=yes name=%s branch=%s proof=%s elapsed=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" \
+        "$SUBMIT_PROOF" "$SUBMIT_ELAPSED" >>"$wt/.supervisor.log"
+    ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+    note "session=$session"
+    note 'sent=yes'
+    note "submit_proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s"
+    note "resumed=yes name=$name branch=$branch worktree=$wt"
+    "$tmux" capture-pane -p -t "$session" -S -8 2>/dev/null || true
+
+    # The mirror follows the run, not the launch: a resumed tree is working
+    # again, so the issue must stop claiming the stop it was read at.
+    gh_state "$wt" working "🤖 **subagent resumed** — session \`$session\` continues branch \`$branch\` in \`.worktrees/$name\`; \`spawn-freebuff-agent status $name\` is the local view."
+}
+
 # ---- status, list and sessions ----
 # The three read views and the inventory helpers they share.
 launch_branch() {
@@ -4571,6 +4906,33 @@ launch_branch() {
             head -n 1 || true)
     fi
     printf '%s' "$branch"
+}
+
+launch_base() {
+    # launch_base WORKTREE -> the base ref .task.md records the worktree was
+    # cut from (`Branch: ... (based on `x`)`), empty when the brief was custom
+    # and names none. resume reads it to tell a tree that has work of its own
+    # from one that never left its base (#169).
+    local file="$1/.task.md" base=''
+    if [ -f "$file" ]; then
+        base=$(sed -n 's/^Repo: .*(based on `\([^`]*\)`).*$/\1/p' "$file" |
+            head -n 1 || true)
+    fi
+    printf '%s' "$base"
+}
+
+launch_pr_base() {
+    # launch_pr_base WORKTREE -> the PR base the brief names, so a rewrite of
+    # an existing .task.md (reuse after an issue change) keeps the split
+    # between the branch point and the PR base. Falls back to the branch point
+    # for a brief written before that split existed.
+    local file="$1/.task.md" base=''
+    if [ -f "$file" ]; then
+        base=$(awk '/open a PR against$/ { getline; print; exit }' "$file" 2>/dev/null |
+            sed -n 's/^`\([^`]*\)`.*$/\1/p' || true)
+    fi
+    [ -n "$base" ] || base=$(launch_base "$1")
+    printf '%s' "$base"
 }
 
 worktree_branch() {
@@ -4714,6 +5076,11 @@ status() {
 
     state=$(result_state "$wt")
     [ -n "$state" ] || state=unknown
+    # A tree the watcher stopped on idle, with no result and uncommitted work,
+    # is not done and not merely unknown: it is stalled and resumable (#169).
+    if [ "$state" = unknown ] && worktree_stalled "$wt"; then
+        state=stalled
+    fi
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
     # The model is what start recorded at launch, the same evidence the wake
@@ -4856,11 +5223,19 @@ status() {
             printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
                 "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
         fi
-        case "$HOUR_STATE" in
-            active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
-            expired) printf 'reuse=no reason=expired\n' ;;
-            *) printf 'reuse=unknown reason=no-record\n' ;;
-        esac
+        if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+            # A released pane cannot take a new message however much of the
+            # paid hour is left: the session's model slot is gone, and the
+            # next step is the retry, not a /new (#177).
+            printf 'reuse=no reason=released hint=watch %s --retry-released\n' \
+                "$name"
+        else
+            case "$HOUR_STATE" in
+                active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+                expired) printf 'reuse=no reason=expired\n' ;;
+                *) printf 'reuse=unknown reason=no-record\n' ;;
+            esac
+        fi
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -4952,7 +5327,11 @@ status() {
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
     printf '  "hour": %s,\n' "$(hour_window_json)"
-    printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+        printf '  "reuse": {"verdict": "no", "reason": "released", "remaining_seconds": null},\n'
+    else
+        printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    fi
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -5245,6 +5624,9 @@ sessions() {
         elif [ "$worktree" = yes ]; then
             state=$(result_state "$wt")
             [ -n "$state" ] || state=stopped
+            if [ "$state" = stopped ] && worktree_stalled "$wt"; then
+                state=stalled
+            fi
             [ -z "$(refusal_recorded "$wt")" ] || state=refused
         else
             state=-
@@ -5629,7 +6011,7 @@ reap() {
     # reap NAME REASON [EXTRA] -> record evidence under .worktrees, then kill
     local name="$1" reason="$2" extra="${3:-}" session="fb-$name"
     local wt="$ROOT/.worktrees/$name" log branch="" tmux pr=unknown slug dirty=no
-    local pane=""
+    local pane="" retries
     tmux=$(tmux_bin 2>/dev/null || true)
     log="$wt/.supervisor.log"
     if [ ! -d "$wt" ]; then
@@ -5669,6 +6051,12 @@ reap() {
         fi
     } >>"$log"
 
+    # A retried run is not a clean first attempt. The retry count lives in the
+    # log already; when the agent wrote a result file, it carries the count
+    # too, so the salvaged tree says so wherever it is read from.
+    retries=$(retries_from_log "$wt")
+    result_record_retries "$wt" "$retries"
+
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
@@ -5680,7 +6068,17 @@ reap() {
 
     local gstate
     case "$reason" in
-        done|idle) gstate=done ;;
+        done) gstate=done ;;
+        idle)
+            # The idle window ends a run that never wrote a result: a tree
+            # still carrying uncommitted work is stalled, not done (#169), and
+            # the label is where that word used to lie loudest.
+            if worktree_stalled "$wt"; then
+                gstate=stalled
+            else
+                gstate=done
+            fi
+            ;;
         blocked) gstate=blocked ;;
         failed) gstate=failed ;;
         *) gstate=stopped ;;
@@ -5689,15 +6087,113 @@ reap() {
 $extra}"
 }
 
+released_frame() {
+    # released_frame PANE -> 0 when the pane still draws the released-session
+    # overlay. Only that pair is safe to retry: the hours and concurrent-session
+    # overlays are refusals, and their Enter takes over a session or opens the
+    # model picker instead of starting this one (#121, #177).
+    printf '%s\n' "${1-}" | grep -qiE "$RELEASED_OVERLAY_RE"
+}
+
+released_retry_once() {
+    # released_retry_once TMUX SESSION POLL -> 0 proved, 1 no proof, 2 another
+    # overlay appeared. One Enter is sent, then the pane is read for at most
+    # RELEASED_RETRY_POLLS polls: it must leave the released frame and show a
+    # turn in flight, a renamed chat, or the fresh resting prompt the retry
+    # starts. Sets RELEASED_RETRY_PROOF, RELEASED_RETRY_REASON and
+    # RELEASED_RETRY_ELAPSED for the caller's log line.
+    local tmux="$1" session="$2" poll="$3"
+    local before_title pane chrome title i=0
+    RELEASED_RETRY_PROOF=''
+    RELEASED_RETRY_REASON=''
+    RELEASED_RETRY_ELAPSED=0.0
+    before_title=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" C-m
+
+    while [ "$i" -lt "$RELEASED_RETRY_POLLS" ]; do
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        if ! released_frame "$pane"; then
+            if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
+                # The retry landed on a refusal instead of a new session. Do
+                # not type into it: that is the #121 failure this path exists
+                # not to repeat.
+                RELEASED_RETRY_REASON=refused
+                RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
+                return 2
+            fi
+            if turn_began "$pane"; then
+                RELEASED_RETRY_PROOF=turn-began
+            else
+                chrome=$(printf '%s\n' "$pane" | tail -n 12)
+                title=$(chat_title "$chrome")
+                if composer_cleared "$pane" && [ -n "$title" ] &&
+                    [ "$title" != "$before_title" ]; then
+                    RELEASED_RETRY_PROOF=chat-title
+                elif composer_cleared "$pane" &&
+                    printf '%s\n' "$chrome" | grep -qF 'Enter a coding task'; then
+                    RELEASED_RETRY_PROOF=idle-prompt
+                fi
+            fi
+            if [ -n "$RELEASED_RETRY_PROOF" ]; then
+                RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
+                return 0
+            fi
+        fi
+        i=$((i + 1))
+        [ "$i" -ge "$RELEASED_RETRY_POLLS" ] || sleep "$poll"
+    done
+    RELEASED_RETRY_REASON=no-turn
+    RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
+    return 1
+}
+
+retries_from_log() {
+    # retries_from_log WORKTREE -> the highest retry attempt recorded in its
+    # .supervisor.log, 0 when there is none. The log is the run's durable
+    # evidence, so a later watch, reap or status can learn that this tree was
+    # salvaged instead of a clean first attempt.
+    local log="$1/.supervisor.log" count
+    [ -f "$log" ] || {
+        printf '0'
+        return 0
+    }
+    count=$(sed -n 's/.* retry=\([0-9][0-9]*\)\/[0-9][0-9]*.*/\1/p' "$log" |
+        sort -n | tail -n 1)
+    printf '%s' "${count:-0}"
+}
+
+result_record_retries() {
+    # result_record_retries WORKTREE COUNT -> put `retries=N` in .agent-result
+    # when the agent wrote one, so a salvaged tree does not read like a clean
+    # first attempt. The result file belongs to the agent and is only edited
+    # when it is already there; an absent one stays absent.
+    local wt="$1" count="${2:-0}" file tmp
+    is_num "$count" || return 0
+    [ "$count" -gt 0 ] || return 0
+    file="$wt/$RESULT_FILE"
+    [ -f "$file" ] || return 0
+    tmp="$file.tmp.$$"
+    awk -v n="$count" '
+        /^retries=/ { if (!done) print "retries=" n; done = 1; next }
+        { print }
+        END { if (!done) print "retries=" n }
+    ' "$file" >"$tmp" && mv "$tmp" "$file"
+}
+
 watch_run() {
-    # watch_run NAME IDLE_SECONDS POLL TIMEOUT -> 0 done/idle, 1 timeout,
-    # 2 missing, 3 blocked, 4 failed. The result file's own state is the
-    # contract; a killed watcher's exit is not read as the run's outcome.
+    # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF]] -> 0
+    # done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed. The result file's
+    # own state is the contract; a killed watcher's exit is not read as the
+    # run's outcome. RETRY_MAX above zero turns on the released-session retry:
+    # one Enter per attempt, a bounded proof, and a named outcome in the log.
     local name="$1" idle_limit="$2" poll="$3" timeout="$4"
+    local retry_max="${5:-0}" retry_backoff="${6:-$RELEASED_RETRY_BACKOFF}"
     local tmux session start now state last_state="" pane hash last_hash=""
-    local idle_since="" elapsed
+    local idle_since="" elapsed wt retries=0 retry_exhausted=0 retry_rc=0
+    is_num "$retry_max" || retry_max=0
     tmux=$(tmux_bin) || die "watch: tmux not found"
     session="fb-$name"
+    wt="$ROOT/.worktrees/$name"
     start=$(date +%s)
 
     while :; do
@@ -5709,16 +6205,22 @@ watch_run() {
         state=$(session_state "$name")
         case "$state" in
             done)
+                [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
+                result_record_retries "$wt" "$retries"
                 note 'state=done'
                 return 0
                 ;;
             blocked)
+                [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
+                result_record_retries "$wt" "$retries"
                 note 'state=blocked'
-                gh_state "$ROOT/.worktrees/$name" blocked \
+                gh_state "$wt" blocked \
                     "🤖 **subagent blocked** — session \`fb-$name\` is waiting on input; \`spawn-freebuff-agent status $name\` shows the pane." || true
                 return 3
                 ;;
             failed)
+                [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
+                result_record_retries "$wt" "$retries"
                 note 'state=failed'
                 return 4
                 ;;
@@ -5730,6 +6232,44 @@ watch_run() {
         if [ "$state" != "$last_state" ]; then
             note "state=$state"
             last_state=$state
+        fi
+        if [ "$state" = released ] && [ "$retry_max" -gt 0 ] &&
+            [ "$retry_exhausted" = 0 ]; then
+            while [ "$retries" -lt "$retry_max" ]; do
+                # The first attempt always happens: a timeout that expires as
+                # the released frame is seen must not turn the retry off.
+                now=$(date +%s)
+                if [ "$retries" -gt 0 ] && [ "$timeout" -gt 0 ] &&
+                    [ $((now - start)) -ge "$timeout" ]; then
+                    break
+                fi
+                retries=$((retries + 1))
+                ready_note "$wt" \
+                    "released=yes retry=$retries/$retry_max session=$session"
+                retry_rc=0
+                released_retry_once "$tmux" "$session" "$poll" || retry_rc=$?
+                if [ "$retry_rc" -eq 0 ]; then
+                    ready_note "$wt" \
+                        "retried=yes proof=$RELEASED_RETRY_PROOF retry=$retries/$retry_max elapsed=${RELEASED_RETRY_ELAPSED}s session=$session"
+                    result_record_retries "$wt" "$retries"
+                    break
+                fi
+                if [ "$retry_rc" -eq 2 ]; then
+                    ready_note "$wt" \
+                        "retried=no reason=$RELEASED_RETRY_REASON retry=$retries/$retry_max sent=no session=$session"
+                    retry_exhausted=1
+                    break
+                fi
+                if [ "$retries" -ge "$retry_max" ]; then
+                    ready_note "$wt" \
+                        "retried=no reason=exhausted retry=$retries/$retry_max sent=no session=$session"
+                    retry_exhausted=1
+                else
+                    ready_note "$wt" \
+                        "retried=no reason=$RELEASED_RETRY_REASON retry=$retries/$retry_max session=$session"
+                    sleep "$retry_backoff"
+                fi
+            done
         fi
         if [ "$state" = idle ]; then
             pane=$("$tmux" capture-pane -p -t "$session" 2>/dev/null || true)
@@ -5754,11 +6294,14 @@ watch_run() {
 
 watch() {
     local name="" idle=120 poll=5 timeout=0
+    local retry_released=0 max_retries="$RELEASED_RETRY_MAX" max_set=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-seconds) idle=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --timeout) timeout=${2:-}; shift 2 ;;
+            --retry-released) retry_released=1; shift ;;
+            --max-retries) max_retries=${2:-}; max_set=1; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             -*) die "watch: unsupported argument: $1" ;;
             *) name=$1; shift ;;
@@ -5769,7 +6312,14 @@ watch() {
     is_num "$idle" || die "watch: --idle-seconds must be a number"
     is_num "$poll" || die "watch: --poll must be a number"
     is_num "$timeout" || die "watch: --timeout must be a number"
-    watch_run "$name" "$idle" "$poll" "$timeout"
+    is_num "$max_retries" || die "watch: --max-retries must be a number"
+    [ "$max_retries" -ge 0 ] ||
+        die "watch: --max-retries must not be negative"
+    if [ "$max_set" = 1 ] && [ "$retry_released" = 0 ]; then
+        die "watch: --max-retries needs --retry-released"
+    fi
+    watch_run "$name" "$idle" "$poll" "$timeout" \
+        "$([ "$retry_released" = 1 ] && printf '%s' "$max_retries" || printf 0)"
 }
 
 autostop() {
@@ -6963,7 +7513,7 @@ send() {
     # A released session draws no composer: Enter retries with the model
     # picker's choice and starts a new session, so the text would be lost.
     if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
-        die "send: fb-$name is on the released-session overlay; no keys were sent (its Enter retries with a model and starts a new session; press Enter in the pane, then send again)"
+        die "send: fb-$name is on the released-session overlay; no keys were sent reason=released (press Enter in the pane, or run watch $name --retry-released, then send again)"
     fi
     "$tmux" send-keys -t "fb-$name" -l "$text"
     sleep 0.2
@@ -7127,7 +7677,7 @@ reuse() {
             fi
         fi
         write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" \
-            "$branch" "$base"
+            "$branch" "$base" "$(launch_pr_base "$wt")"
     fi
     set_task_generation "$wt/.task.md" "$generation" ||
         die "reuse: could not write generation=$generation to $wt/.task.md; nothing was sent"
@@ -7285,6 +7835,618 @@ stop() {
         "pane_state=$state interrupted=$interrupted waited=${wait}s"
 }
 
+# ---- finish ----
+# A dead worktree finished without a vendor session (#178): commit what the
+# agent left, merge the base, rebuild the artifact, run the area the branch
+# touched, then push and open the PR. Every step is plain git and ./build.sh;
+# nothing here types into a pane, so no vendor slot and no paid hour is spent.
+#
+# The result is one line (or one object with --json): finish=pr|no|dry-run
+# followed by the fields that answer "where did it get to". A refusal leaves
+# the tree alone, except a merge conflict, which is deliberately left in
+# place for a reviewer: finish never picks a side with -X ours/-X theirs.
+#
+# These are set by finish and read by finish_emit; empty values are left out of
+# the human line and become null in the object.
+FINISH_RESULT=''
+FINISH_REASON=''
+FINISH_COMMIT=''
+FINISH_SUBJECT=''
+FINISH_MERGED='no'
+FINISH_BUILD='no'
+FINISH_CHECKS=''
+FINISH_CHECKS_FAILED=''
+FINISH_CHECKS_NOTE=''
+FINISH_PR=''
+FINISH_URL=''
+FINISH_FILES=''
+FINISH_STEPS=''
+FINISH_SESSION=''
+FINISH_REBUILT=''
+
+finish_reset() {
+    # finish_reset -> the empty result, so a function that runs twice in one
+    # process (a test sourcing the tool) cannot inherit a previous verdict.
+    FINISH_RESULT=''
+    FINISH_REASON=''
+    FINISH_COMMIT=''
+    FINISH_SUBJECT=''
+    FINISH_MERGED=no
+    FINISH_BUILD=no
+    FINISH_CHECKS=''
+    FINISH_CHECKS_FAILED=''
+    FINISH_CHECKS_NOTE=''
+    FINISH_PR=''
+    FINISH_URL=''
+    FINISH_FILES=''
+    FINISH_STEPS=''
+    FINISH_SESSION=''
+    FINISH_REBUILT=''
+}
+
+finish_task_title() {
+    # finish_task_title FILE -> the title the generated brief's first line
+    # carries, empty when there is no brief or it is not that shape. The brief
+    # is the only record of the issue title that costs no network call.
+    local line rest
+    if [ -f "${1:-}" ]; then
+        line=$(sed -n '1p' "$1" 2>/dev/null || true)
+        case "$line" in
+            '# Task: issue #'*)
+                rest=${line#'# Task: issue #'}
+                case "$rest" in
+                    *' '*)
+                        rest=${rest#* }
+                        printf '%s' "${rest#— }"
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+}
+
+finish_base_name() {
+    # finish_base_name WORKTREE -> the base the brief names, else main. The
+    # `origin/` prefix is dropped: the PR takes a branch name, not a ref.
+    local wt=$1 base=''
+    if [ -f "$wt/.task.md" ]; then
+        base=$(sed -n 's/^Repo: .*Branch: `[^`]*` (based on `\([^`]*\)`).*$/\1/p' \
+            "$wt/.task.md" 2>/dev/null | head -n 1 || true)
+    fi
+    base=${base#origin/}
+    printf '%s' "${base:-main}"
+}
+
+finish_base_ref() {
+    # finish_base_ref WORKTREE BASE -> origin/BASE when it resolves, else BASE,
+    # else nothing. finish merges the ref it finds and never fetches: the
+    # network is the operator's call, and a merge of a stale ref is visible in
+    # the diff rather than hidden by a pull.
+    local wt=$1 base=$2 ref
+    for ref in "origin/$base" "$base"; do
+        if git -C "$wt" rev-parse --verify --quiet "$ref^{commit}" >/dev/null 2>&1; then
+            printf '%s' "$ref"
+            return 0
+        fi
+    done
+    return 1
+}
+
+finish_areas() {
+    # finish_areas WORKTREE REF -> the area names the branch touched, one per
+    # line, de-duplicated. A deleted test file is not an area to run, and
+    # test/lib.sh is the harness every area sources, not a topic.
+    local wt=$1 ref=${2:-} f a
+    {
+        if [ -n "$ref" ]; then
+            git -C "$wt" diff --name-only --diff-filter=d "$ref...HEAD" \
+                2>/dev/null || true
+        else
+            git -C "$wt" show --pretty=format: --name-only HEAD 2>/dev/null || true
+        fi
+    } | while IFS= read -r f; do
+        case "$f" in
+            test/*.sh)
+                a=${f#test/}
+                a=${a%.sh}
+                [ "$a" = lib ] || printf '%s\n' "$a"
+                ;;
+        esac
+    done | sort -u
+}
+
+finish_subject() {
+    # finish_subject ISSUE TITLE NAME -> the commit subject this repository
+    # uses, `type: sentence (#issue)`. The brief's title already carries the
+    # type; only a title with none gets one, and the issue is appended once.
+    local issue=$1 title=$2 name=$3 subject
+    subject=${title:-finish $name}
+    case "$subject" in
+        *"(#$issue)"*) ;;
+        *) subject="$subject (#$issue)" ;;
+    esac
+    case "$subject" in
+        feat:*|feat\(*|fix:*|fix\(*|docs:*|docs\(*|test:*|test\(*|refactor:*|\
+        refactor\(*|chore:*|chore\(*|perf:*|perf\(*|build:*|build\(*|\
+        ci:*|ci\(*|style:*|style\(*)
+            ;;
+        *) subject="feat: $subject" ;;
+    esac
+    printf '%s' "$subject"
+}
+
+finish_pr_body() {
+    # finish_pr_body NAME BRANCH BASE ISSUE CHECKS -> the PR body: the issue
+    # link, one sentence on what happened, and the checks that ran. The commits
+    # are the changelog, so no summary of them is invented here.
+    local name=$1 branch=$2 base=$3 issue=$4 checks=$5 row
+    printf 'Closes #%s\n\n' "$issue"
+    printf 'Finishes `%s` on `%s` without a new vendor session. The agent ended its turn before it committed, merged and opened a PR, so `finish` committed the worktree as it stood, merged `%s`, rebuilt the artifact and ran the area the branch touched.\n\n' \
+        "$name" "$branch" "$base"
+    printf '## Tests\n\n'
+    if [ -z "$checks" ] || [ "$checks" = 'no test area touched' ]; then
+        printf '- No test area was touched; the artifact check (`./build.sh --check`) was the gate.\n'
+        return 0
+    fi
+    printf '%s\n' "$checks" | tr ';' $'\n' | while IFS= read -r row; do
+        row=${row# }
+        [ -z "$row" ] || printf -- '- `%s`\n' "$row"
+    done
+}
+
+finish_emit() {
+    # finish_emit JSON NAME BRANCH BASE -> the result as one key=value line or
+    # one JSON object. Both carry the same fields, so a reviewer and a script
+    # read the same verdict.
+    local json=$1 name=$2 branch=$3 base=$4 files='[]' steps='[]' f line joined
+    if [ "$json" = 1 ]; then
+        if [ -n "$FINISH_FILES" ]; then
+            joined=''
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                joined+="${joined:+, }$(json_str "$f")"
+            done <<<"$FINISH_FILES"
+            files="[$joined]"
+        fi
+        if [ -n "$FINISH_STEPS" ]; then
+            joined=''
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                joined+="${joined:+, }$(json_str "$line")"
+            done <<<"$FINISH_STEPS"
+            steps="[$joined]"
+        fi
+        printf '{\n'
+        printf '  "finish": %s,\n' "$(json_str "$FINISH_RESULT")"
+        printf '  "name": %s,\n' "$(json_str "$name")"
+        printf '  "branch": %s,\n' "$(json_str "$branch")"
+        printf '  "base": %s,\n' "$(json_str "$base")"
+        printf '  "subject": %s,\n' "$(json_nullable_str "$FINISH_SUBJECT")"
+        printf '  "commit": %s,\n' "$(json_nullable_str "$FINISH_COMMIT")"
+        printf '  "merged": %s,\n' "$(json_str "$FINISH_MERGED")"
+        printf '  "build": %s,\n' "$(json_str "$FINISH_BUILD")"
+        printf '  "checks": %s,\n' "$(json_nullable_num "$FINISH_CHECKS")"
+        printf '  "checks_failed": %s,\n' \
+            "$(json_nullable_num "$FINISH_CHECKS_FAILED")"
+        printf '  "checks_line": %s,\n' "$(json_nullable_str "$FINISH_CHECKS_NOTE")"
+        printf '  "pr": %s,\n' "$(json_nullable_str "$FINISH_PR")"
+        printf '  "url": %s,\n' "$(json_nullable_str "$FINISH_URL")"
+        printf '  "reason": %s,\n' "$(json_nullable_str "$FINISH_REASON")"
+        printf '  "files": %s,\n' "$files"
+        printf '  "steps": %s\n' "$steps"
+        printf '}\n'
+        return 0
+    fi
+    # `finish=no reason=... files=...` stays one contiguous shape: it is the
+    # line a reviewer greps, and a conflict's files belong beside the reason.
+    printf 'finish=%s' "$FINISH_RESULT"
+    [ -z "$FINISH_REASON" ] || printf ' reason=%s' "$FINISH_REASON"
+    if [ -n "$FINISH_FILES" ]; then
+        line=$(printf '%s\n' "$FINISH_FILES" | tr '\n' ',' | sed 's/,$//')
+        printf ' files=%s' "$line"
+    fi
+    printf ' name=%s branch=%s base=%s commit=%s merged=%s build=%s checks=%s' \
+        "$name" "$branch" "$base" "${FINISH_COMMIT:--}" "$FINISH_MERGED" \
+        "$FINISH_BUILD" "${FINISH_CHECKS:--}"
+    [ -z "$FINISH_CHECKS_FAILED" ] || printf ' checks_failed=%s' "$FINISH_CHECKS_FAILED"
+    [ -z "$FINISH_PR" ] || printf ' pr=%s' "$FINISH_PR"
+    [ -z "$FINISH_URL" ] || printf ' url=%s' "$FINISH_URL"
+    [ -z "$FINISH_REBUILT" ] || printf ' rebuilt=%s' "$FINISH_REBUILT"
+    [ -z "$FINISH_SESSION" ] || printf ' session=%s' "$FINISH_SESSION"
+    [ -z "$FINISH_SUBJECT" ] || printf " subject='%s'" "$FINISH_SUBJECT"
+    printf '\n'
+    if [ "$FINISH_RESULT" = dry-run ] && [ -n "$FINISH_STEPS" ]; then
+        while IFS= read -r line; do
+            [ -z "$line" ] || printf 'step=%s\n' "$line"
+        done <<<"$FINISH_STEPS"
+    fi
+}
+
+finish() {
+    local name='' issue='' area='' no_merge=0 no_build=0 dry=0 json=0
+    local wt branch base_name base_ref slug='' gh tmux out body pr_line title=''
+    local clean=1 own=0 brief_issue='' subject='' areas='' a='' line='' summary=''
+    local n='' m='' run_rc=0 total_checks=0 total_failed=0 run_failed=0
+    local step_merge='' step_build='' areas_label=''
+    local -a gh_args=()
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --issue) issue=${2:-}; shift 2 ;;
+            --area) area=${2:-}; shift 2 ;;
+            --no-merge) no_merge=1; shift ;;
+            --no-build) no_build=1; shift ;;
+            --dry-run) dry=1; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "finish: unsupported argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "finish: unexpected argument: $1 (quote a name with spaces)"
+                name=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "finish: NAME is required"
+    valid_name "$name" || die "finish: invalid name"
+    if [ -n "$issue" ]; then
+        is_num "$issue" || die "finish: --issue must be a number"
+    fi
+    if [ -n "$area" ]; then
+        case "$area" in
+            *[!A-Za-z0-9_-]*) die "finish: --area may only contain letters, digits, _ and -" ;;
+        esac
+    fi
+
+    finish_reset
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || die "finish: no worktree at $wt"
+    branch=$(worktree_branch "$wt")
+    [ "$branch" != '?' ] || die "finish: cannot read the branch of $wt"
+    base_name=$(finish_base_name "$wt")
+    base_ref=$(finish_base_ref "$wt" "$base_name" || true)
+
+    # .task.md, .agent-result, local.properties and the rest of the run
+    # evidence are never project content, so they are ignored before anything
+    # is staged. This is the one write --dry-run shares with the real run: it
+    # keeps the "nothing to finish" verdict honest about a clean tree.
+    ensure_excludes
+
+    # A live session can still write the tree under us: finishing is for a run
+    # whose turn ended. Name the session; send and stop are the way out.
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+        FINISH_RESULT=no
+        FINISH_REASON=live
+        FINISH_SESSION="fb-$name"
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=use send $name or stop $name first; finish only takes a worktree whose turn ended"
+        return 2
+    fi
+
+    # Nothing to finish: a clean tree with no commit of its own. The count is
+    # against the base the brief names, so the agent's commits are the only
+    # thing that can make it non-zero.
+    if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null || true)" ]; then
+        clean=0
+    fi
+    if [ -n "$base_ref" ]; then
+        own=$(git -C "$wt" rev-list --count "$base_ref..HEAD" 2>/dev/null || printf '0')
+    fi
+    is_num "$own" || own=0
+    if [ "$clean" = 1 ] && [ "$own" = 0 ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=nothing
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note 'finish: nothing to finish (clean tree, no commits of its own)'
+        return 2
+    fi
+
+    # The deliverable is a PR, so gh and a remote are required before anything
+    # is committed. An open PR on the branch means the worktree was finished
+    # already: report where it is instead of pushing again.
+    gh=${GH_BIN:-gh}
+    if ! command -v "$gh" >/dev/null 2>&1; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-gh
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=install gh (or set GH_BIN); finish opens the PR with it"
+        return 2
+    fi
+    slug=$(repo_slug || true)
+    if [ -z "$slug" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-remote
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=finish pushes to origin and opens the PR there; add a remote first"
+        return 2
+    fi
+    pr_line=$("$gh" pr list -R "$slug" --head "$branch" --state open \
+        --json number,url --jq '.[0] | "\(.number)\t\(.url)"' 2>/dev/null || true)
+    pr_line=$(printf '%s\n' "$pr_line" | head -n 1)
+    if [ -n "$pr_line" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=pr-exists
+        FINISH_PR=${pr_line%%$'\t'*}
+        FINISH_URL=${pr_line#*$'\t'}
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 2
+    fi
+
+    # The subject names the issue and its title. The brief's title is used only
+    # when the resolved issue is the brief's own, so --issue cannot pair one
+    # issue's number with another issue's title.
+    brief_issue=$(worktree_issue "$wt")
+    [ -n "$issue" ] || issue=$brief_issue
+    if [ -z "$issue" ]; then
+        issue=${branch##*/}
+        is_num "$issue" || issue=''
+    fi
+    if [ -z "$issue" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-issue
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=pass --issue N (the brief and the branch name carry none)"
+        return 2
+    fi
+    if [ "$issue" = "$brief_issue" ]; then
+        title=$(finish_task_title "$wt/.task.md")
+    fi
+    subject=$(finish_subject "$issue" "$title" "$name")
+
+    # The area to run: --area, else every test/<area>.sh the branch touched,
+    # else the artifact check, which is the one area a rebuild always needs.
+    if [ -n "$area" ]; then
+        areas=$area
+    else
+        areas=$(finish_areas "$wt" "$base_ref")
+    fi
+    if [ -z "$areas" ] && [ -f "$wt/test/build-sync.sh" ]; then
+        areas=build-sync
+    fi
+    if [ -n "$areas" ]; then
+        while IFS= read -r a; do
+            [ -n "$a" ] || continue
+            [ -f "$wt/test/$a.sh" ] || die "finish: no area at test/$a.sh in $wt"
+        done <<<"$areas"
+    fi
+
+    if [ "$dry" = 1 ]; then
+        FINISH_RESULT=dry-run
+        FINISH_SUBJECT=$subject
+        FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+        if [ "$no_merge" = 1 ]; then
+            FINISH_MERGED=no
+            step_merge='2 merge skipped'
+        else
+            FINISH_MERGED=yes
+            step_merge="2 merge ref=${base_ref:-$base_name}"
+        fi
+        if [ "$no_build" = 1 ]; then
+            FINISH_BUILD=skipped
+            step_build='3 build skipped'
+        else
+            FINISH_BUILD=ok
+            step_build='3 build cmd=./build.sh && ./build.sh --check'
+        fi
+        areas_label=$(printf '%s\n' "$areas" | tr '\n' ',' | sed 's/,$//')
+        FINISH_STEPS=$(printf '%s\n' \
+            "1 commit cmd=git add -A && git commit -m $subject" \
+            "$step_merge" \
+            "$step_build" \
+            "4 checks area=${areas_label:-none}" \
+            "5 publish cmd=git push -u origin $branch && gh pr create --base $base_name --head $branch")
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 0
+    fi
+
+    # 1. Commit whatever the agent left, with the subject from the issue and
+    # its title and a body that says only why the commit exists.
+    FINISH_SUBJECT=$subject
+    FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+    if [ "$clean" = 0 ]; then
+        body=$(printf 'The agent ended its turn before it wrote a result file or opened a PR, so finish recorded the worktree as it stood.\n\nIssue: #%s\n' \
+            "$issue")
+        if ! out=$(git -C "$wt" add -A 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=commit
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        if ! out=$(git -C "$wt" commit -q -m "$subject" -m "$body" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=commit
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD)
+    fi
+
+    # 2. Merge the base. A conflict stops here, names the files and leaves the
+    # conflict in place for a reviewer: picking a side is a review decision.
+    if [ "$no_merge" = 1 ]; then
+        FINISH_MERGED=no
+    elif [ -z "$base_ref" ]; then
+        FINISH_RESULT=no
+        FINISH_REASON=no-base
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        [ "$json" = 1 ] || note "hint=fetch the base and merge it yourself, or pass --no-merge"
+        return 2
+    elif git -C "$wt" merge-base --is-ancestor "$base_ref" HEAD 2>/dev/null; then
+        FINISH_MERGED=up-to-date
+    else
+        if ! out=$(git -C "$wt" merge --no-edit "$base_ref" 2>&1); then
+            FINISH_FILES=$(git -C "$wt" diff --name-only --diff-filter=U \
+                2>/dev/null || true)
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=conflict
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            [ "$json" = 1 ] || note "hint=resolve the conflict in $wt, then run finish again"
+            return 2
+        fi
+        FINISH_MERGED=yes
+    fi
+
+    # 3. Rebuild and prove the artifact is what src/ builds. A rebuild that
+    # writes the artifact is committed, or the PR would ship a stale one.
+    FINISH_BUILD=skipped
+    if [ "$no_build" = 0 ]; then
+        if [ -f "$wt/build.sh" ]; then
+            if ! out=$(cd "$wt" && bash ./build.sh 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_BUILD=failed
+                FINISH_RESULT=no
+                FINISH_REASON=build
+                finish_emit "$json" "$name" "$branch" "$base_name"
+                return 2
+            fi
+            if ! out=$(cd "$wt" && bash ./build.sh --check 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_BUILD=stale
+                FINISH_RESULT=no
+                FINISH_REASON=build
+                finish_emit "$json" "$name" "$branch" "$base_name"
+                return 2
+            fi
+            FINISH_BUILD=ok
+        else
+            FINISH_BUILD=absent
+        fi
+    fi
+    if [ "$FINISH_BUILD" = ok ] &&
+        [ -n "$(git -C "$wt" status --porcelain 2>/dev/null || true)" ]; then
+        if ! out=$(git -C "$wt" add -A 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=build
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        if ! out=$(git -C "$wt" commit -q -m "chore: rebuild the artifact (#$issue)" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            FINISH_RESULT=no
+            FINISH_REASON=build
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+        fi
+        FINISH_REBUILT=yes
+        FINISH_COMMIT=$(git -C "$wt" rev-parse --short HEAD)
+    fi
+
+    # 4. Run the area the way the runner does, in the worktree, and count its
+    # checks. A standalone area does not print a summary, so the harness's own
+    # counters are read after it finishes; a run that dies part-way leaves no
+    # summary and is a failure, never a pass by default.
+    if [ -z "$areas" ]; then
+        FINISH_CHECKS=skipped
+        FINISH_CHECKS_NOTE='no test area touched'
+    else
+        while IFS= read -r a; do
+            [ -n "$a" ] || continue
+            run_rc=0
+            # set -e first: an area file that cannot be sourced must fail the
+            # gate, not report the harness's untouched zero as a pass.
+            out=$(cd "$wt" && bash -c '
+                set -e
+                . test/lib.sh
+                . "test/$1.sh"
+                printf "finish-area-summary: ok %s checks (%s failed)\n" \
+                    "$total" "$failed"
+            ' finish-area "$a" 2>&1) || run_rc=$?
+            summary=$(printf '%s\n' "$out" |
+                sed -n 's/^finish-area-summary: //p' | tail -n 1)
+            if [ "$run_rc" -ne 0 ] || [ -z "$summary" ]; then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_CHECKS_NOTE+="${FINISH_CHECKS_NOTE:+; }test/$a.sh: no checks ran"
+                run_failed=1
+                continue
+            fi
+            n=$(printf '%s' "$summary" |
+                sed -n 's/^ok \([0-9][0-9]*\) checks (\([0-9][0-9]*\) failed)$/\1/p')
+            m=$(printf '%s' "$summary" |
+                sed -n 's/^ok \([0-9][0-9]*\) checks (\([0-9][0-9]*\) failed)$/\2/p')
+            if [ -z "$n" ] || [ -z "$m" ]; then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                FINISH_CHECKS_NOTE+="${FINISH_CHECKS_NOTE:+; }test/$a.sh: unreadable summary"
+                run_failed=1
+                continue
+            fi
+            total_checks=$((total_checks + n))
+            total_failed=$((total_failed + m))
+            FINISH_CHECKS_NOTE+="${FINISH_CHECKS_NOTE:+; }test/$a.sh: $summary"
+            if [ "$m" -ne 0 ]; then
+                # The failure lines go to stderr, so a reviewer sees what to
+                # fix without rerunning the area by hand.
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                run_failed=1
+            fi
+        done <<<"$areas"
+        FINISH_CHECKS=$total_checks
+        FINISH_CHECKS_FAILED=$total_failed
+        if [ "$run_failed" = 1 ]; then
+            FINISH_RESULT=no
+            FINISH_REASON=checks
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            [ "$json" = 1 ] || note "hint=fix the failing checks; the worktree and branch are kept"
+            return 2
+        fi
+    fi
+
+    # 5. Publish: push the branch, then open the PR with the count in its body.
+    if ! out=$(git -C "$wt" push -u origin "$branch" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        FINISH_RESULT=no
+        FINISH_REASON=push
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 2
+    fi
+    body=$(finish_pr_body "$name" "$branch" "$base_name" "$issue" \
+        "$FINISH_CHECKS_NOTE")
+    gh_args=(pr create -R "$slug" --base "$base_name" --head "$branch" \
+        --title "$subject" --body "$body")
+    if ! out=$(cd "$wt" && "$gh" "${gh_args[@]}" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        FINISH_RESULT=no
+        FINISH_REASON=pr
+        finish_emit "$json" "$name" "$branch" "$base_name"
+        return 2
+    fi
+    FINISH_URL=$(printf '%s\n' "$out" |
+        sed -n 's#^\(https\?://[^[:space:]]*\)$#\1#p' | tail -n 1)
+    case "$FINISH_URL" in
+        http://*|https://*) ;;
+        *)
+            FINISH_URL=''
+            FINISH_RESULT=no
+            FINISH_REASON=pr
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            return 2
+            ;;
+    esac
+    FINISH_PR=${FINISH_URL##*/}
+
+    # The run is finished, so the worktree says so. The recorded refusal is
+    # cleared (its sentence stays in .supervisor.log): a worktree that opened a
+    # PR is no longer a refused session, and status must not keep saying so.
+    clear_refusal "$wt"
+
+    # status reads state=done and the PR from .agent-result, which is excluded
+    # and never committed.
+    # and the PR from .agent-result, which is excluded and never committed.
+    {
+        printf 'state=done\n'
+        printf 'pr=%s\n' "$FINISH_URL"
+        printf 'commit=%s\n' "$FINISH_COMMIT"
+        printf 'tests=%s\n' "${FINISH_CHECKS_NOTE:-none}"
+    } >"$wt/$RESULT_FILE"
+
+    FINISH_RESULT=pr
+    finish_emit "$json" "$name" "$branch" "$base_name"
+    return 0
+}
 # ---- the dispatch ----
 # The --root peel, the help shortcut and the case over $cmd.
 # --root is accepted before the subcommand so tests can point at a temp repo.
@@ -7321,6 +8483,7 @@ if [ $# -gt 0 ]; then
 fi
 case "$cmd" in
     start) start "$@" ;;
+    resume) resume "$@" ;;
     status) status "$@" ;;
     list|ls) list_agents "$@" ;;
     sessions|ps) sessions "$@" ;;
@@ -7336,6 +8499,7 @@ case "$cmd" in
     monitor) monitor "$@" ;;
     gc) gc "$@" ;;
     stop) stop "$@" ;;
+    finish) finish "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;

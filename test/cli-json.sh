@@ -123,6 +123,23 @@ check contains "$(cat "$WT/local.properties")" "sdk.dir=$TMP/sdk"
 check test "$(git -C "$WT" branch --show-current)" = test/999
 check test -z "$(git -C "$WT" status --short)"
 
+# The branch point and the PR base are separate flags (#169): a tree cut from
+# a feature branch still tells the agent to open its PR against main.
+bash "$TOOL" --root "$REPO" start --issue 998 --name test-prbase \
+    --branch test/prbase --base main --pr-base release/x --title T --url U \
+    --no-start >/dev/null
+check contains "$(cat "$REPO/.worktrees/test-prbase/.task.md")" '(based on `main`)'
+check contains "$(grep -A1 'open a PR against' "$REPO/.worktrees/test-prbase/.task.md")" '`release/x`'
+out=$(bash "$TOOL" --root "$REPO" start --issue 998 --name test-prbase-dry \
+    --branch test/prbase-dry --base main --pr-base release/x --title T --url U \
+    --dry-run)
+check contains "$out" 'pr_base=release/x'
+check contains "$(bash "$TOOL" --help 2>&1)" '--pr-base REF'
+# The fixture is shared with the areas after this one, which count rows: put
+# the extra worktree and branch back the way this area found them.
+git -C "$REPO" worktree remove --force "$REPO/.worktrees/test-prbase" >/dev/null
+check test ! -e "$REPO/.worktrees/test-prbase"
+
 check grep -qxF '.task.md' "$REPO/.git/info/exclude"
 check grep -qxF 'local.properties' "$REPO/.git/info/exclude"
 check grep -qxF '.worktrees/' "$REPO/.git/info/exclude"
