@@ -256,11 +256,15 @@ spawn-freebuff-agent start --issue 103 --record=builtin   # this tool's writer
 spawn-freebuff-agent start --issue 103 --record=off       # a phone with no disk
 ```
 
-`--record` defaults to `auto`: when `asciinema` is installed the client runs
-under `asciinema rec --overwrite --append <file>`, and otherwise the tool pipes
-the pane through its own writer, one `[<time>, "o", "<data>"]` event per line
-the TUI writes, with a monotonic `date +%s%N` time and the pane's own
-`stty size` geometry in the header. The builtin writer is part of the one
+`--record` defaults to `auto`: when the installed `asciinema` writes a v2 cast
+the client runs under `asciinema rec --append <file>`, and otherwise the tool
+pipes the pane through its own writer, one `[<time>, "o", "<data>"]` event per
+line the TUI writes, with a monotonic `date +%s%N` time and the pane's own
+`stty size` geometry in the header. The recorder is probed once before a
+worktree is spent, because asciinema 3 refuses `--overwrite` with `--append`
+and writes a v3 header this tool's readers do not parse; an installed recorder
+that cannot serve a v2 cast is named as `record=fallback reason=asciinema`
+rather than wrapped around the client. The builtin writer is part of the one
 shipped file, so recording adds no dependency. `FREEBUFF_ASCIINEMA` points the
 lookup at another recorder.
 

@@ -373,7 +373,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          record the session as an asciicast v2 file at
                          .worktrees/<name>/session.cast (default: auto).
                          auto runs the vendor's `asciinema rec` when it is
-                         installed and the builtin writer otherwise (builtin
+                         installed and writes a v2 cast this tool replays,
+                         and falls back to the builtin writer otherwise
+                         (builtin
                          pipes the pane through this tool, off records
                          nothing). The file is gzipped when the session
                          ends, and .agent-result and `status --json` name it.

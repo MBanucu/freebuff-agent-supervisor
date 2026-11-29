@@ -190,6 +190,109 @@ suite_lock_release() {
     SUITE_LOCK_HELD=0
 }
 
+# ---- which areas a change touches (#183) ----
+# The runner reads this table to turn a diff into areas, and
+# docs/development.md mirrors it in prose. `pair` means the change touches code
+# every area reads, so no single area can check it.
+SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
+    released brief-refusals readiness-submission wait-actions hours model-choice
+    monitor reuse record finish pool suite-lock runner-areas)
+
+suite_area_known() {
+    # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
+    # name is a filename, so it must stay a filename: no slash, no `..`.
+    local name=${1-}
+    case $name in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    [ -f "$TEST_DIR/$name.sh" ]
+}
+
+suite_area_src() {
+    # suite_area_src SRC_PART -> the areas that part's behaviour is tested in,
+    # one per line, or `pair` when every area reads it. A part the table does
+    # not name is `pair`, so a new part is never silently left unchecked.
+    case ${1#src/} in
+        00-head.sh) printf 'pair\n' ;;
+        10-argv.sh) printf 'cli-json\n' ;;
+        20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
+        30-preflight.sh) printf 'cli-json\n' ;;
+        40-wakelock.sh) printf 'lifecycle-sessions\n' ;;
+        50-refusal.sh) printf 'brief-refusals hours model-choice\n' ;;
+        60-json.sh) printf 'cli-json snapshot-gui wait-actions\n' ;;
+        70-evidence.sh) printf 'state-evidence\n' ;;
+        75-brief.sh) printf 'readiness-submission brief-refusals\n' ;;
+        78-picker.sh) printf 'model-choice\n' ;;
+        79-model-key.sh) printf 'model-choice\n' ;;
+        80-mirror.sh) printf 'snapshot-gui\n' ;;
+        85-start.sh) printf 'lifecycle-sessions readiness-submission record model-choice\n' ;;
+        88-views.sh) printf 'cli-json state-evidence lifecycle-sessions hours model-choice\n' ;;
+        90-watch.sh) printf 'released monitor state-evidence lifecycle-sessions\n' ;;
+        92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
+        94-send.sh) printf 'reuse lifecycle-sessions\n' ;;
+        96-finish.sh) printf 'finish\n' ;;
+        99-dispatch.sh) printf 'cli-json\n' ;;
+        *) printf 'pair\n' ;;
+    esac
+}
+
+suite_changed_areas() {
+    # suite_changed_areas REPO [BASE] -> the area names a change touches, one
+    # per line: `pair` for shared code or an empty diff, nothing when only
+    # files no area reads changed. BASE...HEAD is the branch's commits; the
+    # index, the worktree and untracked files are added, so an uncommitted
+    # edit selects too. The default base is origin/main.
+    local repo=$1 base=${2:-origin/main} files f name part out='' pair=0
+    files=$(
+        {
+            git -C "$repo" diff --name-only "$base...HEAD" 2>/dev/null || true
+            git -C "$repo" diff --name-only HEAD 2>/dev/null || true
+            git -C "$repo" ls-files --others --exclude-standard 2>/dev/null || true
+        } | sort -u
+    )
+    if [ -z "$files" ]; then
+        # Nothing changed against the base: the base is likely wrong or the
+        # branch is the base itself. Fall back to everything rather than
+        # report a clean run that checked nothing.
+        printf 'pair\n'
+        return 0
+    fi
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case $f in
+            test/lib.sh|testdata/*) pair=1 ;;
+            test/*.sh)
+                name=${f#test/}
+                name=${name%.sh}
+                if [ "$name" != lib ] && suite_area_known "$name"; then
+                    out+="$name"$'\n'
+                fi
+                ;;
+            src/*.sh)
+                part=$(suite_area_src "$f")
+                if [ "$part" = pair ]; then
+                    pair=1
+                else
+                    # The table lists a part's areas on one line; the runner
+                    # reads one area per line.
+                    out+="${part// /$'\n'}"$'\n'
+                fi
+                ;;
+            build.sh|spawn-freebuff-agent) out+='build-sync'$'\n' ;;
+            # The GUI suite is the other half of the pair and the CLI runner's
+            # areas do not cover it.
+            gui/*|gui-test.sh) pair=1 ;;
+            # CI owns the way both suites are invoked.
+            .github/*) pair=1 ;;
+        esac
+    done <<<"$files"
+    if [ "$pair" -eq 1 ]; then
+        printf 'pair\n'
+        return 0
+    fi
+    printf '%s' "$out" | sort -u
+}
+
 # ---- fake gh: records what the state sync asked for, fails closed ----
 # The stub sits in its own directory on PATH and GH_BIN names it, so a test
 # cannot reach a developer's authenticated gh: `command -v gh` is asserted to
