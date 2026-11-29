@@ -514,7 +514,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
   spawn-freebuff-agent list
       List worktrees with session state, running flag and idle time.
 
-  spawn-freebuff-agent sessions [--no-gh] [--json] [--source S]
+  spawn-freebuff-agent sessions [--no-gh] [--json | --json-lines]
+                                [--phases 1,2,3] [--source S]
       One table over every fb-* session and every worktree: live state, idle
       time, attached autostop watcher, whether a worktree exists, the result
       state, the branch, the open PR, the model the run was launched with
@@ -534,6 +535,19 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       and does not gain an HOUR column. The last line counts `finished=`
       beside `warm=`: a warm session is still finished, but only the second
       count says its slot was deliberately kept.
+      --json-lines streams the same read as one JSON object per line instead:
+      a `row` per session with the fields a file read answers (name, source,
+      worktree, result, slot, task, generation, ledger hours), then a `patch`
+      per slow field as it is read with its `phase` (2 or 3), then a `done`
+      summary with the row count and the seconds. Each line is flushed as it
+      is written, so a reader paints the rows before the slow reads finish.
+      --phases selects the phases: `1` is files only and calls no git, gh or
+      tmux, `2` is tmux, `3` is gh and the one git status for `stalled`; all
+      three by default. A phase can be selected alone (`--phases 1` for a
+      first paint, `--phases 2,3` for the fill-in), and `--phases` needs
+      --json-lines. `branch` and `model` arrive as phase-2 patches until
+      #230 and #231 make them file reads, because they are still one git call
+      and one log grep per row.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live

@@ -159,6 +159,207 @@ check contains "$out" '"name": "DeepSeek V4.1 Flash Fast",'
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 check test "$(printf '%s\n' "$out" | grep -c '^model=')" = 1
 
+# ---- the phased --json-lines stream (#240) ----
+# Phase 1 is file reads only, phase 2 the local runtime (tmux), phase 3 the
+# network (gh). The fakes record what ran, so the contract is pinned rather
+# than timed. A repo of its own keeps this area's inventory unchanged, and the
+# shared fake tmux is put back afterwards.
+merge_ok() {
+    # merge_ok JSON STREAM -> 0 when the row lines and the patches together
+    # carry every field of `--json` with the same value. python3 parses both
+    # when it is there; without it the field names still have to agree, which
+    # is the structural half of the same promise.
+    local json=$1 stream=$2
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$json" "$stream" <<'PY'
+import json
+import sys
+
+rows = json.loads(sys.argv[1])
+merged = {}
+for line in sys.argv[2].splitlines():
+    obj = json.loads(line)
+    kind = obj.get("type")
+    if kind == "row":
+        row = dict(obj)
+        row.pop("type", None)
+        merged[obj["name"]] = row
+    elif kind == "patch":
+        merged.setdefault(obj["name"], {})[obj["field"]] = obj["value"]
+for row in rows:
+    got = merged.get(row["name"])
+    if got is None:
+        sys.exit("no streamed row for %s" % row["name"])
+    for key, want in row.items():
+        if got.get(key) != want:
+            sys.exit("%s.%s: streamed %r, --json %r" %
+                     (row["name"], key, got.get(key), want))
+sys.exit(0)
+PY
+        return
+    fi
+    local stream_fields json_fields
+    stream_fields=$(printf '%s\n' "$stream" | awk -F'"' '
+        $4 == "row" {
+            print "name"; print "source"; print "worktree"; print "result"
+            print "slot"; print "task"; print "generation"
+            print "hours.value"; print "hours.age_seconds"; print "hours.source"
+            next
+        }
+        $4 == "patch" {
+            if ($14 == "model") { print "model.name"; print "model.hours"; next }
+            if ($14 == "hours") next
+            print $14
+        }' | LC_ALL=C sort -u)
+    json_fields=$(printf '%s\n' "$json" | awk '
+        /^    "[a-z_]+": \{$/ {
+            key = $0
+            sub(/^    "/, "", key); sub(/": \{$/, "", key)
+            nest = key
+            next
+        }
+        /^    \},?$/ { nest = ""; next }
+        nest != "" && /^      "[a-z_]+":/ {
+            key = $0
+            sub(/^      "/, "", key); sub(/":.*$/, "", key)
+            print nest "." key
+            next
+        }
+        /^    "[a-z_]+": / {
+            key = $0
+            sub(/^    "/, "", key); sub(/":.*$/, "", key)
+            print key
+        }' | LC_ALL=C sort -u)
+    [ "$stream_fields" = "$json_fields" ]
+}
+
+SREPO="$TMP/stream-repo"
+mkdir -p "$SREPO"
+git -C "$SREPO" init -q
+git -C "$SREPO" config user.email test@example.invalid
+git -C "$SREPO" config user.name Test
+git -C "$SREPO" config commit.gpgsign false
+printf 'x\n' >"$SREPO/README.md"
+git -C "$SREPO" add README.md
+git -C "$SREPO" commit -qm init
+git -C "$SREPO" branch -M main
+git -C "$SREPO" remote add origin https://github.com/owner/stream.git
+SLIVE="$SREPO/.worktrees/stream-live"
+SQUIET="$SREPO/.worktrees/stream-quiet"
+git -C "$SREPO" worktree add -q "$SLIVE" -b test/live
+git -C "$SREPO" worktree add -q "$SQUIET" -b test/quiet
+printf 'state=done\n' >"$SLIVE/.agent-result"
+printf '2026-01-01T00:00:00Z model=DeepSeek V4.1 Flash Fast price=free elapsed=1.2s session=fb-stream-live\n' \
+    >"$SLIVE/.supervisor.log"
+printf 'started_epoch=0\nends_epoch=3600\nstarted_at=1970-01-01T00:00:00Z\nends_at=1970-01-01T01:00:00Z\n' \
+    >"$SLIVE/.supervisor-hour"
+printf 'warm=yes\n' >"$SLIVE/.supervisor-warm"
+printf 'ts=0 hours=3/4 source=footer session=fb-stream-live\n' >"$SREPO/.supervisor-hours"
+printf '=== 2026-01-01T00:00:00Z stop name=stream-quiet reason=idle session=fb-stream-quiet ===\n' \
+    >"$SQUIET/.supervisor.log"
+printf 'dirty\n' >"$SQUIET/dirty.txt"
+printf 'test/live https://example.test/pr/9\n' >"$FAKE_GH_PR_LIST"
+fake_session stream-live "$HOURS_FOOTER_PANE" 0
+fake_add_session ghost
+fake_clock 0
+
+# A recording git wrapper: phase 1 must not call git, and that is the
+# contract the check pins.
+REAL_GIT=$(command -v git)
+mkdir -p "$TMP/git-bin"
+cat >"$TMP/git-bin/git" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$TMP/git-calls"
+exec "$REAL_GIT" "\$@"
+FAKE
+chmod +x "$TMP/git-bin/git"
+SPATH="$TMP/git-bin:$FAKE_CLOCK_BIN:$PATH"
+
+: >"$TMP/git-calls"
+: >"$GH_LOG"
+: >"$FAKE_DIR/tmux.log"
+rows1=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 1)
+check test ! -s "$TMP/git-calls"
+check test ! -s "$GH_LOG"
+check test ! -s "$FAKE_DIR/tmux.log"
+check test "$(printf '%s\n' "$rows1" | grep -c '"type": "row"')" = 2
+check test -z "$(printf '%s\n' "$rows1" | grep '"type": "patch"' || true)"
+check contains "$rows1" '"name": "stream-live"'
+check contains "$rows1" '"worktree": "yes"'
+check contains "$rows1" '"result": "done"'
+check contains "$rows1" '"sessions": 2'
+
+: >"$TMP/git-calls"
+: >"$GH_LOG"
+: >"$FAKE_DIR/tmux.log"
+rows2=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 2)
+check test -s "$FAKE_DIR/tmux.log"
+check test ! -s "$GH_LOG"
+check test -z "$(printf '%s\n' "$rows2" | grep '"type": "row"' || true)"
+check contains "$rows2" '"name": "ghost"'
+check contains "$rows2" '"field": "branch"'
+check contains "$rows2" '"field": "state"'
+check contains "$rows2" '"sessions": 3'
+# the stalled overlay is the one git call, and it is phase 3
+check test "$(printf '%s\n' "$rows2" | awk -F'"' '$4 == "patch" && $8 == "stream-quiet" && $14 == "state" { v = $18 } END { print v }')" = stopped
+
+: >"$TMP/git-calls"
+: >"$GH_LOG"
+: >"$FAKE_DIR/tmux.log"
+rows3=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 3)
+check test -s "$GH_LOG"
+check test ! -s "$FAKE_DIR/tmux.log"
+check test -z "$(printf '%s\n' "$rows3" | grep '"type": "row"' || true)"
+check contains "$rows3" '"field": "pr"'
+check contains "$rows3" 'https://example.test/pr/9'
+check contains "$rows3" '"field": "hour"'
+check contains "$rows3" '"sessions": 2'
+
+all=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines)
+check test "$(printf '%s\n' "$all" | grep -c '"type": "row"')" = 3
+bad=0
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    json_ok "$line" || bad=$((bad + 1))
+done <<<"$all"
+check test "$bad" -eq 0
+# every row line comes before any patch for that name
+check test "$(printf '%s\n' "$all" | awk -F'"' '
+    $4 == "row" { seen[$8] = 1; next }
+    $4 == "patch" && !($8 in seen) { bad = 1 }
+    END { printf "%s", bad + 0 }')" = 0
+check contains "$(printf '%s\n' "$all" | tail -n 1)" '"type": "done"'
+check test "$(printf '%s\n' "$all" | tail -n 1 | sed -n 's/.*"sessions": \([0-9]*\).*/\1/p')" = 3
+check test "$(printf '%s\n' "$all" | awk -F'"' '$4 == "patch" && $8 == "stream-quiet" && $14 == "state" { v = $18 } END { print v }')" = stalled
+
+# --json is untouched, and the phases together carry its fields and values
+json=$(PATH="$FAKE_CLOCK_BIN:$PATH" bash "$TOOL" --root "$SREPO" sessions --json)
+check json_ok "$json"
+check merge_ok "$json" "$all"
+check contains "$json" '"name": "stream-live"'
+
+# the flags that cannot be combined, and the phase that does not exist
+if bash "$TOOL" --root "$SREPO" sessions --json --phases 1 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/ph.out")" '--phases needs --json-lines'
+if bash "$TOOL" --root "$SREPO" sessions --json --json-lines >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/ph.out")" 'exclusive'
+if bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 4 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/ph.out")" 'unknown phase'
+
+# an empty inventory is a legal stream: just the summary
+mkdir -p "$TMP/stream-empty"
+out=$(PATH="$FAKE_CLOCK_BIN:$PATH" bash "$TOOL" --root "$TMP/stream-empty" sessions --json-lines --phases 1)
+check test "$out" = '{"type": "done", "sessions": 0, "seconds": 0}'
+
+# put the shared fixture back for the rest of the area
+: >"$FAKE_GH_PR_LIST"
+fake_clear
+fake_session test-999 "$IDLE_PANE"
+fake_add_session ghost
+
 # a watcher that was recorded but has gone is not reported as alive
 printf 'autostop=pid:999999\n' >>"$WT/.supervisor.log"
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)

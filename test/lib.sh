@@ -460,6 +460,9 @@ rm -f "$FAKE_DIR/pipe_cmd"
 cat >"$TMP/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
 d=${FAKE_TMUX_DIR:?}
+# Every subcommand is recorded, so a check can prove a read did not touch
+# tmux at all: the phased `sessions --phases 1` contract (#240).
+printf '%s\n' "${1:-}" >>"$d/tmux.log"
 case "${1:-}" in
     has-session)
         grep -qxF -- "${3:-}" "$d/session" 2>/dev/null

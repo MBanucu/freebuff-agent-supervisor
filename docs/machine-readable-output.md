@@ -232,3 +232,44 @@ including for a session that has already stopped.
 written yet" from "unusable state". `pr` in `sessions` is the row's PR URL;
 in `status` it is an array of `{"number", "url", "title"}`, empty when the
 branch has no open PR and `null` with `--no-gh` or no `gh`.
+
+## The phased line stream
+
+`sessions --json-lines` asks the same read to stream instead of assembling,
+so a reader can paint the rows it already knows while the expensive fields are
+still being read. Every line is one complete JSON object, flushed as it is
+written:
+
+```
+{"type": "row", "name": "test-999", "source": "pane", "worktree": "yes", "result": "blocked", "slot": false, "task": null, "generation": 1, "hours": {"value": null, "age_seconds": null, "source": null}}
+{"type": "patch", "name": "test-999", "phase": 2, "field": "branch", "value": "test/999"}
+{"type": "patch", "name": "test-999", "phase": 2, "field": "model", "value": {"name": "DeepSeek V4.1 Flash Fast", "hours": "free"}}
+{"type": "patch", "name": "test-999", "phase": 3, "field": "pr", "value": null}
+{"type": "done", "sessions": 1, "seconds": 12}
+```
+
+A `row` carries the fields a file read answers: `name`, `source`, `worktree`,
+`result`, `slot`, `task`, `generation` and the `.supervisor-hours` reading as
+`hours`. A `patch` carries one field and its final value, and every patch for a
+row comes after that row's line. A later patch for the same field wins: `task`
+and `hours` are patched by phase 2 when the branch or a live pane answers
+better than the file-only read did. `done` counts the rows and says how many
+seconds the run took. The phases together carry every field `--json` carries,
+with the same value; it is the same read, not a second source.
+
+`--phases` selects what runs, and a run does only what it names:
+
+- `1` — `.worktrees/*`, `.agent-result`, the slot record and the hours ledger.
+  **No git, gh or tmux**, so this is the contract the suite pins.
+- `2` — the tmux runtime: `state`, `idle_seconds`, `finished` and `warm`, the
+  pane hours reading, and the per-row `branch` and `model` reads until #230
+  and #231 turn them into one file read and one awk pass.
+- `3` — `gh pr list` once for every branch, the account answer behind the
+  `hour` window, and the one `git status` that turns a stopped row into
+  `stalled`.
+
+A phase can be selected alone: `--phases 1` for the first paint and
+`--phases 2,3` for the fill-in. `--phases 3` alone cannot count the live
+sessions, so it reports the local hour window and no account answer; `2,3`
+together do. `--json` and `--json-lines` are exclusive, and `--json` is
+unchanged.
