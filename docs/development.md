@@ -21,7 +21,7 @@ starts a real agent.
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
-| `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, graceful stop and the capacity pre-flight. |
+| `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop and the capacity pre-flight. |
 | `test/released.sh` | Area: the released-session overlay as `released`, `watch --retry-released` and its bounded Enter attempts (#177). |
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |

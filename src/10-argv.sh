@@ -122,6 +122,12 @@ HOUR_SOURCE=''
 HOUR_LOCAL_STARTED_AT=''
 HOUR_LOCAL_ENDS_AT=''
 HOUR_DISAGREE=0
+# The warm pool (#130): a finished session can be kept alive until the paid
+# hour it already bought ends, because the next task in the same worktree can
+# spend the rest of that hour. Opt-in and off by default — an idle warm
+# session holds a vendor slot. The marker is run evidence beside the worktree;
+# the boundary is the same .supervisor-hour window reuse already guards.
+WARM_FILE='.supervisor-warm'
 # The account's own usage (#124): one authenticated GET answers what the pane
 # scrape works around, so the figure is the account's rather than a session's.
 # The token is the client's default.authToken and no fingerprint field or
@@ -329,6 +335,23 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          so a burst does not reach the TUI in one second.
                          A launch that lands while another client is still
                          booting is delayed the same way before tmux starts.
+      --keep-warm        leave a finished session alive until the paid hour it
+                         bought ends, instead of letting the run be stopped
+                         at once. The session keeps its vendor slot and its
+                         hour keeps running, so this is opt-in and off by
+                         default. With --auto-stop the watcher stops it at
+                         hour.ends_at; without one, `gc --keep-warm` or a
+                         later `start --evict-warm` does. Allowed without
+                         --max-sessions, but warns: the next launch can still
+                         be refused by the vendor.
+      --evict-warm       before refusing a launch because --max-sessions is
+                         reached, stop a warm session to free the slot:
+                         expired hours first, then the least remaining time.
+                         A `working` session is never evicted, and a session
+                         this flag did not mark warm is never touched.
+      --reuse NAME       spend the launch on a warm session instead of a new
+                         worktree: the brief is assigned with `reuse`, so the
+                         session must still be the same issue and branch.
       --no-start         create the worktree and brief, do not launch
       --record[=auto|builtin|off]
                          record the session as an asciicast v2 file at
@@ -440,19 +463,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       One table over every fb-* session and every worktree: live state, idle
       time, attached autostop watcher, whether a worktree exists, the result
       state, the branch, the open PR, the model the run was launched with
-      (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start and
-      the last account hours reading (N/M for a live read, N/M age=47m for
-      the .supervisor-hours ledger, - when there is neither).
+      (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
+      warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
+      hours reading (N/M for a live read, N/M age=47m for the
+      .supervisor-hours ledger, - when there is neither).
       A worktree the watcher stopped on its idle window, with no result file
       and uncommitted work, reads `stalled` rather than `done` or `stopped`:
       the run did not finish, it went quiet, and `resume` is the way back in.
       Sessions with no worktree are listed here instead of only being
       reapable by gc --all. --json emits the same rows as an array of
-      objects, with the model as its own object ({name, hours}). --source
-      selects the live STATE column the same way status does
-      (@SOURCE_LIST@). --json carries each row's `hour` object, the
-      paid-hour window with its state and source; the table keeps its
-      width and does not gain an HOUR column.
+      objects, with the model as its own object ({name, hours}) and `warm` as
+      a boolean. --source selects the live STATE column the same way status
+      does (@SOURCE_LIST@). --json also carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its width
+      and does not gain an HOUR column. The last line counts `finished=`
+      beside `warm=`: a warm session is still finished, but only the second
+      count says its slot was deliberately kept.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -616,9 +642,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   --retry-released
 
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
+                                      [--keep-warm]
       Watch, then stop fb-<name> and record the run evidence. This is what
       start --auto-stop runs detached. A done, blocked or failed result stops
       the session; the exit status is watch's (0, 3 or 4).
+      --keep-warm leaves a finished session alive until its paid hour ends,
+      then stops it. Without it the session is stopped as soon as the run is
+      over. The hold starts even for a session launched without the flag.
 
   spawn-freebuff-agent notify NAME
       Report the next turn end from the client's per-chat log.jsonl: a
@@ -715,9 +745,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json        emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
+                          [--keep-warm]
       Stop finished sessions, sessions idle past N hours (default: 12),
       sessions stuck on the concurrent-session overlay, and fb-* sessions
       whose worktree no longer exists. Busy and approval panes are skipped.
+      --keep-warm skips a finished session marked warm while its paid hour is
+      still open (it prints `skip ... reason=warm`), and stops one whose hour
+      has expired. Without it a warm session is stopped like any other
+      finished one.
       --prune-worktrees also prints the git worktree remove / git branch -d
       command for each stopped session except a refused one; it never runs
       the command. Worktrees and branches are never removed. --all is still
@@ -786,6 +821,13 @@ Notes:
     JSON) rather than one being corrected. A session the tool did not start,
     or one whose first send was not proven, is unknown; the account balance
     and the process start are never used to guess the boundary.
+  - --keep-warm marks the worktree in .supervisor-warm and leaves the
+    finished session alive; the hour window is the boundary, not a timer in
+    the tool. `start --evict-warm` frees a slot at the --max-sessions limit
+    only from warm sessions, expired first and then the one with the least
+    remaining time; it never evicts a working session. `gc --keep-warm` is
+    the other reaper. Stopping a session (gc, stop, autostop) removes the
+    marker, because the slot it held is gone.
   - A brief is hashed into .supervisor-briefs.jsonl (last 20 kept) before it
     is typed; a repeat inside that window is a hard error and sends nothing,
     because Freebuff treats a repeated message as scripted use and counts a

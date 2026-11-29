@@ -256,6 +256,61 @@ check contains "$(cat "$TMP/reuse.out")" '"hour": "expired"'
 check contains "$(cat "$TMP/reuse.out")" '"sent": false'
 check contains "$(cat "$TMP/reuse.out")" '"reason": "needs-new-hour"'
 
+# ---- start --reuse is the warm pool's consumer (#130) ----
+
+launch_warm() {
+    rm -f "$FAKE_DIR/pane_after_send"
+    printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
+    printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+    if FREEBUFF_START_JITTER=0 launch_brief "$1" "$2" --no-gh --keep-warm \
+        >"$TMP/start.out" 2>&1; then
+        rc=0
+    else
+        rc=$?
+    fi
+    printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+    rm -f "$FAKE_DIR/turn_pane"
+    return "$rc"
+}
+
+if launch_warm test-warm-reuse 2201; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_WARM="$REPO/.worktrees/test-warm-reuse"
+check test -f "$WT_WARM/.supervisor-warm"
+printf 'state=done\n' >"$WT_WARM/.agent-result"
+ready_reuse
+if bash "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2201 \
+    --branch test/test-warm-reuse --submit-timeout 5 --ready-poll 0.5 --no-gh \
+    >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/reuse.out")" \
+    'reuse=fb-test-warm-reuse generation=2 issue=2201 hour=active sent=yes'
+check contains "$(last_literal)" 'Issue #2201'
+check contains "$(cat "$WT_WARM/.task.md")" 'generation=2'
+check test -f "$WT_WARM/.supervisor-warm"
+
+# The same session and the same branch are required: a warm hold is not a
+# shortcut across issues or across a branch it never had.
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2202 \
+    --branch test/test-warm-reuse >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'belongs to issue #2201, not #2202'
+check test ! -s "$FAKE_DIR/sent"
+
+if bash "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2201 \
+    --branch test/other >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'is on branch test/test-warm-reuse, not test/other'
+check test ! -s "$FAKE_DIR/sent"
+
+if bash "$TOOL" --root "$REPO" start --reuse test-reuse --issue 2001 \
+    --branch test/test-reuse >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'is not warm'
+check test ! -s "$FAKE_DIR/sent"
+
 # ---- the help names the verb and the alias ---- #
 
 out=$(bash "$TOOL" --help 2>&1)

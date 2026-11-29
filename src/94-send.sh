@@ -361,11 +361,12 @@ stop() {
 
     if ! "$tmux" has-session -t "fb-$name" 2>/dev/null; then
         # The session may already be gone after a refused launch; stop is
-        # still the action that clears the recorded refusal. A cast it left
-        # is settled here too, so a session killed outside the tool still ends
-        # gzipped and named.
+        # still the action that clears the recorded refusal and any warm
+        # marker for a slot nobody holds. A cast it left is settled here too,
+        # so a session killed outside the tool still ends gzipped and named.
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
+        warm_clear "$ROOT/.worktrees/$name"
         note "stopped=no (fb-$name not running)"
         return 0
     fi
@@ -375,6 +376,7 @@ stop() {
         "$tmux" kill-session -t "fb-$name"
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
+        warm_clear "$ROOT/.worktrees/$name"
         note "stopped=fb-$name"
         # A plain stop is a state change too: the issue must not keep saying
         # status:working for a session that is gone.

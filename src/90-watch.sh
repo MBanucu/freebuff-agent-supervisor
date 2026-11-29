@@ -4,7 +4,11 @@
 # follow, across every live session at once, into one ledger.
 reap() {
     # reap NAME REASON [EXTRA] -> record evidence under .worktrees, then kill
-    local name="$1" reason="$2" extra="${3:-}" session="fb-$name"
+    local name="$1" reason="$2" extra="${3:-}"
+    # Split from the line above: a local list expands every value before any
+    # assignment takes effect, so `fb-$name` there read the caller's name (or
+    # an empty one when start evicts another session).
+    local session="fb-$name"
     local wt="$ROOT/.worktrees/$name" log branch="" tmux pr=unknown slug dirty=no
     local pane="" retries
     tmux=$(tmux_bin 2>/dev/null || true)
@@ -66,6 +70,9 @@ reap() {
     record_finish "$wt"
     # The stop is what ends a refusal; the sentence stays in the log above.
     clear_refusal "$wt"
+    # A warm hold ends with the slot it kept: no later start --reuse may read
+    # a marker for a session that is no longer running.
+    warm_clear "$wt"
 
     local gstate
     case "$reason" in
@@ -324,12 +331,13 @@ watch() {
 }
 
 autostop() {
-    local name="" idle=120 poll=5 timeout=0 rc=0
+    local name="" idle=120 poll=5 timeout=0 keep_warm=0 rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-seconds) idle=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --timeout) timeout=${2:-}; shift 2 ;;
+            --keep-warm) keep_warm=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "autostop: unsupported argument: $1" ;;
             *) name=$1; shift ;;
@@ -345,10 +353,48 @@ autostop() {
     case "$rc" in
         # 0 is done or the idle window; 3 and 4 are the result file's blocked
         # and failed. All three end the run, so the watcher still stops the
-        # session; the exit status keeps the outcome distinguishable.
-        0|3|4) reap "$name" "$(session_state "$name")" ;;
+        # session; the exit status keeps the outcome distinguishable. With
+        # --keep-warm the stop waits for the paid hour instead.
+        0|3|4)
+            if [ "$keep_warm" = 1 ]; then
+                warm_wait "$name" "$poll"
+            else
+                reap "$name" "$(session_state "$name")"
+            fi
+            ;;
     esac
     return "$rc"
+}
+
+warm_wait() {
+    # warm_wait NAME POLL -> keep a finished session alive until the paid hour
+    # it bought ends, then stop it (#130). Only autostop --keep-warm waits:
+    # start --keep-warm writes the marker and lets gc --keep-warm or the next
+    # start --evict-warm free the slot. An hour that is already expired is
+    # stopped at once, and an unknown one is left alone (there is no boundary
+    # to trust) with the marker so gc can report it.
+    local name=${1-} poll=${2:-5} wt deadline now tmux
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || { reap "$name" warm; return 0; }
+    warm_record "$wt" || true
+    hour_window "$name" 0
+    note "warm=kept name=$name hour=$HOUR_STATE until=${HOUR_ENDS_AT:--} remaining=${HOUR_REMAINING:--}"
+    case "$HOUR_STATE" in
+        expired) reap "$name" warm-expired ; return 0 ;;
+        active) ;;
+        *) return 0 ;;
+    esac
+    is_num "$poll" && [ "$poll" -ge 1 ] || poll=1
+    deadline=$(( $(date +%s) + HOUR_REMAINING ))
+    tmux=$(tmux_bin 2>/dev/null || true)
+    while :; do
+        now=$(date +%s)
+        [ "$now" -lt "$deadline" ] || break
+        [ -z "$tmux" ] ||
+            "$tmux" has-session -t "fb-$name" 2>/dev/null || break
+        sleep "$poll"
+    done
+    reap "$name" warm-expired
 }
 
 notify() {
@@ -377,6 +423,58 @@ notify() {
     turn_log_poll "$name"
 }
 
+warm_evict_one() {
+    # warm_evict_one TMUX -> 0 after stopping one warm session for its slot,
+    # 1 when none may be evicted (#130). The order is the pool's contract: an
+    # expired hour first, then the least remaining time, and an unknown window
+    # last (it is not evidence of an expiry). A session is a candidate only
+    # when it is live, marked warm and finished; a `working` session is never
+    # evicted. The hour record beside the worktree is the source, the same one
+    # reuse reads, so eviction cannot invent a boundary from the account's
+    # balance. Sets WARM_EVICT_NAME and WARM_EVICT_REASON.
+    local tmux=${1:-} name wt state rank remaining take best='' best_rank=9
+    local best_remaining=''
+    WARM_EVICT_NAME=''
+    WARM_EVICT_REASON=''
+    [ -n "$tmux" ] || return 1
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        name=${name#fb-}
+        wt="$ROOT/.worktrees/$name"
+        warm_marked "$wt" || continue
+        "$tmux" has-session -t "fb-$name" 2>/dev/null || continue
+        state=$(session_state "$name")
+        state_is_terminal "$state" || continue
+        hour_window "$name" 0
+        case "$HOUR_STATE" in
+            expired) rank=0; remaining=0 ;;
+            active) rank=1; remaining=$HOUR_REMAINING ;;
+            *) rank=2; remaining='' ;;
+        esac
+        take=0
+        if [ -z "$best" ] || [ "$rank" -lt "$best_rank" ]; then
+            take=1
+        elif [ "$rank" -eq "$best_rank" ] && [ "$rank" -eq 1 ] &&
+            [ "$remaining" -lt "$best_remaining" ]; then
+            take=1
+        fi
+        if [ "$take" = 1 ]; then
+            best=$name
+            best_rank=$rank
+            best_remaining=$remaining
+        fi
+    done <<<"$(live_sessions)"
+    [ -n "$best" ] || return 1
+    WARM_EVICT_NAME=$best
+    case "$best_rank" in
+        0) WARM_EVICT_REASON=warm-expired ;;
+        1) WARM_EVICT_REASON=warm-evict ;;
+        *) WARM_EVICT_REASON=warm-unknown ;;
+    esac
+    reap "$best" "$WARM_EVICT_REASON"
+    return 0
+}
+
 gc() {
     # Worktree removal is never automatic: --prune-worktrees only prints the
     # cleanup commands. A refused launch is never offered for pruning, because
@@ -384,12 +482,13 @@ gc() {
     # the agent's edits. A session whose worktree is already gone has nothing
     # left to review, so plain gc stops it instead of leaving the vendor slot
     # held behind --all.
-    local idle_hours=12 dry=0 prune=0
+    local idle_hours=12 dry=0 prune=0 keep_warm=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-hours) idle_hours=${2:-}; shift 2 ;;
             --dry-run) dry=1; shift ;;
             --prune-worktrees) prune=1; shift ;;
+            --keep-warm) keep_warm=1; shift ;;
             --all) shift ;;  # accepted for compatibility; orphans are default
             -h|--help) usage; exit 0 ;;
             *) die "gc: unsupported argument: $1" ;;
@@ -397,10 +496,16 @@ gc() {
     done
     is_num "$idle_hours" || die "gc: --idle-hours must be a number"
 
-    local tmux now wt name session state idle_secs branch planned
-    local names=() orphans=() listed
+    local tmux now wt name session state idle_secs branch planned reason
+    local names=() orphans=() listed acct=0
     tmux=$(tmux_bin) || die "gc: tmux not found"
     now=$(date +%s)
+    # The account's row names the account's one active session, not one of
+    # several, so it is only read when the table has exactly one live row —
+    # the same rule sessions uses.
+    if [ "$keep_warm" = 1 ] && [ "$(live_session_count)" = 1 ] && account_read; then
+        acct=1
+    fi
 
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
@@ -425,13 +530,33 @@ gc() {
                 ;;
             done|blocked|failed)
                 # All three are a finished agent: blocked and failed still stop
-                # the session, and the reason names the result state.
+                # the session, and the reason names the result state. With
+                # --keep-warm a marked session whose hour is still open is the
+                # one exception; an expired one is stopped, and an unknown
+                # window is skipped because it is not evidence of an expiry.
+                reason=$state
+                if [ "$keep_warm" = 1 ] &&
+                    warm_marked "$ROOT/.worktrees/$name"; then
+                    hour_window "$name" "$acct"
+                    case "$HOUR_STATE" in
+                        active)
+                            note "skip name=$name reason=warm remaining=${HOUR_REMAINING}s until=${HOUR_ENDS_AT:--}"
+                            continue
+                            ;;
+                        expired) reason=warm-expired ;;
+                        *) reason=warm ;;
+                    esac
+                    if [ "$reason" = warm ]; then
+                        note "skip name=$name reason=warm state=unknown"
+                        continue
+                    fi
+                fi
                 planned=1
                 if [ "$dry" = 1 ]; then
-                    note "would-stop name=$name reason=$state"
+                    note "would-stop name=$name reason=$reason"
                 else
-                    note "stop name=$name reason=$state"
-                    reap "$name" "$state"
+                    note "stop name=$name reason=$reason"
+                    reap "$name" "$reason"
                 fi
                 ;;
             refused)

@@ -11,7 +11,9 @@ bytes, and the rest of the control range becomes `\u00XX`.
 is nothing to report. `state` is the table's STATE column: the live session
 state when it is running, the result state when it has stopped, so `state` can
 read `done` while `result` reads `blocked` — RESULT is what the agent wrote, not
-what the pane is doing.
+what the pane is doing. `warm` is the WARM column: `true` only for a live
+session whose slot `--keep-warm` deliberately keeps, which is a different fact
+from `finished` (the agent is done). Its boundary is the same `hour` object.
 
 ```json
 [
@@ -21,6 +23,7 @@ what the pane is doing.
     "source": "pane",
     "idle_seconds": null,
     "finished": false,
+    "warm": false,
     "watcher": "pid:123",
     "wake_lock": "acquired",
     "model": {

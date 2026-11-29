@@ -38,7 +38,7 @@
 #     account_pool_body, account_price_hours, account_daily_json, account_models,
 #     hours_over_budget, hours_remaining, hours_read, hour_iso, hour_epoch,
 #     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason,
-#     refusal_notes
+#     warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, send_form,
@@ -80,7 +80,7 @@
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
-#     reap, watch_run, watch, autostop, notify, gc
+#     reap, watch_run, watch, autostop, warm_wait, notify, warm_evict_one, gc
 #   the state monitor:
 #     monitor_field, monitor_history, monitor_first_seen, monitor_record,
 #     monitor_print, monitor_append, monitor_window, monitor_evidence,
