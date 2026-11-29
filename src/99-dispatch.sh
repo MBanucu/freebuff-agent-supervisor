@@ -50,6 +50,7 @@ case "$cmd" in
     monitor) monitor "$@" ;;
     gc) gc "$@" ;;
     stop) stop "$@" ;;
+    finish) finish "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;

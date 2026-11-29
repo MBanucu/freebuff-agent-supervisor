@@ -376,6 +376,8 @@ spawn-freebuff-agent monitor --once      # one scan, for cron
 spawn-freebuff-agent monitor             # follow every live session
 spawn-freebuff-agent stop 103-example            # hard kill
 spawn-freebuff-agent stop 103-example --graceful # end the turn first
+spawn-freebuff-agent finish 103-example --dry-run  # print the recipe
+spawn-freebuff-agent finish 103-example          # commit, merge, check, push, PR
 spawn-freebuff-agent gc --dry-run
 ```
 
@@ -652,6 +654,34 @@ these as `finished=`, and `gc` is the command that frees them: their result is
 already recorded, so nothing is lost by stopping them.
 
 `stop` only kills the tmux session; the worktree and branch remain.
+
+`finish NAME` turns a worktree whose agent turn ended into a PR without a new
+vendor session: no TUI, no account slot and no paid hour. That is the case the
+released-session and idle-turn worktrees leave behind — a substantial diff, no
+`.agent-result` and no PR. It runs the five steps a reviewer ran by hand:
+commit whatever is staged or dirty (`git add -A`; the subject is the brief's
+title with ` (#issue)`, and the body only says why the commit exists), merge
+the base ref (`origin/main` when it exists, else `main`), rebuild with
+`./build.sh` and `./build.sh --check`, run the area the branch touched
+(`--area A` names `test/A.sh`, and a rebuild that changes the artifact is
+committed as `chore: rebuild the artifact (#N)`), then push the branch and run
+`gh pr create` with the check count in the body. `--no-merge` and `--no-build`
+skip those steps and `--dry-run` prints the plan, including the composed
+subject, without writing. The result is one line,
+`finish=pr name=… branch=… commit=… merged=… checks=N pr=N url=…`; `--json`
+emits the same fields as one object.
+
+A worktree that still has a live session is refused (`use send or stop
+first`), as is a clean tree with no commit of its own (`finish: nothing to
+finish`), an open PR for the branch (`pr=N url=…`), a missing `gh` or remote,
+and an issue it cannot name. A merge conflict stops with `finish=no
+reason=conflict files=…` and leaves the conflict in place: `finish` never picks
+a side with `-X ours` or `-X theirs`. A failing area opens no PR, prints the
+`FAIL` lines and keeps the worktree and branch. On success the branch is
+pushed, `.agent-result` records `state=done`, the PR URL, the commit and the
+checks, so `status` reads the finished run afterwards; the brief, the result,
+the refusal and the other run evidence are excluded from git and never
+committed. Like every other subcommand, run it from the main checkout.
 
 ## Machine-readable output
 
