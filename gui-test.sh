@@ -39,6 +39,11 @@ fi
 # needs the temp repo and fixtures that test/lib.sh provides.
 . "$(dirname -- "$0")/test/lib.sh"
 
+# A route that shells out to `sessions` (`/api/sessions`, `/`) gets SLOW_MAX;
+# a leaf route keeps 10 s. On a loaded phone one `sessions` read can outlast a
+# 10 s wall, and these checks are about the answer, not its latency (#294).
+SLOW_MAX=30
+
 # One suite at a time, shared with the CLI runner (#160).
 suite_lock_acquire 'gui suite' "${no_wait:-wait}"
 suite_header 'gui suite'
@@ -216,7 +221,7 @@ check test "$(sed -n 's/^read_only=//p' "$TMP/main.out")" = no
 
 # /api/sessions is `sessions --json` verbatim: same rows, same keys, orphan
 # included, so a GUI cannot invent a row the CLI does not list.
-code=$(curl -sS --max-time 10 -o "$TMP/api.json" -w '%{http_code}' \
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/api.json" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" "$base/api/sessions" || true)
 check test "$code" = 200
 check json_ok "$(cat "$TMP/api.json")"
@@ -262,7 +267,7 @@ check test "$code" = 404
 # cannot express frame-ancestors or base-uri) and every response carries it,
 # including the ones that exist only to say no.
 port=${base##*:}
-code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/h200" -w '%{http_code}' \
+code=$(curl -sS --max-time "$SLOW_MAX" -o /dev/null -D "$TMP/h200" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" "$base/" || true)
 check test "$code" = 200
 check_security_headers "$TMP/h200"
