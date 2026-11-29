@@ -1205,7 +1205,7 @@ models() {
     # read, and names a rejected token rather than an unknown list.
     local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
     local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
-    local count=0 free_n=0 first=1 note_account=''
+    local count=0 free_n=0 queued_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -1361,18 +1361,30 @@ models() {
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
             first=0
-            printf '    {"name": %s, "hours": %s, "price": %s}' \
+            local queue_state=clean
+            if model_memory_queued "$n"; then
+                queue_state=queued
+                queued_n=$((queued_n + 1))
+            fi
+            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s}' \
                 "$(json_str "$n")" "$(json_str "$(model_hours_cost "$pr")")" \
-                "$(json_str "$pr")"
+                "$(json_str "$pr")" "$(json_str "$queue_state")"
         done <<<"$rows"
-        printf '\n  ]\n}\n'
+        printf '\n  ],\n  "queued": %s\n}\n' "$queued_n"
         return 0
     fi
     [ -z "$note_account" ] || note "account=$note_account"
     while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
-        printf 'model=%s hours=%s\n' "$n" "$(model_hours_cost "$pr")"
+        # A model the set remembers queueing today is marked, not presented as
+        # an equal free choice: the launch and the queue policy skip it (#269).
+        local suffix=''
+        if model_memory_queued "$n"; then
+            suffix=' queue=queued'
+            queued_n=$((queued_n + 1))
+        fi
+        printf 'model=%s hours=%s%s\n' "$n" "$(model_hours_cost "$pr")" "$suffix"
     done <<<"$rows"
-    printf 'models=%s session=%s\n' "$count" "$session"
+    printf 'models=%s session=%s queued=%s\n' "$count" "$session" "$queued_n"
 }
 

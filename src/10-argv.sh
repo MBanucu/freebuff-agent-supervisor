@@ -189,6 +189,12 @@ REFUSAL_WINDOW=40
 # other ledgers and is rotated, because a phone has no room for an unbounded
 # one: at --ledger-max-bytes it is renamed to <path>.1 and a fresh file starts.
 STATE_LEDGER='.state-monitor.jsonl'
+# The append-only transition ledger (#261): one line per transition, with UTC
+# time, name, from, to, evidence, model, position, attempt and the action
+# taken. The queue policy writes one entry per model switch here instead of a
+# second log, and reads it back to keep the 2-switch budget across processes.
+STATE_TRANSITIONS='.supervisor-transitions.jsonl'
+TRANSITION_LEDGER_MAX=1048576
 # Filing a state issue (#44) is opt-in and never files twice. The label set on
 # GitHub is the shared memory; this ledger is the local second layer, so a
 # network failure or a second machine cannot produce a duplicate. --ignore-fp
@@ -270,6 +276,21 @@ MODEL_PICKER_POLL=0.5
 # Up to this many arrow keys before the walk is called stuck. The real list is
 # a few screens long, so this is a runaway guard, not a limit on the list.
 MODEL_PICKER_STEPS=40
+# The capacity-queue policy (#269). A queued turn produces nothing, so the
+# actor waits this many seconds for the queue to clear and then leaves the
+# model. The queue's own ETA short-circuits the wait when the first sighting
+# already says it would outlast the budget. At most QUEUE_SWITCH_MAX switches
+# per session, counted in the transition ledger, then a verdict and no more
+# keys. `--queue-wait SECONDS` sets the wait on start, watch and send.
+QUEUE_WAIT=120
+QUEUE_SWITCH_MAX=2
+# The models observed queueing today, kept with #259's observed-cost set in
+# one file rather than a second cache. Tab separated, fixed columns so a model
+# name may carry spaces:
+#   date<TAB>model<TAB>queue<TAB>cost<TAB>ts
+# `queue` is `queued` or `-`, `cost` is `free|costs|-` and only lines carrying
+# today's UTC date count, so the midnight reset is the set's own reset.
+MODEL_MEMORY='.supervisor-models'
 # Set by model_resolve: the entry --model named, its price line, and why a
 # name matched nothing. Set by model_choose: the seconds the switch took.
 MODEL_RESOLVED=''
@@ -354,6 +375,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          chat title change (default: 20); a brief that never
                          proves submission is reported as sent=no and the
                          session is stopped, never retyped
+      --queue-wait N     seconds a queued brief waits for the capacity queue
+                         to clear before the model is changed (default: 120).
+                         The queue's own ETA short-circuits the wait: an
+                         `about 300s` line switches at once. At most 2
+                         switches per session, then queue=exhausted with the
+                         model, position and waited seconds, and no more
+                         keys. The session and the parked brief are kept.
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
@@ -427,7 +455,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          the rate is the account's prices map and the
                          picker's own line when that names no model, and
                          the budget is the account's figure or the one the
-                         picker draws.
+                         picker draws. Without --model, a launch whose
+                         observed-model set remembers a queued model today
+                         prefers a zero-hour entry the set does not remember
+                         queueing and prints `model=<name> ... queue=clean`;
+                         when every one of them is remembered it prints
+                         `model=none queue=all-queued` and launches on the
+                         client's own model anyway.
       --no-gh            do not label or comment on the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
@@ -770,8 +804,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       `send=fb-NAME sent=yes|no proof=... elapsed=...s`, with reason=no-turn
       when the composer never cleared or no turn began (nothing is retyped and
       the pane is left for inspection). A pane already mid-turn queues the
-      text: that is sent=yes proof=queued queued=yes, not a failure. A pane on
-      the concurrent-session, hours or released-session overlay is refused
+      text: that is sent=yes proof=queued queued=yes, not a failure. A queued
+      text then gets the bounded policy: it waits --queue-wait seconds, leaves
+      the model for a clean zero-hour one, and re-sends the text, or prints
+      queue=exhausted after 2 switches and sends nothing more. A pane on the
+      concurrent-session, hours or released-session overlay is refused
       instead of typed into; a released pane is refused with reason=released
       and the hint that names --retry-released. `send --new ...` is an
       alias for reuse. --json emits name, sent, proof, queued, reason and
@@ -781,10 +818,15 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --submit-timeout N  seconds after the Enter to see the text accepted
                           (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
+      --queue-wait N      seconds a queued text waits before the model is
+                          changed (default: 120; 0 switches at once). The
+                          queue's ETA on the first sighting short-circuits
+                          it, and at most 2 switches are spent per session.
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent send NAME --model TARGET TEXT
                                  [--submit-timeout N] [--poll N]
+                                 [--queue-wait N]
       Leave a turn parked in the vendor's capacity queue (#267) instead of
       queueing TEXT behind it: Escape to abandon the parked turn, /model, the
       same verified picker walk `start --model` uses, then TEXT. Nothing is
@@ -794,9 +836,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       or a `Paid plan` entry stops the transition with one line,
       `queue=left session=... from=... to=... steps=... switched=... sent=...`,
       and sends no further keys. The re-send keeps the plain send's proof: the
-      line ends proof=turn-began, or proof=queued when the new model queues
-      too (exit 2) for the policy in #269 to decide. Exit 1 means the
-      transition stopped and the pane is left for inspection.
+      line ends proof=turn-began, or the bounded policy continues when the
+      new model queues too (--queue-wait, at most 2 switches per session,
+      then queue=exhausted and exit 2). Exit 1 means the transition stopped
+      and the pane is left for inspection.
 
   spawn-freebuff-agent send NAME --resume TEXT [--new-hour] [--assume-hour]
                                                [--max-sessions N]
@@ -812,7 +855,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
                                  [--assume-hour] [--submit-timeout N]
-                                 [--poll N] [--max-sessions N] [--no-gh] [--json]
+                                 [--poll N] [--queue-wait N]
+                                 [--max-sessions N] [--no-gh] [--json]
       Send `/new <brief>` into a live session so the next task uses the paid
       hour the session already bought, without a new worktree, branch or
       admission. It refuses a working or unknown pane (that is send's job),
@@ -840,17 +884,26 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --submit-timeout N  seconds after the Enter to see the turn begin or
                           the chat title change (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
+      --queue-wait N      apply the queue policy to a /new that lands in the
+                          capacity queue, like send (default: 120)
       --max-sessions N    jitter the send when N > 1, like start
       --no-gh             do not move the issue's status:* label back
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
+                              [--queue-wait N]
                               [--retry-released [--max-retries N]]
       Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
       past the window, 1 on timeout, 2 when the session is gone, 3 when the
       agent reported blocked and 4 when it reported failed. Never stops
-      anything.
+      anything. A capacity queue gets one bounded attempt per run: wait
+      --queue-wait seconds, change the model, or print queue=exhausted; the
+      ledger's 2-switch budget is shared with send and start, so a watcher
+      cannot loop on a queue.
+      --queue-wait N
+                  seconds a queue waits before the model is changed
+                  (default: 120; 0 switches at once)
       --retry-released
                   when a poll sees the released-session overlay (its
                   `This session was released` / `Enter: retry` pair), send
@@ -1115,6 +1168,19 @@ Notes:
     because Freebuff treats a repeated message as scripted use and counts a
     strike against the account. A brief the vendor refused is marked in the
     same ledger, kept past the window and never sent again.
+  - A capacity queue (the `is busy — you're #N in the queue` line) is not a
+    turn, so start, send, reuse and watch apply one bounded policy: wait
+    --queue-wait seconds without pressing a key, then leave the model for a
+    clean zero-hour entry and re-send the held text (watch has none, so the
+    switch is the action). The queue's own ETA short-circuits the first
+    wait. At most 2 switches per session, counted in
+    .supervisor-transitions.jsonl; after that the actor prints
+    `queue=exhausted model=<name> position=<N> waited=<Ns> switches=2`,
+    types nothing more, and start/send keep the parked message rather than
+    losing it. Models seen queueing are remembered for the day in
+    .supervisor-models (one file with the observed-cost set), which makes
+    `models --free` mark `queue=queued` and a launch without --model prefer
+    a clean zero-hour entry.
   - Before a launch creates anything, start asks the account API for the
     remaining hours (the reader behind hours --source account) and refuses an
     empty budget as refused=hours with the reset time, without spending a

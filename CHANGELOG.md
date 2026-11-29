@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--queue-wait N` puts one bounded policy on the vendor's capacity queue for
+  `start`, `send`, `reuse` and `watch`: wait up to N seconds (default 120)
+  without a key, leave the model for a clean zero-hour entry, and re-send the
+  held text, with the queue's ETA short-circuiting the first wait. Two
+  switches per session at most, counted in `.supervisor-transitions.jsonl`,
+  then `queue=exhausted model=... position=... waited=...s switches=2` and no
+  more keys. Models seen queueing are remembered for the day in
+  `.supervisor-models`, so `models --free` marks them `queue=queued` and a
+  launch without `--model` prefers a clean zero-hour entry (#269).
 - `send NAME --model TARGET TEXT` leaves a turn parked in the vendor's
   capacity queue instead of queueing behind it: Escape, `/model`, the same
   verified picker walk `start --model` uses, then the caller's text, reported

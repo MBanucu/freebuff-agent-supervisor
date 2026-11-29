@@ -176,17 +176,25 @@ worktree_issue() {
 queue_leave() {
     # queue_leave TMUX SESSION NAME TARGET HELD TIMEOUT POLL ->
     # 0 when HELD began a turn on another model, 1 when the transition stopped,
-    # 2 when HELD was accepted but queued again. The vendor parks a queued turn
-    # (#267) and the hour is charged at submit, so leaving costs nothing:
-    # Escape, /model, the picker walk #125 already trusts, then HELD. HELD comes
-    # from the caller and is never read back from scrollback; a step that fails
-    # sends no further keys and says where it stopped (#268).
+    # 2 when HELD was accepted but queued again (or, with no HELD, when the new
+    # model queues too). The vendor parks a queued turn (#267) and the hour is
+    # charged at submit, so leaving costs nothing: Escape, /model, the picker
+    # walk #125 already trusts, then HELD. HELD comes from the caller and is
+    # never read back from scrollback; a step that fails sends no further keys
+    # and says where it stopped (#268). TARGET may be empty: the picker then
+    # chooses a clean zero-hour model other than the one being left, so the
+    # queue policy and `send --model` share this one walk (#269). With an empty
+    # HELD the switch is the whole action and nothing is typed after it.
     local tmux=$1 session=$2 name=$3 want=$4 held=$5 timeout=$6 poll=$7
     local wt="$ROOT/.worktrees/$name" pane from steps='esc' polls i=0
-    local proof='' rc=0 title_before
+    local proof='' rc=0 title_before queue_line position attempt
     pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
     from=$(model_footer "$pane")
-    if [ "$(model_norm "$from")" = "$(model_norm "$want")" ]; then
+    queue_line=$(first_match "$QUEUE_RE" "$pane")
+    position=$(printf '%s\n' "$queue_line" |
+        grep -oE '#[0-9]+' | head -n 1 | tr -d '#' || true)
+    if [ -n "$want" ] &&
+        [ "$(model_norm "$from")" = "$(model_norm "$want")" ]; then
         note "queue=left session=$session from=$from to=$want steps=none switched=no sent=no reason=same-model"
         return 1
     fi
@@ -208,14 +216,32 @@ queue_leave() {
         note "queue=left session=$session from=$from to=$want steps=esc switched=no sent=no reason=draft-dirty"
         return 1
     fi
-    if ! model_choose "$tmux" "$session" "$wt" "$want"; then
-        note "queue=left session=$session from=$from to=$want steps=esc,model switched=no sent=no reason=no-target detail=$MODEL_ERROR"
+    if ! model_choose "$tmux" "$session" "$wt" "$want" "$from"; then
+        note "queue=left session=$session from=$from to=${want:-auto} steps=esc,model switched=no sent=no reason=no-target detail=$MODEL_ERROR"
         return 1
     fi
     steps='esc,model,walk,select'
     if printf '%s\n' "$MODEL_PRICE" | grep -qi 'paid plan'; then
         note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=paid-plan"
         return 1
+    fi
+    # One ledger entry per transition (#261), written by the transition itself
+    # so an explicit `send --model` and the policy's automatic choice share it.
+    # The policy reads these lines back instead of a counter, so the 2-switch
+    # budget spans a send and a later watch of the same session (#269).
+    attempt=$(( $(transition_count "$name" model-switch) + 1 ))
+    transition_append "$name" "$session" queueing model-switch "$from" \
+        "$position" "$attempt" switch
+    model_memory_queued "$from" || model_memory_note queued - "$from"
+    if [ -z "$held" ]; then
+        # watch has no held text: the switch itself is the action, and the
+        # parked turn is abandoned by the Escape. Nothing is typed after it.
+        if [ "$(evidence_field "$(classify_state "$name" "$REFUSAL_WINDOW" pane)" state)" = queueing ]; then
+            note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=no held=none proof=queued"
+            return 2
+        fi
+        note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=no held=none"
+        return 0
     fi
     title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
     "$tmux" send-keys -t "$session" -l "$held"
@@ -245,6 +271,73 @@ queue_leave() {
     return 0
 }
 
+QUEUE_LEFT=0
+
+queue_policy() {
+    # queue_policy TMUX SESSION NAME HELD TIMEOUT POLL WAIT ->
+    # 0 when the queue cleared or a switch began a turn, 1 when the transition
+    # stopped, 2 when the switch budget is exhausted (the verdict is printed).
+    # One loop for every caller that can meet the capacity queue: it waits
+    # without pressing a key, then leaves the model with queue_leave, and
+    # remembers the model it saw queueing. The wait is bounded by WAIT and by
+    # the queue's own ETA on the first sighting, so a 300s queue with a 120s
+    # budget switches at once instead of waiting out a wait that cannot help.
+    # The switch count is the transition ledger's, so the budget is one per
+    # session across processes; after QUEUE_SWITCH_MAX it prints the exhausted
+    # verdict and sends nothing more (#269). QUEUE_LEFT says a switch was made
+    # and a caller's earlier `proof=queued` is stale.
+    local tmux=$1 session=$2 name=$3 held=$4 timeout=$5 poll=$6 wait=$7
+    local started now block state qmodel qpos qeta deadline deadline_secs
+    local rc first=1 waited pane
+    QUEUE_LEFT=0
+    started=$(date +%s)
+    while :; do
+        block=$(classify_state "$name" "$REFUSAL_WINDOW" pane)
+        state=$(evidence_field "$block" state)
+        [ "$state" = queueing ] || return 0
+        qmodel=$(evidence_field "$block" queue_model)
+        qpos=$(evidence_field "$block" queue_position)
+        qeta=$(evidence_field "$block" queue_eta_s)
+        model_memory_queued "$qmodel" ||
+            model_memory_note queued - "$qmodel"
+        if [ "$(transition_count "$name" model-switch)" -ge "$QUEUE_SWITCH_MAX" ]; then
+            waited=$(( $(date +%s) - started ))
+            note "queue=exhausted model=${qmodel:--} position=${qpos:--} waited=${waited}s switches=$QUEUE_SWITCH_MAX"
+            return 2
+        fi
+        # Wait for the queue to clear before spending a switch. The first
+        # sighting trusts the queue's own ETA: when it already exceeds the
+        # budget, waiting would only burn the budget and the caller's time.
+        if [ "$first" = 1 ] && is_num "$qeta" && [ "$qeta" -gt "$wait" ]; then
+            :
+        else
+            now=$(date +%s)
+            deadline=$(( now + wait ))
+            while :; do
+                deadline_secs=$(( deadline - $(date +%s) ))
+                [ "$deadline_secs" -gt 0 ] || break
+                sleep "$poll"
+                block=$(classify_state "$name" "$REFUSAL_WINDOW" pane)
+                [ "$(evidence_field "$block" state)" = queueing ] ||
+                    return 0
+            done
+        fi
+        first=0
+        rc=0
+        queue_leave "$tmux" "$session" "$name" '' "$held" \
+            "$timeout" "$poll" || rc=$?
+        case "$rc" in
+            0) QUEUE_LEFT=1; return 0 ;;
+            2)
+                QUEUE_LEFT=1
+                # The new model queues too: decide again, still bounded by the
+                # ledger's count.
+                ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
 send() {
     # send NAME TEXT, or send NAME -- TEXT for text that starts with a dash.
     # `--` was previously taken as the text itself, so a message passed that
@@ -263,8 +356,9 @@ send() {
     # failure, because the turn it waits behind is the agent's own.
     local name='' text='' text_set=0 source='' file='' tmux pane arg line
     local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
-    local title_before sent queued_json refusal
+    local title_before sent queued_json refusal queue_rc=0
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
+    local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
     local new_hour=0 assume_hour=0 max_sessions=0 model_want='' model_mode=0
     for arg in "$@"; do
@@ -293,6 +387,7 @@ send() {
             --file) file=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
+            --queue-wait) queue_wait=${2:-}; shift 2 ;;
             --) shift; text="$*"; text_set=1; break ;;
             --resume) resume_mode=1; shift ;;
             --new-hour) new_hour=1; shift ;;
@@ -346,6 +441,8 @@ send() {
     [ "$submit_timeout" -ge 1 ] ||
         die "send: --submit-timeout must be at least 1 second"
     is_duration "$poll" || die "send: --poll must be a positive number of seconds"
+    is_num "$queue_wait" ||
+        die "send: --queue-wait must be a number of seconds (0 switches at once)"
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -397,8 +494,15 @@ send() {
         [ "$queued" = 1 ] ||
             die "send: --model is for a queued turn; fb-$name is not mid-turn"
         queue_leave "$tmux" "$session" "$name" "$model_want" "$text" \
-            "$submit_timeout" "$poll"
-        return $?
+            "$submit_timeout" "$poll" || queue_rc=$?
+        if [ "$queue_rc" = 2 ]; then
+            # The chosen model queues too. Continue under the same bounded
+            # policy rather than leaving the text parked: the first switch is
+            # already in the ledger, so at most QUEUE_SWITCH_MAX-1 remain.
+            queue_policy "$tmux" "$session" "$name" "$text" \
+                "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
+        fi
+        return "$queue_rc"
     fi
     # The chat title before the send is the baseline the proof compares against.
     title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
@@ -416,6 +520,18 @@ send() {
         sent_json=true
         # The signal that proved it is the queue, not a turn this send began.
         [ "$queued" = 0 ] || proof=queued
+        if [ "$queued" = 1 ]; then
+            # A parked turn is not work: apply the bounded queue policy. It
+            # waits without typing, leaves the model, and either proves the
+            # turn on the next one or prints the exhausted verdict (#269).
+            QUEUE_LEFT=0
+            queue_policy "$tmux" "$session" "$name" "$text" \
+                "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
+            if [ "$queue_rc" = 0 ] && [ "$QUEUE_LEFT" = 1 ]; then
+                queued=0
+                proof=turn-began
+            fi
+        fi
     elif [ "$submit_rc" -eq 2 ]; then
         reason=refused
         proof=''
@@ -469,6 +585,9 @@ send() {
         fi
         die "send: the follow-up did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the composer still holds the text or no turn began. No keys were retyped and the pane is left for inspection."
     fi
+    # A switch budget spent on a queue that never opened is the same verdict
+    # as `send --model`'s requeue: exit 2, with the verdict already printed.
+    [ "$queue_rc" -ne 2 ] || return 2
 }
 
 reuse() {
@@ -482,7 +601,7 @@ reuse() {
     # finished (#128).
     local name='' issue='' prompt_text='' allow_issue=0 new_hour=0 assume_hour=0
     local json=0 no_gh=0 poll="$READY_POLL" submit_timeout="$SUBMIT_TIMEOUT"
-    local max_sessions=0
+    local max_sessions=0 queue_wait="$QUEUE_WAIT" queue_rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -492,6 +611,7 @@ reuse() {
             --assume-hour) assume_hour=1; shift ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
+            --queue-wait) queue_wait=${2:-}; shift 2 ;;
             --max-sessions) max_sessions=${2:-}; shift 2 ;;
             --no-gh) no_gh=1; shift ;;
             --json) json=1; shift ;;
@@ -521,6 +641,8 @@ reuse() {
     [ "$submit_timeout" -ge 1 ] ||
         die "reuse: --submit-timeout must be at least 1 second"
     is_duration "$poll" || die "reuse: --poll must be a positive number of seconds"
+    is_num "$queue_wait" ||
+        die "reuse: --queue-wait must be a number of seconds (0 switches at once)"
 
     local tmux wt session state pane current_issue generation previous_result
     local branch brief brief_hash_value hour_state reason refusal
@@ -674,6 +796,17 @@ reuse() {
             note "reuse=$session generation=$generation issue=${issue:--} hour=$hour_state sent=no reason=$reason"
         fi
         die "reuse: Freebuff refused the brief: $refusal (not resent; pane kept for inspection at $wt)"
+    fi
+    if [ "$submit_rc" -eq 0 ]; then
+        # `/new` can land on a model at capacity just like a follow-up. The
+        # same policy applies, so reuse cannot loop on a queue either: it
+        # waits, switches within the shared budget, or prints the verdict.
+        queue_policy "$tmux" "$session" "$name" "/new $brief" \
+            "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
+        if [ "$queue_rc" != 0 ] && [ "$json" = 0 ]; then
+            [ "$queue_rc" = 2 ] && note "reuse=$session queue=exhausted" ||
+                note "reuse=$session queue=stopped"
+        fi
     fi
     if [ "$submit_rc" -ne 0 ]; then
         # The Enter was swallowed. Nothing is retyped and the session is not

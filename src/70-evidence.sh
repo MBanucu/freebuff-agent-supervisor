@@ -792,6 +792,65 @@ session_state() {
     printf '%s' "${first#state=}"
 }
 
+transition_ledger_file() {
+    # transition_ledger_file -> the append-only transition ledger (#261) in
+    # the repository root. The queue policy (#269) appends one line per model
+    # switch to it and reads the same lines back to keep one budget per
+    # session, instead of keeping a second log or a counter of its own.
+    printf '%s/%s' "$ROOT" "$STATE_TRANSITIONS"
+}
+
+transition_day() {
+    # transition_day -> today's UTC date, the scope of both the transition
+    # ledger's switch count and the remembered queue set.
+    date -u '+%Y-%m-%d'
+}
+
+transition_append() {
+    # transition_append NAME SESSION FROM TO MODEL POSITION ATTEMPT ACTION ->
+    # one ledger line, built whole before the append so a short write
+    # interleaves whole lines. Rotation renames first, like the monitor's
+    # ledger: a concurrent writer's open fd follows the file it opened.
+    local name=${1-} session=${2-} from=${3-} to=${4-} model=${5-}
+    local position=${6-} attempt=${7:-0} action=${8-}
+    local file line size
+    file=$(transition_ledger_file)
+    line=$(printf '{"ts":%s,"at":%s,"name":%s,"session":%s,"from":%s,"to":%s,"evidence":%s,"model":%s,"position":%s,"attempt":%s,"action":%s}' \
+        "$(date +%s)" "$(json_str "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")" \
+        "$(json_str "$name")" "$(json_str "$session")" \
+        "$(json_str "$from")" "$(json_str "$to")" \
+        "$(json_str capacity-queue)" "$(json_str "$model")" \
+        "$(json_str "$position")" "$attempt" "$(json_str "$action")")
+    mkdir -p "$(dirname -- "$file")" 2>/dev/null || true
+    if [ -f "$file" ]; then
+        size=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$size" || size=0
+        if [ "$size" -ge "$TRANSITION_LEDGER_MAX" ]; then
+            mv -f "$file" "$file.1" 2>/dev/null || true
+        fi
+    fi
+    (umask 077; printf '%s\n' "$line" >>"$file") 2>/dev/null || return 1
+    chmod 600 "$file" 2>/dev/null || true
+    return 0
+}
+
+transition_count() {
+    # transition_count NAME TO -> today's ledger entries for that name and
+    # transition, the number of switches a caller has already spent. Only
+    # today counts, so a name reused next week starts with a fresh budget.
+    local file day
+    file=$(transition_ledger_file)
+    day=$(transition_day)
+    [ -f "$file" ] || {
+        printf '0'
+        return 0
+    }
+    awk -v name="\"name\":\"${1-}\"" -v to="\"to\":\"${2-}\"" \
+        -v day="\"at\":\"$day" '
+        index($0, name) && index($0, to) && index($0, day) { n++ }
+        END { printf "%d", n + 0 }' "$file" 2>/dev/null || printf '0'
+}
+
 session_activity() {
     # session_activity NAME -> epoch of last tmux activity; fails when unknown
     local tmux activity
