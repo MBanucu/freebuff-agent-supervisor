@@ -85,8 +85,12 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     base=$(wait_listening "$TMP/gui.out" "$TMP/gui.err" "$gui_pid") || base=''
     check test -n "$base"
 
-    # /api/sessions is sessions --json, verbatim: the same rows the CLI lists
-    code=$(curl -sS --max-time 10 -o "$TMP/gui.body" -w '%{http_code}' \
+    # /api/sessions is sessions --json, verbatim: the same rows the CLI lists.
+    # Its bound is the slow route's, not a leaf route's 10 s: on a loaded
+    # machine `sessions` alone can outlast that, and this check is about the
+    # answer, not its latency (#294).
+    slow_max=30
+    code=$(curl -sS --max-time "$slow_max" -o "$TMP/gui.body" -w '%{http_code}' \
         -H 'Authorization: Bearer s3cret' "$base/api/sessions" || true)
     check test "$code" = 200
     check json_ok "$(cat "$TMP/gui.body")"
@@ -102,8 +106,9 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))' \
 print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     check test "$api_names" = "$cli_names"
 
-    # the dashboard is one page, escaped, with the orphan visibly worktree-less
-    code=$(curl -sS --max-time 10 -o "$TMP/gui.body" -w '%{http_code}' \
+    # the dashboard is one page, escaped, with the orphan visibly worktree-less;
+    # it shells out to `sessions` too, so it gets the same bound
+    code=$(curl -sS --max-time "$slow_max" -o "$TMP/gui.body" -w '%{http_code}' \
         -H 'Authorization: Bearer s3cret' "$base/" || true)
     check test "$code" = 200
     check contains "$(cat "$TMP/gui.body")" 'freebuff agents'
