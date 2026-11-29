@@ -460,7 +460,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          record the session as an asciicast v2 file at
                          .worktrees/<name>/session.cast (default: auto).
                          auto runs the vendor's `asciinema rec` when it is
-                         installed and the builtin writer otherwise (builtin
+                         installed and writes a v2 cast this tool replays,
+                         and falls back to the builtin writer otherwise
+                         (builtin
                          pipes the pane through this tool, off records
                          nothing). The file is gzipped when the session
                          ends, and .agent-result and `status --json` name it.
@@ -4402,16 +4404,43 @@ record_time() {
     printf '%d.%03d' "$((ms / 1000))" "$((ms % 1000))"
 }
 
+asciinema_v2() {
+    # asciinema_v2 BIN -> 0 when BIN records a cast this file's readers replay.
+    # The recorder is wrapped around the client, so a recorder that rejects its
+    # own flags exits before the TUI is drawn and the launch reads as "the
+    # session disappeared": asciinema 3 refuses --overwrite with --append, and
+    # 3 also writes an asciicast v3 header that `replay` does not read. The
+    # exact invocation is probed once, before a worktree is spent, against a
+    # throwaway file, and v2 is required so `auto` never records something the
+    # tool cannot replay.
+    local bin=${1-} dir probe rc=0 header
+    [ -n "$bin" ] || return 1
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/fb-asciinema.XXXXXX" 2>/dev/null) || return 1
+    probe="$dir/probe.cast"
+    "$bin" rec --append "$probe" -c true </dev/null >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        header=$(head -c 40 "$probe" 2>/dev/null || true)
+        case "$header" in
+            *'"version": 2'*|*'"version":2'*) rc=0 ;;
+            *) rc=1 ;;
+        esac
+    else
+        rc=1
+    fi
+    rm -rf "$dir" 2>/dev/null || true
+    return "$rc"
+}
+
 record_mode_resolve() {
     # record_mode_resolve MODE -> builtin, asciinema or off. `auto` prefers
-    # the vendor recorder only when it is installed, so a bare phone still
-    # records through the builtin writer.
+    # the vendor recorder only when it is installed and writes the v2 cast this
+    # tool replays, so a bare phone and an asciinema 3 both record through the
+    # builtin writer instead of a wrapper that dies at launch.
     case "${1:-auto}" in
         off) printf 'off' ;;
-        asciinema) printf 'asciinema' ;;
         builtin) printf 'builtin' ;;
-        *)
-            if [ -n "$(asciinema_bin)" ]; then
+        asciinema|*)
+            if asciinema_v2 "$(asciinema_bin)"; then
                 printf 'asciinema'
             else
                 printf 'builtin'
@@ -4838,6 +4867,7 @@ start() {
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
+    RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -4989,6 +5019,13 @@ start() {
     # `auto` is resolved once, before a worktree is spent, so the dry-run plan
     # names the recorder that would actually run.
     record_mode=$(record_mode_resolve "$record_want")
+    # An installed recorder this tool cannot use is named, never silently
+    # swapped: the line says why the vendor wrapper was not put around the
+    # client. It is derived here because the resolver runs in a subshell.
+    if [ "$record_mode" = builtin ] && [ "$record_want" != builtin ] &&
+        [ -n "$(asciinema_bin)" ]; then
+        RECORD_FALLBACK=1
+    fi
     # The brief and its identity are known before anything is created, so a
     # duplicate is a hard error rather than a spent worktree and a strike.
     sent=$(compose_brief "$name" "$branch" "$wt" "$issue" "$prompt_text")
@@ -5036,6 +5073,7 @@ start() {
             note 'record=off'
         else
             note "record=$record_mode file=$wt/$RECORD_FILE max_bytes=$record_max"
+            [ "$RECORD_FALLBACK" = 0 ] || note 'record=fallback reason=asciinema'
         fi
         note "brief_hash=$brief_hash_value"
         note "brief_chars=${#sent}"
@@ -5151,6 +5189,8 @@ start() {
     fi
 
     note "created=$wt"
+    [ "$RECORD_FALLBACK" = 0 ] ||
+        ready_note "$wt" 'record=fallback reason=asciinema'
     note "branch=$branch"
     [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
     note "task=$wt/.task.md"
@@ -5182,7 +5222,9 @@ start() {
     # The vendor recorder wraps the client instead of the pane, so asciinema
     # writes the file itself; the builtin writer is opened on the pane below.
     if [ "$record_mode" = asciinema ]; then
-        printf -v cmd '%q rec --overwrite --append %q -c %q' \
+        # --overwrite is refused alongside --append by asciinema 3, and a new
+        # worktree has no cast to replace, so the recorder only ever appends.
+        printf -v cmd '%q rec --append %q -c %q' \
             "$(asciinema_bin)" "$wt/$RECORD_FILE" "$cmd"
     fi
     # Stagger the launch itself, not only the send: a second client that
