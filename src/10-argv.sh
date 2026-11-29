@@ -783,6 +783,21 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --poll N            seconds between submission checks (default: 0.5)
       --json              emit one JSON object instead of the key=value line
 
+  spawn-freebuff-agent send NAME --model TARGET TEXT
+                                 [--submit-timeout N] [--poll N]
+      Leave a turn parked in the vendor's capacity queue (#267) instead of
+      queueing TEXT behind it: Escape to abandon the parked turn, /model, the
+      same verified picker walk `start --model` uses, then TEXT. Nothing is
+      reconstructed from scrollback, TEXT is the caller's. A target that is
+      the model already in the footer, a draft Escape did not clear (typing
+      would append to it), a picker that never opens, a name it cannot resolve
+      or a `Paid plan` entry stops the transition with one line,
+      `queue=left session=... from=... to=... steps=... switched=... sent=...`,
+      and sends no further keys. The re-send keeps the plain send's proof: the
+      line ends proof=turn-began, or proof=queued when the new model queues
+      too (exit 2) for the policy in #269 to decide. Exit 1 means the
+      transition stopped and the pane is left for inspection.
+
   spawn-freebuff-agent send NAME --resume TEXT [--new-hour] [--assume-hour]
                                                [--max-sessions N]
       Follow up a finished run: relaunch the session in its existing worktree

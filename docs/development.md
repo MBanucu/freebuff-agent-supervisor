@@ -98,6 +98,7 @@ Find the area that owns the behaviour:
 | `gui --serve` routes and actions | `test/wait-actions.sh` |
 | Hours read from a pane or the account API | `test/hours.sh` |
 | Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
+| Leaving a queued model: `send --model`, Escape, picker walk, re-send | `test/send-model.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | Finishing a dead worktree, its merge/conflict and the PR | `test/finish.sh` |
 | Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |

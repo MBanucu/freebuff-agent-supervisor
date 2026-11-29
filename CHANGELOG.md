@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `send NAME --model TARGET TEXT` leaves a turn parked in the vendor's
+  capacity queue instead of queueing behind it: Escape, `/model`, the same
+  verified picker walk `start --model` uses, then the caller's text, reported
+  as `queue=left from=... to=... steps=... switched=... sent=...` and only
+  proof=turn-began counting as success (#268).
 - `start --claims` checks the paths a session intends to edit with
   `concord check` before spending a worktree, fails with the claimant named,
   and records the paths in `.task.md`; the new `claims` command makes the same
