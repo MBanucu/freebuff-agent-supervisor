@@ -181,8 +181,13 @@ check test "$rc" -eq 0
 
 # ---- auto: the vendor recorder when installed, the builtin otherwise ---- #
 
+# A recorder that writes the v2 cast this tool replays is wrapped around the
+# client, and the probe's own invocation is the one the launch reuses.
 cat >"$TMP/bin/asciinema" <<'FAKE'
 #!/usr/bin/env bash
+# rec --append FILE -c CMD: write the header a v2 cast starts with.
+[ "$1" = rec ] || exit 64
+printf '%s\n' '{"version": 2, "width": 180, "height": 55}' >"$3"
 exit 0
 FAKE
 chmod +x "$TMP/bin/asciinema"
@@ -190,11 +195,53 @@ chmod +x "$TMP/bin/asciinema"
 if launch_brief test-auto 2104 --no-gh --record=auto >"$TMP/auto-start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 WT_AUTO="$REPO/.worktrees/test-auto"
-check contains "$(cat "$FAKE_DIR/launch")" ' rec --overwrite --append '
+check contains "$(cat "$FAKE_DIR/launch")" ' rec --append '
+check test -z "$(grep -F ' --overwrite ' "$FAKE_DIR/launch" || true)"
 check contains "$(cat "$FAKE_DIR/launch")" "$WT_AUTO/$RECORD_FILE"
 check contains "$(cat "$FAKE_DIR/launch")" '-c '
 check contains "$(cat "$WT_AUTO/.supervisor-record")" 'mode=asciinema'
 check test "$(grep -c '^open' "$FAKE_DIR/pipe" || true)" = 0
+
+# asciinema 3 refuses the launch wrapper's flags and writes a v3 header, so a
+# recorder that cannot serve this tool's casts must never be wrapped: the start
+# would spend a worktree and die before the pane was drawn.
+cat >"$TMP/bin/asciinema" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' '{"version":3,"term":{"cols":80,"rows":24}}' >"$3"
+exit 0
+FAKE
+chmod +x "$TMP/bin/asciinema"
+: >"$FAKE_DIR/launch"
+: >"$FAKE_DIR/pipe"
+if launch_brief test-v3 2110 --no-gh >"$TMP/v3-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_V3="$REPO/.worktrees/test-v3"
+check test -z "$(grep -F 'asciinema rec' "$FAKE_DIR/launch" || true)"
+check contains "$(cat "$WT_V3/.supervisor-record")" 'mode=builtin'
+check contains "$(cat "$WT_V3/.supervisor.log")" 'record=fallback reason=asciinema'
+check test -f "$WT_V3/$RECORD_FILE"
+if bash "$TOOL" --root "$REPO" stop test-v3 >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
+# A recorder that exits at once, the observed symptom of the flag clash, is the
+# same fallback: the pane still boots and records through the builtin writer.
+cat >"$TMP/bin/asciinema" <<'FAKE'
+#!/usr/bin/env bash
+echo "error: the argument '--overwrite' cannot be used with '--append'" >&2
+exit 2
+FAKE
+chmod +x "$TMP/bin/asciinema"
+: >"$FAKE_DIR/launch"
+: >"$FAKE_DIR/pipe"
+if launch_brief test-refuse 2111 --no-gh >"$TMP/refuse-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_REFUSE="$REPO/.worktrees/test-refuse"
+check test -z "$(grep -F 'asciinema rec' "$FAKE_DIR/launch" || true)"
+check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-refuse'
+check contains "$(cat "$WT_REFUSE/.supervisor-record")" 'mode=builtin'
+check contains "$(cat "$WT_REFUSE/.supervisor.log")" 'record=fallback reason=asciinema'
+if bash "$TOOL" --root "$REPO" stop test-refuse >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
 
 # The lookup is overrideable like tmux and freebuff, so a machine that has a
 # real asciinema still proves the fallback: a value that does not execute.
