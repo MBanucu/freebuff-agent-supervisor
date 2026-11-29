@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read, then a summary — so a reader can paint before the slow reads finish;
   `--phases 1|2|3` selects which reads run (#240).
 
+### Fixed
+
+- `gui --serve` always states whether terminal links are on, off or missing —
+  naming the ttyd it found — and probes ttyd on every render, so a binary
+  installed under a running server shows up at the next reload (#254).
+
 ## [0.1.0] - 2026-11-29
 
 The first baseline, written from the tool as it stands rather than replayed from
