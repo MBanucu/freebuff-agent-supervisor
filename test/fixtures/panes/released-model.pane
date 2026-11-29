@@ -1,0 +1,7 @@
+# state=released-model
+# marker=This session was released. Choose a model to start a new session.
+# cleared=Enter (retry); Esc returns to the draft without starting a session
+# source=#177 and #255 observations, 180x55, 2026-11-29
+Your free session ended, so the agent stopped here.
+This session was released. Choose a model to start a new session.
+Enter: retry   Esc: back to draft

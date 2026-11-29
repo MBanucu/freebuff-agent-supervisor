@@ -18,6 +18,7 @@ starts a real agent.
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
+| `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/lib.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
@@ -149,7 +150,7 @@ Both print `areas=... source=...` before the header, so a log says what ran
 (`areas=monitor,reuse source=areas`). `--changed` reads `git diff --name-only
 BASE...HEAD` plus the index, worktree and untracked files, and maps each path
 with the table below. A path with no single area — `test/lib.sh`,
-`src/00-head.sh`, `testdata/`, the GUI suite, CI — prints `areas=all
+`src/00-head.sh`, `testdata/`, `test/fixtures/`, the GUI suite, CI — prints `areas=all
 source=pair` and runs both suites in order, because shared code can break
 anything. An empty diff falls back to the pair too, so `--changed` never
 reports a run that checked nothing; a docs-only diff prints `areas=none`.
@@ -284,9 +285,10 @@ same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
   all);
 - the captured pane fixtures `IDLE_PANE`, `BUSY_PANE`, `REFUSED_PANE`,
   `STRIKE_PANE`, `BANNER_IDLE_PANE`, `TURN_PANE`, `SWALLOWED_PANE` and the
-  rest, plus the larger real captures under `testdata/panes/` and the
-  `pane_fixture` / `fake_session` / `fake_clear` / `fake_add_session` /
-  `launch_brief` helpers;
+  rest, plus the lifecycle corpus under `test/fixtures/panes/` and the larger
+  real captures under `testdata/panes/`; the `pane_fixture`, `pane_corpus`,
+  `pane_corpus_field`, `pane_corpus_fixture` and `pane_corpus_check` helpers;
+  and `fake_session` / `fake_clear` / `fake_add_session` / `launch_brief`;
 - the fake tmux's `pipe-pane`, which keeps the recorder command so
   `fake_pipe_write` can feed it pane bytes the way tmux would, and `fake_clock`,
   whose `date` stub steps `+%s%N` so a cast's event times are the test's;

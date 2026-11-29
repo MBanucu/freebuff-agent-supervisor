@@ -217,6 +217,20 @@ for fixture in startup-announcement login-announcement shutdown-frame; do
     check test "$sha_a" = "$sha_b"
 done
 
+# ---- the lifecycle fixture corpus (#256) ----
+# One labelled capture per vendor pane state. Each header names the state, the
+# marker and the key that cleared it; later classification tests assert against
+# these names, so a truncated or unlabelled file has to fail here first.
+corpus_names=$(pane_corpus)
+while IFS= read -r entry; do
+    name=${entry#fixture=}
+    check pane_corpus_check "$name"
+done < <(printf '%s\n' "$corpus_names")
+for name in working idle released-retry released-model released-before-start \
+    hours-refused queueing picker concurrent-refused; do
+    check contains "$corpus_names" "fixture=$name"
+done
+
 # watch: an approval prompt is not idle
 fake_session test-999 "$APPROVAL_PANE"
 if bash "$TOOL" --root "$REPO" watch test-999 --timeout 1 --poll 1 \
