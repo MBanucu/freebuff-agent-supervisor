@@ -3224,10 +3224,11 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 Implement the issue end to end in this worktree. Follow the repository's
 existing conventions. Add or update the tests the change needs.
 
-While you iterate, run the one area file your change touches
-(\`. test/lib.sh && . test/<area>.sh\`); the full pair is for the commit. Both
-runners take a shared lock, so worktrees that run a suite at the same time
-queue instead of saturating the machine, and a suite that had to wait says so.
+While you iterate, run the areas your change touches through the runner
+(\`./spawn-freebuff-agent-test.sh --changed\`); the full pair is for the
+commit. Both runners take a shared lock, so worktrees that run a suite at the
+same time queue instead of saturating the machine, and a suite that had to
+wait says so.
 Report exactly what was run.
 
 ## Constraints
