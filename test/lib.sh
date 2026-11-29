@@ -492,6 +492,19 @@ case "${1:-}" in
         grep -qxF -- "${3:-}" "$d/session" 2>/dev/null
         ;;
     capture-pane)
+        # The tails captures ask for, in order, so a test can prove the
+        # view's own bound reached tmux: `-S -55` by default, `-S -300` at the
+        # top of the ?lines= range (#251). Appended rather than overwritten
+        # because the header's `status` read captures too; a test clears the
+        # file before one request and reads its first line. The pane is served
+        # whole, so this is the request, not the client's own tailing.
+        prev=''
+        for arg in "${@:2}"; do
+            if [ "$prev" = -S ]; then
+                printf '%s\n' "$arg" >>"$d/capture_s"
+            fi
+            prev=$arg
+        done
         # Opt-in frame sequence: $d/pane_frames/N is the Nth capture and the
         # last frame repeats once the sequence runs out, so a follow loop can
         # be driven frame by frame without a sleep race (#30). Without the
@@ -807,6 +820,7 @@ fake_session() {
     : >"$FAKE_DIR/pipe"
     : >"$FAKE_DIR/concord_calls"
     rm -f "$FAKE_DIR/pipe_cmd"
+    rm -f "$FAKE_DIR/capture_s"
 }
 
 fake_clear() {
@@ -819,6 +833,7 @@ fake_clear() {
     : >"$FAKE_DIR/pipe"
     : >"$FAKE_DIR/concord_calls"
     rm -f "$FAKE_DIR/pipe_cmd"
+    rm -f "$FAKE_DIR/capture_s"
 }
 
 fake_pipe_write() {
