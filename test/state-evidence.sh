@@ -77,6 +77,23 @@ fake_session test-999 "$BUDGET_PANE"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'session_state=refused'
 
+# prose quoting the policy while the turn runs is a mention, not the answer:
+# the busy marker below it keeps the session working (#63)
+fake_session test-999 "$POLICY_PROSE_PANE"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=working'
+out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'session_state=working'
+check contains "$out" 'explain: rule=busy-marker'
+check contains "$out" 'explain: check: refusal-prose "The refusal docs mention the concurrent-session limit'
+check contains "$out" 'rejected (a turn is in flight below the line)'
+
+# the overlay is still refused: its chrome is the bottom of the pane
+fake_session test-999 "$REFUSED_PANE"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'session_state=refused'
+check contains "$out" 'accepted (the line is in the bottom chrome)'
+
 # a pane no rule can classify is unknown, not working
 fake_session test-999 "$NOMARKER_PANE"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
@@ -119,6 +136,8 @@ fake_session test-999 "$STRIKE_PANE"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
 check contains "$out" 'session_state=refused'
 check contains "$out" 'explain: rule=refusal-prose'
+check contains "$out" 'explain: check: refusal-prose "Freebuff did not send this message to the model.'
+check contains "$out" 'accepted (the resting prompt follows the line)'
 printf 'state=done\npr=none\n' >"$WT/.agent-result"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh --explain test-999)
 check contains "$out" 'session_state=done'

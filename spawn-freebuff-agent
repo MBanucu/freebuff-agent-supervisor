@@ -2226,6 +2226,67 @@ first_match() {
     printf '%s' "$line"
 }
 
+refusal_verdict() {
+    # refusal_verdict PANE CHROME -> the first accepted REFUSED_RE line in
+    # PANE, or the first rejected one when none is accepted, tab-separated:
+    #   LINE<TAB>accepted|rejected<TAB>REASON
+    # Empty when no line matches. A refusal is an answer, never a mention:
+    # either the resting prompt follows the line (the anti-automation refusal
+    # is a finished turn above it) or the line sits in the bottom chrome (the
+    # overlay draws itself there), and in both cases no turn is in flight
+    # below the line. A paragraph of the agent's thinking that quotes the
+    # policy sits above the busy marker and is rejected (#63).
+    local pane=${1-} chrome=${2-} line trimmed decision reason n i j
+    local prompt=-1 chrome_start=0 busy_below=0 first_rejected=''
+    local -a lines=()
+    while IFS= read -r line; do
+        line=${line%$'\r'}
+        lines+=("$line")
+        if printf '%s' "$line" | grep -qi 'Enter a coding task'; then
+            prompt=$((${#lines[@]} - 1))
+        fi
+    done <<<"$pane"
+    n=${#lines[@]}
+    [ "$n" -gt 0 ] || return 0
+    chrome_start=$((n - $(printf '%s\n' "$chrome" | awk 'END { print NR }')))
+    [ "$chrome_start" -ge 0 ] || chrome_start=0
+
+    for i in "${!lines[@]}"; do
+        printf '%s' "${lines[$i]}" | grep -qiE "$REFUSED_RE" || continue
+        trimmed=$(printf '%s' "${lines[$i]}" |
+            sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+        busy_below=0
+        for ((j = i; j < n; j++)); do
+            if printf '%s' "${lines[$j]}" | grep -qiE "$BUSY_RE"; then
+                busy_below=1
+                break
+            fi
+        done
+        if [ "$busy_below" = 1 ]; then
+            decision=rejected
+            reason='a turn is in flight below the line'
+        elif [ "$prompt" -gt "$i" ]; then
+            decision=accepted
+            reason='the resting prompt follows the line'
+        elif [ "$i" -ge "$chrome_start" ]; then
+            decision=accepted
+            reason='the line is in the bottom chrome'
+        else
+            decision=rejected
+            reason='no resting prompt or overlay chrome follows the line'
+        fi
+        if [ "$decision" = accepted ]; then
+            printf '%s\t%s\t%s\n' "$trimmed" "$decision" "$reason"
+            return 0
+        fi
+        [ -n "$first_rejected" ] ||
+            first_rejected=$(printf '%s\t%s\t%s' \
+                "$trimmed" "$decision" "$reason")
+    done
+    [ -z "$first_rejected" ] || printf '%s\n' "$first_rejected"
+    return 0
+}
+
 evidence_field() {
     # evidence_field BLOCK KEY -> the first KEY= value in an evidence block
     local block="$1" key="$2" line
@@ -2254,14 +2315,25 @@ classify_chrome() {
     PANE_CHECKS=''
 
     # The refusal can be the turn text above the resting prompt, not just the
-    # 12-line chrome window, so scan enough scrollback to see the answer.
-    matched=$(first_match "$REFUSED_RE" "$pane")
-    PANE_CHECKS+="check: refusal-prose: $([ -n "$matched" ] && printf yes || printf no)"
+    # 12-line chrome window, so scan enough scrollback to see the answer. A
+    # match is only the answer when it reads as one: prose quoting the policy
+    # has a turn in flight below it and is rejected (#63).
+    matched=$(refusal_verdict "$pane" "$chrome")
     if [ -n "$matched" ]; then
-        PANE_STATE=refused
-        PANE_RULE=refusal-prose
-        PANE_MATCHED=$matched
-        return 0
+        local refusal_line refusal_why refusal_reason
+        refusal_line=${matched%%$'\t'*}
+        matched=${matched#*$'\t'}
+        refusal_why=${matched%%$'\t'*}
+        refusal_reason=${matched#*$'\t'}
+        PANE_CHECKS+="check: refusal-prose \"$refusal_line\": $refusal_why ($refusal_reason)"
+        if [ "$refusal_why" = accepted ]; then
+            PANE_STATE=refused
+            PANE_RULE=refusal-prose
+            PANE_MATCHED=$refusal_line
+            return 0
+        fi
+    else
+        PANE_CHECKS+='check: refusal-prose: no'
     fi
 
     matched=$(first_match "$BUSY_RE" "$chrome")
