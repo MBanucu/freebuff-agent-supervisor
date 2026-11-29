@@ -23,6 +23,7 @@ git checkout, or point it at one with `--root`.
 - [Limitations](#limitations)
 - [Upstream](#upstream)
 - [Contributing](#contributing)
+- [Changelog](CHANGELOG.md)
 
 ## What it does
 

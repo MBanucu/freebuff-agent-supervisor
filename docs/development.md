@@ -43,6 +43,7 @@ starts a real agent.
 | `.github/workflows/deviceless.yml` | CI job `deviceless`: stubs `freebuff` on `PATH`, runs `./spawn-freebuff-agent-test.sh`. |
 | `.github/workflows/gui.yml` | CI job `gui`: same stub, runs `./gui-test.sh`. |
 | `README.md` | The user-facing reference: install, usage, behaviour, threat model, contributing. |
+| `CHANGELOG.md` | The user-facing changelog, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 1.1.0 format: `## [Unreleased]` first, then one `## [x.y.z] - ISO date` per release, entries grouped by Added/Changed/Fixed. Curated for a reader, never copied from the commit log. Not shipped in the artifact. |
 
 `.worktrees/`, `.supervisor-briefs.jsonl` and `.supervisor-hours` are runtime
 state, explained at the end of this file. All three are ignored; none is
@@ -309,6 +310,28 @@ written by `start` when the first submission is proven as `started_at`,
 API's `admittedAt`/`expiresAt` outranks it for a live session; it is run
 evidence, not a cache, so deleting it turns the window into `unknown` instead
 of a guess.
+
+## Making a release
+
+The changelog is the source of truth for what changed; a release is a move of
+that text, not a tag on the commit log.
+
+1. Everything landed since the last release is under `## [Unreleased]`, one
+   line per change, naming the issue or PR where it helps. A PR that changes
+   behaviour adds its line in the same PR.
+2. Rename the heading to `## [x.y.z] - YYYY-MM-DD` and put a fresh
+   `## [Unreleased]` above it (Keep a Changelog 1.1.0 order). Bump what SemVer
+   says: a new flag or subcommand is minor, a fix is patch, and a change that
+   breaks a documented command line or output is major (pre-1.0, minor).
+3. Point the version's link at the comparison against the previous tag, and
+   move the `[Unreleased]` link to `compare/vX.Y.Z...HEAD`.
+4. Land that edit by PR like any other; then, from the merge commit,
+   `git tag -a vX.Y.Z -m "vX.Y.Z"` and `git push origin vX.Y.Z`.
+5. `gh release create vX.Y.Z --title vX.Y.Z --notes-file <(sed -n
+   '/^## \[x.y.z\]/,/^## \[/p' CHANGELOG.md | sed '$d')` publishes that
+   section; the tag is the comparison link the changelog now points at.
+6. If a release is pulled, add `[YANKED]` to its heading rather than deleting
+   it, so the comparison link stays meaningful.
 
 `.supervisor-hours` is the hours ledger, also excluded from git. A pane that
 draws the account's usage (`hours_quota`) is appended as

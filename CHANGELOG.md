@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+Nothing yet.
+
+## [0.1.0] - 2026-11-29
+
+The first baseline, written from the tool as it stands rather than replayed from
+the commit log.
+
+### Added
+
+- `start` creates `.worktrees/<name>` on a new branch and launches Freebuff in
+  tmux session `fb-<name>` at 180x55 with the brief in `.task.md`; `--base` and
+  `--pr-base` keep the branch point and the PR base separate.
+- A launch reports `started=yes` only once the pane proves the brief was
+  submitted: `--submit-timeout` expiry reports `sent=no` and stops the session
+  instead of retyping the brief.
+- `status`, `sessions` (`ps`), `watch` and `monitor` classify a session as
+  `idle`, `working`, `done`, `blocked`, `failed`, `refused`, `unknown` or
+  `missing` from the pane, `.agent-result`, the Concord state source and the tmux
+  inventory, with the evidence behind each verdict.
+- `stop`, autostop (`--auto-stop`) and `gc` end sessions and leave the worktree
+  and the branch in place for review.
+- `hours` and `models` read the remaining budget and the model list from the pane
+  or the account API; `start --model` picks a model in the TUI picker and refuses
+  one the remaining hours cannot pay for (#133).
+- `pool` slots (#131): long-lived `slot-N` worktrees whose checkout moves between
+  tasks with `pool assign`, and a review worktree spun out for the old task.
+- `reuse` and `send --new` reuse a live session with `/new`; `send --resume`
+  delivers a follow-up to a stopped session after resuming its worktree
+  (#204, #203).
+- `record` captures a session as an asciicast, `recordings` lists and prunes the
+  captures, and `replay` seeks to a supervisor event inside one
+  (#180, #181, #206).
+- `export` reads the local chat store and writes the conversation as text,
+  markdown or JSON.
+- `gui --serve` serves a read-only page and POST actions from `gui/server.py`;
+  the static snapshot is one HTML file.
+- `finish` commits a dead worktree, merges, rebuilds, runs the area gate, pushes
+  and opens the PR, and refuses while the tree is dirty or the gate fails.
+- `--json` machine-readable output on the read commands, and
+  `monitor --file-issues` filing one issue per stuck session with dedup.
+
+### Changed
+
+- `spawn-freebuff-agent` is generated from `src/`: `./build.sh --check` fails a
+  stale artifact, and `--edited` names the part an artifact-only edit belongs in.
+
+### Security
+
+- Recordings and exports are redacted on read, with `--unredacted` to opt out.
+
+### Fixed
+
+- A full-screen TUI's cast is no longer empty until EOF: the builtin writer read
+  lines, so a frame without a newline was never flushed (#207).
+- A worktree path no longer leaks past the redactor when the normaliser rewrote
+  its prefix into `<time>` (#212).
+
+[Unreleased]: https://github.com/MBanucu/freebuff-agent-supervisor/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/MBanucu/freebuff-agent-supervisor/releases/tag/v0.1.0
