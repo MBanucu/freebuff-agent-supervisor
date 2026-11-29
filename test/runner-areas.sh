@@ -132,6 +132,37 @@ check test "$(printf '%s' "$monitor_out" | grep -c '^ok [0-9][0-9]* checks$')" -
 check test "$(printf '%s' "$monitor_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
     -gt 3
 
+# ---- --jobs: one process per area (#222) ----
+# Two fixture areas, each writing down the $TMP it was given. Different paths
+# are the point: one process per area is one temp repo per area, which is what
+# makes a fixture one area leaves behind invisible to the next (#200).
+cat >"$areas_suite/test/tmpone.sh" <<JOBS
+printf '%s\n' "\$TMP" >"$TMP/jobs-tmp.one"
+check true
+JOBS
+cat >"$areas_suite/test/tmptwo.sh" <<JOBS
+printf '%s\n' "\$TMP" >"$TMP/jobs-tmp.two"
+check true
+JOBS
+if run_areas_suite --no-wait --jobs 2 --areas tmpone,tmptwo; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$(printf '%s\n' "$areas_out" | tail -n 1)" = 'ok 2 checks'
+check contains "$areas_err" 'jobs=2 areas=2'
+check test -s "$TMP/jobs-tmp.one"
+check test -s "$TMP/jobs-tmp.two"
+check test "$(cat "$TMP/jobs-tmp.one")" != "$(cat "$TMP/jobs-tmp.two")"
+
+# One failing area still fails the run: its FAIL line is printed as it is, and
+# the summary counts both areas' checks, not just the one that failed.
+if run_areas_suite --no-wait --jobs 2 --areas passfixture,failfixture; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$areas_err" 'FAIL failfixture.sh:'
+check contains "$areas_err" '1/4 checks failed'
+
 # --changed end to end: a working-tree edit in the scratch tree selects its
 # area, runs it and says so.
 git -C "$areas_suite" init -q

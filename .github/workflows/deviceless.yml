@@ -61,4 +61,6 @@ jobs:
       - name: Run the deviceless suite
         # --no-wait: the runner's shared lock is for parallel worktrees on one
         # machine; this job has the machine to itself.
-        run: ./spawn-freebuff-agent-test.sh --no-wait
+        # --jobs 4: the areas are independent, one process each, and the job
+        # was using a quarter of this four-core runner for five minutes (#222).
+        run: ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
