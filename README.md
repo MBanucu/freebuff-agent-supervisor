@@ -286,26 +286,34 @@ second one. `.agent-result` gains `record=session.cast.gz duration=<seconds>
 bytes=<size>`, and `status` prints the same line and carries the three fields
 in `--json`. Both files are run evidence and are excluded from git.
 
-Read a cast back with `replay NAME [--text]`; it prints the recorded output in
-event order. A cast is a complete terminal recording, so the read is redacted
+Read a cast back with `replay NAME [--at EVENT] [--from T] [--to T] [--speed
+N] [--text]`. A cast is a complete terminal recording, so the read is redacted
 by default with the same list the `monitor --file-issues` path uses: `$HOME`
 as `~`, worktree paths as `<worktree>`, emails as `<email>`, bearer tokens,
 `authToken` values, `sk-…` keys and long hex or base64 runs as `<token>`, and
 the account's `accessTier`/email fields blanked. The file on disk is never
-rewritten. `--unredacted` exists for a local replay only: it warns on stderr
-and names itself in the first output line, and no flag combination implies it.
+rewritten. `--at EVENT` seeks to the last `.supervisor.log` line carrying
+EVENT (for example `sent=yes` or `stop reason=done`) and prints
+`at=<seconds> event=<line>`; `--from`/`--to` clip the range and `--speed` sets
+playback. The output is the stripped transcript by default. `--unredacted`
+exists for a local replay only: it warns on stderr, names itself in the first
+output line, and is the only way to reach the raw player, since a redacted
+player would have to rewrite the cast. No flag combination implies it.
 
-`recordings` lists every cast with its size, age and whether its session is
-live, then `casts=<n> total_bytes=<n>`: the disk the casts occupy, so a phone
-filling up is visible before a launch fails. `--json` adds a short redacted
-excerpt per cast and the same total. Retention is explicit:
+`recordings` lists every cast newest first as `name= branch= issue= start=
+duration= bytes= events= result=`, then `casts=<n> total_bytes=<n>`: the disk
+the casts occupy, so a phone filling up is visible before a launch fails.
+`--stale` keeps only casts started more than `--older-than` days ago (default
+14). `--json` carries the same fields plus `cast`, `record`, `age_seconds`,
+`live` and a short redacted excerpt per cast, with the same total. Retention is
+explicit:
 
 ```bash
 spawn-freebuff-agent recordings --prune --older-than 14
 spawn-freebuff-agent recordings --prune --max-bytes 200000000
 ```
 
-`--prune` deletes casts only, oldest first, and prints
+`--prune` walks the same casts oldest first and deletes only those, printing
 `pruned=N bytes=M kept=K`. It never deletes a live session's cast, a worktree
 or `.supervisor.log`. `--older-than N` removes casts older than N days;
 `--max-bytes N` removes oldest first until the casts are under the cap and

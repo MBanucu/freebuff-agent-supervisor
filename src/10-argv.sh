@@ -580,34 +580,53 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief
       retry — no half-written document is emitted.
-  spawn-freebuff-agent replay NAME [--text] [--unredacted]
-      Print what the session cast recorded, in event order. The cast is a
-      complete terminal recording, so the output is redacted by default with
-      the same list the issue-filing path uses: $HOME as ~, worktree paths as
-      <worktree>, emails as <email>, bearer tokens, authToken values, sk- keys
-      and long hex or base64 runs as <token>, and accessTier/email fields
-      blanked. The file on disk is never changed. --text is the only mode and
-      is accepted explicitly for scripts.
+  spawn-freebuff-agent recordings [NAME] [--json] [--stale] [--older-than N]
+                    [--prune [--older-than N|--max-bytes N]]
+      List the session casts under .worktrees/, newest first, as the index
+      row name=... branch=... issue=... start=... duration=... bytes=...
+      events=N result=..., then casts=<n> total_bytes=<n>: the disk the
+      casts alone occupy, so a phone filling up is visible. start is the
+      cast header's UTC timestamp; duration and bytes are the values status
+      reads from the #180 sidecar, and events counts the cast's event lines.
+      NAME limits the list to one worktree. --json emits the same rows plus
+      cast, record, age_seconds, live and a short excerpt per cast; the
+      excerpt is always redacted. --stale keeps only casts started more than
+      --older-than days ago (default 14).
+      --prune     delete casts only, oldest first, and print
+                  pruned=N bytes=M kept=K. It never deletes a live session's
+                  cast, a worktree or .supervisor.log. --older-than N
+                  deletes casts older than N days; --max-bytes N deletes
+                  oldest first until the casts are under the cap and never
+                  deletes the newest one. stop leaves every cast in place:
+                  retention is this explicit command, so a cron line such as
+                  `recordings --prune --older-than 14` is the operator's
+                  choice.
+
+  spawn-freebuff-agent replay NAME [--at EVENT] [--speed N] [--text]
+                                 [--from T] [--to T] [--json] [--unredacted]
+      Play NAME's session cast, in event order. --at seeks to the last
+      .supervisor.log line carrying EVENT before the cast's end, prints
+      `at=<seconds> event=<line>` and plays from there; `sent=yes`,
+      `refused=hours` and `released=yes` are the useful ones. The seek
+      aligns log timestamps with the cast header's `timestamp` and prints
+      `skew=<seconds>s` when the two disagree by more than a minute. An
+      event the recording does not contain exits 3 with
+      `replay: no <event> in this recording`. --from T / --to T clip the
+      range in seconds, and --speed N sets playback speed (default 1).
+      The cast is a complete terminal recording, so the read is redacted by
+      default with the same list the issue-filing path uses: $HOME as ~,
+      worktree paths as <worktree>, emails as <email>, bearer tokens,
+      authToken values, sk- keys and long hex or base64 runs as <token>, and
+      accessTier/email fields blanked. It prints `replay=redacted name=...
+      file=...` and the stripped transcript; --text asks for that transcript
+      explicitly. Without asciinema on PATH, --unredacted falls back to the
+      raw transcript with a note.
       --unredacted
                   print the raw bytes for a local replay. This is never
-                  implied by another flag: it warns on stderr and names
-                  itself in the first output line.
-
-  spawn-freebuff-agent recordings [NAME] [--json]
-  spawn-freebuff-agent recordings --prune --older-than N
-  spawn-freebuff-agent recordings --prune --max-bytes N
-      List the session casts under .worktrees/, one line each with name,
-      record, bytes, age_seconds and live, then casts=<n> total_bytes=<n>:
-      the disk the casts alone occupy, so a phone filling up is visible.
-      NAME limits the list to one worktree. --json emits the rows as one
-      object with count, total_bytes and a short redacted excerpt per cast.
-      --prune deletes casts only, oldest first, and prints
-      pruned=N bytes=M kept=K. It never deletes a live session's cast, a
-      worktree or .supervisor.log. --older-than N deletes casts older than N
-      days; --max-bytes N deletes oldest first until the casts are under the
-      cap and never deletes the newest one. stop leaves every cast in place:
-      retention is this explicit command, so a cron line such as
-      `recordings --prune --older-than 14` is the operator's choice.
+                  implied by another flag: it warns on stderr, names itself
+                  in the first output line and is the only way to reach the
+                  raw player (a redacted player would rewrite the cast).
+      --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card

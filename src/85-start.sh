@@ -3,14 +3,14 @@
 # only ever sampled, so a turn that died leaves no view of what the TUI drew in
 # the minutes before. `start --record` runs the vendor recorder when it is
 # installed and otherwise pipes the pane through this file's own writer, the
-# `record-writer` subcommand, which appends one event per raw chunk the pane
-# writes with a monotonic time from `date +%s%N`. The chunk is bytes, not a
-# line (#207): a full-screen TUI redraws with carriage returns and escapes and
-# may go minutes without `\n`, so a line read would hold every redraw in bash's
-# buffer until EOF and leave the cast as its header. `read -N 4096 -t 0.2` is
-# still only bash's own `read`, so no new runtime dependency is spent on a
-# cast. A writer that cannot write closes the pipe and logs the reason;
-# recording never fails a launch.
+# `record-writer` subcommand, which appends one event per line the pane writes
+# with a monotonic time from `date +%s%N`, and flushes a partial line when the
+# pane has been quiet for 200 ms (#207): a full-screen TUI redraws with
+# carriage returns and escapes and may go minutes without `\n`, so a plain line
+# read held every redraw in bash's buffer until EOF and left the cast as its
+# header. `read -t 0.2` is still only bash's own `read`, so no new runtime
+# dependency is spent on a cast. A writer that cannot write closes the pipe and
+# logs the reason; recording never fails a launch.
 asciinema_bin() {
     # asciinema_bin -> the vendor recorder, or nothing. FREEBUFF_ASCIINEMA
     # names it like FREEBUFF_TMUX names tmux, so a test can point at a stub; a
@@ -450,15 +450,15 @@ record_writer_stop() {
 
 record_writer() {
     # record_writer --file CAST --start-ns NS --max-bytes N --worktree WT ->
-    # the pane's stdout becomes asciicast events, one per raw chunk read, until
-    # EOF, the byte cap or a failed write. tmux runs it as the pipe-pane command
-    # and closes the pipe when it exits; a TUI that keeps running never notices.
-    # -N 4096 bounds the chunk and -t 0.2 bounds the wait, and either one hands
-    # back the bytes that arrived, so a redraw is on disk within 200 ms without
-    # a subprocess per chunk. A timeout is a quiet pane, not a close: the writer
-    # stays. EOF, EAGAIN on a pipe that cannot be read yet and a closed socket
-    # all end it, and exiting is what closes the pipe; looping over a fd that
-    # will not answer is what spun a core after stop (#199).
+    # the pane's stdout becomes asciicast events, one per line read, until EOF,
+    # the byte cap or a failed write. tmux runs it as the pipe-pane command and
+    # closes the pipe when it exits; a TUI that keeps running never notices.
+    # -t 0.2 bounds the wait for a newline, so a redraw that never writes one
+    # is still on disk within 200 ms without a subprocess per poll. A timeout
+    # is a quiet pane, not a close: the writer stays. EOF, EAGAIN on a pipe that
+    # cannot be read yet and a closed socket all end it, and exiting is what
+    # closes the pipe; looping over a fd that will not answer is what spun a
+    # core after stop (#199).
     local file='' start_ns='' max='' wt='' chunk='' rc=0 now_ns diff t line total=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -482,10 +482,12 @@ record_writer() {
         rc=0
         # stderr is dropped: a read that cannot happen prints its own error on
         # every attempt, and the reason below is the one that gets logged.
-        IFS= read -r -t 0.2 -N 4096 chunk 2>/dev/null || rc=$?
+        IFS= read -r -t 0.2 chunk 2>/dev/null || rc=$?
         if [ "$rc" -gt 128 ]; then
-            # The timeout expired, which is a quiet pane and not a close. What
-            # arrived is written below; nothing at all is just the next poll.
+            # The timeout expired, which is a quiet pane and not a close: a
+            # TUI redraw ends in escapes and carriage returns, not a newline,
+            # so the bytes that did arrive are flushed as one event instead of
+            # waiting in bash's buffer for an EOF that may be hours away.
             [ -n "$chunk" ] || continue
         elif [ "$rc" -ne 0 ] && [ -z "$chunk" ]; then
             record_log "$wt" 'stopped reason=read'
@@ -494,14 +496,17 @@ record_writer() {
         # A refused read that still delivered a tail is written once, then the
         # loop's next read sees EOF: retrying a read the fd already refused is
         # the spin.
+        if [ "$rc" -eq 0 ]; then
+            chunk+=$'\n'
+        fi
         now_ns=$(record_ns_now)
         diff=$((now_ns - start_ns))
         [ "$diff" -ge 0 ] || diff=0
         t=$(record_time "$diff")
-        # One event per chunk, so the cap can fall inside an escape sequence a
-        # TUI wrote. The whole chunk is written or none of it is: a line that
-        # does not fit becomes the marker event instead, which keeps every
-        # line of the file parseable.
+        # One event per line, so a redraw split by the 200 ms flush across two
+        # events still replays in order. The whole line is written or none of
+        # it is: a line that does not fit becomes the marker event instead,
+        # which keeps every line of the file parseable.
         line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$chunk")")
         if [ $((total + ${#line} + 1)) -gt "$max" ]; then
             record_log "$wt" "stopped reason=max-bytes bytes=$total"
