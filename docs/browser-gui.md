@@ -174,7 +174,9 @@ cooldown apply to it the same way, and the text is still one argv element for
 ### The live pane view
 
 A card's heading links to `GET /session/<name>`, so clicking a tile opens the
-session without leaving the dashboard. The page is one `tmux capture-pane` — 64
+session without leaving the dashboard. The link exists only where the route
+does: a `gui --snapshot` file has no server, so its cards keep a plain heading
+and its bytes stay what other checks compare. The page is one `tmux capture-pane` — 64
 to 131 ms measured on the phone — and never `sessions`: that read is the
 dashboard's, it can take two minutes with several agents running, and a tile
 click must not wait for it. The header carries the worktree path, its branch
