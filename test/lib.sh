@@ -541,11 +541,22 @@ case "${1:-}" in
                         mv "$d/picker_next_pane" "$d/pane"
                     elif [ -f "$d/picker_open" ]; then
                         awk -v dir="$last" '
+                            # An entry is a `│` row with a `•`, or the first row
+                            # of a promotional box, which draws `·` and no
+                            # bullet (#271).
+                            function isentry(i) {
+                                if (rows[i] !~ /│/) return 0
+                                if (rows[i] ~ /•/) return 1
+                                if (rows[i] ~ /·/ && rows[i - 1] ~ /┌/) return 1
+                                return 0
+                            }
                             { rows[NR] = $0 }
-                            /│/ && /•/ {
-                                n++
-                                at[n] = NR
-                                if ($0 ~ /│ › /) cur = n
+                            {
+                                if (isentry(NR)) {
+                                    n++
+                                    at[n] = NR
+                                    if ($0 ~ /│ › /) cur = n
+                                }
                             }
                             END {
                                 if (n == 0) exit 1
@@ -562,13 +573,30 @@ case "${1:-}" in
                 C-m)
                     if [ -f "$d/picker_open" ] && [ -f "$d/pane_after_model" ]; then
                         sel=$(awk '
-                            /│/ && /•/ && /│ › / {
-                                s = $0
+                            # The selected row names the model: up to its first
+                            # `•`, or up to its first `·` in a promotional box
+                            # that draws no bullet (#271).
+                            function isentry(i) {
+                                if (rows[i] !~ /│/) return 0
+                                if (rows[i] ~ /•/) return 1
+                                if (rows[i] ~ /·/ && rows[i - 1] ~ /┌/) return 1
+                                return 0
+                            }
+                            { rows[NR] = $0 }
+                            {
+                                if (isentry(NR)) {
+                                    n++
+                                    at[n] = NR
+                                    if ($0 ~ /│ › /) cur = n
+                                }
+                            }
+                            END {
+                                if (cur == 0) exit 1
+                                s = rows[at[cur]]
                                 sub(/^.*│ › /, "", s)
-                                sub(/ *•.*$/, "", s)
+                                sub(/ *[•·].*$/, "", s)
                                 gsub(/^ +| +$/, "", s)
                                 print s
-                                exit
                             }' "$d/pane")
                         rm -f "$d/picker_open"
                         # Enter on the picker also writes the client's one
@@ -940,6 +968,25 @@ MODEL_PICKER_PANE=' ┌───────────────────
  ┌──────────────────────────────────────────────────────────────────────────────┐
  │   GPT-6 Luna • high · Strong all-around · Images                             │
  │                                  Paid plan                                   │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ DeepSeek V4.1 Flash Fast • high · /tmp/x/proj · /model to change · Chat: New chat'
+# A picker page whose free entries are promotional (#271). These boxes draw
+# their name with `·` separators and no `•`, which used to leave the name empty
+# and the entry unselectable exactly when the account had no hours left.
+MODEL_PROMO_PICKER_PANE=' ┌──────────────────────────────────────────────────────────────────┐
+ │ 1/21 hours remaining                                             │
+ │ 15 day streak                                                    │
+ └──────────────────────────────────────────────────────────────────┘
+ ↑↓ choose model · Tab reasoning · Enter select · Esc cancel
+ PROMOTIONAL · Free while the promotion runs
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ › Solar Pro 4 · Upstage flagship · Promotional                               │
+ │                         May use data for AI training                         │
+ │ Temporary price. It goes up when the promotion ends.                         │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │   Solar Mini 4 · Fast and light · Promotional                                │
+ │                         May use data for AI training                         │
  └──────────────────────────────────────────────────────────────────────────────┘
  DeepSeek V4.1 Flash Fast • high · /tmp/x/proj · /model to change · Chat: New chat'
 # The pane after Enter on the picker: the footer names the model that was

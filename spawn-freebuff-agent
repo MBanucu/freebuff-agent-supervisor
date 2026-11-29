@@ -3994,14 +3994,18 @@ picker_entries() {
     # picker_entries PANE -> one `yes|no<TAB>name<TAB>price` line per entry, in
     # the order the list draws them. Inside a box, the line carrying `•` is the
     # model's name and the line under it is its price; `›` marks the
-    # selection. The hours panel and the section headings are drawn in boxes
-    # too, so an entry with no name is skipped.
+    # selection. A promotional entry draws no `•`, only `·` separators
+    # (`Solar Pro 4 · Upstage flagship · Promotional`), so the box's first line
+    # names it by the text before its first `·` (#271) — an entry whose name
+    # was dropped could not be selected, and the promotional boxes are the
+    # zero-hour ones. The hours panel and the section headings are drawn in
+    # boxes too, so an entry with no name is still skipped.
     printf '%s\n' "${1-}" | awk '
         function trim(s) { gsub(/^[[:space:]]+/, "", s); gsub(/[[:space:]]+$/, "", s); return s }
-        /^[[:space:]]*┌/ { inbox = 1; name = ""; price = ""; sel = "no"; next }
+        /^[[:space:]]*┌/ { inbox = 1; name = ""; price = ""; sel = "no"; line = 0; next }
         /^[[:space:]]*└/ {
             if (inbox && name != "") printf "%s\t%s\t%s\n", sel, name, price
-            inbox = 0; name = ""; price = ""
+            inbox = 0; name = ""; price = ""; line = 0
             next
         }
         inbox {
@@ -4010,10 +4014,15 @@ picker_entries() {
             sub(/[[:space:]]*│[[:space:]]*$/, "", body)
             body = trim(body)
             if (body == "") next
+            line++
             if (body ~ /^›/) { sel = "yes"; sub(/^›[[:space:]]*/, "", body) }
             if (index(body, "•") > 0) {
                 n = body
                 sub(/[[:space:]]*•.*$/, "", n)
+                name = trim(n)
+            } else if (line == 1 && index(body, "·") > 0) {
+                n = body
+                sub(/[[:space:]]*·.*$/, "", n)
                 name = trim(n)
             } else if (name != "") {
                 price = trim(body)
