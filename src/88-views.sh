@@ -1007,12 +1007,24 @@ sessions() {
             if [ "$running" = yes ]; then
                 transition_observe "$name" "fb-$name" "$state" "$rule"
             fi
-            # Only --json prints these, so the table path pays one ledger pass
-            # per live row (in transition_observe) and reads nothing back.
-            if [ "$json" = 1 ]; then
+            # Both JSON shapes print these, so the table path pays one ledger
+            # pass per live row (inside transition_observe) and reads nothing
+            # back. --json-lines patches them like every other phase-2 field,
+            # because its phases have to merge into the --json row.
+            if [ "$json" = 1 ] || [ "$json_lines" = 1 ]; then
                 transition_summary "$name"
                 tr_phrase=$(transition_phrase "$state")
                 tr_json=$(transition_tail_json "$name" 3)
+            fi
+            if [ "$json_lines" = 1 ]; then
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "since", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$TRANSITION_SINCE")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "attempts", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "transitions", "value": %s}\n' \
+                    "$(json_str "$name")" "$tr_json"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "phrase", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$tr_phrase")"
             fi
         fi
 
