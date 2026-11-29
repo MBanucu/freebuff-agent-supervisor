@@ -210,6 +210,11 @@ RELEASED_RETRY_BACKOFF=2
 # instead of spending --ready-timeout. It is a user decision about running
 # repository-supplied code; start never answers it.
 TRUST_PROMPT='Load and run these?'
+# A capacity queue is not a turn in flight. The vendor parks the turn and keeps
+# drawing the same busy marker, so a queued pane reads as `working` forever and
+# spends the hour waiting (#267). The line above the marker names the model it
+# is waiting for and the position, which is the evidence the classifier needs.
+QUEUE_RE='(is busy|is rate-limited right now)[^…]*(in the queue|holding your place in the queue)'
 # A refusal is written here as well as to .supervisor.log. The file is what
 # keeps status at refused after the sentence has scrolled away; stop removes
 # it, so a refusal lasts until the session is explicitly stopped.
@@ -2831,6 +2836,20 @@ PANE_RULE=''
 PANE_MATCHED=''
 PANE_CHECKS=''
 
+queue_names_agree() {
+    # queue_names_agree FOOTER QUEUE -> 0 when the footer names the model the
+    # queue line does. The footer may carry the account usage after the name
+    # (`DeepSeek V4.1 Flash 10/17`), so one name containing the other is the
+    # same model.
+    local a b
+    a=$(model_norm "${1-}")
+    b=$(model_norm "${2-}")
+    [ -n "$a" ] && [ -n "$b" ] || return 1
+    case $a in *"$b"*) return 0 ;; esac
+    case $b in *"$a"*) return 0 ;; esac
+    return 1
+}
+
 classify_chrome() {
     # classify_chrome PANE CHROME -> sets PANE_STATE (empty when nothing
     # matched), PANE_RULE, PANE_MATCHED and the checks that were run. The
@@ -2862,6 +2881,37 @@ classify_chrome() {
         fi
     else
         PANE_CHECKS+='check: refusal-prose: no'
+    fi
+
+    # A queued pane keeps drawing the busy marker, so this rule has to come
+    # before it: the queue line is what says the turn is parked (#267). The
+    # line names the model being waited for, and the footer names the model
+    # this chat is on, so a queue line from before a model switch is scrollback
+    # and stays `working` instead.
+    local queue_line queue_model queue_position queue_eta_s footer_model
+    queue_line=$(first_match "$QUEUE_RE" "$pane")
+    PANE_CHECKS+=$'\n'"check: queue pattern=\"$QUEUE_RE\": $([ -n "$queue_line" ] && printf yes || printf no)"
+    if [ -n "$queue_line" ] && first_match "$BUSY_RE" "$chrome" >/dev/null; then
+        queue_model=$(printf '%s\n' "$queue_line" |
+            sed -E 's/[[:space:]]+(is busy|is rate-limited).*$//')
+        queue_position=$(printf '%s\n' "$queue_line" |
+            grep -oE '#[0-9]+' | head -n 1 | tr -d '#')
+        queue_eta_s=$(printf '%s\n' "$queue_line" |
+            grep -oE 'about [0-9]+s' | head -n 1 | grep -oE '[0-9]+' | head -n 1)
+        footer_model=$(model_footer "$pane")
+        if [ -z "$footer_model" ] ||
+            queue_names_agree "$footer_model" "$queue_model"; then
+            PANE_STATE=queueing
+            PANE_RULE=capacity-queue
+            PANE_MATCHED=$queue_line
+            PANE_CHECKS+=$'\n'"queue_model=$queue_model"
+            [ -z "$queue_position" ] ||
+                PANE_CHECKS+=$'\n'"queue_position=$queue_position"
+            [ -z "$queue_eta_s" ] ||
+                PANE_CHECKS+=$'\n'"queue_eta_s=$queue_eta_s"
+            return 0
+        fi
+        PANE_CHECKS+=$'\n'"check: queue-model \"$queue_model\" vs footer \"$footer_model\": no"
     fi
 
     matched=$(first_match "$BUSY_RE" "$chrome")
@@ -3315,7 +3365,7 @@ emit_evidence() {
 
 classify_state() {
     # classify_state NAME [WINDOW] [SOURCE] -> evidence block; line one is
-    # `state=done|refused|working|released|idle|unknown|missing`. SOURCE is
+    # `state=done|refused|working|queueing|released|idle|unknown|missing`. SOURCE is
     # pane (the default), log, concord or auto. Read-only: captures and reads files
     # only, never sends, stops or writes. A first pane scan that no rule claims
     # is captured again after a pause, and only the same normalised window
@@ -3450,7 +3500,7 @@ classify_state() {
 }
 
 session_state() {
-    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|released|
+    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|queueing|released|
     # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
     # its meaning; sessions passes its own --source through.
     local block first
@@ -6545,6 +6595,18 @@ print_explanation() {
                     *) printf 'explain: concord=%s\n' "${line#concord_reason=}" ;;
                 esac
                 ;;
+            queue_model=*)
+                [ -z "${line#queue_model=}" ] ||
+                    printf 'explain: queue_model=%s\n' "${line#queue_model=}"
+                ;;
+            queue_position=*)
+                [ -z "${line#queue_position=}" ] ||
+                    printf 'explain: queue_position=%s\n' "${line#queue_position=}"
+                ;;
+            queue_eta_s=*)
+                [ -z "${line#queue_eta_s=}" ] ||
+                    printf 'explain: queue_eta_s=%s\n' "${line#queue_eta_s=}"
+                ;;
             loser=*) printf 'explain: loser=%s\n' "${line#loser=}" ;;
             loser_state=*) printf 'explain: loser_state=%s\n' "${line#loser_state=}" ;;
             rule=*)
@@ -6723,6 +6785,18 @@ status() {
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
+            # A parked turn says what it is waiting for, so the queue is
+            # readable without --explain (#267).
+            if [ "$sstate" = queueing ]; then
+                local qmodel qposition qeta
+                qmodel=$(evidence_field "$evidence" queue_model)
+                qposition=$(evidence_field "$evidence" queue_position)
+                qeta=$(evidence_field "$evidence" queue_eta_s)
+                [ -z "$qmodel" ] || printf 'queue_model=%s\n' "$qmodel"
+                [ -z "$qposition" ] ||
+                    printf 'queue_position=%s\n' "$qposition"
+                [ -z "$qeta" ] || printf 'queue_eta_s=%s\n' "$qeta"
+            fi
             if [ "$source" != pane ]; then
                 [ -z "$tstate" ] && [ -z "$tout" ] ||
                     printf 'turn_state=%s\nturn_outcome=%s\n' "$tstate" "$tout"

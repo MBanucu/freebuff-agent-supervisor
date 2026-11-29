@@ -90,6 +90,18 @@ print_explanation() {
                     *) printf 'explain: concord=%s\n' "${line#concord_reason=}" ;;
                 esac
                 ;;
+            queue_model=*)
+                [ -z "${line#queue_model=}" ] ||
+                    printf 'explain: queue_model=%s\n' "${line#queue_model=}"
+                ;;
+            queue_position=*)
+                [ -z "${line#queue_position=}" ] ||
+                    printf 'explain: queue_position=%s\n' "${line#queue_position=}"
+                ;;
+            queue_eta_s=*)
+                [ -z "${line#queue_eta_s=}" ] ||
+                    printf 'explain: queue_eta_s=%s\n' "${line#queue_eta_s=}"
+                ;;
             loser=*) printf 'explain: loser=%s\n' "${line#loser=}" ;;
             loser_state=*) printf 'explain: loser_state=%s\n' "${line#loser_state=}" ;;
             rule=*)
@@ -268,6 +280,18 @@ status() {
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
+            # A parked turn says what it is waiting for, so the queue is
+            # readable without --explain (#267).
+            if [ "$sstate" = queueing ]; then
+                local qmodel qposition qeta
+                qmodel=$(evidence_field "$evidence" queue_model)
+                qposition=$(evidence_field "$evidence" queue_position)
+                qeta=$(evidence_field "$evidence" queue_eta_s)
+                [ -z "$qmodel" ] || printf 'queue_model=%s\n' "$qmodel"
+                [ -z "$qposition" ] ||
+                    printf 'queue_position=%s\n' "$qposition"
+                [ -z "$qeta" ] || printf 'queue_eta_s=%s\n' "$qeta"
+            fi
             if [ "$source" != pane ]; then
                 [ -z "$tstate" ] && [ -z "$tout" ] ||
                     printf 'turn_state=%s\nturn_outcome=%s\n' "$tstate" "$tout"
