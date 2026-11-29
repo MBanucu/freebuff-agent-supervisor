@@ -36,8 +36,17 @@ Run both suites before you commit:
   `FAIL <area>:<line> <command>`. Both runners take a shared lock
   (`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so parallel worktrees queue for
   the suite instead of saturating the machine: the second run prints
-  `waiting for another suite (pid N)`. While you edit, run the area file your
-  change touches (`test/<area>.sh`); the whole pair is for the commit.
+  `waiting for another suite (pid N)`. While you edit, run only the areas your
+  change touches through the real runner:
+
+  ```bash
+  ./spawn-freebuff-agent-test.sh --changed   # areas the diff touches
+  ./spawn-freebuff-agent-test.sh --areas monitor,reuse
+  ```
+
+  It prints the choice as `areas=... source=...`, takes the same lock and keeps
+  the `ok N checks` line and exit codes. `--changed` falls back to the pair
+  (`source=pair`) for shared code; the whole pair is for the commit.
 - The check counts must not drop. A pure move keeps the count identical; an
   issue that adds coverage says the new count in its PR. There is no number in
   this file to compare against: the suite grows with every area that lands, so a
@@ -48,7 +57,8 @@ Run both suites before you commit:
 - `gui-test.sh` skips with exit 0 when `python3` or `curl` is missing. If it
   skipped for you, say so in the PR instead of reporting a gui pass.
 - Add a check in the area file that owns the topic. Only add a new area file
-  for a new topic, and then add it to the runner's list. See
+  for a new topic, and then add it to `SUITE_AREAS` in `test/lib.sh`, and map
+  its `src/` parts in `suite_area_src` and the docs table. See
   [`docs/development.md`](docs/development.md#how-to-add-a-check).
 
 ## Commits and pull requests

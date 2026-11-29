@@ -71,9 +71,14 @@
 #     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
 #     record_geometry, record_header, record_write_state, record_state,
 #     record_log, record_detach, record_annotate_result, record_finish,
-#     record_marker, record_writer
+#     record_marker, record_writer, record_cast_read, record_cast_text,
+#     record_disk_bytes, record_mtime
 #   start and resume:
 #     start, resume, worktree_has_own_commits
+#   the cast index and replay:
+#     record_cast_file, record_cast_meta, record_event_stamp,
+#     record_event_matches, record_seek_event, record_cast_transcript,
+#     record_cast_clip, is_offset, recordings_rows, recordings, replay
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
 #     worktree_branch, status, list_agents,
@@ -84,10 +89,15 @@
 #   the state monitor:
 #     monitor_field, monitor_history, monitor_first_seen, monitor_record,
 #     monitor_print, monitor_append, monitor_window, monitor_evidence,
-#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     monitor_scan, monitor, redact_escape, redact_text, redact_window,
+#     state_issue_note,
 #     state_issue_ledger, state_issue_known, state_issue_record,
 #     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
 #     state_issue_version, state_issue_body, state_issue_file
+#   exporting a conversation:
+#     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known,
+#     chat_meta_mtime, chat_latest, chat_message_count, export_fail,
+#     export_raw, export_chat
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
@@ -95,6 +105,10 @@
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
+#   the slot pool:
+#     slot_record_path, slot_is, slot_field, slot_task_name,
+#     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner,
+#     slot_review_name, pool_launch, pool_assign, pool_add, pool_status, pool
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail
@@ -121,6 +135,13 @@ SOURCE_CHOICES=${SOURCE_VALUES// /|}
 # Written next to a worktree at launch: issue and slug, so a transition later
 # (blocked, done, stopped) can label the right issue without asking the pane.
 GH_STATE_FILE='.supervisor-gh'
+# The slot pool (#131): a slot is a long-lived worktree at a stable path whose
+# checkout changes between tasks, so the live TUI keeps one cwd while the
+# content under it moves. The name namespace cannot collide with a task name:
+# every slot is `slot-N`. The record beside the worktree names the task it
+# currently holds, the branch, the issue and the generation.
+SLOT_PREFIX='slot-'
+SLOT_RECORD='.supervisor-slot'
 # The session cast (#180): `start --record` writes a timed asciicast v2 file
 # beside the worktree, so a turn that died leaves what the TUI drew instead of
 # the 55-line sample the pane ever offered. It is on by default; `auto` uses
@@ -132,6 +153,10 @@ RECORD_FILE='session.cast'
 # the session ended, the duration and size. status reads it after the cast is
 # gzipped or the worktree is the only thing left.
 RECORD_STATE='.supervisor-record'
+# The pid the builtin writer writes beside the cast, so stop can end the
+# process tmux was handed. The `.pid` suffix is already ignored by the
+# repository's .gitignore, and start excludes it in the worktree below.
+RECORD_WRITER_PID='.supervisor-record.pid'
 RECORD_MAX_BYTES=8388608
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
@@ -453,6 +478,15 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --reuse NAME       spend the launch on a warm session instead of a new
                          worktree: the brief is assigned with `reuse`, so the
                          session must still be the same issue and branch.
+      --slot N           assign this issue to slot-N instead of creating a new
+                         worktree. The slot is created if it does not exist,
+                         and `pool assign slot-N --issue N` then runs: the
+                         previous task is sealed, the slot is switched to the
+                         new branch in place (its live TUI keeps the same cwd)
+                         and the previous branch is spun out into a review
+                         worktree at `.worktrees/<old-task>`. Combining --slot
+                         with --reuse, --no-start or a custom --task-file is
+                         not supported.
       --no-start         create the worktree and brief, do not launch
       --record[=auto|builtin|off]
                          record the session as an asciicast v2 file at
@@ -638,6 +672,86 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   launch should pick from when the account's hours are short
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
+
+  spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
+                                [--format md|json|txt] [--out FILE] [--raw]
+                                [--tool-output-lines N]
+      Read a session's conversation from the client's local chat store, which
+      is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
+      TUI, no network and no gh. NAME is the worktree/session name, and the
+      default chat is the newest by chat-meta.json's messagesMtimeMs,
+      falling back to the ISO8601 directory name.
+      md (default) renders user and assistant turns with their timestamps,
+      tool calls as fenced JSON, and tool output truncated to
+      --tool-output-lines; an unknown block or message variant is kept as
+      fenced JSON. json emits the normalised message array (with --all, one
+      {chat, messages} object per chat); txt is the same without markdown.
+      --chat TIMESTAMP  read this chat instead of the newest
+      --latest          the newest chat (the default)
+      --all             every chat in the project directory; already one
+                        document, or an array when --format json
+      --format F        md, json or txt (default md)
+      --out FILE        write there instead of stdout; the file is created
+                        0600 because a transcript can carry secrets
+      --raw             copy chat-messages.json untouched instead of
+                        rendering it; needs no python3
+      --tool-output-lines N
+                        tool output lines to keep in md and txt (default 40)
+      Without --out the document is stdout and the summary is stderr, so
+      `export NAME --format json | ...` stays valid JSON. Prints
+      path=... messages=... bytes=... chat=...; with --all one line per chat
+      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      NAME is not one of this repository's worktrees, 5 when the store or
+      its layout is missing (the message names the expected path), and 6 as
+      state=partial when chat-messages.json cannot be parsed after a brief
+      retry — no half-written document is emitted.
+  spawn-freebuff-agent recordings [NAME] [--json] [--stale] [--older-than N]
+                    [--prune [--older-than N|--max-bytes N]]
+      List the session casts under .worktrees/, newest first, as the index
+      row name=... branch=... issue=... start=... duration=... bytes=...
+      events=N result=..., then casts=<n> total_bytes=<n>: the disk the
+      casts alone occupy, so a phone filling up is visible. start is the
+      cast header's UTC timestamp; duration and bytes are the values status
+      reads from the #180 sidecar, and events counts the cast's event lines.
+      NAME limits the list to one worktree. --json emits the same rows plus
+      cast, record, age_seconds, live and a short excerpt per cast; the
+      excerpt is always redacted. --stale keeps only casts started more than
+      --older-than days ago (default 14).
+      --prune     delete casts only, oldest first, and print
+                  pruned=N bytes=M kept=K. It never deletes a live session's
+                  cast, a worktree or .supervisor.log. --older-than N
+                  deletes casts older than N days; --max-bytes N deletes
+                  oldest first until the casts are under the cap and never
+                  deletes the newest one. stop leaves every cast in place:
+                  retention is this explicit command, so a cron line such as
+                  `recordings --prune --older-than 14` is the operator's
+                  choice.
+
+  spawn-freebuff-agent replay NAME [--at EVENT] [--speed N] [--text]
+                                 [--from T] [--to T] [--json] [--unredacted]
+      Play NAME's session cast, in event order. --at seeks to the last
+      .supervisor.log line carrying EVENT before the cast's end, prints
+      `at=<seconds> event=<line>` and plays from there; `sent=yes`,
+      `refused=hours` and `released=yes` are the useful ones. The seek
+      aligns log timestamps with the cast header's `timestamp` and prints
+      `skew=<seconds>s` when the two disagree by more than a minute. An
+      event the recording does not contain exits 3 with
+      `replay: no <event> in this recording`. --from T / --to T clip the
+      range in seconds, and --speed N sets playback speed (default 1).
+      The cast is a complete terminal recording, so the read is redacted by
+      default with the same list the issue-filing path uses: $HOME as ~,
+      worktree paths as <worktree>, emails as <email>, bearer tokens,
+      authToken values, sk- keys and long hex or base64 runs as <token>, and
+      accessTier/email fields blanked. It prints `replay=redacted name=...
+      file=...` and the stripped transcript; --text asks for that transcript
+      explicitly. Without asciinema on PATH, --unredacted falls back to the
+      raw transcript with a note.
+      --unredacted
+                  print the raw bytes for a local replay. This is never
+                  implied by another flag: it warns on stderr, names itself
+                  in the first output line and is the only way to reach the
+                  raw player (a redacted player would rewrite the cast).
+      --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -868,6 +982,55 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                     and change nothing
       --json        emit one JSON object instead of the key=value line
 
+  spawn-freebuff-agent pool add [--slots N] [--base REF] [--issue N]
+                                [--name SLOT] [--dry-run] [--json]
+      Create N long-lived slot worktrees at .worktrees/slot-1..N, detached at
+      --base, ready to hand a task to. A slot is the one live session whose
+      checkout swaps between tasks, so its cwd never changes. With --issue,
+      the first slot is assigned immediately. Slots are cheap: no session is
+      launched until a slot is assigned. Prints `slot=<name> worktree=<path>
+      created=yes|no` per slot and `slots=N`.
+      --slots N   number of slots (default: 1)
+      --base REF  ref a new slot is detached at (default: main)
+      --issue N   assign this issue to the first slot after creating it
+      --name SLOT name the one slot instead of slot-1 (needs --slots 1)
+      --dry-run   print what would be created; create nothing
+      --json      emit one array of {slot, worktree, created}
+
+  spawn-freebuff-agent pool assign SLOT --issue N [--branch B] [--base REF]
+                                         [--name TASK] [--seal=MODE]
+                                         [--prompt TEXT] [--submit-timeout N]
+                                         [--poll N] [--max-sessions N]
+                                         [--no-gh] [--dry-run] [--json]
+      Give SLOT the next task without moving its live TUI: finish-gate the
+      pane (a working slot or an overlay is refused, no key is typed), seal
+      the old task (clean, or --seal), snapshot its evidence, check the new
+      branch out in the same directory, add the old branch as a review
+      worktree at .worktrees/<old-task> with the old .task.md/.agent-result,
+      write the new brief, and send `/new <brief>` to the still-live pane.
+      If the slot is stopped, the TUI is relaunched in the same directory
+      first, and the first brief is sent without a /new prefix. Nothing is
+      deleted: the slot is reused and the review worktree is the old task's
+      worktree, exactly as a normal run would have left it.
+      --seal=MODE refuse (default) when the slot is dirty and name the files;
+                  commit records `wip: <task> (sealed for slot reuse)` on the
+                  old branch; stash keeps the work in a labelled stash
+      --branch B  branch for the new task (default: issue/N)
+      --name T    task/review name (default: issue-N)
+      --base REF  ref a new branch is cut from (default: main)
+      --prompt TEXT  send this text instead of the default brief
+      --no-gh     do not move the issue label or write .supervisor-gh
+      --dry-run   print the plan; change nothing and type nothing
+      --json      one JSON object instead of the key=value line
+      A same-issue re-assign of the branch the slot already has bumps the
+      generation in place instead of making a second review worktree.
+
+  spawn-freebuff-agent pool status [--json]
+      List every slot with the task it currently holds, its branch,
+      generation, live state, whether the TUI is running, its warm hold and
+      the paid-hour state. A stopped slot is still listed: its worktree is
+      kept for the next assign.
+
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
                           [--keep-warm]
       Stop finished sessions, sessions idle past N hours (default: 12),
@@ -883,6 +1046,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       accepted, but a worktree-less session is stopped by plain gc now.
 
 Environment:
+  FREEBUFF_CONFIG_DIR the Freebuff config root (default:
+                      ${XDG_CONFIG_HOME:-$HOME/.config}/manicode); export and
+                      the turn log read the chat store below it
   FREEBUFF_BIN        freebuff executable (default: freebuff on PATH)
   FREEBUFF_TMUX       tmux executable (default: tmux on PATH, then nix-shell)
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on
@@ -1139,7 +1305,7 @@ ensure_excludes() {
         "$RESULT_FILE.*" '.supervisor.log' "$REFUSAL_FILE" "$GH_STATE_FILE" \
         "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
         "$STATE_LEDGER" "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
-        "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
+        "$RECORD_WRITER_PID" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE" "$SLOT_RECORD"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }
@@ -2657,7 +2823,7 @@ classify_chrome() {
 freebuff_config_dir() {
     # freebuff_config_dir -> the client's config root. FREEBUFF_CONFIG_DIR
     # wins, as it does in the client; otherwise the client's own default.
-    printf '%s' "${FREEBUFF_CONFIG_DIR:-${HOME:-}/.config/manicode}"
+    printf '%s' "${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/manicode}"
 }
 
 turn_log_path() {
@@ -3247,10 +3413,11 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 Implement the issue end to end in this worktree. Follow the repository's
 existing conventions. Add or update the tests the change needs.
 
-While you iterate, run the one area file your change touches
-(\`. test/lib.sh && . test/<area>.sh\`); the full pair is for the commit. Both
-runners take a shared lock, so worktrees that run a suite at the same time
-queue instead of saturating the machine, and a suite that had to wait says so.
+While you iterate, run the areas your change touches through the runner
+(\`./spawn-freebuff-agent-test.sh --changed\`); the full pair is for the
+commit. Both runners take a shared lock, so worktrees that run a suite at the
+same time queue instead of saturating the machine, and a suite that had to
+wait says so.
 Report exactly what was run.
 
 ## Constraints
@@ -4484,11 +4651,13 @@ record_header() {
 }
 
 record_write_state() {
-    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT]
+    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT EMPTY]
     # -> the sidecar status reads. Written whole then renamed, so a reader
     # never sees half of it and a second stop cannot leave two records.
+    # EMPTY=1 marks a cast that holds nothing but its header: it is named, but
+    # no duration or size is ever reported for it (#199).
     local wt=${1-} mode=${2-} file=${3-} started_ns=${4-} started_at=${5-}
-    local duration=${6-} bytes=${7-} closed_at=${8-} tmp
+    local duration=${6-} bytes=${7-} closed_at=${8-} empty=${9-} tmp
     [ -n "$wt" ] && [ -d "$wt" ] || return 1
     tmp="$wt/$RECORD_STATE.tmp"
     {
@@ -4498,6 +4667,7 @@ record_write_state() {
         [ -z "$duration" ] || printf 'duration=%s\n' "$duration"
         [ -z "$bytes" ] || printf 'bytes=%s\n' "$bytes"
         [ -z "$closed_at" ] || printf 'closed_at=%s\n' "$closed_at"
+        [ "$empty" != 1 ] || printf 'empty=1\n'
     } >"$tmp" 2>/dev/null || {
         rm -f "$tmp" 2>/dev/null || true
         return 1
@@ -4514,7 +4684,7 @@ record_state() {
     # empty when the run recorded nothing. The sidecar start wrote answers
     # after the cast is closed; while the session is live the file itself
     # answers, with the age of its start as the duration.
-    local wt=${1-} state file='' duration='' bytes='' started_ns='' now_ns diff
+    local wt=${1-} state file='' duration='' bytes='' started_ns='' now_ns diff empty=''
     RECORD_NAME=''
     RECORD_DURATION=''
     RECORD_BYTES=''
@@ -4525,6 +4695,7 @@ record_state() {
         started_ns=$(sed -n 's/^started_ns=//p' "$state" 2>/dev/null | head -n 1 || true)
         duration=$(sed -n 's/^duration=//p' "$state" 2>/dev/null | head -n 1 || true)
         bytes=$(sed -n 's/^bytes=//p' "$state" 2>/dev/null | head -n 1 || true)
+        empty=$(sed -n 's/^empty=//p' "$state" 2>/dev/null | head -n 1 || true)
     fi
     case "$file" in
         ''|-) file='' ;;
@@ -4539,6 +4710,13 @@ record_state() {
     fi
     [ -n "$file" ] || return 0
     RECORD_NAME=$file
+    # A header-only cast is named, never given numbers: the duration and the
+    # size would read as evidence a run that captured nothing did not leave.
+    if [ "$empty" = 1 ]; then
+        RECORD_DURATION=''
+        RECORD_BYTES=''
+        return 0
+    fi
     is_num "$started_ns" || started_ns=''
     is_num "$duration" || duration=''
     if [ -z "$duration" ] && [ -n "$started_ns" ]; then
@@ -4574,11 +4752,11 @@ record_log() {
 record_detach() {
     # record_detach TMUX SESSION -> close the pane pipe with no command, which
     # flushes the last chunk and makes the writer exit before the session is
-    # killed. A session with no pipe is fine: tmux ignores the empty command.
+    # killed. A session with no pipe is fine and exits 0. The status is
+    # returned, so start can name a close it could not do (#199).
     local tmux=${1-} session=${2-}
     [ -n "$tmux" ] && [ -n "$session" ] || return 0
-    "$tmux" pipe-pane -t "$session" 2>/dev/null || true
-    return 0
+    "$tmux" pipe-pane -t "$session" 2>/dev/null
 }
 
 record_annotate_result() {
@@ -4603,17 +4781,39 @@ record_annotate_result() {
     return 0
 }
 
+record_cast_lines() {
+    # record_cast_lines FILE -> the number of lines in a cast, gzipped or not.
+    # One line is a header and nothing else: the cast a writer that never read
+    # a byte leaves (#199).
+    local file=${1-} n=''
+    [ -f "$file" ] || return 0
+    case "$file" in
+        *.gz)
+            command -v gzip >/dev/null 2>&1 || return 0
+            n=$(gzip -dc "$file" 2>/dev/null | wc -l | tr -d ' ' || true)
+            ;;
+        *) n=$(wc -l <"$file" 2>/dev/null | tr -d ' ' || true) ;;
+    esac
+    is_num "$n" || n=''
+    printf '%s\n' "$n"
+    return 0
+}
+
 record_finish() {
-    # record_finish WORKTREE -> settle the cast a session left. The pipe is
-    # already closed by then; the bare file is gzipped when gzip is there, the
-    # duration and size are written beside the worktree, and the three fields
-    # are put into .agent-result. Without gzip the bare file stays and is
+    # record_finish WORKTREE -> settle the cast a session left. The writer is
+    # ended first, so nothing appends to the file this is about to gzip. The
+    # bare file is gzipped when gzip is there, the duration and size are
+    # written beside the worktree, and the three fields are put into
+    # .agent-result. A cast that holds only its header is named as empty
+    # instead, with neither number. Without gzip the bare file stays and is
     # still readable, and no cookbook installs a dependency for this.
     local wt=${1-} state='' file mode='' started_ns='' started_at='' now_ns diff
     local duration='' bytes='' closed_at='' old_duration='' old_closed_at=''
+    local empty=0 lines=''
     [ -n "$wt" ] && [ -d "$wt" ] || return 0
     [ -f "$wt/$RECORD_FILE" ] || [ -f "$wt/$RECORD_FILE.gz" ] ||
         [ -f "$wt/$RECORD_STATE" ] || return 0
+    record_writer_stop "$wt"
     state="$wt/$RECORD_STATE"
     if [ -f "$state" ]; then
         mode=$(sed -n 's/^mode=//p' "$state" 2>/dev/null | head -n 1 || true)
@@ -4650,17 +4850,29 @@ record_finish() {
     fi
     bytes=$(wc -c <"$wt/$file" 2>/dev/null | tr -d ' ' || true)
     is_num "$bytes" || bytes=''
+    # A header and no event is not a recording. The file is still named so a
+    # reviewer can see there is one, but the duration and size would read as
+    # evidence a run that captured nothing never left (#199).
+    lines=$(record_cast_lines "$wt/$file")
+    if is_num "$lines" && [ "$lines" -le 1 ]; then
+        empty=1
+        duration=''
+    fi
     if [ -z "$closed_at" ]; then
         closed_at=$(date +%s 2>/dev/null || true)
         is_num "$closed_at" || closed_at=''
     fi
     record_write_state "$wt" "${mode:-builtin}" "$file" \
-        "$started_ns" "$started_at" "$duration" "$bytes" "$closed_at" || true
+        "$started_ns" "$started_at" "$duration" "$bytes" "$closed_at" \
+        "$empty" || true
     record_annotate_result "$wt"
+    if [ "$empty" = 1 ]; then
+        ready_note "$wt" "record=empty bytes=$bytes"
+        return 0
+    fi
     ready_note "$wt" "record=closed file=$file${duration:+ duration=${duration}s}${bytes:+ bytes=$bytes}"
     return 0
 }
-
 record_marker() {
     # record_marker WORKTREE TEXT -> one asciicast marker event in the open
     # cast. `reuse` writes one per generation, so the second task is visible
@@ -4686,11 +4898,80 @@ record_marker() {
     return 0
 }
 
+record_writer_args() {
+    # record_writer_args PID -> the command line of PID, empty when it is
+    # gone. The writer's pid is checked against this before it is signalled,
+    # so a pid recycled between the launch and the stop is never killed.
+    local pid=${1-}
+    case "$pid" in ''|0|*[!0-9]*) return 0 ;; esac
+    if [ -r "/proc/$pid/cmdline" ]; then
+        tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true
+    else
+        ps -p "$pid" -o args= 2>/dev/null || true
+    fi
+}
+
+record_writer_pid_set() {
+    # record_writer_pid_set WORKTREE PID -> the writer's own pid beside the
+    # cast, so stop can end the process it started. tmux names nothing that
+    # can find the pipe command afterwards, and a `pgrep` on the command line
+    # is not something a phone reliably has.
+    local wt=${1-} pid=${2-} file
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    case "$pid" in ''|0|*[!0-9]*) return 0 ;; esac
+    file="$wt/$RECORD_WRITER_PID"
+    printf '%s\n' "$pid" >"$file" 2>/dev/null || true
+    return 0
+}
+
+record_writer_pid_clear() {
+    # record_writer_pid_clear WORKTREE PID -> drop the pid file when it is
+    # still this writer's. A newer writer's pid is left alone.
+    local wt=${1-} pid=${2-} file
+    [ -n "$wt" ] || return 0
+    file="$wt/$RECORD_WRITER_PID"
+    [ "$(sed -n '1p' "$file" 2>/dev/null | tr -d ' ')" = "$pid" ] || return 0
+    rm -f "$file" 2>/dev/null || true
+    return 0
+}
+
+record_writer_stop() {
+    # record_writer_stop WORKTREE -> end the pane writer the launch started,
+    # so no `record-writer` outlives the stop that closed its pipe (#199).
+    # Polite first, because the writer normally leaves on EOF a moment after
+    # the pipe is closed; a writer that ignores it is killed, and the pid is
+    # checked against its command line so a recycled pid is left alone.
+    local wt=${1-} file pid i
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    file="$wt/$RECORD_WRITER_PID"
+    [ -f "$file" ] || return 0
+    pid=$(sed -n '1p' "$file" 2>/dev/null | tr -d ' ')
+    rm -f "$file" 2>/dev/null || true
+    case "$pid" in ''|0|1|*[!0-9]*) return 0 ;; esac
+    [ "$pid" != "$$" ] || return 0
+    case "$(record_writer_args "$pid")" in
+        *record-writer*) ;;
+        *) return 0 ;;
+    esac
+    kill "$pid" 2>/dev/null || return 0
+    i=0
+    while [ "$i" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    kill -9 "$pid" 2>/dev/null || true
+    return 0
+}
+
 record_writer() {
     # record_writer --file CAST --start-ns NS --max-bytes N --worktree WT ->
     # the pane's stdout becomes asciicast events, one per line read, until EOF,
     # the byte cap or a failed write. tmux runs it as the pipe-pane command and
     # closes the pipe when it exits; a TUI that keeps running never notices.
+    # A failed read is never retried: EOF, EAGAIN on a pipe that cannot be read
+    # yet and a closed socket all end the writer, and exiting is what closes
+    # the pipe. Looping over a fd that will not answer is what spun a core
+    # after stop (#199).
     local file='' start_ns='' max='' wt='' chunk='' nl=0 now_ns diff t line total=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -4708,13 +4989,21 @@ record_writer() {
     local LC_ALL=C
     total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
     is_num "$total" || total=0
+    record_writer_pid_set "$wt" "$$"
     while :; do
         chunk=''
-        if IFS= read -r chunk; then
+        # stderr is dropped: a read that cannot happen prints its own error on
+        # every attempt, and the reason below is the one that gets logged.
+        if IFS= read -r chunk 2>/dev/null; then
             nl=1
         else
             nl=0
-            [ -n "$chunk" ] || break
+            if [ -z "$chunk" ]; then
+                record_log "$wt" 'stopped reason=read'
+                break
+            fi
+            # A refused read that still delivered a tail: write it, then end.
+            # Retrying a read the fd already refused is the spin.
         fi
         now_ns=$(record_ns_now)
         diff=$((now_ns - start_ns))
@@ -4735,7 +5024,113 @@ record_writer() {
         total=$((total + ${#line} + 1))
         [ "$nl" = 1 ] || break
     done
+    record_writer_pid_clear "$wt" "$$"
     return 0
+}
+
+record_cast_read() {
+    # record_cast_read FILE -> the cast's raw bytes, decompressing the gzip
+    # copy stop leaves. gzip is optional everywhere else, so a machine that
+    # cannot decompress says why instead of replaying a binary file.
+    local file=${1-}
+    [ -n "$file" ] && [ -f "$file" ] || return 1
+    case "$file" in
+        *.gz)
+            command -v gzip >/dev/null 2>&1 || {
+                printf 'gzip is required to read %s\n' "$file" >&2
+                return 1
+            }
+            gzip -dc -- "$file"
+            ;;
+        *) cat -- "$file" ;;
+    esac
+}
+
+record_cast_text() {
+    # record_cast_text FILE [LINES] -> the output bytes the cast recorded, in
+    # event order, with json_str's escapes decoded. Marker events and the
+    # header carry no output and are skipped. LINES keeps the last LINES lines
+    # for an excerpt. This is a reader, never a writer: the cast on disk stays
+    # exactly as the pane wrote it.
+    local file=${1-} lines=${2-} text
+    text=$(record_cast_read "$file") || return 1
+    text=$(printf '%s\n' "$text" | awk '
+        function hex(h,   i, n, d) {
+            n = 0
+            h = tolower(h)
+            for (i = 1; i <= length(h); i++) {
+                d = index("0123456789abcdef", substr(h, i, 1)) - 1
+                if (d < 0) return -1
+                n = n * 16 + d
+            }
+            return n
+        }
+        /^\[[0-9]+\.[0-9]+, "o", / {
+            s = $0
+            sub(/^\[[0-9]+\.[0-9]+, "o", /, "", s)
+            sub(/\]$/, "", s)
+            s = substr(s, 2, length(s) - 2)
+            out = ""
+            while (length(s) > 0) {
+                c = substr(s, 1, 1)
+                if (c != "\\") { out = out c; s = substr(s, 2); continue }
+                e = substr(s, 2, 1)
+                s = substr(s, 3)
+                if (e == "n") out = out "\n"
+                else if (e == "t") out = out "\t"
+                else if (e == "r") out = out "\r"
+                else if (e == "b") out = out sprintf("%c", 8)
+                else if (e == "f") out = out sprintf("%c", 12)
+                else if (e == "u") {
+                    out = out sprintf("%c", hex(substr(s, 1, 4)))
+                    s = substr(s, 5)
+                }
+                else out = out e
+            }
+            printf "%s", out
+        }
+    ')
+    if is_num "$lines" && [ "$lines" -gt 0 ]; then
+        printf '%s\n' "$text" | tail -n "$lines"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+record_disk_bytes() {
+    # record_disk_bytes -> the bytes every worktree's cast occupies. One cast
+    # per worktree: the gzip copy is what stop leaves, and the bare one is a
+    # session that is still live or a stop without gzip.
+    local wt file total=0 bytes
+    [ -d "$ROOT/.worktrees" ] || {
+        printf '0'
+        return 0
+    }
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        file=''
+        if [ -f "$wt/$RECORD_FILE.gz" ]; then
+            file="$wt/$RECORD_FILE.gz"
+        elif [ -f "$wt/$RECORD_FILE" ]; then
+            file="$wt/$RECORD_FILE"
+        fi
+        [ -n "$file" ] || continue
+        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || continue
+        total=$((total + bytes))
+    done
+    printf '%s' "$total"
+}
+
+record_mtime() {
+    # record_mtime FILE -> the file's modification time in epoch seconds. The
+    # stat and date spellings differ across a phone and a laptop, so both are
+    # tried; nothing is guessed when neither answers.
+    local file=${1-} ts
+    ts=$(stat -c %Y -- "$file" 2>/dev/null || true)
+    is_num "$ts" || ts=$(date -r "$file" +%s 2>/dev/null || true)
+    is_num "$ts" || return 1
+    printf '%s' "$ts"
 }
 
 # ---- start ----
@@ -4751,15 +5146,17 @@ start() {
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
+    local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
-            --name) name=${2:-}; shift 2 ;;
-            --branch) branch=${2:-}; shift 2 ;;
-            --base) base=${2:-}; shift 2 ;;
+            --name) name=${2:-}; name_set=1; shift 2 ;;
+            --branch) branch=${2:-}; branch_set=1; shift 2 ;;
+            --base) base=${2:-}; base_set=1; shift 2 ;;
+            --slot) slot_want=${2:-}; shift 2 ;;
             --pr-base) pr_base=${2:-}; shift 2 ;;
             --task-file) task_file=${2:-}; shift 2 ;;
             --title) title=${2:-}; shift 2 ;;
@@ -4844,6 +5241,26 @@ start() {
     # The environment switch is for a shell that always wants the lock on a
     # phone, so every launch does not have to repeat the flag.
     [ "${FREEBUFF_WAKE_LOCK:-}" != 1 ] || wake_lock=1
+
+    # `start --slot N --issue N` is the pool's one-line form: it creates the
+    # slot if it is missing and hands the launch to pool assign, which keeps
+    # the session's cwd fixed and swaps the branch in place (#131).
+    if [ -n "$slot_want" ]; then
+        is_num "$slot_want" || die "start: --slot must be a number"
+        [ "$slot_want" -ge 1 ] || die "start: --slot must be at least 1"
+        local -a pool_flags=(--issue "$issue")
+        [ "$branch_set" = 0 ] || pool_flags+=(--branch "$branch")
+        [ "$base_set" = 0 ] || pool_flags+=(--base "$base")
+        [ "$name_set" = 0 ] || pool_flags+=(--name "$name")
+        [ -z "$prompt_text" ] || pool_flags+=(--prompt "$prompt_text")
+        [ -z "$pr_base" ] || pool_flags+=(--pr-base "$pr_base")
+        [ "$no_gh" = 0 ] || pool_flags+=(--no-gh)
+        [ "$dry" = 0 ] || pool_flags+=(--dry-run)
+        [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
+        pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
+        pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
+        return 0
+    fi
 
     # --reuse is the warm pool's consumer: it assigns this brief to the live
     # session instead of spending a worktree and an admission. It is the same
@@ -5142,6 +5559,13 @@ start() {
         if [ "$record_mode" = builtin ]; then
             record_geometry "$tmux" "$session"
             if record_header "$wt/$RECORD_FILE" "$RECORD_WIDTH" "$RECORD_HEIGHT"; then
+                # tmux keeps a pane's pipe registration for the life of the
+                # session and `-o` only opens when none is set, so a session
+                # name reused after a crash can still be piped to a command
+                # that died. The stale pipe is closed first, and a close that
+                # fails is named rather than swallowed (#199).
+                record_detach "$tmux" "$session" ||
+                    record_log "$wt" 'stopped reason=pipe-stale'
                 pipe_cmd=$(printf '%q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
                     "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
                     "$record_start_ns" "$record_max" "$wt")
@@ -5824,9 +6248,10 @@ status() {
 
     local wt="$ROOT/.worktrees/$name" branch session tmux running=0 tty mode=unknown stty out
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
+    local slot_flag=no task_name task_gen
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
-    local record_name="" record_duration="" record_bytes=""
+    local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -5835,6 +6260,9 @@ status() {
     branch=$(worktree_branch "$wt")
     session="fb-$name"
     tmux=$(tmux_bin 2>/dev/null || true)
+    slot_is "$name" && slot_flag=yes
+    task_name=$(slot_task_name "$wt")
+    task_gen=$(slot_task_generation "$wt")
 
     # Both files can be read with or without a session. The human view shows
     # their fields only when a source asks for them; --json always carries the
@@ -5862,6 +6290,9 @@ status() {
     if [ "$json" = 0 ]; then
         printf 'name=%s\nbranch=%s\nworktree=%s\nsession=%s\n' \
             "$name" "$branch" "$wt" "$session"
+        printf 'slot=%s\n' "$slot_flag"
+        [ -z "$task_name" ] ||
+            printf 'task=%s generation=%s\n' "$task_name" "$task_gen"
     fi
 
     state=$(result_state "$wt")
@@ -5902,6 +6333,9 @@ status() {
     record_name=$RECORD_NAME
     record_duration=$RECORD_DURATION
     record_bytes=$RECORD_BYTES
+    # The disk report: every worktree's cast, not just this one, so a phone
+    # filling up is visible before a launch fails on space (#182).
+    cast_total=$(record_disk_bytes)
     if [ "$json" = 0 ] && [ -n "$record_name" ]; then
         printf 'record=%s duration=%s bytes=%s\n' \
             "$record_name" "${record_duration:--}" "${record_bytes:--}"
@@ -6101,6 +6535,9 @@ status() {
     printf '  "branch": %s,\n' "$(json_str "$branch")"
     printf '  "worktree": %s,\n' "$(json_str "$wt")"
     printf '  "session": %s,\n' "$(json_str "$session")"
+    printf '  "slot": %s,\n' "$([ "$slot_flag" = yes ] && printf true || printf false)"
+    printf '  "task": %s,\n' "$(json_nullable_str "$task_name")"
+    printf '  "generation": %s,\n' "$task_gen"
     printf '  "state": %s,\n' "$(json_str "$state")"
     printf '  "result_state": %s,\n' "$(json_nullable_str "$rstate")"
     printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
@@ -6109,6 +6546,7 @@ status() {
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
+    printf '  "cast_total_bytes": %s,\n' "$(json_nullable_num "$cast_total")"
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
@@ -6300,6 +6738,7 @@ sessions() {
     local pane hours model model_name model_hours model_show
     local finished=no finished_count=0 source=pane acct=0
     local warm=no warm_show=no warm_count=0
+    local slot_row task_row gen_row
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -6378,10 +6817,16 @@ sessions() {
         model_name=""
         model_hours=""
         model_show=-
+        slot_row=no
+        task_row=''
+        gen_row=''
         if [ -d "$wt" ]; then
             worktree=yes
             trees=$((trees + 1))
             branch=$(worktree_branch "$wt")
+            slot_is "$name" && slot_row=yes
+            task_row=$(slot_task_name "$wt")
+            gen_row=$(slot_task_generation "$wt")
             result=$(result_state "$wt")
             [ -n "$result" ] || result=-
             watcher=$(watcher_state "$wt")
@@ -6493,6 +6938,9 @@ sessions() {
             else
                 printf '    "warm": false,\n'
             fi
+            printf '    "slot": %s,\n' "$([ "$slot_row" = yes ] && printf true || printf false)"
+            printf '    "task": %s,\n' "$(json_nullable_str "$task_row")"
+            printf '    "generation": %s,\n' "$(json_nullable_num "$gen_row")"
             printf '    "watcher": %s,\n' "$(json_nullable_str "$watcher")"
             printf '    "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
             printf '    "model": {\n'
@@ -6530,6 +6978,15 @@ sessions() {
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
             "$warm_count"
+        # The pool's rows carry their task beside the table, because the table
+        # keeps its width: a slot is a live row whose task is not its name.
+        for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do
+            [ -d "$wt" ] || continue
+            printf 'slot=%s task=%s generation=%s warm=%s\n' \
+                "$(basename "$wt")" "$(slot_task_name "$wt")" \
+                "$(slot_task_generation "$wt")" \
+                "$(warm_marked "$wt" && printf yes || printf no)"
+        done
     fi
 }
 
@@ -6830,6 +7287,537 @@ models() {
     printf 'models=%s session=%s\n' "$count" "$session"
 }
 
+# ---- export ----
+# Reading a session's conversation from the client's local chat store (#35).
+# The primary export path is the file Freebuff already wrote: no TUI, no
+# network call and no gh. The store is
+# <config>/projects/<name>/chats/<ISO8601>/chat-messages.json, with chat-meta
+# beside it for the newest-chat pick. Parsing JSON in bash is not reasonable,
+# so the renderer is python3; it is optional like gui --serve, and the rest of
+# the CLI never notices it is missing.
+chat_store_dir() {
+    printf '%s/projects' "$(freebuff_config_dir)"
+}
+
+chat_project_dir() {
+    # chat_project_dir NAME -> the client's project directory. The client names
+    # it basename(cwd), and a worktree name is unique, so the name is not
+    # re-derived from git here.
+    printf '%s/%s' "$(chat_store_dir)" "$(basename -- "$ROOT/.worktrees/$1")"
+}
+
+chat_chats_dir() {
+    printf '%s/chats' "$(chat_project_dir "$1")"
+}
+
+chat_known() {
+    # chat_known NAME -> 0 when the name is one of this repository's
+    # worktrees, which is what `list` enumerates. A name the tool never made is
+    # not an export target even if a stray project directory shares it.
+    [ -d "$ROOT/.worktrees/${1:-}" ]
+}
+
+chat_meta_mtime() {
+    # chat_meta_mtime CHATDIR -> chat-meta.json's messagesMtimeMs, empty when
+    # the file or the key is missing. It is one number on one line, so sed is
+    # enough; a missing value falls back to the directory name.
+    sed -n 's/.*"messagesMtimeMs"[[:space:]]*:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+        "${1-}/chat-meta.json" 2>/dev/null | head -n 1 || true
+}
+
+chat_latest() {
+    # chat_latest CHATSDIR -> the newest chat's directory name. Newest is the
+    # largest messagesMtimeMs; chats without one sort last and fall back to the
+    # name, which is the ISO8601 timestamp.
+    local chats=$1 d name mtime latest=''
+    while IFS=$'\t' read -r mtime name; do
+        latest=$name
+    done <<<"$(for d in "$chats"/*/; do
+        [ -d "$d" ] || continue
+        [ -f "$d/chat-messages.json" ] || continue
+        name=$(basename -- "$d")
+        mtime=$(chat_meta_mtime "$d")
+        printf '%s\t%s\n' "${mtime:-0}" "$name"
+    done | sort -t$'\t' -k1,1n -k2,2r)"
+    printf '%s' "$latest"
+}
+
+chat_message_count() {
+    # chat_message_count CHATDIR -> the count in chat-meta.json, or - when
+    # there is none. --raw needs a count without parsing the file it copies.
+    local n
+    n=$(sed -n 's/.*"messageCount"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+        "${1-}/chat-meta.json" 2>/dev/null | head -n 1 || true)
+    printf '%s' "${n:--}"
+}
+
+export_fail() {
+    # export_fail CODE MESSAGE -> the exit codes the issue documents, one
+    # meaning each, so a script can tell a missing chat from a missing store.
+    printf 'spawn-freebuff-agent: %s\n' "$2" >&2
+    exit "$1"
+}
+
+export_raw() {
+    # export_raw NAME FILE OUT -> copy the vendor's chat-messages.json
+    # untouched. No python3 is needed because nothing is parsed, which is the
+    # point of --raw: the caller gets the exact bytes the client wrote.
+    local name=$1 file=$2 out=$3 dir bytes count
+    dir=$(dirname -- "$file")
+    bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "${bytes:-}" || bytes=0
+    count=$(chat_message_count "$dir")
+    if [ -n "$out" ]; then
+        (umask 077 && cat -- "$file" >"$out") ||
+            die "export: cannot write $out"
+        chmod 600 "$out" 2>/dev/null || true
+        printf 'path=%s messages=%s bytes=%s chat=%s\n' \
+            "$out" "$count" "$bytes" "$name"
+    else
+        cat -- "$file" || die "export: cannot read $file"
+        printf 'path=stdout messages=%s bytes=%s chat=%s\n' \
+            "$count" "$bytes" "$name" >&2
+    fi
+}
+
+export_chat() {
+    local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
+    local tool_lines=40 projects chats d n attempt rc=0 partial=''
+    local -a chat_names=() py_args=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --chat)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --chat needs a timestamp'
+                chat=$2
+                shift 2
+                ;;
+            --latest) latest=1; shift ;;
+            --all) all=1; shift ;;
+            --format)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --format needs a value'
+                format=$2
+                format_set=1
+                shift 2
+                ;;
+            --out)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --out needs a file'
+                out=$2
+                shift 2
+                ;;
+            --raw) raw=1; shift ;;
+            --tool-output-lines)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
+                tool_lines=$2
+                shift 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "export: unknown option: $1" ;;
+            *)
+                [ -z "$name" ] || die 'export: one NAME'
+                name=$1
+                shift
+                ;;
+        esac
+    done
+
+    [ -n "$name" ] || die 'export: NAME is required'
+    valid_name "$name" || die 'export: invalid name'
+    is_num "$tool_lines" || die 'export: --tool-output-lines must be a number'
+    case "$format" in
+        md|json|txt) ;;
+        *) die 'export: --format must be md, json or txt' ;;
+    esac
+    if [ "$raw" = 1 ] && [ "$format_set" = 1 ] && [ "$format" != json ]; then
+        die 'export: --raw cannot be combined with --format md or txt'
+    fi
+    if [ "$all" = 1 ] && { [ -n "$chat" ] || [ "$latest" = 1 ]; }; then
+        die 'export: --all cannot be combined with --chat or --latest'
+    fi
+    if [ -n "$chat" ] && [ "$latest" = 1 ]; then
+        die 'export: --chat cannot be combined with --latest'
+    fi
+    if [ "$raw" = 1 ] && [ "$all" = 1 ]; then
+        die 'export: --raw cannot be combined with --all'
+    fi
+
+    chat_known "$name" ||
+        export_fail 4 "export: unknown session: $name (no worktree at $ROOT/.worktrees/$name)"
+
+    projects=$(chat_store_dir)
+    [ -d "$projects" ] ||
+        export_fail 5 "export: no chat store at $projects (expected projects/<name>/chats/<timestamp>)"
+    chats=$(chat_chats_dir "$name")
+    [ -d "$chats" ] ||
+        export_fail 5 "export: no chat layout at $chats (expected chat-messages.json per chat)"
+
+    if [ -n "$chat" ]; then
+        case "$chat" in
+            */*|.*|'') die "export: invalid chat: $chat" ;;
+        esac
+        d="$chats/$chat"
+        [ -d "$d" ] ||
+            export_fail 3 "export: no chat $chat for $name at $d"
+        [ -f "$d/chat-messages.json" ] ||
+            export_fail 5 "export: chat layout missing $d/chat-messages.json"
+        chat_names=("$chat")
+    else
+        local -a dirs=()
+        for d in "$chats"/*/; do
+            [ -d "$d" ] || continue
+            dirs+=("$(basename -- "$d")")
+        done
+        if [ "$all" = 1 ]; then
+            for n in ${dirs[@]+"${dirs[@]}"}; do
+                [ -f "$chats/$n/chat-messages.json" ] || continue
+                chat_names+=("$n")
+            done
+        else
+            n=$(chat_latest "$chats")
+            if [ -n "$n" ]; then
+                chat_names=("$n")
+            fi
+        fi
+        if [ ${#chat_names[@]} -eq 0 ]; then
+            if [ ${#dirs[@]} -gt 0 ]; then
+                export_fail 5 "export: chat layout missing under $chats (expected chat-messages.json)"
+            fi
+            export_fail 3 "export: no chat for $name at $chats"
+        fi
+    fi
+
+    if [ "$raw" = 1 ]; then
+        export_raw "$name" "$chats/${chat_names[0]}/chat-messages.json" "$out"
+        return 0
+    fi
+
+    command -v python3 >/dev/null 2>&1 ||
+        die 'export: python3 is required to read the chat store'
+
+    py_args=(--format "$format" --tool-output-lines "$tool_lines")
+    [ -n "$out" ] && py_args+=(--out "$out")
+    [ "$all" = 1 ] && py_args+=(--all)
+    for n in "${chat_names[@]}"; do
+        py_args+=(--chat "$n" --file "$chats/$n/chat-messages.json")
+    done
+
+    # A chat the agent is still writing can be read mid-write. Read once, and
+    # on a parse failure retry briefly; a file that never parses is reported
+    # as state=partial and leaves no half-written document behind.
+    for attempt in 1 2 3 4 5; do
+        rc=0
+        python3 - "${py_args[@]}" <<'PY' || rc=$?
+import json
+import os
+import sys
+
+
+def usage_error(message):
+    print('export: ' + message, file=sys.stderr)
+    sys.exit(2)
+
+
+def parse_args(argv):
+    opts = {
+        'format': 'md',
+        'tool_output_lines': 40,
+        'out': None,
+        'all': False,
+        'chats': [],
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ('--format', '--tool-output-lines', '--out', '--chat', '--file'):
+            if i + 1 >= len(argv):
+                usage_error(arg + ' needs a value')
+            value = argv[i + 1]
+            if arg == '--format':
+                opts['format'] = value
+            elif arg == '--tool-output-lines':
+                try:
+                    opts['tool_output_lines'] = int(value)
+                except ValueError:
+                    usage_error('--tool-output-lines must be a number')
+            elif arg == '--out':
+                opts['out'] = value
+            elif arg == '--chat':
+                opts['chats'].append([value, None])
+            else:
+                if not opts['chats'] or opts['chats'][-1][1] is not None:
+                    usage_error('--file without --chat')
+                opts['chats'][-1][1] = value
+            i += 2
+            continue
+        if arg == '--all':
+            opts['all'] = True
+            i += 1
+            continue
+        usage_error('unexpected argument: ' + arg)
+    if not opts['chats'] or any(path is None for _, path in opts['chats']):
+        usage_error('no chat file')
+    return opts
+
+
+def read_json(path):
+    # One read of the file this attempt renders: the caller retries a parse
+    # failure rather than merging two reads of a file that is still changing.
+    with open(path, 'rb') as handle:
+        raw = handle.read()
+    return raw, json.loads(raw.decode('utf-8'))
+
+
+def normalise_block(block):
+    if not isinstance(block, dict):
+        return {'type': 'json', 'value': block}
+    kind = block.get('type')
+    if kind == 'text':
+        content = block.get('content')
+        return {'type': 'text', 'text': content if isinstance(content, str) else ''}
+    if kind == 'tool':
+        name = block.get('toolName')
+        if not isinstance(name, str) or not name:
+            name = block.get('toolCallId') or 'tool'
+        return {
+            'type': 'tool',
+            'name': name,
+            'input': block.get('input'),
+            'output': block.get('output'),
+        }
+    if kind == 'mode-divider':
+        return {'type': 'mode-divider', 'mode': block.get('mode')}
+    # ask-user and any later vendor block: kept whole rather than dropped.
+    return {'type': 'json', 'value': block}
+
+
+ROLES = {'user': 'user', 'ai': 'assistant', 'assistant': 'assistant', 'error': 'error'}
+
+
+def normalise_message(message):
+    if not isinstance(message, dict):
+        return {
+            'role': 'unknown',
+            'variant': None,
+            'timestamp': None,
+            'content': '',
+            'blocks': [{'type': 'json', 'value': message}],
+        }
+    variant = message.get('variant')
+    role = ROLES.get(variant, 'unknown')
+    content = message.get('content')
+    if not isinstance(content, str):
+        content = '' if content is None else str(content)
+    blocks = []
+    raw_blocks = message.get('blocks')
+    if isinstance(raw_blocks, list):
+        blocks = [normalise_block(block) for block in raw_blocks]
+    if not blocks and content:
+        blocks = [{'type': 'text', 'text': content}]
+    out = {
+        'role': role,
+        'variant': variant,
+        'timestamp': message.get('timestamp'),
+        'content': content,
+        'blocks': blocks,
+    }
+    if role == 'unknown':
+        # An unknown variant is preserved whole, so a newer vendor shape is
+        # visible to the caller instead of silently becoming empty prose.
+        out['raw'] = message
+    return out
+
+
+def normalise_document(document):
+    if isinstance(document, list):
+        messages = document
+    elif isinstance(document, dict) and isinstance(document.get('messages'), list):
+        messages = document['messages']
+    else:
+        raise ValueError('not a message array')
+    return [normalise_message(message) for message in messages]
+
+
+def tool_output(output, limit):
+    if output is None:
+        return None, 0
+    if not isinstance(output, str):
+        output = json.dumps(output, ensure_ascii=False, indent=2)
+    lines = output.splitlines()
+    if len(lines) <= limit:
+        return output, 0
+    return '\n'.join(lines[:limit]), len(lines) - limit
+
+
+def md_block(block, limit):
+    kind = block.get('type')
+    if kind == 'text':
+        text = block.get('text') or ''
+        return text + '\n' if text else ''
+    if kind == 'mode-divider':
+        return '*mode: %s*\n' % (block.get('mode') or '?')
+    if kind == 'tool':
+        out = '**tool `%s`**\n\n```json\n%s\n```\n' % (
+            block.get('name'),
+            json.dumps(block.get('input'), ensure_ascii=False, indent=2),
+        )
+        body, more = tool_output(block.get('output'), limit)
+        if body is not None:
+            if more:
+                body += ('\n' if body else '') + '… (%d more lines)' % more
+            out += '\n```text\n%s\n```\n' % body
+        return out
+    return '```json\n%s\n```\n' % json.dumps(
+        block.get('value'), ensure_ascii=False, indent=2
+    )
+
+
+def render_md(messages, limit):
+    parts = []
+    for message in messages:
+        role = message.get('role') or 'unknown'
+        stamp = message.get('timestamp') or '-'
+        parts.append('\n## %s · %s\n\n' % (role, stamp))
+        for block in message.get('blocks') or []:
+            parts.append(md_block(block, limit))
+        if role == 'unknown':
+            parts.append('\n```json\n%s\n```\n' % json.dumps(
+                message.get('raw'), ensure_ascii=False, indent=2
+            ))
+    return ''.join(parts)
+
+
+def txt_block(block, limit):
+    kind = block.get('type')
+    if kind == 'text':
+        return (block.get('text') or '') + '\n'
+    if kind == 'mode-divider':
+        return 'mode: %s\n' % (block.get('mode') or '?')
+    if kind == 'tool':
+        out = 'tool: %s\n' % block.get('name')
+        out += 'input: %s\n' % json.dumps(
+            block.get('input'), ensure_ascii=False
+        )
+        body, more = tool_output(block.get('output'), limit)
+        if body is not None:
+            if more:
+                body += ('\n' if body else '') + '… (%d more lines)' % more
+            out += 'output:\n%s\n' % body
+        return out
+    return 'unknown block: %s\n' % json.dumps(
+        block.get('value'), ensure_ascii=False
+    )
+
+
+def render_txt(messages, limit):
+    parts = []
+    for message in messages:
+        role = message.get('role') or 'unknown'
+        stamp = message.get('timestamp') or '-'
+        parts.append('\n[%s] %s\n' % (stamp, role))
+        for block in message.get('blocks') or []:
+            parts.append(txt_block(block, limit))
+        if role == 'unknown':
+            parts.append('raw: %s\n' % json.dumps(
+                message.get('raw'), ensure_ascii=False
+            ))
+    return ''.join(parts)
+
+
+def render_chat(name, messages, fmt, limit):
+    if fmt == 'md':
+        return '# Conversation %s\n' % name + render_md(messages, limit)
+    if fmt == 'txt':
+        return '# %s\n' % name + render_txt(messages, limit)
+    return json.dumps(messages, ensure_ascii=False, indent=2) + '\n'
+
+
+def write_atomically(path, data):
+    directory = os.path.dirname(os.path.abspath(path)) or '.'
+    tmp = os.path.join(directory, '.%s.tmp.%d' % (os.path.basename(path), os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main():
+    opts = parse_args(sys.argv[1:])
+    chats = []
+    for name, path in opts['chats']:
+        try:
+            _, document = read_json(path)
+            messages = normalise_document(document)
+        except (OSError, ValueError, UnicodeDecodeError):
+            # The caller retries this exit; it must not see a partial document.
+            return 6
+        chats.append((name, messages))
+
+    fmt = opts['format']
+    limit = opts['tool_output_lines']
+    out = opts['out']
+    rendered = []
+    for name, messages in chats:
+        rendered.append(render_chat(name, messages, fmt, limit))
+
+    if fmt == 'json' and (opts['all'] or len(chats) > 1):
+        body = json.dumps(
+            [{'chat': name, 'messages': messages} for name, messages in chats],
+            ensure_ascii=False,
+            indent=2,
+        ) + '\n'
+    else:
+        body = ''.join(rendered)
+    data = body.encode('utf-8')
+
+    if out is not None:
+        try:
+            write_atomically(out, data)
+        except OSError as exc:
+            print('export: cannot write %s: %s' % (out, exc), file=sys.stderr)
+            return 1
+    else:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+    stream = sys.stdout if out is not None else sys.stderr
+    target = out if out is not None else 'stdout'
+    for index, (name, messages) in enumerate(chats):
+        print(
+            'path=%s messages=%d bytes=%d chat=%s'
+            % (target, len(messages), len(rendered[index].encode('utf-8')), name),
+            file=stream,
+        )
+    if opts['all'] or len(chats) > 1:
+        print('path=%s bytes=%d chats=%d' % (target, len(data), len(chats)), file=stream)
+    return 0
+
+
+sys.exit(main())
+PY
+        [ "$rc" -eq 6 ] || break
+        [ "$attempt" -lt 5 ] || break
+        sleep 0.2
+    done
+    if [ "$rc" -eq 6 ]; then
+        for n in "${chat_names[@]}"; do
+            partial+="${partial:+,}${n}"
+        done
+        printf 'state=partial chat=%s path=%s messages=0\n' \
+            "$partial" "${out:-stdout}" >&2
+        return 6
+    fi
+    if [ "$rc" -ne 0 ]; then
+        die "export: renderer failed (exit $rc)"
+    fi
+    return 0
+}
 # ---- watch, autostop, notify, reap and gc ----
 # The lifecycle: follow a run, stop what has finished or gone quiet, and record
 # the evidence the review needs. The state monitor at the end is the same
@@ -6891,7 +7879,7 @@ reap() {
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         # Closing the pipe first flushes the last chunk the pane wrote; the
         # writer then exits on EOF, before the kill can take it with the pty.
-        record_detach "$tmux" "$session"
+        record_detach "$tmux" "$session" || true
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
     else
@@ -7653,16 +8641,25 @@ redact_escape() {
     printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\]/\\&/g'
 }
 
-redact_window() {
-    # redact_window (stdin) -> text fit to leave the machine: $HOME becomes
-    # ~, a worktree path <worktree>, an email <email>, and a long hex or
-    # base64 run <token>. Paths are replaced by their literal text, so no
-    # character in a real path is ever read as a pattern. Only the reported
-    # window should come through here; the fingerprint travels in the marker.
+redact_text() {
+    # redact_text (stdin) -> text fit to leave the machine. This is the one
+    # redaction list, shared by the issue-filing window and by every cast read
+    # (replay and recordings excerpts), so a pattern added here cannot protect
+    # one path only. $HOME becomes ~, a worktree path <worktree>, an email
+    # <email>, a bearer token, an authToken value, an sk- key, a long hex or
+    # base64 run <token>, and the account's accessTier/email fields are
+    # blanked. Paths are replaced by their literal text, so no character in a
+    # real path is ever read as a pattern.
     local -a rules=(-e 's/[[:space:]]+$//'
+        -e 's/([Bb]earer)[[:space:]]+[A-Za-z0-9._~+/=-]+/\1 <token>/g'
+        -e 's/"authToken"[[:space:]]*:[[:space:]]*"[^"]*"/"authToken": "<token>"/g'
+        -e 's/"accessTier"[[:space:]]*:[[:space:]]*"[^"]*"/"accessTier": "<redacted>"/g'
+        -e 's/"email"[[:space:]]*:[[:space:]]*"[^"]*"/"email": "<email>"/g'
+        -e 's/(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}/\1<token>/g'
         -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}/<email>/g'
         -e 's/[0-9a-fA-F]{16,}/<token>/g'
-        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g')
+        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g'
+        -e 's|/data/data/com[.]termux/files/home|~|g')
     local home root
     home="${HOME:-}"
     root=$(redact_escape "$ROOT/.worktrees")
@@ -7673,6 +8670,12 @@ redact_window() {
         rules=(-e "s|$(redact_escape "$home")|~|g" "${rules[@]}")
     fi
     sed -E "${rules[@]}"
+}
+
+redact_window() {
+    # redact_window (stdin) -> the issue-filing window. Only the reported
+    # window should come through here; the fingerprint travels in the marker.
+    redact_text
 }
 
 state_issue_note() {
@@ -8792,7 +9795,7 @@ stop() {
     fi
 
     if [ "$graceful" = 0 ]; then
-        record_detach "$tmux" "fb-$name"
+        record_detach "$tmux" "fb-$name" || true
         "$tmux" kill-session -t "fb-$name"
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
@@ -8838,6 +9841,655 @@ stop() {
         "pane_state=$state interrupted=$interrupted waited=${wait}s"
 }
 
+# ---- replay: the cast index and its seek ---- #
+# `recordings` lists every worktree with a session cast (#180), and `replay`
+# enters the cast at the supervisor event that matters (#181). Both read only
+# files the tool already wrote: `.supervisor.log` timestamps are aligned with
+# the cast header's `timestamp`, so the index cannot disagree with `status`.
+# One row set answers both: the index reads it newest first, and `--prune`
+# walks the same casts oldest first by modification time (#182).
+record_cast_file() {
+    # record_cast_file WORKTREE -> the cast's path, bare or gzipped. The
+    # sidecar names the file start opened, but `stop` renames it, so the
+    # worktree itself is the final answer.
+    local wt=${1-} file=''
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    # The gzip is what `stop` left, and the sidecar may still name the bare
+    # file it replaced. Check it first so replay and status pick one file.
+    if [ -f "$wt/$RECORD_FILE.gz" ]; then
+        printf '%s' "$wt/$RECORD_FILE.gz"
+        return 0
+    fi
+    [ -f "$wt/$RECORD_STATE" ] || [ -f "$wt/$RECORD_FILE" ] || return 1
+    file=$(sed -n 's/^file=//p' "$wt/$RECORD_STATE" 2>/dev/null |
+        head -n 1 || true)
+    case "$file" in
+        ''|-) ;;
+        *) [ -f "$wt/$file" ] && { printf '%s' "$wt/$file"; return 0; } ;;
+    esac
+    if [ -f "$wt/$RECORD_FILE" ]; then
+        printf '%s' "$wt/$RECORD_FILE"
+    else
+        return 1
+    fi
+}
+
+record_cast_meta() {
+    # record_cast_meta FILE -> CAST_START, CAST_END, CAST_END_SEC,
+    # CAST_EVENTS and CAST_BYTES. CAST_START is the header's epoch, empty
+    # when the header has none. CAST_END is the last event's time as
+    # seconds.milliseconds and CAST_END_SEC the same in whole seconds, so a
+    # seek compares against the cast's own clock rather than a sidecar.
+    local file=${1-} header meta
+    CAST_START=''
+    CAST_END='0.000'
+    CAST_END_SEC=0
+    CAST_EVENTS=0
+    CAST_BYTES=''
+    [ -n "$file" ] && [ -f "$file" ] || return 1
+    record_cast_read "$file" >/dev/null 2>&1 || return 1
+    CAST_BYTES=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "$CAST_BYTES" || CAST_BYTES=''
+    header=$(record_cast_read "$file" 2>/dev/null | head -n 1 || true)
+    if [ -n "$header" ]; then
+        CAST_START=$(printf '%s' "$header" | sed -n \
+            's/.*"timestamp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' |
+            head -n 1 || true)
+    fi
+    is_num "$CAST_START" || CAST_START=''
+    meta=$(record_cast_read "$file" 2>/dev/null | awk '
+        /^\[/ {
+            t = $0
+            sub(/^\[/, "", t)
+            sub(/,.*/, "", t)
+            if (t !~ /^[0-9]+(\.[0-9]+)?$/) next
+            v = t + 0
+            n++
+            if (n == 1 || v > max) max = v
+        }
+        END {
+            if (n == 0) { print "0.000 0"; exit }
+            printf "%.3f %d\n", max, n
+        }' 2>/dev/null || true)
+    read -r CAST_END CAST_EVENTS <<<"$meta" || true
+    CAST_END=${CAST_END:-0.000}
+    is_num "$CAST_EVENTS" || CAST_EVENTS=0
+    CAST_END_SEC=$(awk -v v="$CAST_END" 'BEGIN { printf "%d", v }')
+    is_num "$CAST_END_SEC" || CAST_END_SEC=0
+    return 0
+}
+
+record_event_stamp() {
+    # record_event_stamp LINE -> the epoch on one .supervisor.log line, empty
+    # when the line is not one the tool timestamped. The stop header is
+    # `=== <stamp> stop ...`, so its second token is the stamp.
+    local line=${1-} first stamp
+    [ -n "$line" ] || return 1
+    first=${line%% *}
+    case "$first" in
+        ===)
+            stamp=${line#* }
+            stamp=${stamp%% *}
+            ;;
+        *) stamp=$first ;;
+    esac
+    hour_epoch "$stamp"
+}
+
+record_event_matches() {
+    # record_event_matches LINE WANT -> 0 when every word of WANT appears as
+    # a whole token in LINE. The boundary is a space, so `sent=yes` misses
+    # `resent=yes`, and `stop reason=done` names a stop header whose fields
+    # sit apart.
+    local line=${1-} want=${2-} word
+    [ -n "$want" ] || return 1
+    for word in $want; do
+        case " $line " in
+            *" $word "*) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+record_seek_event() {
+    # record_seek_event WORKTREE FILE WANT -> SEEK_AT, SEEK_LINE and
+    # SEEK_SKEW. SEEK_AT is the last .supervisor.log line carrying WANT,
+    # as seconds after the cast header; SEEK_LINE is that whole line. A cast
+    # with no such event leaves both empty. SEEK_SKEW is the absolute
+    # disagreement between the header and the `record=started` line when it
+    # is over a minute, empty otherwise.
+    local wt=${1-} file=${2-} want=${3-} log line stamp offset started_epoch='' skew
+    SEEK_AT=''
+    SEEK_LINE=''
+    SEEK_SKEW=''
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    [ -n "$file" ] && [ -f "$file" ] || return 0
+    log="$wt/.supervisor.log"
+    [ -f "$log" ] || return 0
+    record_cast_meta "$file"
+    if ! is_num "$CAST_START"; then
+        # A vendor asciicast may omit the optional header timestamp; the
+        # sidecar start wrote is the same clock the log is aligned with.
+        CAST_START=$(sed -n 's/^started_at=//p' "$wt/$RECORD_STATE" 2>/dev/null |
+            head -n 1 || true)
+    fi
+    is_num "$CAST_START" || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        # A captured pane is text, not an event: it may quote any token.
+        case "$line" in
+            *' pane| '*) continue ;;
+        esac
+        stamp=$(record_event_stamp "$line" 2>/dev/null || true)
+        is_num "$stamp" || continue
+        if [ -z "$started_epoch" ] &&
+            record_event_matches "$line" 'record=started'; then
+            started_epoch=$stamp
+        fi
+        offset=$((stamp - CAST_START))
+        [ "$offset" -ge 0 ] || continue
+        [ "$offset" -le "$CAST_END_SEC" ] || continue
+        record_event_matches "$line" "$want" || continue
+        SEEK_AT=$(record_time "$((offset * 1000000000))")
+        SEEK_LINE=$line
+    done <"$log"
+    if [ -n "$started_epoch" ]; then
+        skew=$((started_epoch - CAST_START))
+        [ "$skew" -ge 0 ] || skew=$((-skew))
+        [ "$skew" -gt 60 ] && SEEK_SKEW=$skew
+    fi
+    return 0
+}
+
+record_cast_transcript() {
+    # record_cast_transcript FILE LO HI -> a stripped transcript of the cast
+    # events in [LO,HI]. The asciicast strings are decoded here, ANSI
+    # sequences are dropped, a carriage return redraws the current line and
+    # repeated lines collapse, so a spinner settles on its last frame. Marker
+    # events print as `# text`. No python3 and no jq. This is the replay
+    # reader; record_cast_text stays the excerpt reader status and the index
+    # use.
+    local file=${1-} lo=${2:-0} hi=${3:-0}
+    record_cast_read "$file" 2>/dev/null | awk -v lo="$lo" -v hi="$hi" '
+        function hex(h,   i, n, d) {
+            n = 0
+            h = tolower(h)
+            for (i = 1; i <= length(h); i++) {
+                d = index("0123456789abcdef", substr(h, i, 1)) - 1
+                if (d < 0) return -1
+                n = n * 16 + d
+            }
+            return n
+        }
+        function emit(line) {
+            sub(/[ \t]+$/, "", line)
+            if (line == "") return
+            if (line == prev) return
+            print line
+            prev = line
+        }
+        function feed(c) {
+            if (esc == 1) {
+                if (c == "[") esc = 2
+                else if (c == "]") esc = 3
+                else if (c == "(") esc = 5
+                else esc = 0
+                return
+            }
+            if (esc == 2) {
+                if (c ~ /[@-~]/) esc = 0
+                return
+            }
+            if (esc == 3) {
+                if (c == "\007") esc = 0
+                else if (c == "\033") esc = 4
+                return
+            }
+            if (esc == 4) {
+                if (c == "\\") esc = 0
+                return
+            }
+            if (esc == 5) { esc = 0; return }
+            if (c == "\033") { esc = 1; return }
+            if (c == "\r") { buf = ""; return }
+            if (c == "\n") { emit(buf); buf = ""; return }
+            if (c == "\b") { buf = substr(buf, 1, length(buf) - 1); return }
+            if (c == "\t") { buf = buf "\t"; return }
+            if (c ~ /[\001-\037\177]/) return
+            buf = buf c
+        }
+        /^\[/ {
+            s = $0
+            if (!match(s, /^\[[0-9]+(\.[0-9]+)?,[[:space:]]*"[^"]*",[[:space:]]*"/)) next
+            head = substr(s, 1, RLENGTH)
+            t = head
+            sub(/^\[/, "", t)
+            sub(/,.*/, "", t)
+            typ = head
+            sub(/^\[[0-9.]+,[[:space:]]*"/, "", typ)
+            sub(/",[[:space:]]*"$/, "", typ)
+            tv = t + 0
+            if (tv < lo - 0.000001 || tv > hi + 0.000001) next
+            body = substr(s, RLENGTH + 1)
+            sub(/"\][[:space:]]*$/, "", body)
+            out = ""
+            for (i = 1; i <= length(body); i++) {
+                c = substr(body, i, 1)
+                if (c != "\\") { out = out c; continue }
+                i++
+                e = substr(body, i, 1)
+                if (e == "n") out = out "\n"
+                else if (e == "r") out = out "\r"
+                else if (e == "t") out = out "\t"
+                else if (e == "b") out = out "\b"
+                else if (e == "f") out = out "\f"
+                else if (e == "u") {
+                    n = hex(substr(body, i + 1, 4))
+                    i += 4
+                    if (n >= 0) out = out sprintf("%c", n)
+                }
+                else out = out e
+            }
+            if (typ == "o") {
+                for (i = 1; i <= length(out); i++) feed(substr(out, i, 1))
+            } else if (typ == "m" && out != "") {
+                emit("# " out)
+            }
+        }
+        END { emit(buf) }
+    ' 2>/dev/null || true
+    return 0
+}
+
+record_cast_clip() {
+    # record_cast_clip FILE OUT LO HI -> the header and the events in
+    # [LO,HI], rebased so the clip starts at zero. The player gets a short
+    # cast instead of an option some asciinema builds do not have.
+    local file=${1-} out=${2-} lo=${3:-0} hi=${4:-0}
+    if ! record_cast_read "$file" 2>/dev/null | awk -v lo="$lo" -v hi="$hi" '
+        NR == 1 { print; next }
+        /^\[/ {
+            t = $0
+            sub(/^\[/, "", t)
+            sub(/,.*/, "", t)
+            if (t !~ /^[0-9]+(\.[0-9]+)?$/) next
+            v = t + 0
+            if (v < lo - 0.000001 || v > hi + 0.000001) next
+            rest = $0
+            sub(/^\[[^,]*/, "", rest)
+            printf "[%.3f%s\n", v - lo, rest
+        }' >"$out"; then
+        return 1
+    fi
+    return 0
+}
+
+is_offset() {
+    # is_offset VALUE -> 0 for a non-negative number of seconds, including 0
+    # and a decimal. A clip may start at the first byte, so unlike a poll the
+    # zero is valid.
+    local value=${1-}
+    case "$value" in
+        ''|*[!0-9.]*|*.*.*) return 1 ;;
+    esac
+    case "$value" in
+        *[0-9]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+recordings_rows() {
+    # recordings_rows [NAME] -> one tab-separated row per cast in the index:
+    # mtime, name, file, live, start epoch, start ISO, duration, bytes,
+    # events, result, branch, issue, cast name. Both the newest-first index
+    # and the oldest-first prune read this set, so they cannot disagree about
+    # which casts exist (#181, #182).
+    local filter=${1:-} tmux wt name file live mtime bytes duration events
+    local result branch issue start start_iso start_key
+    tmux=$(tmux_bin 2>/dev/null || true)
+    [ -d "$ROOT/.worktrees" ] || return 0
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        name=$(basename -- "$wt")
+        valid_name "$name" || continue
+        [ -z "$filter" ] || [ "$filter" = "$name" ] || continue
+        file=$(record_cast_file "$wt" 2>/dev/null || true)
+        [ -n "$file" ] || continue
+        record_cast_meta "$file" || continue
+        # The same sidecar status reads, so the views cannot disagree about
+        # the file, its duration or its size (#180).
+        record_state "$wt"
+        duration=$RECORD_DURATION
+        is_num "$duration" || duration=$CAST_END_SEC
+        bytes=$RECORD_BYTES
+        is_num "$bytes" || bytes=$CAST_BYTES
+        events=$CAST_EVENTS
+        start=$CAST_START
+        if ! is_num "$start"; then
+            start=$(sed -n 's/^started_at=//p' "$wt/$RECORD_STATE" 2>/dev/null |
+                head -n 1 || true)
+        fi
+        is_num "$start" || start=''
+        start_key=${start:-0}
+        start_iso=''
+        [ -z "$start" ] || start_iso=$(hour_iso "$start" || true)
+        mtime=$(record_mtime "$file" 2>/dev/null || true)
+        is_num "$mtime" || mtime=0
+        live=no
+        if [ -n "$tmux" ] &&
+            "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            live=yes
+        fi
+        branch=$(worktree_branch "$wt")
+        issue=$(worktree_issue "$wt")
+        result=$(result_state "$wt")
+        [ -n "$result" ] || result=-
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$mtime" "$name" "$file" "$live" "$start_key" "${start_iso:--}" \
+            "$duration" "$bytes" "$events" "$result" "$branch" \
+            "${issue:--}" "$(basename -- "$file")"
+    done
+}
+
+recordings() {
+    # recordings [NAME] [--json] [--stale] [--older-than N]
+    #            [--prune [--older-than N|--max-bytes N]] -> the cast index,
+    # or the retention pass over it. The row is name= branch= issue= start=
+    # duration= bytes= events= result=, newest first; --stale keeps only
+    # casts started more than N days ago (default 14). `--prune` walks the
+    # same casts oldest first by modification time, never deletes a live
+    # session's cast or the newest one for a byte cap, and prints
+    # pruned= bytes= kept=. The excerpt the JSON carries is always redacted.
+    local json=0 stale=0 prune=0 older='' max='' name_filter='' policy=0
+    local now cutoff=0 total count=0 pruned=0 freed=0 kept=0 newest_file=''
+    local mtime name file live start_key start_iso duration bytes events
+    local result branch issue cast_name excerpt first=1 row rows=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            --stale) stale=1; shift ;;
+            --prune) prune=1; shift ;;
+            --older-than) older=${2:-}; shift 2 ;;
+            --max-bytes) max=${2:-}; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "recordings: unsupported argument: $1" ;;
+            *)
+                [ -z "$name_filter" ] ||
+                    die "recordings: unexpected argument: $1"
+                name_filter=$1
+                shift
+                ;;
+        esac
+    done
+    if [ -n "$name_filter" ]; then
+        valid_name "$name_filter" || die "recordings: invalid name"
+    fi
+    if [ -n "$older" ]; then
+        is_num "$older" && [ "$older" -gt 0 ] ||
+            die "recordings: --older-than must be a positive number of days"
+        policy=$((policy + 1))
+    fi
+    if [ -n "$max" ]; then
+        is_num "$max" || die "recordings: --max-bytes must be a number"
+        policy=$((policy + 1))
+    fi
+    if [ "$prune" = 1 ]; then
+        [ "$policy" -eq 1 ] ||
+            die "recordings: --prune needs --older-than N or --max-bytes N"
+    else
+        [ -z "$max" ] || die "recordings: --max-bytes needs --prune"
+        [ -z "$older" ] || [ "$stale" = 1 ] ||
+            die "recordings: --older-than needs --stale or --prune"
+    fi
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+    [ "$stale" = 0 ] || cutoff=$((now - ${older:-14} * 86400))
+    rows=$(recordings_rows "$name_filter")
+    if [ "$stale" = 1 ] && [ -n "$rows" ]; then
+        local kept_rows=''
+        while IFS=$'\t' read -r mtime name file live start_key start_iso \
+            duration bytes events result branch issue cast_name; do
+            [ -n "$name" ] || continue
+            # An undated cast cannot be proven old, so it is not listed for
+            # review or pruning.
+            [ "$start_key" -gt 0 ] || continue
+            [ "$start_key" -lt "$cutoff" ] || continue
+            kept_rows+="$mtime"$'\t'"$name"$'\t'"$file"$'\t'"$live"$'\t'\
+"$start_key"$'\t'"$start_iso"$'\t'"$duration"$'\t'"$bytes"$'\t'\
+"$events"$'\t'"$result"$'\t'"$branch"$'\t'"$issue"$'\t'"$cast_name"$'\n'
+        done <<<"$rows"
+        rows=$kept_rows
+    fi
+    count=$(printf '%s\n' "$rows" | grep -c . || true)
+    is_num "$count" || count=0
+    total=$(record_disk_bytes)
+    is_num "$total" || total=0
+
+    if [ "$prune" = 1 ]; then
+        local ordered
+        ordered=$(printf '%s\n' "$rows" | grep . |
+            LC_ALL=C sort -t $'\t' -k1,1n -k2,2 || true)
+        [ -z "$older" ] || cutoff=$((now - older * 86400))
+        # The newest cast is never deleted by the byte cap: the newest
+        # witness is the one a reviewer is about to read.
+        newest_file=$(printf '%s\n' "$ordered" |
+            awk -F '\t' 'NF { f = $3 } END { print f }')
+        while IFS=$'\t' read -r mtime name file live start_key start_iso \
+            duration bytes events result branch issue cast_name; do
+            [ -n "$file" ] || continue
+            if [ "$live" = yes ]; then
+                printf 'prune=skipped reason=live name=%s\n' "$name"
+                continue
+            fi
+            if [ -n "$older" ]; then
+                is_num "$mtime" || mtime=0
+                [ "$mtime" -lt "$cutoff" ] || continue
+            else
+                [ "$total" -gt "$max" ] || continue
+                [ "$file" != "$newest_file" ] || continue
+            fi
+            rm -f -- "$file" 2>/dev/null || continue
+            printf 'prune=deleted name=%s bytes=%s\n' "$name" "$bytes"
+            pruned=$((pruned + 1))
+            freed=$((freed + bytes))
+            total=$((total - bytes))
+            [ "$total" -ge 0 ] || total=0
+        done <<<"$ordered"
+        kept=$((count - pruned))
+        [ "$kept" -ge 0 ] || kept=0
+        if [ "$json" = 1 ]; then
+            printf '{"pruned":%s,"bytes":%s,"kept":%s}\n' \
+                "$pruned" "$freed" "$kept"
+        else
+            printf 'pruned=%s bytes=%s kept=%s\n' "$pruned" "$freed" "$kept"
+        fi
+        return 0
+    fi
+
+    local ordered
+    ordered=$(printf '%s\n' "$rows" | grep . |
+        LC_ALL=C sort -t $'\t' -k5,5nr -k2,2 || true)
+    if [ "$json" = 1 ]; then
+        printf '{\n  "recordings": [\n'
+        while IFS=$'\t' read -r mtime name file live start_key start_iso \
+            duration bytes events result branch issue cast_name; do
+            [ -n "$name" ] || continue
+            excerpt=$(record_cast_text "$file" 12 2>/dev/null | redact_text || true)
+            [ "$first" = 1 ] || printf ',\n'
+            first=0
+            printf '  {\n'
+            printf '    "name": %s,\n' "$(json_str "$name")"
+            printf '    "branch": %s,\n' "$(json_str "$branch")"
+            printf '    "issue": %s,\n' "$(json_nullable_num "$issue")"
+            printf '    "start": %s,\n' "$(json_nullable_str "$start_iso")"
+            printf '    "duration": %s,\n' "$(json_nullable_num "$duration")"
+            printf '    "bytes": %s,\n' "$(json_nullable_num "$bytes")"
+            printf '    "events": %s,\n' "$events"
+            printf '    "result": %s,\n' \
+                "$(json_nullable_str "$([ "$result" = - ] || printf '%s' "$result")")"
+            printf '    "cast": %s,\n' "$(json_str "$cast_name")"
+            printf '    "record": %s,\n' "$(json_str "$cast_name")"
+            printf '    "age_seconds": %s,\n' "$(json_nullable_num "$((now - mtime))")"
+            printf '    "live": %s,\n' \
+                "$([ "$live" = yes ] && printf true || printf false)"
+            printf '    "excerpt": %s\n' "$(json_str "$excerpt")"
+            printf '  }'
+        done <<<"$ordered"
+        printf '\n  ],\n  "count": %s,\n  "total_bytes": %s\n}\n' \
+            "$count" "$total"
+        return 0
+    fi
+    while IFS=$'\t' read -r mtime name file live start_key start_iso \
+        duration bytes events result branch issue cast_name; do
+        [ -n "$name" ] || continue
+        printf 'name=%s branch=%s issue=%s start=%s duration=%s bytes=%s events=%s result=%s\n' \
+            "$name" "$branch" "$issue" "$start_iso" "$duration" "$bytes" \
+            "$events" "$result"
+    done <<<"$ordered"
+    printf 'casts=%s total_bytes=%s\n' "$count" "$total"
+}
+
+replay() {
+    # replay NAME [--at EVENT] [--speed N] [--text] [--from T] [--to T]
+    #              [--json] [--unredacted]
+    # Play a worktree's cast, optionally entering it at the last supervisor
+    # event named by --at. Without asciinema it prints --text with a note
+    # instead of failing. --json reports the index point and changes nothing.
+    # A cast is a complete terminal recording, so the read is redacted by
+    # default (#182): the transcript goes through redact_text, and the raw
+    # player is only reached with --unredacted, which warns on stderr. The
+    # file on disk is never changed.
+    local name='' at='' speed=1 text=0 from='' to='' json=0 unredacted=0
+    local at_set=0 from_set=0 to_set=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --at)
+                at=${2:-}
+                at_set=1
+                shift 2
+                ;;
+            --speed)
+                speed=${2:-}
+                shift 2
+                ;;
+            --text) text=1; shift ;;
+            --from)
+                from=${2:-}
+                from_set=1
+                shift 2
+                ;;
+            --to)
+                to=${2:-}
+                to_set=1
+                shift 2
+                ;;
+            --json) json=1; shift ;;
+            --unredacted) unredacted=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            --) shift; break ;;
+            -*) die "replay: unknown argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "replay: unexpected argument: $1"
+                name=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "replay: NAME is required"
+    valid_name "$name" || die "replay: invalid name"
+    [ "$at_set" = 0 ] || [ -n "$at" ] || die "replay: --at needs an event"
+    [ "$from_set" = 0 ] || [ -n "$from" ] || die "replay: --from needs a number"
+    [ "$to_set" = 0 ] || [ -n "$to" ] || die "replay: --to needs a number"
+    local wt="$ROOT/.worktrees/$name" file
+    [ -d "$wt" ] || die "replay: no worktree at $wt"
+    file=$(record_cast_file "$wt" 2>/dev/null || true)
+    [ -n "$file" ] || die "replay: no recording for $name"
+    is_duration "$speed" || die "replay: --speed must be a positive number"
+    local lo=${from:-0} hi=${to:-} seek_at='' seek_line='' skew=''
+    is_offset "$lo" || die "replay: --from must be a number of seconds"
+    if [ -n "$hi" ]; then
+        is_offset "$hi" || die "replay: --to must be a number of seconds"
+    fi
+    record_cast_meta "$file" || die "replay: cannot read $file"
+    [ -n "$hi" ] || hi=$CAST_END
+    if ! awk -v a="$lo" -v b="$hi" \
+        'BEGIN { exit !(a <= b + 0.000001) }'; then
+        die "replay: --from must not be after --to"
+    fi
+    if [ -n "$at" ]; then
+        record_seek_event "$wt" "$file" "$at"
+        seek_at=$SEEK_AT
+        seek_line=$SEEK_LINE
+        skew=$SEEK_SKEW
+        [ -n "$seek_at" ] ||
+            { printf 'replay: no %s in this recording\n' "$at" >&2; exit 3; }
+    fi
+    # A seek and a clip both move the start; the later one wins, and --to
+    # still ends the range.
+    if [ -n "$seek_at" ] && awk -v a="$seek_at" -v b="$lo" \
+        'BEGIN { exit !(a > b) }'; then
+        lo=$seek_at
+    fi
+    record_state "$wt"
+    local report_duration=$RECORD_DURATION
+    is_num "$report_duration" || report_duration=$CAST_END_SEC
+    if [ "$json" = 1 ]; then
+        printf '{"name": %s, "at": %s, "event": %s, "duration": %s, "cast": %s, "lines": %s}\n' \
+            "$(json_str "$name")" "${seek_at:-null}" \
+            "$(json_nullable_str "$seek_line")" "$report_duration" \
+            "$(json_str "$(basename -- "$file")")" "$CAST_EVENTS"
+        return 0
+    fi
+    if [ -n "$seek_at" ]; then
+        [ -z "$skew" ] || printf 'skew=%ss\n' "$skew"
+        printf 'at=%s event=%s\n' "$seek_at" "$seek_line"
+    fi
+    if [ "$unredacted" = 1 ]; then
+        printf 'replay=unredacted name=%s file=%s\n' "$name" "$(basename -- "$file")"
+        printf 'replay: warning: --unredacted prints the raw cast to this terminal\n' >&2
+    else
+        printf 'replay=redacted name=%s file=%s\n' "$name" "$(basename -- "$file")"
+    fi
+    if [ "$text" = 1 ]; then
+        if [ "$unredacted" = 1 ]; then
+            record_cast_transcript "$file" "$lo" "$hi"
+        else
+            record_cast_transcript "$file" "$lo" "$hi" | redact_text
+        fi
+        return 0
+    fi
+    if [ "$unredacted" = 0 ]; then
+        # The player draws the raw bytes, so a redacted replay is the text
+        # transcript; naming the flag keeps the choice explicit.
+        printf 'replay: redacted transcript; --unredacted plays the raw cast\n' >&2
+        record_cast_transcript "$file" "$lo" "$hi" | redact_text
+        return 0
+    fi
+    local player
+    player=$(asciinema_bin 2>/dev/null || true)
+    if [ -z "$player" ]; then
+        printf 'replay: asciinema not found on PATH; using --text\n' >&2
+        record_cast_transcript "$file" "$lo" "$hi"
+        return 0
+    fi
+    local tmp='' rc=0 need_clip=0
+    if awk -v a="$lo" -v b="$hi" -v e="$CAST_END" \
+        'BEGIN { exit !(a > 0.000001 || b + 0.000001 < e) }'; then
+        need_clip=1
+    fi
+    if [ "$need_clip" = 1 ]; then
+        tmp="${TMPDIR:-/tmp}/fb-replay.$$"
+        record_cast_clip "$file" "$tmp" "$lo" "$hi" ||
+            { rm -f "$tmp"; die "replay: cannot read $file"; }
+    fi
+    local -a pargs=(play)
+    [ "$speed" = 1 ] || pargs+=(--speed "$speed")
+    pargs+=("${tmp:-$file}")
+    "$player" "${pargs[@]}" || rc=$?
+    [ -z "$tmp" ] || rm -f "$tmp"
+    return "$rc"
+}
 # ---- finish ----
 # A dead worktree finished without a vendor session (#178): commit what the
 # agent left, merge the base, rebuild the artifact, run the area the branch
@@ -9450,6 +11102,670 @@ finish() {
     finish_emit "$json" "$name" "$branch" "$base_name"
     return 0
 }
+# ---- the slot pool ----
+# Stable slot worktrees whose checkout changes between tasks (#131). A live
+# TUI's cwd is an inode, not a path string, so the slot is never moved or
+# replaced: `git checkout` swaps the content under the process while the
+# process keeps the directory. The old task's branch is spun out into a review
+# worktree at `.worktrees/<task>`, exactly where a normal run would have been.
+#
+#   pool add --slots N     create `.worktrees/slot-1..N` (detached at --base)
+#   pool assign SLOT       seal the old task, switch SLOT in place, spin the
+#                          old branch out for review, write the new brief and
+#                          send `/new <brief>` to the still-live TUI
+#   pool status            list slots and the task each currently holds
+slot_record_path() {
+    printf '%s/%s' "$1" "$SLOT_RECORD"
+}
+
+slot_is() {
+    # slot_is NAME -> 0 when NAME lives in the slot namespace, slot-*.
+    case "${1:-}" in
+        "${SLOT_PREFIX}"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+slot_field() {
+    # slot_field WORKTREE KEY -> the record's value, empty when it has none.
+    local wt=${1-} key=${2-} file
+    [ -n "$wt" ] && [ -n "$key" ] || return 0
+    file=$(slot_record_path "$wt")
+    [ -f "$file" ] || return 0
+    sed -n "s/^${key}=//p" "$file" 2>/dev/null | head -n 1 || true
+}
+
+slot_task_name() {
+    # slot_task_name WORKTREE -> the task the slot currently holds, e.g.
+    # `issue-124`. The record is the slot's own memory of an assignment; a
+    # slot created by `pool add` and never assigned has none, so the task
+    # header and then the branch name are tried. A detached slot answers
+    # empty rather than inventing `issue-HEAD`.
+    local wt=${1-} task issue branch
+    [ -n "$wt" ] || return 0
+    task=$(slot_field "$wt" task)
+    if [ -n "$task" ]; then
+        printf '%s' "$task"
+        return 0
+    fi
+    issue=$(worktree_issue "$wt")
+    if [ -n "$issue" ]; then
+        printf 'issue-%s' "$issue"
+        return 0
+    fi
+    branch=$(worktree_branch "$wt")
+    case "$branch" in
+        ''|'?'|HEAD) ;;
+        *) printf '%s' "${branch//\//-}" ;;
+    esac
+}
+
+slot_task_generation() {
+    # slot_task_generation WORKTREE -> the generation of the task it holds.
+    # The record wins because `.task.md` is rewritten on each assignment; a
+    # task file written before generations existed reads as 1.
+    local wt=${1-} generation
+    [ -n "$wt" ] || return 0
+    generation=$(slot_field "$wt" generation)
+    if [ -n "$generation" ]; then
+        printf '%s' "$generation"
+        return 0
+    fi
+    task_generation "$wt/.task.md"
+}
+
+slot_record_write() {
+    # slot_record_write WORKTREE SLOT TASK ISSUE BRANCH GENERATION -> the
+    # slot's current assignment, beside the worktree. `sessions --json` and
+    # `pool status` read it so `task` and `generation` do not depend on a
+    # human-readable brief or on the checkout being readable.
+    local wt=$1 slot=$2 task=$3 issue=$4 branch=$5 generation=$6
+    [ -d "$wt" ] || return 1
+    printf 'slot=%s\ntask=%s\nissue=%s\nbranch=%s\ngeneration=%s\n' \
+        "$slot" "$task" "$issue" "$branch" "$generation" \
+        >"$(slot_record_path "$wt")"
+}
+
+slot_log() {
+    # slot_log WORKTREE MESSAGE -> one task boundary in the run evidence. The
+    # log is ignored, so it survives the checkout exactly as the evidence does.
+    local wt=${1-}
+    shift || true
+    [ -d "$wt" ] || return 0
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" \
+        >>"$wt/.supervisor.log"
+}
+
+worktree_branch_owner() {
+    # worktree_branch_owner BRANCH -> the worktree that has refs/heads/BRANCH
+    # checked out, empty when no worktree does. git refuses a second checkout
+    # of one branch, so the answer decides between `checkout`, a review
+    # worktree to reuse, and a refusal before anything changes.
+    local branch=${1-} list path
+    [ -n "$branch" ] || return 0
+    list=$(git -C "$ROOT" worktree list --porcelain 2>/dev/null || true)
+    printf '%s\n' "$list" | awk -v ref="refs/heads/$branch" '
+        $1 == "worktree" { path = $0; sub(/^worktree /, "", path) }
+        $1 == "branch" && $2 == ref { print path; exit }
+    '
+}
+
+slot_review_name() {
+    # slot_review_name WORKTREE -> the review worktree name the current task
+    # would get, i.e. the task name. A slot with no task has no review tree.
+    slot_task_name "$1"
+}
+
+pool_launch() {
+    # pool_launch SLOT WORKTREE -> start the TUI in an existing slot directory
+    # and wait for it to take raw input. This is a slot's first assign or the
+    # relaunch after `stop SLOT`: no worktree and no branch are created here,
+    # and the cwd is the stable slot path the next assignment will keep.
+    local slot=$1 wt=$2 tmux fb cmd rc=0
+    tmux=$(tmux_bin) || die "pool: tmux not found; install tmux or set FREEBUFF_TMUX"
+    fb=$(freebuff_bin) || die "pool: freebuff not found; set FREEBUFF_BIN"
+    printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
+    "$tmux" new-session -d -s "fb-$slot" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
+    wait_ready "$tmux" "fb-$slot" "$wt" "$READY_TIMEOUT" "$READY_POLL" ||
+        rc=$?
+    if [ "$rc" -ne 0 ]; then
+        local pane
+        pane=$("$tmux" capture-pane -p -t "fb-$slot" -S -15 2>/dev/null || true)
+        "$tmux" kill-session -t "fb-$slot" 2>/dev/null || true
+        slot_log "$wt" "ready=no reason=${READY_REASON:-unknown} slot=$slot"
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        die "pool: the TUI in $slot did not become ready (reason=${READY_REASON:-unknown}); stopped it, the slot worktree is kept at $wt"
+    fi
+}
+
+pool_assign() {
+    # pool_assign SLOT --issue N [--branch B] [--base REF] [--name TASK]
+    #             [--seal=refuse|commit|stash] [--prompt TEXT]
+    #             [--submit-timeout N] [--poll N] [--max-sessions N]
+    #             [--no-gh] [--dry-run] [--json]
+    # The sequence from the issue, in order: finish gate, seal, snapshot,
+    # checkout the new branch in place, spin the old branch out as a review
+    # worktree, write the new task, send `/new <brief>`, record the slot.
+    local slot='' issue='' branch='' base=main pr_base='' name=''
+    local prompt_text='' seal=refuse submit_timeout="$SUBMIT_TIMEOUT"
+    local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --issue) issue=${2:-}; shift 2 ;;
+            --branch) branch=${2:-}; shift 2 ;;
+            --base) base=${2:-}; shift 2 ;;
+            --pr-base) pr_base=${2:-}; shift 2 ;;
+            --name) name=${2:-}; shift 2 ;;
+            --seal) seal=${2:-}; shift 2 ;;
+            --seal=*) seal=${1#--seal=}; shift ;;
+            --prompt) prompt_text=${2:-}; shift 2 ;;
+            --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
+            --poll) poll=${2:-}; shift 2 ;;
+            --max-sessions) max_sessions=${2:-}; shift 2 ;;
+            --no-gh) no_gh=1; shift ;;
+            --dry-run) dry=1; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "pool assign: unsupported argument: $1" ;;
+            *)
+                if [ -z "$slot" ]; then
+                    slot=$1
+                else
+                    die "pool assign: unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+    [ -n "$slot" ] || die "pool assign: SLOT is required"
+    valid_name "$slot" || die "pool assign: invalid slot name"
+    slot_is "$slot" ||
+        die "pool assign: $slot is not a slot; slots are named ${SLOT_PREFIX}N"
+    case "$issue" in
+        ''|*[!0-9]*) die "pool assign: --issue must be a number" ;;
+    esac
+    case "$prompt_text" in
+        *$'\n'*|*$'\t'*) die "pool assign: --prompt must be one line" ;;
+    esac
+    case "$seal" in
+        refuse|commit|stash) ;;
+        *) die "pool assign: --seal must be refuse, commit or stash" ;;
+    esac
+    is_num "$max_sessions" || die "pool assign: --max-sessions must be a number"
+    is_num "$submit_timeout" ||
+        die "pool assign: --submit-timeout must be a number of seconds"
+    [ "$submit_timeout" -ge 1 ] ||
+        die "pool assign: --submit-timeout must be at least 1 second"
+    is_duration "$poll" ||
+        die "pool assign: --poll must be a positive number of seconds"
+
+    branch=${branch:-"issue/$issue"}
+    name=${name:-"issue-$issue"}
+    pr_base=${pr_base:-$base}
+    valid_name "$name" || die "pool assign: task name may only contain letters, digits, _ and -"
+    [ -n "$branch" ] || die "pool assign: branch is empty"
+
+    local wt="$ROOT/.worktrees/$slot" session="fb-$slot" tmux='' live=0 pane=''
+    local created=0 old_branch old_task old_gen old_issue old_head
+    local generation state sentence refusal brief brief_hash_value
+    local jitter_max jitter title_before submit_rc slug title url review_name=''
+    local review_wt='' review='' sealed='' dirty snap f owner prefix=''
+
+    ensure_excludes
+    mkdir -p "$ROOT/.worktrees"
+    if [ ! -d "$wt" ]; then
+        git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1 ||
+            die "pool assign: base ref not found: $base (nothing was created)"
+        git -C "$ROOT" worktree add --detach "$wt" "$base" >/dev/null ||
+            die "pool assign: could not create the slot worktree at $wt"
+        created=1
+    fi
+
+    old_branch=$(worktree_branch "$wt")
+    old_task=$(slot_task_name "$wt")
+    old_gen=$(slot_task_generation "$wt")
+    old_issue=$(worktree_issue "$wt")
+    if [ "$old_branch" = '?' ] || [ "$old_branch" = 'HEAD' ]; then
+        old_branch=''
+        old_task=''
+    fi
+
+    # The finish gate: a slot may be idle, done, blocked or failed. A working
+    # pane is never reassigned, and an overlay is refused before its Enter
+    # could take over a sibling or open the model picker. Nothing is typed.
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        live=1
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
+            die "pool assign: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (stop it first)"
+        fi
+        if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
+            die "pool assign: $session is on the released-session overlay; no keys were sent (it has no composer; start a new session instead)"
+        fi
+        state=$(session_state "$slot")
+        case "$state" in
+            idle|done|blocked|failed) ;;
+            *)
+                die "pool assign: $session is $state, not idle/done/blocked/failed; no keys were sent (stop it --graceful first, then assign again)"
+                ;;
+        esac
+    fi
+
+    # A retry on the same issue reuses the slot in place: no checkout, no
+    # review tree for a branch that is still the one being worked on, only a
+    # new generation and a new brief.
+    if [ -n "$old_branch" ] && [ "$branch" = "$old_branch" ]; then
+        generation=$((old_gen + 1))
+    else
+        generation=1
+    fi
+
+    if [ "$dry" = 1 ]; then
+        if [ "$json" = 1 ]; then
+            printf '{"slot": %s, "task": %s, "issue": %s, "branch": %s, "base": %s, "generation": %s, "previous": %s, "seal": %s, "review": %s, "sent": false}\n' \
+                "$(json_str "$slot")" "$(json_str "$name")" "$(json_nullable_num "$issue")" \
+                "$(json_str "$branch")" "$(json_str "$base")" "$generation" \
+                "$(json_nullable_str "$old_task")" "$(json_str "$seal")" \
+                "$(json_nullable_str "$(slot_review_name "$wt")")"
+        else
+            review_name=$(slot_review_name "$wt")
+            note "assign=$slot task=$name issue=$issue branch=$branch base=$base generation=$generation previous=${old_task:-none} seal=$seal review=${review_name:-none} slot_created=$created sent=no"
+        fi
+        return 0
+    fi
+
+    # Seal the old task. The supervisor files are ignored, so status only
+    # shows real work here. Nothing is ever discarded silently: dirty is a
+    # refusal by default, and the two opt-in seals record what they did.
+    dirty=$(git -C "$wt" status --porcelain 2>/dev/null || true)
+    if [ -n "$dirty" ]; then
+        case "$seal" in
+            refuse)
+                die "pool assign: $slot has uncommitted changes; nothing was changed. Commit them, or pass --seal=commit to record a wip commit, or --seal=stash to stash them with a task label."
+                ;;
+            commit)
+                git -C "$wt" add -A >/dev/null 2>&1 ||
+                    die "pool assign: could not stage the dirty slot $slot; nothing was changed"
+                git -C "$wt" commit -q -m "wip: ${old_task:-$slot} (sealed for slot reuse)" >/dev/null 2>&1 ||
+                    die "pool assign: could not create the wip commit in $slot"
+                sealed=commit
+                ;;
+            stash)
+                git -C "$wt" stash push -u -q -m "wip: ${old_task:-$slot} (sealed for slot reuse)" >/dev/null 2>&1 ||
+                    die "pool assign: could not stash the dirty slot $slot"
+                sealed=stash
+                ;;
+        esac
+    fi
+    old_head=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+
+    # Snapshot the evidence before the new task overwrites it. The files are
+    # ignored, so the checkout itself leaves them alone; only .task.md and the
+    # record are rewritten by this command.
+    snap=$(mktemp -d "${TMPDIR:-/tmp}/fb-slot-snap.XXXXXX") ||
+        die "pool assign: could not create a snapshot directory"
+    trap 'rm -rf "${snap:-}"' EXIT
+    for f in .task.md "$RESULT_FILE" "$GH_STATE_FILE" .supervisor.log \
+        "$HOUR_FILE" "$SLOT_RECORD" "$REFUSAL_FILE"; do
+        [ -f "$wt/$f" ] || continue
+        cp "$wt/$f" "$snap/$f" 2>/dev/null || true
+    done
+    # The archived results of earlier generations belong to the old task too.
+    for f in "$wt/$RESULT_FILE".*; do
+        [ -e "$f" ] || continue
+        cp "$f" "$snap/" 2>/dev/null || true
+    done
+
+    # Switch the slot in place. The branch must be free: a second checkout of
+    # one branch is what git refuses, and the review worktree is created only
+    # after this step has released the old branch.
+    if [ "$branch" != "$old_branch" ] || [ -z "$old_branch" ]; then
+        owner=$(worktree_branch_owner "$branch")
+        if [ -n "$owner" ] && [ "$owner" != "$wt" ]; then
+            # A retry of an old issue finds its branch in the review worktree
+            # that was spun out for it. That tree keeps the branch; the slot
+            # gets a fresh one, issue/N-r2, so neither is moved (#131).
+            case "$owner" in
+                "$ROOT"/.worktrees/*)
+                    local retry=$branch n=2
+                    while [ -n "$(worktree_branch_owner "$retry")" ] ||
+                        git -C "$ROOT" show-ref --verify --quiet "refs/heads/$retry"; do
+                        retry="$branch-r$n"
+                        n=$((n + 1))
+                    done
+                    branch=$retry
+                    ;;
+                *)
+                    die "pool assign: branch $branch is already checked out in $owner; nothing was changed (use another --branch, or stop that worktree first)"
+                    ;;
+            esac
+        fi
+        if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+            local attempt ok=0
+            for attempt in 1 2 3; do
+                if git -C "$wt" checkout -q "$branch" 2>/dev/null; then
+                    ok=1
+                    break
+                fi
+                sleep 1
+            done
+            [ "$ok" = 1 ] ||
+                die "pool assign: could not check out $branch in $slot after 3 attempts; the slot was left as it was"
+        else
+            git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1 ||
+                die "pool assign: base ref not found: $base"
+            git -C "$wt" checkout -q -b "$branch" "$base" >/dev/null 2>&1 ||
+                die "pool assign: could not create branch $branch in $slot"
+        fi
+    fi
+
+    old_result=$(result_state "$wt" 2>/dev/null || true)
+    old_pr=$(result_key "$wt/$RESULT_FILE" pr 2>/dev/null || true)
+
+    # Spin the old task out into the review worktree at its old path. If its
+    # branch is already checked out there (a retry), that worktree is reused
+    # instead of adding a second one.
+    if [ -n "$old_branch" ] && [ "$branch" != "$old_branch" ]; then
+        review_name=${old_task:-${old_branch//\//-}}
+        review_wt="$ROOT/.worktrees/$review_name"
+        owner=$(worktree_branch_owner "$old_branch")
+        if [ -n "$owner" ]; then
+            review_wt=$owner
+            review=reused
+        else
+            if [ "$review_name" = "$slot" ] || [ -e "$review_wt" ]; then
+                local n=2
+                while [ -e "$ROOT/.worktrees/${review_name}-r$n" ]; do
+                    n=$((n + 1))
+                done
+                review_name="${review_name}-r$n"
+                review_wt="$ROOT/.worktrees/$review_name"
+            fi
+            if git -C "$ROOT" worktree add "$review_wt" "$old_branch" >/dev/null 2>&1; then
+                review=created
+            else
+                die "pool assign: switched $slot to $branch but could not add the review worktree $review_wt for $old_branch; the old branch is still free"
+            fi
+        fi
+        for f in .task.md "$RESULT_FILE" "$GH_STATE_FILE" .supervisor.log \
+            "$HOUR_FILE" "$SLOT_RECORD" "$REFUSAL_FILE"; do
+            [ -f "$snap/$f" ] || continue
+            cp "$snap/$f" "$review_wt/$f" 2>/dev/null || true
+        done
+        for f in "$snap/$RESULT_FILE".*; do
+            [ -e "$f" ] || continue
+            cp "$f" "$review_wt/" 2>/dev/null || true
+        done
+        slot_log "$review_wt" "review task=$review_name branch=$old_branch head=${old_head:-unknown} result=${old_result:-none} pr=${old_pr:-none} sealed=${sealed:-none}"
+        # The old result and refusal now belong to the review tree. They are
+        # ignored files, so the checkout left them in the slot; the new task
+        # must not inherit a `done` or a refused sentence from the old one.
+        rm -f "$wt/$RESULT_FILE" "$wt/$RESULT_FILE".* "$wt/$REFUSAL_FILE" \
+            "$wt/$GH_STATE_FILE" 2>/dev/null || true
+    else
+        # A same-branch generation bump: archive the old result so a finished
+        # run cannot make the new generation look finished (#128).
+        archive_result "$wt" "$((generation - 1))" 2>/dev/null || true
+    fi
+
+    # Write the new task and the records that describe it.
+    slug=$(repo_slug || true)
+    title=''
+    url=''
+    if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+        local meta
+        meta=$("${GH_BIN:-gh}" issue view "$issue" -R "$slug" \
+            --json title,url --jq '[.title,.url]|@tsv' 2>/dev/null || true)
+        if [ -n "$meta" ]; then
+            title=${meta%%$'\t'*}
+            url=${meta#*$'\t'}
+        fi
+    fi
+    title=${title:-"issue #$issue"}
+    url=${url:-"https://github.com/${slug:-owner/repo}/issues/$issue"}
+    write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" "$branch" \
+        "$base" "$pr_base"
+    [ "$generation" = 1 ] || set_task_generation "$wt/.task.md" "$generation"
+    if [ "$no_gh" = 0 ]; then
+        printf 'issue=%s\nslug=%s\nbranch=%s\nsession=%s\n' \
+            "$issue" "$slug" "$branch" "$session" >"$wt/$GH_STATE_FILE"
+    fi
+    slot_record_write "$wt" "$slot" "$name" "$issue" "$branch" "$generation"
+    slot_log "$wt" "assign slot=$slot task=$name issue=$issue branch=$branch generation=$generation previous=${old_task:-none} review=${review_name:-none} sealed=${sealed:-none}"
+
+    # The hour belongs to the session, not the task. While it is open `/new`
+    # is free; an expired (or unknown) window means this send is a new
+    # admission and a new window is recorded after the submission is proven.
+    account_read >/dev/null 2>&1 || true
+    hour_window "$slot" "$live"
+
+    brief=$(compose_brief "$name" "$branch" "$wt" "$issue" "$prompt_text" "$generation")
+    brief_hash_value=$(brief_hash "$brief")
+    refuse_sent_brief "$brief_hash_value" pool
+
+    if [ "$live" = 0 ]; then
+        pool_launch "$slot" "$wt"
+        live=1
+        prefix=''
+    else
+        prefix='/new '
+    fi
+
+    jitter_max=$(brief_jitter_max "$max_sessions")
+    if [ "$jitter_max" -gt 0 ]; then
+        jitter=$((RANDOM % (jitter_max + 1)))
+        sleep "$jitter"
+    fi
+
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "${prefix}${brief}"
+    sleep 0.5
+    "$tmux" send-keys -t "$session" C-m
+
+    submit_rc=0
+    await_submission "$tmux" "$session" "$title_before" \
+        "$submit_timeout" "$poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the brief'
+        refusal_record "$wt" "$refusal"
+        brief_ledger_mark_refused "$brief_hash_value" "$slot" "$branch"
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        note "assign=$slot task=$name generation=$generation hour=$HOUR_STATE sent=no reason=refused"
+        die "pool assign: Freebuff refused the brief: $refusal (not resent; slot kept at $wt)"
+    fi
+    if [ "$submit_rc" -ne 0 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        note "assign=$slot task=$name generation=$generation hour=$HOUR_STATE sent=no reason=submit-unproven"
+        die "pool assign: the brief did not prove submission in $session after ${SUBMIT_ELAPSED}s; no keys were retyped and the slot is left for inspection"
+    fi
+
+    brief_ledger_record "$brief_hash_value" "$slot" "$branch"
+    if [ "$live" = 1 ] && [ "$HOUR_STATE" != active ]; then
+        hour_record "$wt" || true
+    fi
+    record_marker "$wt" "slot assign task=$name generation=$generation" 2>/dev/null || true
+    if [ "$no_gh" = 0 ] && [ -n "$issue" ]; then
+        gh_state "$wt" working "🤖 **subagent working** — slot \`$slot\`, task \`$name\`, branch \`$branch\`. The old task is kept as a review worktree; \`spawn-freebuff-agent status $slot\` is the local view."
+    fi
+
+    if [ "$json" = 1 ]; then
+        printf '{"slot": %s, "task": %s, "issue": %s, "branch": %s, "generation": %s, "previous": %s, "seal": %s, "review": %s, "hour": %s, "sent": true}\n' \
+            "$(json_str "$slot")" "$(json_str "$name")" "$(json_nullable_num "$issue")" \
+            "$(json_str "$branch")" "$generation" \
+            "$(json_nullable_str "$old_task")" "$(json_str "${sealed:-none}")" \
+            "$(json_nullable_str "$review_name")" "$(json_str "$HOUR_STATE")"
+    else
+        note "assigned=$slot task=$name issue=$issue branch=$branch generation=$generation review=${review_name:-none} review_state=${review:-none} seal=${sealed:-none} hour=$HOUR_STATE sent=yes"
+    fi
+}
+
+pool_add() {
+    # pool_add [--slots N] [--base REF] [--issue N] [--name SLOT]
+    #         [--dry-run] [--json]
+    # Create the slot worktrees, detached at --base so the first `assign` is
+    # free to check out the task's branch. With --issue, the first slot is
+    # assigned immediately (what `start --slot N --issue N` delegates to).
+    local slots=1 base=main issue='' name='' dry=0 json=0
+    local i=1 slot wt created first='' json_rows=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --slots) slots=${2:-}; shift 2 ;;
+            --base) base=${2:-}; shift 2 ;;
+            --issue) issue=${2:-}; shift 2 ;;
+            --name) name=${2:-}; shift 2 ;;
+            --dry-run) dry=1; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "pool add: unsupported argument: $1" ;;
+            *) die "pool add: unexpected argument: $1" ;;
+        esac
+    done
+    is_num "$slots" || die "pool add: --slots must be a number"
+    [ "$slots" -ge 1 ] || die "pool add: --slots must be at least 1"
+    if [ -n "$issue" ]; then
+        case "$issue" in
+            ''|*[!0-9]*) die "pool add: --issue must be a number" ;;
+        esac
+    fi
+    [ -z "$name" ] || [ "$slots" -eq 1 ] ||
+        die "pool add: --name needs --slots 1"
+    ensure_excludes
+    mkdir -p "$ROOT/.worktrees"
+    while [ "$i" -le "$slots" ]; do
+        slot=${name:-"${SLOT_PREFIX}$i"}
+        valid_name "$slot" || die "pool add: invalid slot name: $slot"
+        slot_is "$slot" ||
+            die "pool add: a slot name must start with ${SLOT_PREFIX}"
+        wt="$ROOT/.worktrees/$slot"
+        if [ -d "$wt" ]; then
+            created=no
+        else
+            created=yes
+            if [ "$dry" = 0 ]; then
+                git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1 ||
+                    die "pool add: base ref not found: $base"
+                git -C "$ROOT" worktree add --detach "$wt" "$base" >/dev/null ||
+                    die "pool add: could not create $wt"
+            fi
+        fi
+        [ -n "$first" ] || first=$slot
+        if [ "$json" = 1 ]; then
+            json_rows+="${json_rows:+,} {\"slot\": $(json_str "$slot"), \"worktree\": $(json_str "$wt"), \"created\": $([ "$created" = yes ] && printf true || printf false)}"
+        else
+            note "slot=$slot worktree=$wt created=$created"
+        fi
+        i=$((i + 1))
+    done
+    if [ "$json" = 1 ]; then
+        printf '[%s]\n' "$json_rows"
+    else
+        note "slots=$slots"
+    fi
+    if [ -n "$issue" ]; then
+        if [ "$dry" = 1 ]; then
+            note "assign=$first issue=$issue sent=no dry_run=yes"
+            return 0
+        fi
+        if [ -n "$name" ]; then
+            pool_assign "$first" --issue "$issue" --name "$name"
+        else
+            pool_assign "$first" --issue "$issue"
+        fi
+    fi
+}
+
+pool_status() {
+    # pool_status [--json] -> every slot and the task it currently holds,
+    # live or stopped. The review worktrees are the normal task worktrees and
+    # appear in `sessions`; this view is about the reusable slots.
+    local json=0 slot wt task generation branch running state hour warm found=0
+    local tmux='' first=1 session
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            *) die "pool status: unsupported argument: $1" ;;
+        esac
+    done
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ "$json" = 1 ]; then
+        printf '[\n'
+    else
+        printf '%-18s %-16s %-28s %-6s %-10s %-8s %-6s %s\n' \
+            SLOT TASK BRANCH GEN STATE RUNNING WARM HOUR
+    fi
+    for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do
+        [ -d "$wt" ] || continue
+        found=$((found + 1))
+        slot=$(basename "$wt")
+        task=$(slot_task_name "$wt")
+        [ -n "$task" ] || task=none
+        generation=$(slot_task_generation "$wt")
+        branch=$(worktree_branch "$wt")
+        session="fb-$slot"
+        running=no
+        warm=no
+        if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+            running=yes
+            state=$(session_state "$slot")
+            warm_marked "$wt" && warm=yes
+        else
+            state=$(result_state "$wt")
+            [ -n "$state" ] || state=stopped
+        fi
+        hour_window "$slot" 0
+        hour=$HOUR_STATE
+        if [ "$json" = 1 ]; then
+            [ "$first" = 1 ] || printf ',\n'
+            first=0
+            printf '  {"slot": %s, "task": %s, "branch": %s, "generation": %s, "state": %s, "running": %s, "warm": %s, "hour": %s}' \
+                "$(json_str "$slot")" \
+                "$(json_nullable_str "$([ "$task" = none ] && printf '' || printf '%s' "$task")")" \
+                "$(json_str "$branch")" "$generation" "$(json_str "$state")" \
+                "$([ "$running" = yes ] && printf true || printf false)" \
+                "$([ "$warm" = yes ] && printf true || printf false)" \
+                "$(json_str "$hour")"
+        else
+            printf '%-18s %-16s %-28s %-6s %-10s %-8s %-6s %s\n' \
+                "$slot" "$task" "$branch" "$generation" "$state" \
+                "$running" "$warm" "$hour"
+        fi
+    done
+    if [ "$json" = 1 ]; then
+        printf '\n]\n'
+    elif [ "$found" -eq 0 ]; then
+        note 'no slots (create them with: pool add --slots N)'
+    else
+        note "slots=$found"
+    fi
+}
+
+pool() {
+    # pool add|assign|status -> the slot verbs. `pool` with no verb prints its
+    # own usage line rather than the whole help: it is one namespace.
+    local verb=${1:-}
+    if [ $# -gt 0 ]; then
+        shift
+    fi
+    case "$verb" in
+        add) pool_add "$@" ;;
+        assign) pool_assign "$@" ;;
+        status) pool_status "$@" ;;
+        -h|--help|help|'')
+            printf 'usage: %s pool add --slots N | pool assign SLOT --issue N | pool status\n' \
+                "$(basename "$0")"
+            [ -n "$verb" ] || exit 2
+            ;;
+        *) die "pool: unsupported verb: $verb (try add, assign or status)" ;;
+    esac
+}
 # ---- the dispatch ----
 # The --root peel, the help shortcut and the case over $cmd.
 # --root is accepted before the subcommand so tests can point at a temp repo.
@@ -9495,6 +11811,9 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    export) export_chat "$@" ;;
+    replay) replay "$@" ;;
+    recordings) recordings "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;
@@ -9506,6 +11825,7 @@ case "$cmd" in
     gc) gc "$@" ;;
     stop) stop "$@" ;;
     finish) finish "$@" ;;
+    pool) pool "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;

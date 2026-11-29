@@ -208,6 +208,41 @@ not a claim that the lock is still held: `termux-wake-lock` has no status query.
 Battery-optimisation exemption and the phantom-process monitor are separate
 operator settings the tool does not change.
 
+### Slots
+
+`start` fixes a session's `--cwd`, and a process follows the directory inode,
+not a path: moving or replacing a worktree leaves the live TUI in the old one.
+A **slot** works around that. It is a long-lived worktree at a stable path,
+`.worktrees/slot-1`, with a live TUI whose cwd is that path; the branch checked
+out in it changes between tasks. `git checkout` swaps the files under the
+running process without changing its cwd.
+
+```bash
+spawn-freebuff-agent pool add --slots 2 --issue 103   # create slot-1 and start #103
+spawn-freebuff-agent pool assign slot-1 --issue 104   # seal #103, switch, spin out review
+spawn-freebuff-agent pool status                      # slot -> current task
+spawn-freebuff-agent status slot-1                    # same, with the pane
+```
+
+`pool assign SLOT --issue N` finish-gates the pane (a `working` slot or any
+overlay is refused and no key is typed), seals the old task, snapshots its
+evidence, checks the new branch out in the same directory, adds the old branch
+as a review worktree at `.worktrees/<old-task>` with the old `.task.md` and
+`.agent-result`, writes the new brief and sends `/new <brief>` to the
+still-live TUI. A stopped slot is relaunched in the same directory first. The
+branch is free before the review worktree is added because the slot switched
+away from it. A same-issue assignment bumps the generation in place instead of
+creating a second review worktree; an old issue whose branch is already in its
+review worktree gets a fresh `issue/N-r2` branch in the slot.
+
+Nothing is discarded: a dirty slot is refused by default, `--seal=commit`
+records `wip: <task> (sealed for slot reuse)` on the old branch and
+`--seal=stash` keeps it in a labelled stash. `stop SLOT` stops the session but
+keeps the slot worktree and the current branch, and `gc` never removes a slot
+or a review worktree. `sessions --json` carries `slot`, `task` and
+`generation` per row; the table keeps its width and prints one `slot=… task=…
+generation=… warm=…` line per slot after it.
+
 ### Recording the session
 
 `start` records the pane by default, so a turn that dies leaves what the TUI
@@ -244,6 +279,41 @@ appends a `reuse generation=N` marker to the same file instead of starting a
 second one. `.agent-result` gains `record=session.cast.gz duration=<seconds>
 bytes=<size>`, and `status` prints the same line and carries the three fields
 in `--json`. Both files are run evidence and are excluded from git.
+
+Read a cast back with `replay NAME [--at EVENT] [--from T] [--to T] [--speed
+N] [--text]`. A cast is a complete terminal recording, so the read is redacted
+by default with the same list the `monitor --file-issues` path uses: `$HOME`
+as `~`, worktree paths as `<worktree>`, emails as `<email>`, bearer tokens,
+`authToken` values, `sk-…` keys and long hex or base64 runs as `<token>`, and
+the account's `accessTier`/email fields blanked. The file on disk is never
+rewritten. `--at EVENT` seeks to the last `.supervisor.log` line carrying
+EVENT (for example `sent=yes` or `stop reason=done`) and prints
+`at=<seconds> event=<line>`; `--from`/`--to` clip the range and `--speed` sets
+playback. The output is the stripped transcript by default. `--unredacted`
+exists for a local replay only: it warns on stderr, names itself in the first
+output line, and is the only way to reach the raw player, since a redacted
+player would have to rewrite the cast. No flag combination implies it.
+
+`recordings` lists every cast newest first as `name= branch= issue= start=
+duration= bytes= events= result=`, then `casts=<n> total_bytes=<n>`: the disk
+the casts occupy, so a phone filling up is visible before a launch fails.
+`--stale` keeps only casts started more than `--older-than` days ago (default
+14). `--json` carries the same fields plus `cast`, `record`, `age_seconds`,
+`live` and a short redacted excerpt per cast, with the same total. Retention is
+explicit:
+
+```bash
+spawn-freebuff-agent recordings --prune --older-than 14
+spawn-freebuff-agent recordings --prune --max-bytes 200000000
+```
+
+`--prune` walks the same casts oldest first and deletes only those, printing
+`pruned=N bytes=M kept=K`. It never deletes a live session's cast, a worktree
+or `.supervisor.log`. `--older-than N` removes casts older than N days;
+`--max-bytes N` removes oldest first until the casts are under the cap and
+never removes the newest one. `stop` deletes nothing, so a cron line with
+`--older-than 14` is the operator's decision. The filing path never reads
+`session.cast*`: a filed issue carries the pane window, never a cast.
 
 `--auto-stop` starts a detached watcher after the prompt is sent. It stops
 `fb-<name>` as soon as the agent writes `.agent-result`, or when the pane has
@@ -406,6 +476,8 @@ The decision trail `status --explain` prints, and the `evidence` object
 spawn-freebuff-agent list
 spawn-freebuff-agent sessions
 spawn-freebuff-agent sessions --json
+spawn-freebuff-agent export 103-example            # newest chat as markdown
+spawn-freebuff-agent export 103-example --all --format json
 spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --watch 5
 spawn-freebuff-agent status 103-example --lines 40
 spawn-freebuff-agent status 103-example --no-gh
@@ -432,6 +504,9 @@ spawn-freebuff-agent stop 103-example            # hard kill
 spawn-freebuff-agent stop 103-example --graceful # end the turn first
 spawn-freebuff-agent finish 103-example --dry-run  # print the recipe
 spawn-freebuff-agent finish 103-example          # commit, merge, check, push, PR
+spawn-freebuff-agent pool add --slots 2
+spawn-freebuff-agent pool assign slot-1 --issue 104
+spawn-freebuff-agent pool status --json
 spawn-freebuff-agent gc --dry-run
 ```
 
@@ -758,6 +833,31 @@ checks, so `status` reads the finished run afterwards; the brief, the result,
 the refusal and the other run evidence are excluded from git and never
 committed. Like every other subcommand, run it from the main checkout.
 
+## Exporting a conversation
+
+`export NAME [--chat TIMESTAMP] [--latest] [--all] [--format md|json|txt]
+[--out FILE] [--raw] [--tool-output-lines N]` reads the conversation the
+client already wrote under `<config>/projects/<name>/chats/<timestamp>/`, with
+no TUI, network call or `gh`. The config root is
+`${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/manicode}`. The
+default chat is the newest by `chat-meta.json`'s `messagesMtimeMs` (falling
+back to the directory name); `--chat` names one and `--all` writes every chat
+in the project directory. `md` renders user and assistant turns with their
+timestamps, tool calls as fenced JSON, and tool output cut to
+`--tool-output-lines` (default 40); `json` is the normalised message array;
+`txt` is the same content without markdown; `--raw` copies
+`chat-messages.json` untouched and needs no python3. A block or message
+variant the renderer does not know is kept as fenced JSON rather than
+dropped. `--out FILE` writes the document there, mode `0600`, because a
+transcript can contain code and whatever secrets the agent saw; without it
+the document is stdout and the summary (`path=… messages=… bytes=… chat=…`)
+is stderr, so piping to a JSON tool stays valid. Exit `3` is no chat for the
+session, `4` a name that is not a worktree, `5` a missing store or chat
+layout (the message names the path), and `6` `state=partial` when a file
+that is still being written does not parse after a brief retry; that path
+never leaves a truncated document behind. The renderer needs python3 (the
+same optional dependency as `gui --serve`); `--raw` does not.
+
 ## Machine-readable output
 
 `sessions --json` and `status NAME --json` emit the table and the `key=value`
@@ -821,7 +921,8 @@ policy](docs/vendor-policy.md).
   redacted chrome window is sent to `gh`, which is the only other thing that
   leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
   which `stop` removes. The session cast is the pane's own bytes, so it stays
-  local like `.supervisor.log`.
+  local like `.supervisor.log`. `replay` and `recordings` read it; a cast is
+  never attached to an issue.
 - A running agent uses its normal shell approvals. Do not attach and type while
   it is working; use `send` for a deliberate follow-up.
 - Auto-stop and `gc` only kill `fb-<name>`, after appending the pane tail,

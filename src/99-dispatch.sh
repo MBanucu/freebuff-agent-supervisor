@@ -43,6 +43,9 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    export) export_chat "$@" ;;
+    replay) replay "$@" ;;
+    recordings) recordings "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;
@@ -54,6 +57,7 @@ case "$cmd" in
     gc) gc "$@" ;;
     stop) stop "$@" ;;
     finish) finish "$@" ;;
+    pool) pool "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;
