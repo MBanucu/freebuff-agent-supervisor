@@ -245,6 +245,33 @@ second one. `.agent-result` gains `record=session.cast.gz duration=<seconds>
 bytes=<size>`, and `status` prints the same line and carries the three fields
 in `--json`. Both files are run evidence and are excluded from git.
 
+Read a cast back with `replay NAME [--text]`; it prints the recorded output in
+event order. A cast is a complete terminal recording, so the read is redacted
+by default with the same list the `monitor --file-issues` path uses: `$HOME`
+as `~`, worktree paths as `<worktree>`, emails as `<email>`, bearer tokens,
+`authToken` values, `sk-…` keys and long hex or base64 runs as `<token>`, and
+the account's `accessTier`/email fields blanked. The file on disk is never
+rewritten. `--unredacted` exists for a local replay only: it warns on stderr
+and names itself in the first output line, and no flag combination implies it.
+
+`recordings` lists every cast with its size, age and whether its session is
+live, then `casts=<n> total_bytes=<n>`: the disk the casts occupy, so a phone
+filling up is visible before a launch fails. `--json` adds a short redacted
+excerpt per cast and the same total. Retention is explicit:
+
+```bash
+spawn-freebuff-agent recordings --prune --older-than 14
+spawn-freebuff-agent recordings --prune --max-bytes 200000000
+```
+
+`--prune` deletes casts only, oldest first, and prints
+`pruned=N bytes=M kept=K`. It never deletes a live session's cast, a worktree
+or `.supervisor.log`. `--older-than N` removes casts older than N days;
+`--max-bytes N` removes oldest first until the casts are under the cap and
+never removes the newest one. `stop` deletes nothing, so a cron line with
+`--older-than 14` is the operator's decision. The filing path never reads
+`session.cast*`: a filed issue carries the pane window, never a cast.
+
 `--auto-stop` starts a detached watcher after the prompt is sent. It stops
 `fb-<name>` as soon as the agent writes `.agent-result`, or when the pane has
 been idle for `--idle-seconds` (default 120) with `--poll` seconds between
@@ -835,7 +862,8 @@ policy](docs/vendor-policy.md).
   redacted chrome window is sent to `gh`, which is the only other thing that
   leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
   which `stop` removes. The session cast is the pane's own bytes, so it stays
-  local like `.supervisor.log`.
+  local like `.supervisor.log`. `replay` and `recordings` read it; a cast is
+  never attached to an issue.
 - A running agent uses its normal shell approvals. Do not attach and type while
   it is working; use `send` for a deliberate follow-up.
 - Auto-stop and `gc` only kill `fb-<name>`, after appending the pane tail,

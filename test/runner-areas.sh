@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Area: the runner's area selection (#183) — `--areas` and `--changed` run only
+# the files a change touches, through the same runner, lock, header and summary
+# line. The src-part -> area table lives in test/lib.sh and is mirrored in
+# docs/development.md.
+
+# shellcheck shell=bash
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+
+# ---- the selection table, on a fixture repo ----
+# The helper is the runner's own selection, so a plain repo with the right
+# filenames is enough; nothing here executes a suite.
+areas_repo="$TMP/areas-repo"
+mkdir -p "$areas_repo"
+git -C "$areas_repo" init -q
+git -C "$areas_repo" config user.email test@example.invalid
+git -C "$areas_repo" config user.name Test
+git -C "$areas_repo" config commit.gpgsign false
+printf 'fixture\n' >"$areas_repo/README.md"
+git -C "$areas_repo" add README.md
+git -C "$areas_repo" commit -qm init
+git -C "$areas_repo" branch -M main
+
+# A clean tree falls back to the pair, so --changed never reports a run that
+# checked nothing because the base was wrong.
+check test "$(suite_changed_areas "$areas_repo" main)" = pair
+
+# A working-tree edit to one area file selects that area, and the chosen list
+# is the runner's own readable form.
+mkdir -p "$areas_repo/test"
+printf '#!/usr/bin/env bash\n' >"$areas_repo/test/monitor.sh"
+check test "$(suite_changed_areas "$areas_repo" main)" = monitor
+rm -f "$areas_repo/test/monitor.sh"
+
+# An untracked file is part of the change too.
+printf '#!/usr/bin/env bash\n' >"$areas_repo/test/reuse.sh"
+check test "$(suite_changed_areas "$areas_repo" main)" = reuse
+rm -f "$areas_repo/test/reuse.sh"
+
+# A commit on a branch is read from BASE...HEAD, and a part maps to every area
+# its behaviour is tested in.
+git -C "$areas_repo" checkout -qb parted
+mkdir -p "$areas_repo/src"
+printf '# gui part\n' >"$areas_repo/src/92-gui.sh"
+git -C "$areas_repo" add src/92-gui.sh
+git -C "$areas_repo" commit -qm 'test: part'
+check test "$(suite_changed_areas "$areas_repo" main | tr '\n' ' ')" = \
+    'snapshot-gui wait-actions '
+git -C "$areas_repo" checkout -q main
+
+# Shared code has no single area: 00-head.sh, the harness and the gui suite
+# all select the pair.
+mkdir -p "$areas_repo/src"
+printf '# head\n' >"$areas_repo/src/00-head.sh"
+check test "$(suite_changed_areas "$areas_repo" main)" = pair
+rm -f "$areas_repo/src/00-head.sh"
+printf '# harness\n' >"$areas_repo/test/lib.sh"
+check test "$(suite_changed_areas "$areas_repo" main)" = pair
+rm -f "$areas_repo/test/lib.sh"
+
+# A docs-only change names no area; the runner prints areas=none instead of
+# inventing one.
+printf 'more\n' >>"$areas_repo/README.md"
+check test -z "$(suite_changed_areas "$areas_repo" main)"
+
+# ---- --areas and --changed through the real runner ----
+# A scratch copy of the runner and harness, plus two known-outcome areas, so a
+# failure is attributable to the runner's argument handling and never to this
+# suite recursing into itself.
+areas_suite="$TMP/areas-suite"
+mkdir -p "$areas_suite/test"
+cp "$ROOT/spawn-freebuff-agent-test.sh" "$areas_suite/"
+cp "$ROOT/test/lib.sh" "$areas_suite/test/"
+printf 'check true\ncheck true\ncheck true\n' >"$areas_suite/test/passfixture.sh"
+printf 'check test 1 -eq 2\n' >"$areas_suite/test/failfixture.sh"
+
+run_areas_suite() {
+    # run_areas_suite [ARGS...] -> sets $areas_out (stdout) and $areas_err
+    # (stderr); the exit status is the caller's `$?`.
+    local rc=0
+    # A lock directory of its own unless the caller picked one, so a child run
+    # never waits on the suite it is running inside.
+    FB_SUITE_LOCK_DIR="${FB_SUITE_LOCK_DIR:-$TMP/areas-lock-$RANDOM}" \
+        bash "$areas_suite/spawn-freebuff-agent-test.sh" "$@" \
+        >"$TMP/areas.out" 2>"$TMP/areas.err" || rc=$?
+    areas_out=$(cat "$TMP/areas.out")
+    areas_err=$(cat "$TMP/areas.err")
+    return "$rc"
+}
+
+# One named area runs alone, through the same runner: same summary line, same
+# exit code, and a first line that says why it ran. The count is the fixture's
+# three checks, not the whole suite's.
+if run_areas_suite --no-wait --areas passfixture; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_out" 'ok 3 checks'
+check contains "$areas_err" 'areas=passfixture source=areas'
+
+# A failing area still fails the runner: failed=0 is a promise of the area run,
+# not a summary that always says ok.
+if run_areas_suite --no-wait --areas failfixture; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$areas_err" 'FAIL failfixture.sh:'
+check contains "$areas_err" '1/1 checks failed'
+
+# An unknown area is refused by name before anything runs.
+if run_areas_suite --no-wait --areas nope; then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$areas_err" 'unknown area: nope'
+
+# `--areas monitor` is the real area from the issue: it runs on its own through
+# the real runner and prints the area-only count, not the suite's. It uses a
+# lock of its own so it does not wait on this suite.
+monitor_rc=0
+FB_SUITE_LOCK_DIR="$TMP/areas-monitor-lock" \
+    bash "$ROOT/spawn-freebuff-agent-test.sh" --no-wait --areas monitor \
+    >"$TMP/areas-monitor.out" 2>"$TMP/areas-monitor.err" || monitor_rc=$?
+monitor_out=$(cat "$TMP/areas-monitor.out")
+monitor_err=$(cat "$TMP/areas-monitor.err")
+check test "$monitor_rc" -eq 0
+check contains "$monitor_err" 'areas=monitor source=areas'
+check test "$(printf '%s' "$monitor_out" | grep -c '^ok [0-9][0-9]* checks$')" -eq 1
+# monitor has more checks than the three-check fixture, so this is not the
+# whole suite and not the fixture either.
+check test "$(printf '%s' "$monitor_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
+    -gt 3
+
+# --changed end to end: a working-tree edit in the scratch tree selects its
+# area, runs it and says so.
+git -C "$areas_suite" init -q
+git -C "$areas_suite" config user.email test@example.invalid
+git -C "$areas_suite" config user.name Test
+git -C "$areas_suite" config commit.gpgsign false
+git -C "$areas_suite" add -A
+git -C "$areas_suite" commit -qm init
+git -C "$areas_suite" branch -M main
+printf 'check true\ncheck true\n' >"$areas_suite/test/passfixture.sh"
+if run_areas_suite --no-wait --changed main; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_err" 'areas=passfixture source=changed'
+check contains "$areas_out" 'ok 2 checks'
+
+# The lock is still taken for an area run, and --no-wait is still passed
+# through: a fixture holder stands in for another suite.
+areas_lockdir="$TMP/areas-holder"
+mkdir -p "$areas_lockdir/fb-supervisor-suite.lock"
+"$REAL_SLEEP" 60 &
+areas_holder=$!
+printf '%s\n' "$areas_holder" >"$areas_lockdir/fb-supervisor-suite.lock/pid"
+if FB_SUITE_LOCK_DIR="$areas_lockdir" FB_SUITE_LOCK_WAIT=0 \
+    run_areas_suite --areas passfixture; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_err" "waiting for another suite (pid $areas_holder)"
+check contains "$areas_err" 'after 0s; running anyway'
+if FB_SUITE_LOCK_DIR="$areas_lockdir" \
+    run_areas_suite --no-wait --areas passfixture; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_err" "another suite is running (pid $areas_holder); not waiting"
+kill "$areas_holder" 2>/dev/null || true
+wait "$areas_holder" 2>/dev/null || true

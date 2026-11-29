@@ -71,12 +71,13 @@
 #     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
 #     record_geometry, record_header, record_write_state, record_state,
 #     record_log, record_detach, record_annotate_result, record_finish,
-#     record_marker, record_writer
+#     record_marker, record_writer, record_cast_read, record_cast_text,
+#     record_disk_bytes, record_mtime
 #   start and resume:
 #     start, resume, worktree_has_own_commits
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
-#     worktree_branch, status, list_agents,
+#     worktree_branch, status, recordings_scan, replay, recordings, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
@@ -84,7 +85,8 @@
 #   the state monitor:
 #     monitor_field, monitor_history, monitor_first_seen, monitor_record,
 #     monitor_print, monitor_append, monitor_window, monitor_evidence,
-#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     monitor_scan, monitor, redact_escape, redact_text, redact_window,
+#     state_issue_note,
 #     state_issue_ledger, state_issue_known, state_issue_record,
 #     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
 #     state_issue_version, state_issue_body, state_issue_file
