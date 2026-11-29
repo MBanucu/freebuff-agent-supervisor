@@ -46,7 +46,10 @@ Run both suites before you commit:
 
   It prints the choice as `areas=... source=...`, takes the same lock and keeps
   the `ok N checks` line and exit codes. `--changed` falls back to the pair
-  (`source=pair`) for shared code; the whole pair is for the commit.
+  (`source=pair`) for shared code; the whole pair is for the commit. Each run
+  also prints one `area=<name> checks=N seconds=S` line per area on stderr, so
+  a slow run names its area; `--jobs 4` runs four of them at once, one process
+  per area, which is what CI does (#218, #222).
 - The check counts must not drop. A pure move keeps the count identical; an
   issue that adds coverage says the new count in its PR. There is no number in
   this file to compare against: the suite grows with every area that lands, so a

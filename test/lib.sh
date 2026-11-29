@@ -194,6 +194,9 @@ suite_lock_release() {
 # The runner reads this table to turn a diff into areas, and
 # docs/development.md mirrors it in prose. `pair` means the change touches code
 # every area reads, so no single area can check it.
+# The order below is the serial run's order and the order a --jobs run prints
+# in, but no area may depend on another having run first: --areas and --jobs
+# run one area on its own, each with its own $TMP (#222).
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released brief-refusals readiness-submission wait-actions hours model-choice
     monitor reuse record replay export finish pool suite-lock runner-areas)
