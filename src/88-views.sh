@@ -146,6 +146,7 @@ status() {
 
     local wt="$ROOT/.worktrees/$name" branch session tmux running=0 tty mode=unknown stty out
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
+    local slot_flag=no task_name task_gen
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
     local record_name="" record_duration="" record_bytes="" cast_total=""
@@ -157,6 +158,9 @@ status() {
     branch=$(worktree_branch "$wt")
     session="fb-$name"
     tmux=$(tmux_bin 2>/dev/null || true)
+    slot_is "$name" && slot_flag=yes
+    task_name=$(slot_task_name "$wt")
+    task_gen=$(slot_task_generation "$wt")
 
     # Both files can be read with or without a session. The human view shows
     # their fields only when a source asks for them; --json always carries the
@@ -184,6 +188,9 @@ status() {
     if [ "$json" = 0 ]; then
         printf 'name=%s\nbranch=%s\nworktree=%s\nsession=%s\n' \
             "$name" "$branch" "$wt" "$session"
+        printf 'slot=%s\n' "$slot_flag"
+        [ -z "$task_name" ] ||
+            printf 'task=%s generation=%s\n' "$task_name" "$task_gen"
     fi
 
     state=$(result_state "$wt")
@@ -426,6 +433,9 @@ status() {
     printf '  "branch": %s,\n' "$(json_str "$branch")"
     printf '  "worktree": %s,\n' "$(json_str "$wt")"
     printf '  "session": %s,\n' "$(json_str "$session")"
+    printf '  "slot": %s,\n' "$([ "$slot_flag" = yes ] && printf true || printf false)"
+    printf '  "task": %s,\n' "$(json_nullable_str "$task_name")"
+    printf '  "generation": %s,\n' "$task_gen"
     printf '  "state": %s,\n' "$(json_str "$state")"
     printf '  "result_state": %s,\n' "$(json_nullable_str "$rstate")"
     printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
@@ -626,6 +636,7 @@ sessions() {
     local pane hours model model_name model_hours model_show
     local finished=no finished_count=0 source=pane acct=0
     local warm=no warm_show=no warm_count=0
+    local slot_row task_row gen_row
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -704,10 +715,16 @@ sessions() {
         model_name=""
         model_hours=""
         model_show=-
+        slot_row=no
+        task_row=''
+        gen_row=''
         if [ -d "$wt" ]; then
             worktree=yes
             trees=$((trees + 1))
             branch=$(worktree_branch "$wt")
+            slot_is "$name" && slot_row=yes
+            task_row=$(slot_task_name "$wt")
+            gen_row=$(slot_task_generation "$wt")
             result=$(result_state "$wt")
             [ -n "$result" ] || result=-
             watcher=$(watcher_state "$wt")
@@ -819,6 +836,9 @@ sessions() {
             else
                 printf '    "warm": false,\n'
             fi
+            printf '    "slot": %s,\n' "$([ "$slot_row" = yes ] && printf true || printf false)"
+            printf '    "task": %s,\n' "$(json_nullable_str "$task_row")"
+            printf '    "generation": %s,\n' "$(json_nullable_num "$gen_row")"
             printf '    "watcher": %s,\n' "$(json_nullable_str "$watcher")"
             printf '    "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
             printf '    "model": {\n'
@@ -856,6 +876,15 @@ sessions() {
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
             "$warm_count"
+        # The pool's rows carry their task beside the table, because the table
+        # keeps its width: a slot is a live row whose task is not its name.
+        for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do
+            [ -d "$wt" ] || continue
+            printf 'slot=%s task=%s generation=%s warm=%s\n' \
+                "$(basename "$wt")" "$(slot_task_name "$wt")" \
+                "$(slot_task_generation "$wt")" \
+                "$(warm_marked "$wt" && printf yes || printf no)"
+        done
     fi
 }
 
