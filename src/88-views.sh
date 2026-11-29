@@ -142,10 +142,7 @@ status() {
         ''|*[!0-9]*) die "status: --lines must be a number" ;;
     esac
     is_num "$window" || die "status: --window must be a number"
-    case "$source" in
-        pane|log|concord|auto) ;;
-        *) die "status: --source must be pane, log, concord or auto" ;;
-    esac
+    source_arg status "$source"
 
     local wt="$ROOT/.worktrees/$name" branch session tmux running=0 tty mode=unknown stty out
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
@@ -634,10 +631,7 @@ sessions() {
             *) die "sessions: unsupported argument: $1" ;;
         esac
     done
-    case "$source" in
-        pane|log|concord|auto) ;;
-        *) die "sessions: --source must be pane, log, concord or auto" ;;
-    esac
+    source_arg sessions "$source"
     tmux=$(tmux_bin 2>/dev/null || true)
     now=$(date +%s)
 
