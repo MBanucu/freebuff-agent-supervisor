@@ -13,7 +13,7 @@ starts a real agent.
 | Path | What lives there |
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
-| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `99-dispatch.sh`. |
+| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
@@ -33,6 +33,7 @@ starts a real agent.
 | `test/record.sh` | Area: the session cast (#180, #182) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, the fields status and `.agent-result` carry, redaction on read after `--unredacted`, and `recordings` pruning. |
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`. |
+| `test/pool.sh` | Area: the slot pool (#131) — `pool add`, the in-place branch swap, the seal gate, the per-task review worktree and its evidence, the generation bump, the finish gate and `pool status`. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
 | `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
@@ -93,6 +94,7 @@ Find the area that owns the behaviour:
 | Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | Finishing a dead worktree, its merge/conflict and the PR | `test/finish.sh` |
+| Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |
 | `reuse` / `send --new`, generations and the hour guard | `test/reuse.sh` |
 | Session cast, `--record`, the writer's output and the byte cap | `test/record.sh` |
 
@@ -279,6 +281,15 @@ holds the run evidence: `.supervisor.log` (readiness, submission, stop and
 autostop transitions, and the `pane|` lines a readiness timeout read),
 `.turn-log-cursor` (where `notify` has read the client's turn log to), and
 when applicable `.refusal` and `.agent-result`.
+
+`.worktrees/slot-N` is a **slot** (#131): a long-lived worktree whose checkout
+moves between tasks, so its live TUI keeps one cwd while `pool assign` swaps
+the content with `git checkout`. `.supervisor-slot` beside it records the
+current `task`, `issue`, `branch` and `generation`; `pool status` and
+`sessions --json` read it. The old task is not deleted: it is spun out as a
+normal task worktree at `.worktrees/<old-task>` (with its `.task.md`,
+`.agent-result` and `.supervisor-gh` copied there), which is where review and
+`status <old-task>` happen.
 The directory is ignored by `.gitignore`; review happens through the branch
 and PR, not by committing the worktree.
 

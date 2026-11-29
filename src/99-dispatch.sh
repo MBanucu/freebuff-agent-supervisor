@@ -57,6 +57,7 @@ case "$cmd" in
     gc) gc "$@" ;;
     stop) stop "$@" ;;
     finish) finish "$@" ;;
+    pool) pool "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;

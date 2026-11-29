@@ -208,6 +208,41 @@ not a claim that the lock is still held: `termux-wake-lock` has no status query.
 Battery-optimisation exemption and the phantom-process monitor are separate
 operator settings the tool does not change.
 
+### Slots
+
+`start` fixes a session's `--cwd`, and a process follows the directory inode,
+not a path: moving or replacing a worktree leaves the live TUI in the old one.
+A **slot** works around that. It is a long-lived worktree at a stable path,
+`.worktrees/slot-1`, with a live TUI whose cwd is that path; the branch checked
+out in it changes between tasks. `git checkout` swaps the files under the
+running process without changing its cwd.
+
+```bash
+spawn-freebuff-agent pool add --slots 2 --issue 103   # create slot-1 and start #103
+spawn-freebuff-agent pool assign slot-1 --issue 104   # seal #103, switch, spin out review
+spawn-freebuff-agent pool status                      # slot -> current task
+spawn-freebuff-agent status slot-1                    # same, with the pane
+```
+
+`pool assign SLOT --issue N` finish-gates the pane (a `working` slot or any
+overlay is refused and no key is typed), seals the old task, snapshots its
+evidence, checks the new branch out in the same directory, adds the old branch
+as a review worktree at `.worktrees/<old-task>` with the old `.task.md` and
+`.agent-result`, writes the new brief and sends `/new <brief>` to the
+still-live TUI. A stopped slot is relaunched in the same directory first. The
+branch is free before the review worktree is added because the slot switched
+away from it. A same-issue assignment bumps the generation in place instead of
+creating a second review worktree; an old issue whose branch is already in its
+review worktree gets a fresh `issue/N-r2` branch in the slot.
+
+Nothing is discarded: a dirty slot is refused by default, `--seal=commit`
+records `wip: <task> (sealed for slot reuse)` on the old branch and
+`--seal=stash` keeps it in a labelled stash. `stop SLOT` stops the session but
+keeps the slot worktree and the current branch, and `gc` never removes a slot
+or a review worktree. `sessions --json` carries `slot`, `task` and
+`generation` per row; the table keeps its width and prints one `slot=… task=…
+generation=… warm=…` line per slot after it.
+
 ### Recording the session
 
 `start` records the pane by default, so a turn that dies leaves what the TUI
@@ -460,6 +495,9 @@ spawn-freebuff-agent stop 103-example            # hard kill
 spawn-freebuff-agent stop 103-example --graceful # end the turn first
 spawn-freebuff-agent finish 103-example --dry-run  # print the recipe
 spawn-freebuff-agent finish 103-example          # commit, merge, check, push, PR
+spawn-freebuff-agent pool add --slots 2
+spawn-freebuff-agent pool assign slot-1 --issue 104
+spawn-freebuff-agent pool status --json
 spawn-freebuff-agent gc --dry-run
 ```
 

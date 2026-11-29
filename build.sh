@@ -36,6 +36,7 @@ PARTS=(
     92-gui.sh
     94-send.sh
     96-finish.sh
+    97-pool.sh
     99-dispatch.sh
 )
 
