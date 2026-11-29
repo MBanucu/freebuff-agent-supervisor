@@ -48,6 +48,7 @@ case "$cmd" in
     recordings) recordings "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
+    tail) tail_session "$@" ;;
     send) send "$@" ;;
     reuse) reuse "$@" ;;
     watch) watch "$@" ;;

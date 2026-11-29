@@ -499,6 +499,9 @@ spawn-freebuff-agent hours --json
 spawn-freebuff-agent models --free         # entries that spend no hours
 spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --source concord
 spawn-freebuff-agent attach 103-example   # detach with Ctrl-b d
+spawn-freebuff-agent tail 103-example              # last 40 lines, no TTY
+spawn-freebuff-agent tail 103-example --follow     # changed lines until Ctrl-C
+spawn-freebuff-agent tail 103-example --follow --until done --timeout 600
 spawn-freebuff-agent send 103-example "Also run the new test"
 spawn-freebuff-agent send 103-example -- "-a line that starts with a dash"
 spawn-freebuff-agent send 103-example --file notes.txt
@@ -517,6 +520,16 @@ spawn-freebuff-agent pool assign slot-1 --issue 104
 spawn-freebuff-agent pool status --json
 spawn-freebuff-agent gc --dry-run
 ```
+
+`tail` is the pane for a caller that is not a human at a keyboard: plain pane
+text on stdout, no tmux client and no TTY, so a script, a log file or a CI
+transcript can read a running agent. Without `--follow` it prints the last
+`--lines` lines (default 40) and exits. `--follow` prints those once and then
+only what changed: a one-line scroll prints one line rather than the whole
+pane, and an unchanged pane prints nothing. `--interval` sets the poll
+(default 1 second). It exits `0` on a terminal state, `2` on `--timeout` and
+`5` when the session is missing; `--until done` stops when `.agent-result`
+appears or the session is gone.
 
 `watch` prints
 `state=working|released|idle|done|blocked|failed|refused|unknown|missing`, and

@@ -691,6 +691,23 @@ Spawn parallel Freebuff agents in isolated git worktrees.
   spawn-freebuff-agent attach NAME
       Attach to the tmux session (detach with Ctrl-b d).
 
+  spawn-freebuff-agent tail NAME [--lines N] [--follow] [--interval N]
+                              [--timeout N] [--until done]
+      Print the pane without a terminal, so a script, a log file or a CI job
+      can read a running agent. Without --follow it prints the last --lines
+      lines and exits. --follow prints those once and then only the lines that
+      changed; an unchanged pane prints nothing, and a one-line scroll prints
+      one line rather than the whole pane. Output is plain pane text on
+      stdout, so no TTY and no tmux client are needed. Exit 0 on a terminal
+      state, 2 on timeout and 5 when the session is missing.
+      --lines N     lines to print, and the window each poll compares
+                    (default: 40)
+      --follow      keep polling and print only what changed
+      --interval N  seconds between polls (default: 1)
+      --timeout N   give up after N seconds (default: 0, never)
+      --until done  stop when .agent-result appears or the session is gone;
+                    needs --follow
+
   spawn-freebuff-agent send NAME TEXT
   spawn-freebuff-agent send NAME -- TEXT
   spawn-freebuff-agent send NAME --file PATH|--stdin

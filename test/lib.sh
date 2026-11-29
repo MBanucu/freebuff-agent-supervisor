@@ -198,8 +198,9 @@ suite_lock_release() {
 # in, but no area may depend on another having run first: --areas and --jobs
 # run one area on its own, each with its own $TMP (#222).
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
-    released brief-refusals readiness-submission wait-actions hours model-choice
-    monitor reuse record replay export finish pool suite-lock runner-areas)
+    released tail brief-refusals readiness-submission wait-actions hours
+    model-choice monitor reuse record replay export finish pool suite-lock
+    runner-areas)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -232,7 +233,7 @@ suite_area_src() {
         88-views.sh) printf 'cli-json state-evidence lifecycle-sessions hours model-choice replay\n' ;;
         90-watch.sh) printf 'released monitor state-evidence lifecycle-sessions\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
-        94-send.sh) printf 'reuse lifecycle-sessions\n' ;;
+        94-send.sh) printf 'reuse lifecycle-sessions tail\n' ;;
         95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
         99-dispatch.sh) printf 'cli-json\n' ;;
@@ -411,7 +412,22 @@ case "${1:-}" in
         grep -qxF -- "${3:-}" "$d/session" 2>/dev/null
         ;;
     capture-pane)
-        cat "$d/pane" 2>/dev/null || true
+        # Opt-in frame sequence: $d/pane_frames/N is the Nth capture and the
+        # last frame repeats once the sequence runs out, so a follow loop can
+        # be driven frame by frame without a sleep race (#30). Without the
+        # directory the pane is one fixed file, as everywhere else.
+        if [ -d "$d/pane_frames" ]; then
+            n=$(cat "$d/pane_frame" 2>/dev/null || printf 0)
+            n=$((n + 1))
+            printf '%s\n' "$n" >"$d/pane_frame"
+            last=$n
+            while [ "$last" -gt 1 ] && [ ! -f "$d/pane_frames/$last" ]; do
+                last=$((last - 1))
+            done
+            cat "$d/pane_frames/$last" 2>/dev/null || true
+        else
+            cat "$d/pane" 2>/dev/null || true
+        fi
         ;;
     display-message)
         fmt="${!#}"
@@ -674,6 +690,8 @@ FAKE
 fake_session() {
     printf '%s\n' "$2" >"$FAKE_DIR/pane"
     printf 'fb-%s\n' "$1" >"$FAKE_DIR/session"
+    rm -rf "$FAKE_DIR/pane_frames"
+    rm -f "$FAKE_DIR/pane_frame"
     printf '%s\n' "${3:-$(date +%s)}" >"$FAKE_DIR/activity"
     : >"$FAKE_DIR/killed"
     : >"$FAKE_DIR/sent"
@@ -684,6 +702,8 @@ fake_session() {
 
 fake_clear() {
     rm -f "$FAKE_DIR/session"
+    rm -rf "$FAKE_DIR/pane_frames"
+    rm -f "$FAKE_DIR/pane_frame"
     : >"$FAKE_DIR/killed"
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/launch"

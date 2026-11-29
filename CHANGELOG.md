@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- `tail NAME [--follow]` prints a session's pane for a pipe, a log file or a
+  CI job without a TTY; `--follow` prints only the lines that changed,
+  `--until done` stops when `.agent-result` appears, and a missing session is
+  exit 5 (#30).
 
 ## [0.1.0] - 2026-11-29
 

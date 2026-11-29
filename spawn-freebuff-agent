@@ -8,7 +8,7 @@
 #      enter raw input mode in smaller panes);
 #   4. wait until the TUI accepts input, then send the short "read .task.md"
 #      prompt;
-#   5. status/list/attach/stop/send against the live session;
+#   5. status/list/attach/tail/stop/send against the live session;
 #   6. optionally watch for the agent's .agent-result and stop the session.
 #
 # The agent is told to commit, push and open the PR. This tool never commits
@@ -100,8 +100,8 @@
 #     export_raw, export_chat
 #   the GUI:
 #     snapshot_html, gui
-#   attach, send, reuse and stop:
-#     attach, send, worktree_issue, reuse, stop
+#   attach, tail, send, reuse and stop:
+#     attach, tail_session, send, worktree_issue, reuse, stop
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
@@ -805,6 +805,23 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent attach NAME
       Attach to the tmux session (detach with Ctrl-b d).
+
+  spawn-freebuff-agent tail NAME [--lines N] [--follow] [--interval N]
+                              [--timeout N] [--until done]
+      Print the pane without a terminal, so a script, a log file or a CI job
+      can read a running agent. Without --follow it prints the last --lines
+      lines and exits. --follow prints those once and then only the lines that
+      changed; an unchanged pane prints nothing, and a one-line scroll prints
+      one line rather than the whole pane. Output is plain pane text on
+      stdout, so no TTY and no tmux client are needed. Exit 0 on a terminal
+      state, 2 on timeout and 5 when the session is missing.
+      --lines N     lines to print, and the window each poll compares
+                    (default: 40)
+      --follow      keep polling and print only what changed
+      --interval N  seconds between polls (default: 1)
+      --timeout N   give up after N seconds (default: 0, never)
+      --until done  stop when .agent-result appears or the session is gone;
+                    needs --follow
 
   spawn-freebuff-agent send NAME TEXT
   spawn-freebuff-agent send NAME -- TEXT
@@ -9440,8 +9457,9 @@ gui() {
     done
 }
 
-# ---- attach, send and stop ----
-# The terminal actions: attach to the pane, send a follow-up, stop explicitly.
+# ---- attach, tail, send and stop ----
+# The terminal actions: attach to the pane, read it without a terminal, send a
+# follow-up, stop explicitly.
 attach() {
     local name=${1:-} tmux
     [ -n "$name" ] || die "attach: NAME is required"
@@ -9449,6 +9467,153 @@ attach() {
     [ -t 0 ] && [ -t 1 ] || die "attach: needs a terminal"
     tmux=$(tmux_bin) || die "attach: tmux not found"
     exec "$tmux" attach -t "fb-$name"
+}
+
+# The pane tail `tail` prints and polls (default 40), and how far a window may
+# have moved in one interval before the overlap scan gives up and the whole
+# window is printed: a dump of more lines than this is new either way.
+TAIL_LINES=40
+TAIL_OVERLAP_MAX=64
+
+tail_session() {
+    # tail_session NAME [--lines N] [--follow] [--interval N] [--timeout N]
+    #                      [--until done]
+    # The pane for a caller that is not a human at a keyboard (#30): plain
+    # pane text on stdout, no tmux client and no TTY. Without --follow it
+    # prints the last --lines lines and exits. With --follow it prints those
+    # once and then only what changed.
+    #
+    # The new-line rule, written down because a pane scrolls: a full line diff
+    # is overkill for 40 lines, so each poll takes the longer of
+    # the longest common prefix and the longest overlap where the tail of the
+    # previous window is the head of the new one. The overlap is what makes a
+    # one-line scroll print one line instead of the whole pane; the prefix is
+    # what makes an in-place redraw print from the line that changed. A
+    # trailing run that is unchanged at the same index was already shown, so
+    # the animated chrome below a change is not repeated every poll.
+    local name='' lines=$TAIL_LINES follow=0 interval=1 timeout=0 until=''
+    local tmux session text prev_text='' line
+    local i j n m limit k found start now state
+    local -a prev=() cur=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            --lines) lines=${2:-}; shift 2 ;;
+            --follow) follow=1; shift ;;
+            --interval) interval=${2:-}; shift 2 ;;
+            --timeout) timeout=${2:-}; shift 2 ;;
+            --until) until=${2:-}; shift 2 ;;
+            -*) die "tail: unsupported argument: $1" ;;
+            *)
+                if [ -z "$name" ]; then
+                    name=$1
+                else
+                    die "tail: unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "tail: NAME is required"
+    valid_name "$name" || die "tail: invalid name"
+    is_num "$lines" || die "tail: --lines must be a number"
+    [ "$lines" -ge 1 ] || die "tail: --lines must be at least 1"
+    is_duration "$interval" ||
+        die "tail: --interval must be a positive number of seconds"
+    is_num "$timeout" || die "tail: --timeout must be a number"
+    case "$until" in
+        '') ;;
+        done) [ "$follow" = 1 ] || die "tail: --until needs --follow" ;;
+        *) die "tail: --until only knows done" ;;
+    esac
+    tmux=$(tmux_bin) || die "tail: tmux not found"
+    session="fb-$name"
+    if ! "$tmux" has-session -t "$session" 2>/dev/null; then
+        printf 'tail: %s is not running\n' "$session" >&2
+        exit 5
+    fi
+
+    # One shape for both modes: the last --lines of the pane, which is also the
+    # window each poll compares. A cap keeps a phone's follow loop cheap.
+    text=$("$tmux" capture-pane -p -t "$session" -S "-$lines" 2>/dev/null || true)
+    [ -z "$text" ] || printf '%s\n' "$text"
+    [ "$follow" = 1 ] || exit 0
+    prev_text=$text
+    start=$(date +%s)
+
+    while :; do
+        sleep "$interval"
+        now=$(date +%s)
+        if [ "$timeout" -gt 0 ] && [ $((now - start)) -ge "$timeout" ]; then
+            printf 'tail: timeout after %ss\n' "$timeout" >&2
+            exit 2
+        fi
+        text=$("$tmux" capture-pane -p -t "$session" -S "-$lines" 2>/dev/null || true)
+        prev=()
+        cur=()
+        if [ -n "$prev_text" ]; then
+            while IFS= read -r line; do
+                prev+=("$line")
+            done <<<"$prev_text"
+        fi
+        if [ -n "$text" ]; then
+            while IFS= read -r line; do
+                cur+=("$line")
+            done <<<"$text"
+        fi
+        n=${#prev[@]}
+        m=${#cur[@]}
+        k=0
+        if [ "$n" -gt 0 ] && [ "$m" -gt 0 ]; then
+            limit=$n
+            [ "$m" -ge "$limit" ] || limit=$m
+            while [ "$k" -lt "$limit" ] &&
+                [ "${prev[$k]}" = "${cur[$k]}" ]; do
+                k=$((k + 1))
+            done
+            # No full prefix: the window may have scrolled, where the tail of
+            # what was shown is the head of the new capture.
+            if [ "$k" -lt "$limit" ]; then
+                i=$limit
+                found=$((limit - TAIL_OVERLAP_MAX))
+                [ "$found" -ge 1 ] || found=1
+                while [ "$i" -ge "$found" ]; do
+                    j=0
+                    while [ "$j" -lt "$i" ] &&
+                        [ "${prev[$((n - i + j))]}" = "${cur[$j]}" ]; do
+                        j=$((j + 1))
+                    done
+                    if [ "$j" -eq "$i" ]; then
+                        [ "$i" -le "$k" ] || k=$i
+                        break
+                    fi
+                    i=$((i - 1))
+                done
+            fi
+        fi
+        # The unchanged tail at the same index was printed before: trim it, so
+        # a spinner or a status bar below a change is not reprinted each poll.
+        i=$m
+        while [ "$i" -gt "$k" ] && [ $((i - 1)) -lt "$n" ] &&
+            [ "${cur[$((i - 1))]}" = "${prev[$((i - 1))]}" ]; do
+            i=$((i - 1))
+        done
+        while [ "$k" -lt "$i" ]; do
+            printf '%s\n' "${cur[$k]}"
+            k=$((k + 1))
+        done
+        prev_text=$text
+        if [ "$until" = done ]; then
+            state=$(result_state "$ROOT/.worktrees/$name")
+            if state_is_terminal "$state"; then
+                exit 0
+            fi
+            if ! "$tmux" has-session -t "$session" 2>/dev/null; then
+                printf 'tail: %s is gone\n' "$session" >&2
+                exit 5
+            fi
+        fi
+    done
 }
 
 worktree_issue() {
@@ -11979,6 +12144,7 @@ case "$cmd" in
     recordings) recordings "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
+    tail) tail_session "$@" ;;
     send) send "$@" ;;
     reuse) reuse "$@" ;;
     watch) watch "$@" ;;
