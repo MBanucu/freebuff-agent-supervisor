@@ -12,6 +12,11 @@
 # first, so a log says what it actually ran (#183). The whole pair is still the
 # commit gate: --areas is for iterating.
 #
+# Each area also prints `area=<name> checks=N seconds=S` on stderr as it
+# finishes, and the run ends with `suite=cli areas=N checks=N seconds=S`, so a
+# slow run says which area spent the time (#218). Stdout stays the single
+# `ok N checks` line, which is what every other reader looks at.
+#
 # No Freebuff, gh, network or phone is needed.
 set -euo pipefail
 
@@ -123,20 +128,45 @@ esac
 suite_lock_acquire 'cli suite' "${no_wait:-wait}"
 suite_header 'cli suite'
 
+# ---- what each area cost (#218) ----
+# A five-minute suite that printed only `ok 2306 checks` read as one number:
+# the CI log was 212 lines of git's own fixture output and nothing about the
+# twenty areas behind it. One line per area on stderr, and stdout keeps the
+# single `ok N checks` line the runner, the area checks and AGENTS.md read.
+# Slow is not a failure: a shared runner's timing is not a promise, and #160
+# already showed what four worktrees do to this suite.
+area_count=0
+run_area() {
+    # run_area NAME -> source the area file and report what it cost. SECONDS is
+    # a bash builtin, so the line costs no fork; both numbers are whole seconds.
+    # The locals are prefixed because the area file runs in this scope: an area
+    # that assigns `started` (monitor.sh does, from `date +%s`) would land in
+    # our copy of it, and the line would print a 1970-sized negative.
+    local fb_area=$1 fb_checks=$total fb_started=$SECONDS
+    # shellcheck source=/dev/null
+    . "$HERE/test/$fb_area.sh"
+    printf 'area=%s checks=%d seconds=%d\n' \
+        "$fb_area" "$((total - fb_checks))" "$((SECONDS - fb_started))" >&2
+    area_count=$((area_count + 1))
+}
+
 case $chosen in
     areas|changed)
         for area in "${selected[@]+"${selected[@]}"}"; do
-            # shellcheck source=/dev/null
-            . "$HERE/test/$area.sh"
+            run_area "$area"
         done
         ;;
     *)
         for area in "${SUITE_AREAS[@]}"; do
-            # shellcheck source=/dev/null
-            . "$HERE/test/$area.sh"
+            run_area "$area"
         done
         ;;
 esac
+
+# `$SECONDS` runs from the shell's first line, so the suite total includes the
+# wait for another suite's lock: that is what this run cost.
+printf 'suite=cli areas=%d checks=%d seconds=%d\n' \
+    "$area_count" "$total" "$SECONDS" >&2
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d checks failed\n' "$failed" "$total" >&2
