@@ -15,7 +15,7 @@ starts a real agent.
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
-| `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. |
+| `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
@@ -33,6 +33,7 @@ starts a real agent.
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
+| `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It shells out to the CLI, which stays the single source of state. |
 | `docs/freebuff-integration.md` | Research roadmap for MCP, hooks and completion notifications. Nothing in it is implemented. |
@@ -115,8 +116,8 @@ round-trip fields goes in `test/cli-json.sh`; a check about what
 
 Do not create a new area file for one check. If the topic is genuinely new,
 add a file with a one-line `# Area:` header, source `test/lib.sh` from it, and
-add its name to the `for area in ...` list in `spawn-freebuff-agent-test.sh`
-(the runner's single summary line depends on that list).
+add its name to `SUITE_AREAS` in `test/lib.sh` (the runner's single summary
+line depends on that list).
 
 ## Running checks
 
@@ -125,15 +126,28 @@ add its name to the `for area in ...` list in `spawn-freebuff-agent-test.sh`
 ./gui-test.sh                    # gui server suite
 ```
 
-The CLI suite also runs one area on its own, as the runner's header documents:
+While you edit, run only the areas your change touches, through the real
+runner:
 
 ```bash
-. test/lib.sh && . test/state-evidence.sh
+./spawn-freebuff-agent-test.sh --changed             # against origin/main
+./spawn-freebuff-agent-test.sh --changed origin/main
+./spawn-freebuff-agent-test.sh --areas monitor,reuse
 ```
 
-That is a fast loop while editing, not a gate: a standalone area prints its
-`FAIL` lines but no summary, and its exit status is the last command's, not
-the failed-check count. Both runners take a shared lock
+Both print `areas=... source=...` before the header, so a log says what ran
+(`areas=monitor,reuse source=areas`). `--changed` reads `git diff --name-only
+BASE...HEAD` plus the index, worktree and untracked files, and maps each path
+with the table below. A path with no single area — `test/lib.sh`,
+`src/00-head.sh`, `testdata/`, the GUI suite, CI — prints `areas=all
+source=pair` and runs both suites in order, because shared code can break
+anything. An empty diff falls back to the pair too, so `--changed` never
+reports a run that checked nothing; a docs-only diff prints `areas=none`.
+`--areas nope` exits 2 and names the area. An area-only run takes the same
+lock and header, prints the area-only `ok N checks` line and exits 1 on a
+failed check. The whole pair is still the commit gate and what CI runs.
+
+Both runners take a shared lock
 (`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so worktrees that start a suite
 at the same time queue rather than compete for the CPUs: the second run prints
 `<suite>: waiting for another suite (pid N)` and starts when the first ends.
@@ -141,8 +155,37 @@ at the same time queue rather than compete for the CPUs: the second run prints
 seconds (default 900, then it runs anyway and says so), and `--no-wait` skips
 the lock entirely — which is what CI runs, because CI has its own machine. `./spawn-freebuff-agent-test.sh` is the command CI
 runs and the one whose `ok N checks` line and exit status count. A few
-area checks are timing-sensitive (the pane-idle waits), so a lone run can fail
-where the full suite passes; rerun the full suite before believing it.
+area checks are timing-sensitive (the pane-idle waits), so an area run can
+fail where the full suite passes; rerun the full suite before believing it.
+
+### The src part -> area table
+
+This mirrors `suite_area_src` in `test/lib.sh`; a change to that function must
+change this table too. A part the table does not name is `pair`.
+
+| `src/` part | Areas to run |
+| --- | --- |
+| `00-head.sh` | pair (every area reads it) |
+| `10-argv.sh` | `cli-json` |
+| `20-discovery.sh` | `cli-json lifecycle-sessions` |
+| `30-preflight.sh` | `cli-json` |
+| `40-wakelock.sh` | `lifecycle-sessions` |
+| `50-refusal.sh` | `brief-refusals hours model-choice` |
+| `60-json.sh` | `cli-json snapshot-gui wait-actions` |
+| `70-evidence.sh` | `state-evidence` |
+| `75-brief.sh` | `readiness-submission brief-refusals` |
+| `78-picker.sh` | `model-choice` |
+| `79-model-key.sh` | `model-choice` |
+| `80-mirror.sh` | `snapshot-gui` |
+| `85-start.sh` | `lifecycle-sessions readiness-submission record model-choice` |
+| `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice` |
+| `90-watch.sh` | `released monitor state-evidence lifecycle-sessions` |
+| `92-gui.sh` | `wait-actions snapshot-gui` |
+| `94-send.sh` | `reuse lifecycle-sessions` |
+| `96-finish.sh` | `finish` |
+| `99-dispatch.sh` | `cli-json` |
+| `build.sh`, the artifact | `build-sync` |
+| `test/<area>.sh` | that area |
 
 A quick syntax check that needs nothing installed:
 
