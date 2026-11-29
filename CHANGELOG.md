@@ -43,6 +43,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read, then a summary — so a reader can paint before the slow reads finish;
   `--phases 1|2|3` selects which reads run (#240).
 
+### Changed
+
+- The brief a subagent is given sends it to CI for the full pair: run the areas
+  the change touches (`--changed`, the selection a pull request's CI re-runs),
+  commit, push, open the PR and read its checks, instead of spending the
+  phone's CPU on the pair again "for the commit". The pair stays the local
+  fallback for when CI cannot answer, and the resume prompt and
+  `--help` say the same (#287).
+
 ### Fixed
 
 - `sessions` reads each row's branch from the worktree's own gitdir `HEAD`

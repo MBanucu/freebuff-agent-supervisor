@@ -77,9 +77,12 @@ places:
    README section (`Usage`, `Inspect and control`, or the behaviour section it
    belongs to).
 
-Run both suites when you are done. A new subcommand that adds coverage raises
-the check count; state the new count in the PR. If you only moved code, the
-count must be unchanged.
+Run the areas your change touches when you are done (`--changed`): that is the
+selection a pull request's CI re-runs, and a diff of a shared file expands to
+the pair. Push and read the PR's checks instead of running the pair again; the
+pair locally is the fallback for when CI cannot answer. A new subcommand that
+adds coverage raises the check count; state the new count in the PR. If you only
+moved code, the count must be unchanged.
 
 ## How to add a check
 
@@ -161,10 +164,10 @@ anything. An empty diff falls back to the pair too, so `--changed` never
 reports a run that checked nothing; a docs-only diff prints `areas=none`.
 `--areas nope` exits 2 and names the area. An area-only run takes the same
 lock and header, prints the area-only `ok N checks` line and exits 1 on a
-failed check. The whole pair is still the commit gate. CI runs only the areas
-a pull request touches (`--changed "origin/$GITHUB_BASE_REF"`, #220) and every
-area on `main`, where a red run is the signal that an area-only pull request
-missed something.
+failed check. The pair is still the gate when CI cannot answer. CI runs only
+the areas a pull request touches (`--changed "origin/$GITHUB_BASE_REF"`, #220)
+and every area on `main`, where a red run is the signal that an area-only pull
+request missed something.
 
 Every run also says what it cost, on stderr: one `area=<name> checks=N
 seconds=S` line as each area finishes, then `suite=cli areas=N checks=N
