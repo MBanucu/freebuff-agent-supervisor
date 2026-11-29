@@ -74,9 +74,9 @@ send() {
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --) shift; text="$*"; text_set=1; break ;;
-            --resume) resume_mode=1 ;;
-            --new-hour) new_hour=1 ;;
-            --assume-hour) assume_hour=1 ;;
+            --resume) resume_mode=1; shift ;;
+            --new-hour) new_hour=1; shift ;;
+            --assume-hour) assume_hour=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
             *)
                 if [ -z "$name" ]; then
