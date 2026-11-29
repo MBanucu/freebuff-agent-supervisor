@@ -152,7 +152,10 @@ anything. An empty diff falls back to the pair too, so `--changed` never
 reports a run that checked nothing; a docs-only diff prints `areas=none`.
 `--areas nope` exits 2 and names the area. An area-only run takes the same
 lock and header, prints the area-only `ok N checks` line and exits 1 on a
-failed check. The whole pair is still the commit gate and what CI runs.
+failed check. The whole pair is still the commit gate. CI runs only the areas
+a pull request touches (`--changed "origin/$GITHUB_BASE_REF"`, #220) and every
+area on `main`, where a red run is the signal that an area-only pull request
+missed something.
 
 Every run also says what it cost, on stderr: one `area=<name> checks=N
 seconds=S` line as each area finishes, then `suite=cli areas=N checks=N
