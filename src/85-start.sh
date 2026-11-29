@@ -427,6 +427,9 @@ record_writer_stop() {
     # the pipe is closed; a writer that ignores it is killed, and the pid is
     # checked against its command line so a recycled pid is left alone.
     local wt=${1-} file pid i
+    # Whether this call ended a writer, so a caller like gc can say what it
+    # reaped instead of printing a line for every worktree it looked at.
+    RECORD_WRITER_STOPPED=no
     [ -n "$wt" ] && [ -d "$wt" ] || return 0
     file="$wt/$RECORD_WRITER_PID"
     [ -f "$file" ] || return 0
@@ -439,6 +442,7 @@ record_writer_stop() {
         *) return 0 ;;
     esac
     kill "$pid" 2>/dev/null || return 0
+    RECORD_WRITER_STOPPED=yes
     i=0
     while [ "$i" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
         sleep 0.1
