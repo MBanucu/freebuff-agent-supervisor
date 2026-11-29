@@ -122,11 +122,14 @@ worktree's cast occupies together, so a phone filling up is visible from one
 `status --json`.
 
 `recordings [NAME] --json` is one object: `recordings` is an array of
-`{name, record, bytes, age_seconds, live, excerpt}` (the excerpt is a short
-redacted tail of the cast), and `count` and `total_bytes` are the number of
-casts and their combined size. `recordings --prune --older-than N --json` is
-`{pruned, bytes, kept}` instead. The filing path never reads `session.cast*`:
-an issue carries the pane window, never a cast.
+`{name, branch, issue, start, duration, bytes, events, result, cast, record,
+age_seconds, live, excerpt}` (the excerpt is a short redacted tail of the
+cast), and `count` and `total_bytes` are the number of casts and their
+combined size. `recordings --prune --older-than N --json` (or `--max-bytes
+N`) is `{pruned, bytes, kept}` instead. `replay NAME --json` is
+`{name, at, event, duration, cast, lines}`, where `at` and `event` are `null`
+when no `--at` was given. The filing path never reads `session.cast*`: an
+issue carries the pane window, never a cast.
 
 `turn_state` is the turn log's verdict (`working`, `finished`, `failed` or
 `unknown`) and `turn_outcome` its `outputType` (`lastMessage` or `error`).

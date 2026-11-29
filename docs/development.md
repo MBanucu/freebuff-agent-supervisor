@@ -13,7 +13,7 @@ starts a real agent.
 | Path | What lives there |
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
-| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
+| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `95-replay.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
@@ -31,6 +31,7 @@ starts a real agent.
 | `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
 | `test/reuse.sh` | Area: `reuse` / `send --new` — `/new` into a live session, the generation and result archive, the pane and hour guards, and the brief ledger. |
 | `test/record.sh` | Area: the session cast (#180, #182) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, the fields status and `.agent-result` carry, redaction on read after `--unredacted`, and `recordings` pruning. |
+| `test/replay.sh` | Area: the cast index and seek (#181, #206) — `recordings` rows, sorting and the stale cutoff, and `replay`'s seek, clip, skew, stripped text and no-player fallback. |
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`. |
 | `test/pool.sh` | Area: the slot pool (#131) — `pool add`, the in-place branch swap, the seal gate, the per-task review worktree and its evidence, the generation bump, the finish gate and `pool status`. |
@@ -97,6 +98,7 @@ Find the area that owns the behaviour:
 | Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |
 | `reuse` / `send --new`, generations and the hour guard | `test/reuse.sh` |
 | Session cast, `--record`, the writer's output and the byte cap | `test/record.sh` |
+| Cast index rows, `--stale`, and `replay`'s seek and clip | `test/replay.sh` |
 
 A check is one `check` call:
 
@@ -181,11 +183,12 @@ change this table too. A part the table does not name is `pair`.
 | `78-picker.sh` | `model-choice` |
 | `79-model-key.sh` | `model-choice` |
 | `80-mirror.sh` | `snapshot-gui` |
-| `85-start.sh` | `lifecycle-sessions readiness-submission record model-choice` |
-| `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice` |
+| `85-start.sh` | `lifecycle-sessions readiness-submission record model-choice replay` |
+| `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice replay` |
 | `90-watch.sh` | `released monitor state-evidence lifecycle-sessions` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
 | `94-send.sh` | `reuse lifecycle-sessions` |
+| `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |
 | `build.sh`, the artifact | `build-sync` |
