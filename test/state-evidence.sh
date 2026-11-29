@@ -665,10 +665,20 @@ out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh --source concord)
 check json_ok "$out"
 check contains "$out" '"state": "blocked"'
 check contains "$out" '"source": "concord"'
-if bash "$TOOL" --root "$REPO" sessions --source bogus \
-    >"$TMP/sessions-bogus.out" 2>&1; then rc=0; else rc=$?; fi
-check test "$rc" -ne 0
-check contains "$(cat "$TMP/sessions-bogus.out")" '--source must be pane, log, concord or auto'
+# One validator for the three commands that take --source (#155): each
+# refuses a bogus value naming its own command and all four values.
+for cmd in status sessions gui; do
+    args=()
+    [ "$cmd" != status ] || args=(test-999)
+    if out=$(bash "$TOOL" --root "$REPO" "$cmd" "${args[@]}" \
+        --source bogus 2>&1); then
+        rc=0
+    else
+        rc=$?
+    fi
+    check test "$rc" -ne 0
+    check contains "$out" "$cmd: --source must be pane, log, concord or auto"
+done
 
 # Leave no Concord fixture for the areas that run after this one.
 rm -rf "$WT/.concord"

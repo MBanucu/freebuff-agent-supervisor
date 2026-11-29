@@ -8,6 +8,15 @@ RESULT_FILE='.agent-result'
 # Concord writes this export under the worktree's own .concord/ when an agent
 # uses its work-state tools. status can read it instead of the pane (#68).
 CONCORD_FILE='.concord/WORK_STATE.json'
+# The four --source values status, sessions and gui accept (#155). The
+# validator, its message and the usage text all read this list, so a fifth
+# value cannot land in one of them only.
+SOURCE_VALUES='pane log concord auto'
+# Derived once: "pane, log, concord or auto" for the error, and
+# "pane|log|concord|auto" for the usage block.
+SOURCE_LIST="${SOURCE_VALUES// /, }"
+SOURCE_LIST="${SOURCE_LIST%,*} or ${SOURCE_VALUES##* }"
+SOURCE_CHOICES=${SOURCE_VALUES// /|}
 # Written next to a worktree at launch: issue and slug, so a transition later
 # (blocked, done, stopped) can label the right issue without asking the pane.
 GH_STATE_FILE='.supervisor-gh'
@@ -261,7 +270,9 @@ MODEL_LOCK_HELD=0
 PREFLIGHT_TIMEOUT=5
 
 usage() {
-    cat <<'USAGE'
+    # The two @SOURCE@ tokens are replaced from SOURCE_VALUES, so the help
+    # names the same values source_arg accepts instead of a second list.
+    sed -e "s/@SOURCE_LIST@/$SOURCE_LIST/g" -e "s/@SOURCE@/$SOURCE_CHOICES/g" <<'USAGE'
 Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent start --issue N [options]
@@ -364,7 +375,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight (tmux, freebuff, stty, git)
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
-                              [--source pane|log|concord|auto] [--window N]
+                              [--source @SOURCE@] [--window N]
       Show the session, input mode, result state, pane tail, branch, last
       commit and PR. model=<name> hours=<free|Nx|paid|daily> is the model
       the run was launched with, absent when it chose none. hours=N/M is
@@ -412,10 +423,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Sessions with no worktree are listed here instead of only being
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
-      selects the live STATE column the same way status does (pane, log,
-      concord or auto). --json also carries each row's `hour` object, the
-      paid-hour window with its state and source; the table keeps its width
-      and does not gain an HOUR column.
+      selects the live STATE column the same way status does
+      (@SOURCE_LIST@). --json carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its
+      width and does not gain an HOUR column.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -471,7 +482,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       offline.
       --watch N   rewrite the file every N seconds (adds a meta refresh)
       --no-gh     do not ask gh for the PR
-      --source S  pane, concord or auto for the STATE column (see status)
+      --source S  @SOURCE_LIST@ for the STATE column (see status)
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
@@ -507,9 +518,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                       --interactive, which adds ttyd's -W.
       --interactive   let the browser type into the agent; refused with
                       --read-only
-      --source S      pane, concord or auto, forwarded to sessions and to
-                      the pane route's status, so the page and the JSON API
-                      name the same source and the same loser
+      --source S      @SOURCE_LIST@, forwarded to sessions
+                      and to the pane route's status, so the page and the
+                      JSON API name the same source and the same loser
       --send-max N    longest text the Send form accepts (default 2000); a
                       longer POST is 413 and types nothing
 
@@ -820,5 +831,17 @@ valid_name() {
         ''|*[!A-Za-z0-9_-]*) return 1 ;;
         *) return 0 ;;
     esac
+}
+
+source_arg() {
+    # source_arg CMD VALUE -> 0 when VALUE is one of SOURCE_VALUES, else die
+    # naming CMD. status, sessions and gui share this one list and message.
+    local cmd=${1:-} value=${2:-} v
+    for v in $SOURCE_VALUES; do
+        if [ "$value" = "$v" ]; then
+            return 0
+        fi
+    done
+    die "$cmd: --source must be $SOURCE_LIST"
 }
 

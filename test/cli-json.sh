@@ -308,6 +308,16 @@ git -C "$REPO" worktree remove --force "$REPO/.worktrees/test-custom" \
 check contains "$(bash "$TOOL" --help 2>&1)" 'start'
 check contains "$(bash "$TOOL" --help 2>&1)" 'gui --serve'
 check contains "$(bash "$TOOL" --help 2>&1)" '--source pane|log|concord|auto'
+# The server's argparse choices are the CLI's own four --source values (#155),
+# so the API surface cannot accept a value the validator refuses, or the
+# reverse.
+source_error=$(bash "$TOOL" --root "$REPO" status --source bogus test-999 2>&1 || true)
+cli_list=$(printf '%s\n' "$source_error" | sed -n 's/.*must be //p')
+cli_list=${cli_list// or /, }
+cli_list=${cli_list// /}
+server_list=$(sed -n 's/.*choices=(\([^)]*\)).*/\1/p' "$ROOT/gui/server.py" | tr -d '" ')
+check test -n "$cli_list"
+check test "$cli_list" = "$server_list"
 # help is about the tool, not a checkout: it answers outside a git repository
 out=$(CDPATH='' cd -- "$TMP" && bash "$TOOL" --help 2>&1)
 check contains "$out" '--prompt TEXT'
