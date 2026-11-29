@@ -69,6 +69,11 @@ whole server (403 on POST), not a property of a token.
   dashboard if it has the token.
 - **`--read-only` is not a second boundary.** It answers POST with 403 for
   everyone, which is the point, but a token holder still reads every pane.
+- **The pane view is not a redacted view.** `GET /session/<name>` renders
+  whatever the agent's terminal last showed — a memory dump, a token pasted
+  into a chat, the whole of an agent's own output — to anyone holding the
+  token, exactly like `sessions` and `export`. `--read-only` removes that
+  page's controls and refuses typing; it does not hide a character of the pane.
 
 ### Response headers: framing, referrer and the CSP
 

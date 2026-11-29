@@ -317,6 +317,9 @@ check contains "$rows2" '"field": "state"'
 check contains "$rows2" '"sessions": 3'
 # the stalled overlay is the one git call, and it is phase 3
 check test "$(printf '%s\n' "$rows2" | awk -F'"' '$4 == "patch" && $8 == "stream-quiet" && $14 == "state" { v = $18 } END { print v }')" = stopped
+# Phase 2 asks git nothing at all: the branch is the worktree's gitdir HEAD
+# read as a file (#230), and the stalled tree's one `git status` is phase 3.
+check test ! -s "$TMP/git-calls"
 
 : >"$TMP/git-calls"
 : >"$GH_LOG"
@@ -754,6 +757,30 @@ rm -f "$WT/.supervisor-gh"
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
 git -C "$WT" checkout test/999 >/dev/null 2>&1
+
+# ---- the branch is the gitdir's HEAD file, not a git call per row (#230) ----
+
+# Rewrite the gitdir HEAD to a ref that does not exist: git's rev-parse
+# answers `HEAD` for it, so only the file can produce this branch. The launch
+# record still says test/999, which is what a fallback would report.
+WT_GITDIR=$(sed -n 's/^gitdir: //p' "$WT/.git")
+printf 'ref: refs/heads/test/from-gitdir\n' >"$WT_GITDIR/HEAD"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/from-gitdir
+# The column follows the file back: restoring the real HEAD restores the branch.
+git -C "$WT" checkout test/999 >/dev/null 2>&1
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
+
+# A worktree whose gitdir has gone still answers: the row falls back to the
+# launch record instead of dying with the file it wanted.
+WT_GITFILE=$(cat "$WT/.git")
+printf 'gitdir: %s\n' "$TMP/no-such-gitdir" >"$WT/.git"
+rc=0
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh 2>&1) || rc=$?
+check test "$rc" -eq 0
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
+printf '%s\n' "$WT_GITFILE" >"$WT/.git"
 
 # ---- a stalled tree is not a done one (#169) ----
 

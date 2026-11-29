@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The live pane view behind a card's heading is documented: `/session/<name>`
+  is one `capture-pane` and never `sessions`, `?lines=` defaults to 55 and
+  clamps at 300, `--session-refresh` defaults to 2 s and `0` turns it off, and
+  a session that ends mid-page keeps its frame instead of an empty view. The
+  threat model says what that view exposes to a token holder (#252).
 - `status --json` and `sessions --json` read a session's history back from the
   append-only `.supervisor-transitions.jsonl` ledger: `since`, `attempts`, the
   last three `transitions` (time, from, to, evidence, attempt and action) and
@@ -48,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `sessions` reads each row's branch from the worktree's own gitdir `HEAD`
+  instead of running `git rev-parse` per row, which was 0.25s of every row's
+  phase 2 across a large worktree set. A detached HEAD, an unreadable gitdir
+  and the `HEAD` sentinel still fall back to the launch record (#230).
 - `watch` reports the state it reached with a separate verdict instead of
   calling every non-done outcome a timeout: `state=working verdict=timeout`
   when `--timeout` stops it, and `state=released-retry attempts=N/M
