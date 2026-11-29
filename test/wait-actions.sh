@@ -5,6 +5,39 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
+wait_listening() {
+    # wait_listening OUT ERR PID -> prints the server's URL, or returns 1
+    # after naming the reason on stderr. The window is a deadline the suite
+    # can scale (FB_WAIT_TIMEOUT seconds, default 60), not a fixed count of
+    # sleeps: four agents on a 4-core phone once needed longer than the old
+    # 10 s to reach `listening=`, and every later check then failed on a
+    # missing body file instead of on the machine (#171). A server that
+    # exited is said to have exited, and its own stderr is printed, because
+    # a missing python3, an occupied port or a traceback is already there.
+    local out=$1 err=$2 pid=$3 wait=${FB_WAIT_TIMEOUT:-60}
+    local deadline base
+    deadline=$(( $(date +%s) + wait ))
+    while :; do
+        base=$(sed -n 's/^listening=//p' "$out" 2>/dev/null | head -n 1 || true)
+        if [ -n "$base" ]; then
+            printf '%s\n' "$base"
+            return 0
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            printf 'gui --serve (pid %s) exited before listening=:\n' "$pid" >&2
+            cat "$err" >&2 2>/dev/null || true
+            return 1
+        fi
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            printf 'gui --serve (pid %s) printed no listening= within %ss:\n' \
+                "$pid" "$wait" >&2
+            cat "$err" >&2 2>/dev/null || true
+            return 1
+        fi
+        sleep 0.1
+    done
+}
+
 [ -d "$WT" ] || bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
@@ -20,19 +53,36 @@ printf 'state=blocked\npr=https://example.test/pr/19\ncommit=abc1234\ntests=serv
     >"$WT/.agent-result"
 git -C "$WT" branch -m 'evil<&"branch'
 
+# ---- the readiness deadline (#171) ----
+# A server that exited is reported as exited, with its own stderr, instead of
+# leaving the rest of the area to fail on a body file that was never written.
+: >"$TMP/dead.out"
+printf 'python3: no such file or directory\n' >"$TMP/dead.err"
+true &
+dead_pid=$!
+wait "$dead_pid" 2>/dev/null || true
+if dead_reason=$(wait_listening "$TMP/dead.out" "$TMP/dead.err" \
+    "$dead_pid" 2>&1); then dead_rc=0; else dead_rc=$?; fi
+check test "$dead_rc" -ne 0
+check contains "$dead_reason" 'exited before listening='
+check contains "$dead_reason" 'python3: no such file or directory'
+
+# And the window is FB_WAIT_TIMEOUT, not a fixed count of sleeps: a live
+# server that never prints the line times out, naming the window it gave it.
+# This shell is the live pid, so the check owns no process to reap.
+if slow_reason=$(FB_WAIT_TIMEOUT=0 wait_listening "$TMP/dead.out" \
+    "$TMP/dead.err" "$$" 2>&1); then slow_rc=0; else slow_rc=$?; fi
+check test "$slow_rc" -ne 0
+check contains "$slow_reason" 'within 0s'
+check contains "$slow_reason" 'python3: no such file or directory'
+
 if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     : >"$TMP/gui.out"
     : >"$TMP/gui.err"
     bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
         >"$TMP/gui.out" 2>"$TMP/gui.err" &
     gui_pid=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/gui.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    base=$(sed -n 's/^listening=//p' "$TMP/gui.out" | head -n 1)
+    base=$(wait_listening "$TMP/gui.out" "$TMP/gui.err" "$gui_pid") || base=''
     check test -n "$base"
 
     # /api/sessions is sessions --json, verbatim: the same rows the CLI lists
@@ -168,13 +218,8 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
         --send-max 200 >"$TMP/send.out" 2>"$TMP/send.err" &
     send_pid=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/send.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    send_base=$(sed -n 's/^listening=//p' "$TMP/send.out" | head -n 1)
+    send_base=$(wait_listening "$TMP/send.out" "$TMP/send.err" "$send_pid") ||
+        send_base=''
     check test -n "$send_base"
     send_jar="$TMP/send-jar"
     code=$(curl -sS --max-time 10 -c "$send_jar" -o "$TMP/send-page.html" \
@@ -317,13 +362,8 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
         --read-only >"$TMP/gui-ro.out" 2>"$TMP/gui-ro.err" &
     ro_pid=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/gui-ro.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    ro_base=$(sed -n 's/^listening=//p' "$TMP/gui-ro.out" | head -n 1)
+    ro_base=$(wait_listening "$TMP/gui-ro.out" "$TMP/gui-ro.err" "$ro_pid") ||
+        ro_base=''
     check test -n "$ro_base"
     code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
         -H 'Authorization: Bearer s3cret' "$ro_base/api/sessions" || true)
@@ -356,13 +396,8 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     bash "$TOOL" --root "$REPO" gui --serve --port 0 \
         >"$TMP/gui-gen.out" 2>"$TMP/gui-gen.err" &
     gen_pid=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/gui-gen.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    gen_base=$(sed -n 's/^listening=//p' "$TMP/gui-gen.out" | head -n 1)
+    gen_base=$(wait_listening "$TMP/gui-gen.out" "$TMP/gui-gen.err" "$gen_pid") ||
+        gen_base=''
     gen_token=$(sed -n 's/^token=//p' "$TMP/gui-gen.err" | head -n 1)
     check test -n "$gen_base"
     check test -n "$gen_token"
@@ -449,13 +484,8 @@ FAKE_TTYD
     bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret --ttyd \
         >"$TMP/ttyd.out" 2>"$TMP/ttyd.err" &
     ttyd_gui=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/ttyd.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    ttyd_base=$(sed -n 's/^listening=//p' "$TMP/ttyd.out" | head -n 1)
+    ttyd_base=$(wait_listening "$TMP/ttyd.out" "$TMP/ttyd.err" "$ttyd_gui") ||
+        ttyd_base=''
     check test -n "$ttyd_base"
     check contains "$(cat "$TMP/ttyd.out")" 'ttyd=yes'
 
@@ -527,13 +557,10 @@ FAKE_TTYD
     bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret --ttyd \
         --interactive >"$TMP/ttyd-i.out" 2>&1 &
     ttyd_i=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/ttyd-i.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    i_base=$(sed -n 's/^listening=//p' "$TMP/ttyd-i.out" | head -n 1)
+    # This server's stdout and stderr are one file, so the reason to print is
+    # the same file: an empty base means it wrote nothing useful.
+    i_base=$(wait_listening "$TMP/ttyd-i.out" "$TMP/ttyd-i.out" "$ttyd_i") ||
+        i_base=''
     check test -n "$i_base"
     check contains "$(cat "$TMP/ttyd-i.out")" 'interactive=yes'
     code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
@@ -561,13 +588,8 @@ FAKE_TTYD
         --serve --port 0 --token s3cret --ttyd \
         >"$TMP/ttyd-miss.out" 2>"$TMP/ttyd-miss.err" &
     ttyd_miss=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if grep -q '^listening=' "$TMP/ttyd-miss.out" 2>/dev/null; then break; fi
-        sleep 0.1
-        i=$((i + 1))
-    done
-    m_base=$(sed -n 's/^listening=//p' "$TMP/ttyd-miss.out" | head -n 1)
+    m_base=$(wait_listening "$TMP/ttyd-miss.out" "$TMP/ttyd-miss.err" \
+        "$ttyd_miss") || m_base=''
     check test -n "$m_base"
     check contains "$(cat "$TMP/ttyd-miss.out")" 'ttyd=missing'
     code=$(curl -sS --max-time 10 -o "$TMP/ttyd-miss.body" -w '%{http_code}' \
