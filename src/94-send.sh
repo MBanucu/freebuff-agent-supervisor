@@ -30,16 +30,23 @@ send() {
     # `--` was previously taken as the text itself, so a message passed that
     # way typed `--` (or landed in an overlay) instead of failing (#121).
     # `send --new ...` is the #128 alias for reuse: a /new and a fresh brief,
-    # not a follow-up in the same conversation.
+    # not a follow-up in the same conversation. `send NAME --resume TEXT` is
+    # the #204 follow-up for a stopped session: relaunch the worktree and type
+    # the sentence as its first message.
     local name='' text='' tmux pane arg
-    local -a reuse_args=() reuse_mode=0
+    local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
+    local new_hour=0 assume_hour=0 max_sessions=0
     for arg in "$@"; do
         [ "$arg" = -- ] && break
+        [ "$arg" != --resume ] || resume_seen=1
         if [ "$arg" = --new ]; then
             reuse_mode=1
             break
         fi
     done
+    if [ "$reuse_mode" = 1 ] && [ "$resume_seen" = 1 ]; then
+        die "send: --new and --resume are different operations; pick one"
+    fi
     for arg in "$@"; do
         [ "$arg" = --new ] || reuse_args+=("$arg")
     done
@@ -51,6 +58,10 @@ send() {
         case "$1" in
             -h|--help) usage; exit 0 ;;
             --) shift; text="$*"; break ;;
+            --resume) resume_mode=1 ;;
+            --new-hour) new_hour=1 ;;
+            --assume-hour) assume_hour=1 ;;
+            --max-sessions) max_sessions=${2:-}; shift ;;
             *)
                 if [ -z "$name" ]; then
                     name=$1
@@ -66,6 +77,23 @@ send() {
     [ -n "$name" ] || die "send: NAME is required"
     valid_name "$name" || die "send: invalid name"
     [ -n "$text" ] || die "send: TEXT is required"
+    if [ "$resume_mode" = 1 ]; then
+        is_num "$max_sessions" || die "send: --max-sessions must be a number"
+        tmux=$(tmux_bin) || die "send: tmux not found"
+        # The flag is for a stopped session; a live one takes a plain send.
+        if "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            note "send=fb-$name resumed=no sent=no reason=running"
+            die "send: fb-$name is running; --resume is for a stopped session (use send $name TEXT)"
+        fi
+        local -a resume_flags=(--prompt "$text")
+        [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
+        [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
+        [ "$max_sessions" = 0 ] ||
+            resume_flags+=(--max-sessions "$max_sessions")
+        RESUME_REPORT=send
+        resume "$name" "${resume_flags[@]}"
+        return 0
+    fi
     tmux=$(tmux_bin) || die "send: tmux not found"
     # A session killed outside `stop` still has a cast to settle: close the
     # record before the refusal, so the file is gzipped and named rather than

@@ -422,6 +422,7 @@ spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --source concord
 spawn-freebuff-agent attach 103-example   # detach with Ctrl-b d
 spawn-freebuff-agent send 103-example "Also run the new test"
 spawn-freebuff-agent send 103-example -- "-a line that starts with a dash"
+spawn-freebuff-agent send 103-example --resume "Rebase the PR on main and fix the conflicts"
 spawn-freebuff-agent watch 103-example --idle-seconds 120 --poll 5
 spawn-freebuff-agent autostop 103-example
 spawn-freebuff-agent notify 103-example
@@ -658,6 +659,18 @@ released one instead of submitting the text, and says which overlay it saw. A
 released pane is refused with `reason=released` and a hint naming `watch NAME
 --retry-released`; `status` says `reuse=no reason=released` for the same pane
 instead of claiming the paid hour can take a `/new`.
+
+`send NAME --resume TEXT` follows up a finished run: the session is relaunched
+in its existing worktree and branch, and TEXT is typed as its first message
+instead of the resume brief. That is the case a plain `send` cannot reach,
+where the run is over and the PR still needs a rebase or one more change. It
+bumps `.task.md`'s generation and archives the previous `.agent-result`, as
+`reuse` does, so the old `done` cannot be read as this run's evidence; the
+hour is guarded the same way, with `--new-hour` for an expired window and
+`--assume-hour` for an unknown one. It prints
+`send=fb-NAME resumed=yes generation=N sent=yes proof=turn-began`. A live
+session is not resumed: the flag is for a stopped one, and the refusal prints
+`resumed=no`.
 
 `reuse NAME [--issue N] [--prompt TEXT]` (alias: `send --new`) sends
 `/new <brief>` into a live session, clearing the old conversation while the
