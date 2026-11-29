@@ -211,7 +211,10 @@ watch_run() {
     while :; do
         now=$(date +%s)
         if [ "$timeout" -gt 0 ] && [ $((now - start)) -ge "$timeout" ]; then
-            note "state=timeout elapsed=$((now - start))s"
+            # --timeout means stop watching, not that the session failed. The
+            # verdict says why the watch ended and the state says what it saw
+            # (#260): a retry that worked used to be reported as a timeout.
+            note "state=${last_state:-unknown} verdict=timeout elapsed=$((now - start))s"
             return 1
         fi
         state=$(session_state "$name")
@@ -295,6 +298,14 @@ watch_run() {
                     sleep "$retry_backoff"
                 fi
             done
+        fi
+        if [ "$retry_exhausted" = 1 ]; then
+            # The budget is spent and the pane is still released: name the
+            # state it reached and stop once, instead of polling to the
+            # timeout and calling that the outcome (#260).
+            now=$(date +%s)
+            note "state=released-retry attempts=$retries/$retry_max verdict=exhausted elapsed=$((now - start))s"
+            return 1
         fi
         if [ "$state" = idle ]; then
             pane=$("$tmux" capture-pane -p -t "$session" 2>/dev/null || true)

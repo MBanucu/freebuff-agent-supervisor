@@ -895,9 +895,12 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                               [--retry-released [--max-retries N]]
       Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
-      past the window, 1 on timeout, 2 when the session is gone, 3 when the
-      agent reported blocked and 4 when it reported failed. Never stops
-      anything. A capacity queue gets one bounded attempt per run: wait
+      past the window, 1 when watching stopped, 2 when the session is gone,
+      3 when the agent reported blocked and 4 when it reported failed. A stop
+      is not a failure: the last line names the state the pane was in and a
+      `verdict=timeout` (--timeout expired) or `verdict=exhausted` (the
+      released-retry budget was spent), so a retry that worked is never
+      reported as a timeout. Never stops anything. A capacity queue gets one bounded attempt per run: wait
       --queue-wait seconds, change the model, or print queue=exhausted; the
       ledger's 2-switch budget is shared with send and start, so a watcher
       cannot loop on a queue.
