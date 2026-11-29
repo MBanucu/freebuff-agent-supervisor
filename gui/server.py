@@ -86,7 +86,30 @@ MAX_BODY = 64 * 1024
 # intended) and a per-session cooldown (a double-click or a reload must not
 # type the same follow-up twice). The cap is the `--send-max` default.
 DEFAULT_SEND_MAX = 2000
-SEND_INTERVAL = 5.0
+DEFAULT_SEND_INTERVAL = 5.0
+
+
+def _send_interval():
+    """The per-session cooldown window, in seconds.
+
+    The window is wall clock, so a check that asserts the refusal races it on
+    a loaded machine: the first send's timestamp can already be 5 s old by the
+    time the second request arrives (#188). The suite pins the window through
+    FB_GUI_SEND_INTERVAL instead of sleeping; 0 turns the guard off. An
+    unreadable or negative value keeps the default, because a typo must not
+    widen a guard by accident.
+    """
+    raw = os.environ.get("FB_GUI_SEND_INTERVAL", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_SEND_INTERVAL
+    if not 0.0 <= value < 86400.0:  # nan, negatives and absurd values
+        return DEFAULT_SEND_INTERVAL
+    return value
+
+
+SEND_INTERVAL = _send_interval()
 TRUTHY = ("1", "true", "yes", "on")
 # Constant strings, set on every response: the page has inline CSS and no
 # script, so it needs no allowance beyond style-src. `frame-ancestors` and
