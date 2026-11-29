@@ -157,6 +157,30 @@ suite_lock_acquire() {
             rm -rf "$dir" 2>/dev/null || true
             continue
         fi
+        if [ -z "$pid" ] && [ -d "$dir" ]; then
+            # A directory with no pid is a holder that died between its mkdir
+            # and its own pid write: nobody to wait for, so waiting the cap on
+            # it would hang a suite behind a lock no process holds.
+            rm -rf "$dir" 2>/dev/null || true
+            continue
+        fi
+        if [ ! -d "$dir" ]; then
+            # The path is not a lock at all: a file sits where the directory
+            # should be, or its parent does not exist. Saying "another suite is
+            # running (pid ?)" here names a holder that is not there and hides
+            # that nothing is held (#289). Make the path usable once, and if it
+            # still cannot be made, say that rather than invent a pid.
+            mkdir -p "$(dirname -- "$dir")" 2>/dev/null || true
+            rm -rf "$dir" 2>/dev/null || true
+            if mkdir "$dir" 2>/dev/null; then
+                printf '%s\n' "$$" >"$dir/pid"
+                SUITE_LOCK_HELD=1
+                return 0
+            fi
+            printf '%s: the lock path is not a directory (%s); running unguarded\n' \
+                "$name" "$dir" >&2
+            return 0
+        fi
         if [ "$mode" = no-wait ]; then
             printf '%s: another suite is running (pid %s); not waiting\n' \
                 "$name" "${pid:-?}" >&2
