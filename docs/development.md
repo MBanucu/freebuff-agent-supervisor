@@ -24,6 +24,7 @@ starts a real agent.
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
 | `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop and the capacity pre-flight. |
 | `test/released.sh` | Area: the released-session overlay as `released`, `watch --retry-released` and its bounded Enter attempts (#177). |
+| `test/tail.sh` | Area: `tail` — the one-shot pane tail without a TTY, the follow loop's new-line rule (prefix and overlap), `--until done`, and the exit codes (#30). |
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
@@ -89,6 +90,7 @@ Find the area that owns the behaviour:
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
 | `autostop`, `gc`, `sessions`, graceful stop, capacity | `test/lifecycle-sessions.sh` |
 | The released-session overlay, `watch --retry-released` | `test/released.sh` |
+| Following a pane without a TTY, the follow loop's new lines | `test/tail.sh` |
 | Brief ledger, refusals | `test/brief-refusals.sh` |
 | Readiness deadline, submission proof | `test/readiness-submission.sh` |
 | `gui --serve` routes and actions | `test/wait-actions.sh` |
@@ -208,7 +210,7 @@ change this table too. A part the table does not name is `pair`.
 | `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice replay` |
 | `90-watch.sh` | `released monitor state-evidence lifecycle-sessions` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
-| `94-send.sh` | `reuse lifecycle-sessions` |
+| `94-send.sh` | `reuse lifecycle-sessions tail` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |

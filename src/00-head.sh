@@ -8,7 +8,7 @@
 #      enter raw input mode in smaller panes);
 #   4. wait until the TUI accepts input, then send the short "read .task.md"
 #      prompt;
-#   5. status/list/attach/stop/send against the live session;
+#   5. status/list/attach/tail/stop/send against the live session;
 #   6. optionally watch for the agent's .agent-result and stop the session.
 #
 # The agent is told to commit, push and open the PR. This tool never commits
@@ -100,8 +100,8 @@
 #     export_raw, export_chat
 #   the GUI:
 #     snapshot_html, gui
-#   attach, send, reuse and stop:
-#     attach, send, worktree_issue, reuse, stop
+#   attach, tail, send, reuse and stop:
+#     attach, tail_session, send, worktree_issue, reuse, stop
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
