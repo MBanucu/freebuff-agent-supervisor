@@ -259,8 +259,12 @@ spawn-freebuff-agent start --issue 103 --record=off       # a phone with no disk
 `--record` defaults to `auto`: when the installed `asciinema` writes a v2 cast
 the client runs under `asciinema rec --append <file>`, and otherwise the tool
 pipes the pane through its own writer, one `[<time>, "o", "<data>"]` event per
-line the TUI writes, with a monotonic `date +%s%N` time and the pane's own
-`stty size` geometry in the header. The recorder is probed once before a
+raw chunk the TUI writes — at most 4 KiB, or what arrived when 200 ms of
+silence ends the read — with a monotonic `date +%s%N` time and the pane's own
+`stty size` geometry in the header. A full-screen TUI draws with carriage
+returns and escapes and may not write `\n` for minutes, so the chunk is bytes
+rather than a line and a redraw reaches the cast while the pipe is still open
+(#207). The recorder is probed once before a
 worktree is spent, because asciinema 3 refuses `--overwrite` with `--append`
 and writes a v3 header this tool's readers do not parse; an installed recorder
 that cannot serve a v2 cast is named as `record=fallback reason=asciinema`
@@ -268,8 +272,10 @@ rather than wrapped around the client. The builtin writer is part of the one
 shipped file, so recording adds no dependency. `FREEBUFF_ASCIINEMA` points the
 lookup at another recorder.
 
-`--record-max-bytes N` (default 8 MiB) closes the pipe at a line boundary with
-a final `[<time>, "m", "truncated at N bytes"]` marker; the session keeps
+`--record-max-bytes N` (default 8 MiB) closes the pipe at a chunk boundary with
+a final `[<time>, "m", "truncated at N bytes"]` marker; a chunk that would
+cross the cap is replaced by that marker whole, so cutting inside an escape
+sequence still leaves every line of the cast parseable, and the session keeps
 running. A writer that cannot write, or a tmux without `pipe-pane`, logs
 `record=stopped reason=...` in `.supervisor.log` and the launch goes on:
 recording never fails a session. `stop`, `--graceful`, the autostop watcher and
