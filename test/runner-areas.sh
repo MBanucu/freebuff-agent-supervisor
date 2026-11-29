@@ -136,6 +136,45 @@ check test "$(printf '%s' "$buildsync_out" | grep -c '^ok [0-9][0-9]* checks$')"
 check test "$(printf '%s' "$buildsync_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
     -gt 3
 
+# ---- a stale artifact is refused before an area can pass on old code (#283) ----
+
+# The suite calls the shipped artifact, so a copy of the runner with a build
+# that disagrees stands in for the contributor who edited src/ and forgot
+# ./build.sh: the run has to say so and run nothing.
+stale_suite="$TMP/stale-suite"
+mkdir -p "$stale_suite/test"
+cp "$ROOT/spawn-freebuff-agent-test.sh" "$stale_suite/"
+cp "$ROOT/test/lib.sh" "$stale_suite/test/"
+printf 'check true\n' >"$stale_suite/test/passfixture.sh"
+printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "build=stale artifact=spawn-freebuff-agent\\n"' \
+    'exit 1' >"$stale_suite/build.sh"
+chmod +x "$stale_suite/build.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$stale_suite/spawn-freebuff-agent"
+chmod +x "$stale_suite/spawn-freebuff-agent"
+stale_rc=0
+FB_SUITE_LOCK_DIR="$TMP/stale-lock" \
+    bash "$stale_suite/spawn-freebuff-agent-test.sh" --no-wait --areas passfixture \
+    >"$TMP/stale.out" 2>"$TMP/stale.err" || stale_rc=$?
+check test "$stale_rc" -eq 2
+check contains "$(cat "$TMP/stale.err")" 'build: spawn-freebuff-agent is not what src/ builds'
+check contains "$(cat "$TMP/stale.err")" 'build=stale artifact=spawn-freebuff-agent'
+check contains "$(cat "$TMP/stale.err")" 'run ./build.sh, commit the result'
+# The refusal is the whole run: no area was sourced and nothing said ok.
+check test ! -s "$TMP/stale.out"
+check test -z "$(grep '^area=' "$TMP/stale.err" || true)"
+
+# The same tree with a build that agrees runs the fixture's one check, so the
+# guard refuses a stale artifact and not the fixture itself.
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$stale_suite/build.sh"
+fresh_rc=0
+FB_SUITE_LOCK_DIR="$TMP/fresh-lock" \
+    bash "$stale_suite/spawn-freebuff-agent-test.sh" --no-wait --areas passfixture \
+    >"$TMP/fresh.out" 2>"$TMP/fresh.err" || fresh_rc=$?
+check test "$fresh_rc" -eq 0
+check contains "$(cat "$TMP/fresh.out")" 'ok 1 checks'
+check contains "$(cat "$TMP/fresh.err")" 'area=passfixture checks=1'
+
 # ---- --jobs: one process per area (#222) ----
 # Two fixture areas, each writing down the $TMP it was given. Different paths
 # are the point: one process per area is one temp repo per area, which is what

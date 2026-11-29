@@ -90,6 +90,28 @@ if [ "$jobs" -lt 1 ]; then
     area_die "$0: --jobs must be at least 1"
 fi
 
+# ---- the suite runs the artifact, so the artifact has to be current ----
+# Every area calls `$TOOL`, the built `spawn-freebuff-agent`, and nothing in a
+# run compared it with `src/`: an edited part that was never built made the
+# suite test the old code and print `ok N checks`, while CI's deviceless job
+# failed on `build=stale` — the local signal was the false one (#283). Ask the
+# same question here, once, so a stale build is refused in the run that would
+# otherwise lie. A scratch tree with no artifact beside the runner
+# (test/runner-areas.sh's copies) has nothing to compare and is left alone; a
+# --jobs child is told the parent already answered, instead of rebuilding 20
+# times. FB_ARTIFACT_CHECKED is passed to those children explicitly and never
+# exported: an area that runs the runner itself (runner-areas does, to prove
+# this refusal) must meet the check, not inherit a pass.
+if [ -z "${FB_ARTIFACT_CHECKED:-}" ] && [ -x "$HERE/build.sh" ] &&
+    [ -f "$HERE/spawn-freebuff-agent" ]; then
+    build_out=''
+    if ! build_out=$("$HERE/build.sh" --check 2>&1); then
+        area_die 'build: spawn-freebuff-agent is not what src/ builds' \
+            "$build_out" \
+            'run ./build.sh, commit the result, and run the suite again'
+    fi
+fi
+
 # Selected area names, in the order they run. `chosen` says how they were
 # picked, which is what the first line of the log reports (`source=`).
 selected=()
@@ -228,7 +250,7 @@ run_pool() {
             # A lock directory of its own: the parent already holds the suite
             # lock, and a child that queued on it would report "another suite
             # is running" about its own parent on every one of twenty lines.
-            FB_SUITE_LOCK_DIR="$work/lock-$idx" \
+            FB_SUITE_LOCK_DIR="$work/lock-$idx" FB_ARTIFACT_CHECKED=1 \
                 bash "$self" --no-wait --areas "${order[$idx]}" \
                 >"$work/$idx.out" 2>"$work/$idx.err" &
             pids[$idx]=$!
