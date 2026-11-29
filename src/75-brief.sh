@@ -2,7 +2,11 @@
 # Composing it, waiting for a ready pane, proving the send, and the hash
 # ledger that refuses to type a repeat.
 write_task() {
+    # write_task FILE SLUG ISSUE TITLE URL BRANCH BASE [PR_BASE] -> the brief.
+    # The branch point and the PR base are told apart: a resumed tree can be
+    # cut from a feature branch and still open its PR against main (#169).
     local file="$1" slug="${2:-}" issue="$3" title="$4" url="$5" branch="$6" base="$7"
+    local pr_base="${8:-$7}"
     cat >"$file" <<EOF
 # Task: issue #$issue — $title
 
@@ -33,7 +37,7 @@ Report exactly what was run.
 ## Finish
 
 Commit with a conventional message, push \`$branch\`, and open a PR against
-\`$base\` with \`gh pr create\`. The PR body must link #$issue and list what
+\`$pr_base\` with \`gh pr create\`. The PR body must link #$issue and list what
 was tested. Report the PR URL, branch, commit and tests in your final message.
 
 As your last action, write \`.agent-result\` in this worktree root. Use one
@@ -465,5 +469,20 @@ compose_brief() {
     fi
     [ -z "$generation" ] || text="$text generation=$generation"
     printf '%s' "$text"
+}
+
+compose_resume_brief() {
+    # compose_resume_brief NAME BRANCH WORKTREE [PROMPT] -> the text a resume
+    # types. PROMPT replaces it entirely. The default is the missing finish,
+    # not the issue again: .task.md in the worktree still holds the brief and
+    # the tree still holds the work, so resending the launch brief would only
+    # repeat it (#169). It names the session, branch and worktree for the same
+    # reason the stock brief does: no two sends are byte-identical.
+    local name=$1 branch=$2 wt=$3 prompt=${4:-}
+    if [ -n "$prompt" ]; then
+        printf '%s' "$prompt"
+        return 0
+    fi
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Run the area file the change touches, then both suites (./spawn-freebuff-agent-test.sh and ./gui-test.sh). Commit with a conventional message, push $branch, open the PR against main with gh pr create, and write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
 }
 

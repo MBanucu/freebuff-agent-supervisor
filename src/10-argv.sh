@@ -272,6 +272,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --name NAME        worktree/session name (default: issue-N)
       --branch BRANCH    new branch (default: issue/N)
       --base REF         base ref (default: main)
+      --pr-base REF      ref the brief tells the agent to open its PR
+                         against (default: --base). The branch point and the
+                         PR base are separate: a tree cut from a feature
+                         branch still opens its PR against main.
       --task-file FILE   use a custom brief instead of the generic one
       --title TEXT       issue title (otherwise read with gh)
       --url URL          issue URL (otherwise read with gh)
@@ -338,6 +342,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --dry-run          print the plan, change nothing
       --help             this text
 
+  spawn-freebuff-agent resume NAME [--prompt TEXT]
+      Relaunch Freebuff in the worktree that is already there, on the branch
+      it is already on: no new worktree, no new branch, and .supervisor.log
+      is kept and appended to. It is the way back into a run the vendor let
+      go idle with uncommitted work and no .agent-result; `start` cannot do
+      it, because it refuses an existing worktree and branch.
+      The default prompt is the missing finish, not the issue again: read
+      .task.md and the uncommitted diff, finish what is left, run the area
+      file and both suites, commit, push, open the PR against main and write
+      .agent-result. Readiness and submission are proven exactly as start
+      does, and a failed resume is named the same way (ready=no reason=...,
+      sent=no). On success it prints
+      resumed=yes name=... branch=... worktree=...
+      A live session is refused (use send), and so is a worktree with no
+      commit of its own and a clean tree (nothing to resume).
+      --prompt TEXT      send this message instead of the resume brief
+      --ready-timeout N  as start (default: 120)
+      --ready-poll N     as start (default: 0.5)
+      --submit-timeout N as start (default: 20)
+      --no-check         skip the preflight (tmux, freebuff, stty, git)
+
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source pane|log|concord|auto] [--window N]
       Show the session, input mode, result state, pane tail, branch, last
@@ -381,6 +406,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start and
       the last account hours reading (N/M for a live read, N/M age=47m for
       the .supervisor-hours ledger, - when there is neither).
+      A worktree the watcher stopped on its idle window, with no result file
+      and uncommitted work, reads `stalled` rather than `done` or `stopped`:
+      the run did not finish, it went quiet, and `resume` is the way back in.
       Sessions with no worktree are listed here instead of only being
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}). --source
@@ -747,7 +775,9 @@ Notes:
     battery; release it yourself with termux-wake-unlock. status and sessions
     report the value recorded at start, not a claim that it is still held.
   - Completion is either the agent's .agent-result file (stock brief) or an
-    idle pane after the window; the pane heuristic is tied to the TUI.
+    idle pane after the window; the pane heuristic is tied to the TUI. An
+    idle stop that leaves uncommitted work and no result file is `stalled`,
+    and resume is what finishes it in place.
   - `finish` merges the base ref it finds (origin/main, else main) and never
     fetches, so run git fetch first when the branch should include newer
     commits. A rebuild that changes the artifact is committed as
