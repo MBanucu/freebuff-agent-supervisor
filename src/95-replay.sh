@@ -419,11 +419,15 @@ recordings() {
 
 replay() {
     # replay NAME [--at EVENT] [--speed N] [--text] [--from T] [--to T]
-    #              [--json]
+    #              [--json] [--unredacted]
     # Play a worktree's cast, optionally entering it at the last supervisor
     # event named by --at. Without asciinema it prints --text with a note
     # instead of failing. --json reports the index point and changes nothing.
-    local name='' at='' speed=1 text=0 from='' to='' json=0
+    # A cast is a complete terminal recording, so the read is redacted by
+    # default (#182): the transcript goes through redact_text, and the raw
+    # player is only reached with --unredacted, which warns on stderr. The
+    # file on disk is never changed.
+    local name='' at='' speed=1 text=0 from='' to='' json=0 unredacted=0
     local at_set=0 from_set=0 to_set=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -448,6 +452,7 @@ replay() {
                 shift 2
                 ;;
             --json) json=1; shift ;;
+            --unredacted) unredacted=1; shift ;;
             -h|--help) usage; exit 0 ;;
             --) shift; break ;;
             -*) die "replay: unknown argument: $1" ;;
@@ -507,8 +512,25 @@ replay() {
         [ -z "$skew" ] || printf 'skew=%ss\n' "$skew"
         printf 'at=%s event=%s\n' "$seek_at" "$seek_line"
     fi
+    if [ "$unredacted" = 1 ]; then
+        printf 'replay=unredacted name=%s file=%s\n' "$name" "$(basename -- "$file")"
+        printf 'replay: warning: --unredacted prints the raw cast to this terminal\n' >&2
+    else
+        printf 'replay=redacted name=%s file=%s\n' "$name" "$(basename -- "$file")"
+    fi
     if [ "$text" = 1 ]; then
-        record_cast_text "$file" "$lo" "$hi"
+        if [ "$unredacted" = 1 ]; then
+            record_cast_text "$file" "$lo" "$hi"
+        else
+            record_cast_text "$file" "$lo" "$hi" | redact_text
+        fi
+        return 0
+    fi
+    if [ "$unredacted" = 0 ]; then
+        # The player draws the raw bytes, so a redacted replay is the text
+        # transcript; naming the flag keeps the choice explicit.
+        printf 'replay: redacted transcript; --unredacted plays the raw cast\n' >&2
+        record_cast_text "$file" "$lo" "$hi" | redact_text
         return 0
     fi
     local player

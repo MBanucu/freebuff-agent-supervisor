@@ -555,6 +555,35 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
 
+  spawn-freebuff-agent replay NAME [--text] [--unredacted]
+      Print what the session cast recorded, in event order. The cast is a
+      complete terminal recording, so the output is redacted by default with
+      the same list the issue-filing path uses: $HOME as ~, worktree paths as
+      <worktree>, emails as <email>, bearer tokens, authToken values, sk- keys
+      and long hex or base64 runs as <token>, and accessTier/email fields
+      blanked. The file on disk is never changed. --text is the only mode and
+      is accepted explicitly for scripts.
+      --unredacted
+                  print the raw bytes for a local replay. This is never
+                  implied by another flag: it warns on stderr and names
+                  itself in the first output line.
+
+  spawn-freebuff-agent recordings [NAME] [--json]
+  spawn-freebuff-agent recordings --prune --older-than N
+  spawn-freebuff-agent recordings --prune --max-bytes N
+      List the session casts under .worktrees/, one line each with name,
+      record, bytes, age_seconds and live, then casts=<n> total_bytes=<n>:
+      the disk the casts alone occupy, so a phone filling up is visible.
+      NAME limits the list to one worktree. --json emits the rows as one
+      object with count, total_bytes and a short redacted excerpt per cast.
+      --prune deletes casts only, oldest first, and prints
+      pruned=N bytes=M kept=K. It never deletes a live session's cast, a
+      worktree or .supervisor.log. --older-than N deletes casts older than N
+      days; --max-bytes N deletes oldest first until the casts are under the
+      cap and never deletes the newest one. stop leaves every cast in place:
+      retention is this explicit command, so a cron line such as
+      `recordings --prune --older-than 14` is the operator's choice.
+
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model

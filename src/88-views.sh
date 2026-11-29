@@ -148,7 +148,7 @@ status() {
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
-    local record_name="" record_duration="" record_bytes=""
+    local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -224,6 +224,9 @@ status() {
     record_name=$RECORD_NAME
     record_duration=$RECORD_DURATION
     record_bytes=$RECORD_BYTES
+    # The disk report: every worktree's cast, not just this one, so a phone
+    # filling up is visible before a launch fails on space (#182).
+    cast_total=$(record_disk_bytes)
     if [ "$json" = 0 ] && [ -n "$record_name" ]; then
         printf 'record=%s duration=%s bytes=%s\n' \
             "$record_name" "${record_duration:--}" "${record_bytes:--}"
@@ -431,6 +434,7 @@ status() {
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
+    printf '  "cast_total_bytes": %s,\n' "$(json_nullable_num "$cast_total")"
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
@@ -472,6 +476,152 @@ status() {
     printf '  },\n'
     printf '  "pane": %s\n' "$(json_nullable_str "$pane")"
     printf '}\n'
+}
+
+recordings_scan() {
+    # recordings_scan [NAME] -> one tab-separated row per worktree cast:
+    # modification time, bytes, worktree name, file and live yes/no. Sorted
+    # oldest first so prune walks deletion candidates in order. A worktree has
+    # one cast: the gzip copy stop leaves, or the bare file of a live session.
+    local filter=${1:-} tmux name wt file bytes ts live rows=''
+    tmux=$(tmux_bin 2>/dev/null || true)
+    [ -d "$ROOT/.worktrees" ] || return 0
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        name=$(basename -- "$wt")
+        valid_name "$name" || continue
+        [ -z "$filter" ] || [ "$filter" = "$name" ] || continue
+        file=''
+        if [ -f "$wt/$RECORD_FILE.gz" ]; then
+            file="$wt/$RECORD_FILE.gz"
+        elif [ -f "$wt/$RECORD_FILE" ]; then
+            file="$wt/$RECORD_FILE"
+        else
+            continue
+        fi
+        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || bytes=0
+        ts=$(record_mtime "$file" 2>/dev/null || true)
+        is_num "$ts" || ts=0
+        live=no
+        if [ -n "$tmux" ] &&
+            "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            live=yes
+        fi
+        rows+="${ts}"$'\t'"${bytes}"$'\t'"${name}"$'\t'"${file}"$'\t'"${live}"$'\n'
+    done
+    [ -z "$rows" ] || printf '%s' "$rows" | sort -n -k1,1
+}
+
+
+recordings() {
+    # recordings [NAME] [--json] [--prune [--older-than N|--max-bytes N]] ->
+    # the casts on disk, or the retention pass over them. Prune deletes casts,
+    # oldest first, and never a live session's, a worktree or a log; `stop`
+    # leaves the cast for the reviewer, and this is the explicit decision.
+    local json=0 prune=0 older='' max='' name_filter='' policy=0
+    local rows ts bytes name file live count=0 total=0 now cutoff=0
+    local pruned=0 freed=0 kept=0 newest_file='' excerpt first=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            --prune) prune=1; shift ;;
+            --older-than) older=${2:-}; shift 2 ;;
+            --max-bytes) max=${2:-}; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "recordings: unsupported argument: $1" ;;
+            *) name_filter=$1; shift ;;
+        esac
+    done
+    if [ -n "$name_filter" ]; then
+        valid_name "$name_filter" || die "recordings: invalid name"
+    fi
+    if [ -n "$older" ]; then
+        is_num "$older" || die "recordings: --older-than must be a number"
+        policy=$((policy + 1))
+    fi
+    if [ -n "$max" ]; then
+        is_num "$max" || die "recordings: --max-bytes must be a number"
+        policy=$((policy + 1))
+    fi
+    if [ "$prune" = 1 ]; then
+        [ "$policy" -eq 1 ] ||
+            die "recordings: --prune needs --older-than N or --max-bytes N"
+    elif [ "$policy" -gt 0 ]; then
+        die "recordings: --older-than and --max-bytes need --prune"
+    fi
+    rows=$(recordings_scan "$name_filter")
+    count=$(printf '%s\n' "$rows" | grep -c . || true)
+    total=$(record_disk_bytes)
+    is_num "$count" || count=0
+    is_num "$total" || total=0
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+
+    if [ "$prune" = 1 ]; then
+        [ -z "$older" ] || cutoff=$((now - older * 86400))
+        # The newest cast is never deleted by the byte cap: the newest witness
+        # is the one a reviewer is about to read.
+        newest_file=$(printf '%s\n' "$rows" |
+            awk -F '\t' 'NF { f = $4 } END { print f }')
+        while IFS=$'\t' read -r ts bytes name file live; do
+            [ -n "$file" ] || continue
+            if [ "$live" = yes ]; then
+                printf 'prune=skipped reason=live name=%s\n' "$name"
+                continue
+            fi
+            if [ -n "$older" ]; then
+                is_num "$ts" || ts=0
+                [ "$ts" -lt "$cutoff" ] || continue
+            else
+                [ "$total" -gt "$max" ] || continue
+                [ "$file" != "$newest_file" ] || continue
+            fi
+            rm -f -- "$file" 2>/dev/null || continue
+            printf 'prune=deleted name=%s bytes=%s\n' "$name" "$bytes"
+            pruned=$((pruned + 1))
+            freed=$((freed + bytes))
+            total=$((total - bytes))
+            [ "$total" -ge 0 ] || total=0
+        done < <(printf '%s\n' "$rows")
+        kept=$((count - pruned))
+        [ "$kept" -ge 0 ] || kept=0
+        if [ "$json" = 1 ]; then
+            printf '{"pruned":%s,"bytes":%s,"kept":%s}\n' \
+                "$pruned" "$freed" "$kept"
+        else
+            printf 'pruned=%s bytes=%s kept=%s\n' "$pruned" "$freed" "$kept"
+        fi
+        return 0
+    fi
+
+    if [ "$json" = 1 ]; then
+        printf '{\n  "recordings": [\n'
+        while IFS=$'\t' read -r ts bytes name file live; do
+            [ -n "$file" ] || continue
+            excerpt=$(record_cast_text "$file" 12 2>/dev/null | redact_text || true)
+            [ "$first" = 1 ] || printf ',\n'
+            first=0
+            [ "$ts" -le "$now" ] || ts=$now
+            printf '    {"name": %s, "record": %s, "bytes": %s, "age_seconds": %s, "live": %s, "excerpt": %s}' \
+                "$(json_str "$name")" "$(json_str "${file##*/}")" \
+                "$(json_nullable_num "$bytes")" \
+                "$(json_nullable_num "$((now - ts))")" \
+                "$([ "$live" = yes ] && printf true || printf false)" \
+                "$(json_str "$excerpt")"
+        done < <(printf '%s\n' "$rows")
+        printf '\n  ],\n  "count": %s,\n  "total_bytes": %s\n}\n' \
+            "$count" "$total"
+        return 0
+    fi
+
+    while IFS=$'\t' read -r ts bytes name file live; do
+        [ -n "$file" ] || continue
+        [ "$ts" -le "$now" ] || ts=$now
+        printf 'name=%s record=%s bytes=%s age_seconds=%s live=%s\n' \
+            "$name" "${file##*/}" "$bytes" "$((now - ts))" "$live"
+    done < <(printf '%s\n' "$rows")
+    printf 'casts=%s total_bytes=%s\n' "$count" "$total"
 }
 
 list_agents() {
