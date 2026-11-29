@@ -183,6 +183,29 @@ launches may therefore overlap safely, and `model_key=before`, `model_key=set`
 and `model_key=restored` (or `model_key=restore-failed`) in `.supervisor.log`
 record what happened. A config whose key cannot be read is not switched at all.
 
+Without `--model`, a launch prefers a model the tool has not seen queueing
+today: when `.supervisor-models` remembers one or more queued models, `start`
+opens the picker, picks the first entry that spends no hours and is not in that
+set, and prints `model=<name> price=free queue=clean`. If every zero-hour entry
+is remembered it prints `model=none queue=all-queued` and launches on the
+client's own model rather than failing, because the preference is not worth the
+worktree. The set is one day-scoped file shared with the observed-cost set (the
+same columns carry both), so its midnight reset is also its expiry.
+
+A capacity queue (the `is busy — you're #N in the queue` line) is not a turn,
+so `start`, `send`, `reuse` and `watch` apply one bounded policy to it. The
+actor waits `--queue-wait N` seconds (default 120) without pressing a key,
+then presses Escape, opens `/model`, walks to a clean zero-hour entry, and
+re-sends the held text; a watcher has no held text, so the switch itself is
+the action. The queue's own ETA short-circuits the first wait, so a 300s queue
+with a 120s budget switches at once. At most two switches are spent per
+session, counted in `.supervisor-transitions.jsonl` (one append-only line per
+transition, shared with the #261 ledger), so a send and a later watch cannot
+both start from zero. After the second the actor prints
+`queue=exhausted model=<name> position=<N> waited=<Ns> switches=2`, types
+nothing more, and leaves the parked message where it is: the session stays
+alive, because stopping it would lose the brief.
+
 Before it creates anything, `start` checks the environment and prints one
 `preflight=<command>` line per check: `tmux`, `freebuff`, `stty` and `git`, plus
 `gh` when the run mirrors the issue. A missing command names the line that
@@ -560,7 +583,9 @@ the fresh idle prompt) is back. `--max-retries N` bounds the attempts
 prints `retried=no reason=exhausted` with `sent=no`. The retry never types into the
 hours, concurrent-session or other refusal frames, and a run it salvaged
 carries `retries=N` in `.agent-result` so it is not read as a clean first
-attempt. `autostop` is `watch` followed by a stop and an evidence record; a
+attempt. A capacity queue gets the same policy once per run (`--queue-wait`),
+so a watcher changes the model instead of looping on the queue.
+`autostop` is `watch` followed by a stop and an evidence record; a
 `done`, `blocked` or `failed` result is stopped and the exit status is watch's
 (0, 3 or 4). `autostop --keep-warm` keeps that finished session until its paid
 hour ends and then stops it, so the hold cannot outlive the hour it was kept
@@ -713,7 +738,10 @@ command: the `/model` picker is the catalog. It opens the picker in a live,
 resting session, walks it to the end of the list (the frame draws one page and
 the arrow keys scroll the rest into view), closes it with Escape and prints one
 `model=<name> hours=<free|2x|paid|daily>` line each, plus
-`models=<count> session=fb-X`. `hours=free` means the entry carries no hour
+`models=<count> session=fb-X queued=N`. A model the day's set remembers
+queueing carries `queue=queued` (JSON: `"queue": "queued"|"clean"`), so it is
+marked instead of presented as an equal choice; `--free` keeps those rows too,
+because free is still free. `hours=free` means the entry carries no hour
 multiplier, so a session on that model spends none of the daily budget; `paid`
 is a Paid plan and `daily` a sessions-per-day cap, which are different costs
 and are not reported as free. `--free` keeps only the `free` rows and counts
@@ -721,7 +749,7 @@ what it printed, so it is the shortlist a launch should pick from when the
 account's hours are short. Nothing is submitted, so listing spends no hours. A
 session that is working or refused gets no keys at all, and a repo with no
 live session prints `model=none` and exits 1. `--json` emits
-`{session, count, free, source, models: [{name, hours, price}]}`.
+`{session, count, free, source, queued, models: [{name, hours, price, queue}]}`.
 
 `--source account` reads the same catalog from the account instead of a pane:
 one authenticated `GET https://freebuff.com/api/web/freebuff-session` with the
@@ -784,7 +812,10 @@ pane that is already mid-turn queues the text rather than starting a turn,
 which is reported as `proof=queued queued=yes` and is not a failure. A
 swallowed Enter is `sent=no reason=no-turn` with the pane it read: nothing is
 retyped and the session is left alone, exactly like a launch's unproven
-brief. `--submit-timeout` and `--poll` bound that wait, and `--json` emits
+brief. A queued text then gets the queue policy above: `--queue-wait` bounds
+the wait, the text is re-sent on the next model, and an exhausted budget exits
+2 with the verdict and the text still parked. `--submit-timeout` and `--poll`
+bound the submission wait, and `--json` emits
 `name`, `sent`, `proof`, `queued`, `reason` and `chars`. It refuses to type
 into a pane showing the concurrent-session, hours or released-session overlay,
 where Enter takes over another session, opens the model picker or retries a
@@ -982,7 +1013,9 @@ policy](docs/vendor-policy.md).
   filed state issue) and `.state-monitor-ignore` (the fingerprints `--ignore-fp`
   silences), plus `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
   `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
-  `.supervisor-hours`, `.supervisor-record`, `session.cast`,
+  `.supervisor-hours`, `.supervisor-models` (the day's observed queue/cost
+  set), `.supervisor-transitions.jsonl` (one line per transition, rotated to
+  `.supervisor-transitions.jsonl.1`), `.supervisor-record`, `session.cast`,
   `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
   `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
   redacted chrome window is sent to `gh`, which is the only other thing that

@@ -833,7 +833,8 @@ start() {
     local wake_lock=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
-    local submit_timeout="$SUBMIT_TIMEOUT" trust_agents=0
+    local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
+    local trust_agents=0
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
@@ -843,7 +844,7 @@ start() {
     local claims_want='' claims_rc=0 claim_path
     local -a claims_paths=()
     RECORD_FALLBACK=0
-    local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
+    local ready_rc=0 submit_rc=0 queue_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -874,6 +875,7 @@ start() {
             --ready-poll) ready_poll=${2:-}; shift 2 ;;
             --trust-agents) trust_agents=1; shift ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
+            --queue-wait) queue_wait=${2:-}; shift 2 ;;
             --max-sessions) max_sessions=${2:-}; shift 2 ;;
             --wait-slot)
                 wait_slot=1
@@ -918,6 +920,8 @@ start() {
     is_duration "$ready_poll" || die "start: --ready-poll must be a positive number of seconds"
     is_num "$submit_timeout" || die "start: --submit-timeout must be a number of seconds"
     [ "$submit_timeout" -ge 1 ] || die "start: --submit-timeout must be at least 1 second"
+    is_num "$queue_wait" ||
+        die "start: --queue-wait must be a number of seconds (0 switches at once)"
     case "$model_want" in
         *$'\n'*|*$'\t'*) die "start: --model must be one line" ;;
     esac
@@ -1004,7 +1008,8 @@ start() {
             return 0
         fi
         local -a reuse_flags=(--issue "$issue" --submit-timeout "$submit_timeout" \
-            --poll "$ready_poll" --max-sessions "$max_sessions")
+            --poll "$ready_poll" --max-sessions "$max_sessions" \
+            --queue-wait "$queue_wait")
         [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
         reuse "$reuse_name" "${reuse_flags[@]}"
@@ -1111,8 +1116,13 @@ start() {
         if [ -n "$model_want" ]; then
             note "model=$model_want"
             note "model_key=$(model_settings_path)"
+        elif model_memory_any; then
+            # The live launch prefers a clean zero-hour entry; the plan can only
+            # name the preference, because the picker needs a session.
+            note 'model=auto prefer=clean-zero-hour'
         fi
         note "submit_timeout=${submit_timeout}s"
+        note "queue_wait=${queue_wait}s"
         [ "$wake_lock" = 0 ] || note 'wake_lock=requested'
         note "tmux=${FREEBUFF_TMUX:-tmux} -x $COLS -y $ROWS -c $wt"
         if [ "$autostop" = 1 ]; then
@@ -1399,6 +1409,30 @@ start() {
         esac
     fi
 
+    # A model the remembered set saw queueing today is not an equal choice at
+    # launch time (#269). With no --model the launch prefers a zero-hour entry
+    # the set does not remember queueing, using the same picker walk as every
+    # other switch. This is a preference, not a gate: a launch that cannot
+    # make the switch goes ahead on the client's own model, because losing the
+    # worktree over a preference would cost more than the queue it avoids.
+    if [ -z "$model_want" ] && [ "$nostart" = 0 ] && model_memory_any; then
+        if ! model_key_take "$wt"; then
+            ready_note "$wt" "model=none reason=key-lock detail=$MODEL_KEY_ERROR session=$session"
+        else
+            trap 'model_key_put_back "${wt-}"' EXIT
+            if model_choose "$tmux" "$session" "$wt" ''; then
+                ready_note "$wt" "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE") queue=clean elapsed=${PICKER_ELAPSED}s session=$session"
+            elif [ "$MODEL_NO_TARGET" = 1 ]; then
+                # Every zero-hour entry is remembered as queued. Name that
+                # rather than pretending the launch has no model, and let the
+                # client's default take the brief as usual.
+                ready_note "$wt" "model=none queue=all-queued session=$session"
+            else
+                ready_note "$wt" "model=none reason=picker detail=$MODEL_ERROR session=$session"
+            fi
+        fi
+    fi
+
     # The model is chosen before the brief is typed. A launch that lands on a
     # model whose hour costs two is exactly what #125 exists to stop, and the
     # picker is the only switch the client offers. A choice that cannot be
@@ -1503,6 +1537,21 @@ start() {
     # reported, not doubled.
     await_submission "$tmux" "$session" "$title_before" \
         "$submit_timeout" "$ready_poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 0 ]; then
+        # A queued brief is not a running agent (#267), so the launch gets the
+        # same bounded policy as send: wait, leave the model within the shared
+        # budget, or print the verdict. The brief is HELD and re-sent by the
+        # switch, and the session is kept either way: the message is parked,
+        # not lost, so stopping it would be the only worse answer.
+        QUEUE_LEFT=0
+        queue_rc=0
+        queue_policy "$tmux" "$session" "$name" "$sent" \
+            "$submit_timeout" "$ready_poll" "$queue_wait" || queue_rc=$?
+        case "$queue_rc" in
+            0) [ "$QUEUE_LEFT" = 0 ] || SUBMIT_PROOF=turn-began ;;
+            *) SUBMIT_PROOF=queued ;;
+        esac
+    fi
     if [ "$submit_rc" -eq 2 ]; then
         # The vendor's anti-automation answer arrives as a finished turn, not
         # as chrome: the sentence is above the resting prompt and the session

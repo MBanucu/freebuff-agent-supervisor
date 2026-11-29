@@ -189,15 +189,19 @@ result_record_retries() {
 }
 
 watch_run() {
-    # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF]] -> 0
-    # done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed. The result file's
-    # own state is the contract; a killed watcher's exit is not read as the
-    # run's outcome. RETRY_MAX above zero turns on the released-session retry:
-    # one Enter per attempt, a bounded proof, and a named outcome in the log.
+    # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF [QUEUE_WAIT]]]
+    # -> 0 done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed. The result
+    # file's own state is the contract; a killed watcher's exit is not read as
+    # the run's outcome. RETRY_MAX above zero turns on the released-session
+    # retry: one Enter per attempt, a bounded proof, and a named outcome in the
+    # log. A capacity queue gets the same bounded policy as send, once per run:
+    # it switches the model without a held message and never stops anything.
     local name="$1" idle_limit="$2" poll="$3" timeout="$4"
     local retry_max="${5:-0}" retry_backoff="${6:-$RELEASED_RETRY_BACKOFF}"
+    local queue_wait="${7:-$QUEUE_WAIT}"
     local tmux session start now state last_state="" pane hash last_hash=""
     local idle_since="" elapsed wt retries=0 retry_exhausted=0 retry_rc=0
+    local queue_done=0 queue_rc=0
     is_num "$retry_max" || retry_max=0
     tmux=$(tmux_bin) || die "watch: tmux not found"
     session="fb-$name"
@@ -240,6 +244,19 @@ watch_run() {
         if [ "$state" != "$last_state" ]; then
             note "state=$state"
             last_state=$state
+        fi
+        if [ "$state" = queueing ] && [ "$queue_done" = 0 ]; then
+            # A queued watcher is not work either (#269). There is no held
+            # text here, so the switch is the whole action; one attempt per run
+            # and the ledger's budget across runs keep it from looping.
+            queue_done=1
+            QUEUE_LEFT=0
+            queue_rc=0
+            queue_policy "$tmux" "$session" "$name" '' "$SUBMIT_TIMEOUT" \
+                "$poll" "$queue_wait" || queue_rc=$?
+            if [ "$queue_rc" = 0 ] && [ "$QUEUE_LEFT" = 0 ]; then
+                note 'queue=clear'
+            fi
         fi
         if [ "$state" = released ] && [ "$retry_max" -gt 0 ] &&
             [ "$retry_exhausted" = 0 ]; then
@@ -301,13 +318,14 @@ watch_run() {
 }
 
 watch() {
-    local name="" idle=120 poll=5 timeout=0
+    local name="" idle=120 poll=5 timeout=0 queue_wait="$QUEUE_WAIT"
     local retry_released=0 max_retries="$RELEASED_RETRY_MAX" max_set=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-seconds) idle=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --timeout) timeout=${2:-}; shift 2 ;;
+            --queue-wait) queue_wait=${2:-}; shift 2 ;;
             --retry-released) retry_released=1; shift ;;
             --max-retries) max_retries=${2:-}; max_set=1; shift 2 ;;
             -h|--help) usage; exit 0 ;;
@@ -321,13 +339,16 @@ watch() {
     is_num "$poll" || die "watch: --poll must be a number"
     is_num "$timeout" || die "watch: --timeout must be a number"
     is_num "$max_retries" || die "watch: --max-retries must be a number"
+    is_num "$queue_wait" ||
+        die "watch: --queue-wait must be a number of seconds (0 switches at once)"
     [ "$max_retries" -ge 0 ] ||
         die "watch: --max-retries must not be negative"
     if [ "$max_set" = 1 ] && [ "$retry_released" = 0 ]; then
         die "watch: --max-retries needs --retry-released"
     fi
     watch_run "$name" "$idle" "$poll" "$timeout" \
-        "$([ "$retry_released" = 1 ] && printf '%s' "$max_retries" || printf 0)"
+        "$([ "$retry_released" = 1 ] && printf '%s' "$max_retries" || printf 0)" \
+        "$RELEASED_RETRY_BACKOFF" "$queue_wait"
 }
 
 autostop() {

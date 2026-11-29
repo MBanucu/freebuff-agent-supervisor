@@ -11,6 +11,68 @@ model_norm() {
         sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
 }
 
+model_memory_file() {
+    # model_memory_file -> the observed-model set (#259/#269) in the
+    # repository root. It is one file for both observations: a model seen
+    # queueing and, when #259 lands, a model seen costing hours. Only today's
+    # lines are kept, so the daily reset is the set's reset and it cannot grow
+    # without bound.
+    printf '%s/%s' "$ROOT" "$MODEL_MEMORY"
+}
+
+model_memory_note() {
+    # model_memory_note QUEUE COST NAME -> append one observation for today.
+    # A name with a tab or a newline cannot be represented in the fixed
+    # columns, so it is not recorded rather than corrupting the file.
+    local queue=${1:--} cost=${2:--} name=${3-} file tmp day
+    [ -n "$name" ] || return 1
+    case "$name" in
+        *$'\t'*|*$'\n'*) return 1 ;;
+    esac
+    file=$(model_memory_file)
+    day=$(transition_day)
+    mkdir -p "$(dirname -- "$file")" 2>/dev/null || true
+    if [ -f "$file" ]; then
+        tmp="$file.tmp.$$"
+        awk -F'\t' -v day="$day" '$1 == day' "$file" >"$tmp" 2>/dev/null ||
+            : >"$tmp"
+        mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
+    fi
+    (umask 077; printf '%s\t%s\t%s\t%s\t%s\n' \
+        "$day" "$name" "$queue" "$cost" "$(date +%s)" >>"$file") ||
+        return 1
+    chmod 600 "$file" 2>/dev/null || true
+    return 0
+}
+
+model_memory_field() {
+    # model_memory_field NAME COLUMN -> today's last value in that column of
+    # the set, empty when the model was not observed today. The columns are
+    # date, model, queue, cost, ts.
+    local file name=${1-} column=${2:-3}
+    file=$(model_memory_file)
+    [ -f "$file" ] || return 0
+    awk -F'\t' -v day="$(transition_day)" -v name="$name" -v col="$column" '
+        $1 == day && $2 == name { value = $col }
+        END { printf "%s", value }' "$file" 2>/dev/null || true
+}
+
+model_memory_queued() {
+    # model_memory_queued NAME -> 0 when today's set remembers NAME queueing.
+    [ "$(model_memory_field "${1-}" 3)" = queued ]
+}
+
+model_memory_any() {
+    # model_memory_any -> 0 when the set remembers at least one queued model
+    # today, which is the launch's reason to prefer another one.
+    local file
+    file=$(model_memory_file)
+    [ -f "$file" ] || return 1
+    [ "$(awk -F'\t' -v day="$(transition_day)" \
+        '$1 == day && $3 == "queued" { n++ } END { print n + 0 }' \
+        "$file" 2>/dev/null || printf 0)" -gt 0 ]
+}
+
 picker_frame() {
     # picker_frame PANE -> 0 when the /model picker is on screen. No other
     # frame draws its aid line, and the hours overlay's `choose another model`
@@ -284,16 +346,44 @@ picker_wait() {
     return 1
 }
 
+model_queue_target() {
+    # model_queue_target PANE EXCLUDE -> 0 with MODEL_RESOLVED and MODEL_PRICE
+    # naming the first entry that spends no hours, is not EXCLUDE, and is not
+    # remembered queueing today; 1 when the frame draws no such entry. Only
+    # the picker's own zero-hour entries qualify: Paid and daily caps are not
+    # hours, so they are never chosen behind the user's back.
+    local pane=${1-} exclude=${2-} sel name price
+    MODEL_RESOLVED=''
+    MODEL_PRICE=''
+    while IFS=$'\t' read -r sel name price; do
+        [ -n "$name" ] || continue
+        [ "$(model_hours_cost "$price")" = free ] || continue
+        if [ -n "$exclude" ] &&
+            [ "$(model_norm "$name")" = "$(model_norm "$exclude")" ]; then
+            continue
+        fi
+        model_memory_queued "$name" && continue
+        MODEL_RESOLVED=$name
+        MODEL_PRICE=$price
+        return 0
+    done <<<"$(picker_entries "$pane")"
+    return 1
+}
+
 model_choose() {
-    # model_choose TMUX SESSION WORKTREE WANT -> 0 when the footer names the
-    # chosen model, 1 when it does not, with MODEL_ERROR saying why. The keys
-    # are the picker's own: `/model`, the arrow keys its aid line prints, and
-    # Enter. The selection is read back after every press, so a list that
-    # moved, or one that does not wrap, is followed instead of counted, and
-    # Enter is pressed only once the `›` marker sits on the wanted name.
-    local tmux=$1 session=$2 wt=$3 want=$4
+    # model_choose TMUX SESSION WORKTREE WANT [EXCLUDE] -> 0 when the footer
+    # names the chosen model, 1 when it does not, with MODEL_ERROR saying why.
+    # An empty WANT asks the frame for a clean zero-hour entry that is not
+    # EXCLUDE, which is how the queue policy and the launch pick a target
+    # without a second walker. The keys are the picker's own: `/model`, the
+    # arrow keys its aid line prints, and Enter. The selection is read back
+    # after every press, so a list that moved, or one that does not wrap, is
+    # followed instead of counted, and Enter is pressed only once the `›`
+    # marker sits on the wanted name.
+    local tmux=$1 session=$2 wt=$3 want=$4 exclude=${5-}
     local frame='' selected target names cur tgt key dir='' step=0 footer
     local moved polls i norm_target
+    MODEL_NO_TARGET=0
     "$tmux" send-keys -t "$session" -l '/model' 2>/dev/null || true
     sleep "$MODEL_PICKER_POLL"
     "$tmux" send-keys -t "$session" C-m 2>/dev/null || true
@@ -301,6 +391,16 @@ model_choose() {
         MODEL_ERROR='/model did not open the picker'
         ready_note "$wt" "model=no want=$want reason=picker-timeout elapsed=${PICKER_ELAPSED}s session=$session"
         return 1
+    fi
+    if [ -z "$want" ]; then
+        if ! model_queue_target "$MODEL_FRAME" "$exclude"; then
+            MODEL_NO_TARGET=1
+            MODEL_ERROR='no zero-hour model outside the queued set'
+            ready_note "$wt" "model=no want=auto reason=all-queued session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
+        fi
+        want=$MODEL_RESOLVED
     fi
     # The frame draws only part of the catalog, so the search scrolls the list
     # before it calls a name absent.
