@@ -77,7 +77,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 COOKIE = "fb_token"
 NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+# A call that changes something, or reads one session, is bounded by this: a
+# hung CLI must not hold a request thread forever.
 CLI_TIMEOUT = 30
+# One inventory read is not one session: `/` shells out to `gui --snapshot`,
+# which runs `sessions` over every worktree, and on a phone with 86 worktrees
+# that measured 95 s. The 30 s cap above would kill the dashboard on every load
+# (#237), so the two inventory routes get their own bound.
+DEFAULT_RENDER_TIMEOUT = 300.0
 # `send` text is a short follow-up, not a payload; the cap keeps a wrong or
 # hostile Content-Length from turning a request thread into a sink.
 MAX_BODY = 64 * 1024
@@ -109,7 +116,28 @@ def _send_interval():
     return value
 
 
+def _render_timeout():
+    """The bound on one inventory read, in seconds.
+
+    The dashboard's render is the slow call: it is one `sessions` read over
+    every worktree, 95 s measured on this phone (#237), so it cannot share the
+    30 s cap that bounds an action. A check that asserts the gateway time-out
+    must not wait five minutes, so the value is pinnable through
+    FB_GUI_RENDER_TIMEOUT; an unreadable, zero, negative or absurd value keeps
+    the default, because a typo must not widen the bound by accident.
+    """
+    raw = os.environ.get("FB_GUI_RENDER_TIMEOUT", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_RENDER_TIMEOUT
+    if not 0.0 < value < 86400.0:  # nan, zero, negatives and absurd values
+        return DEFAULT_RENDER_TIMEOUT
+    return value
+
+
 SEND_INTERVAL = _send_interval()
+RENDER_TIMEOUT = _render_timeout()
 TRUTHY = ("1", "true", "yes", "on")
 # Constant strings, set on every response: the page has inline CSS and no
 # script, so it needs no allowance beyond style-src. `frame-ancestors` and
@@ -534,6 +562,11 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, method):
         try:
             self._route(method)
+        except subprocess.TimeoutExpired as exc:
+            # A read that outran its bound is a gateway time-out, not a broken
+            # server: name the cap, so a blank page reads as "the inventory is
+            # slower than this server allows" instead of a crash (#237).
+            self._json(504, {"error": "timed out after %ss" % (exc.timeout,)})
         except Exception:
             traceback.print_exc()
             self._json(500, {"error": "internal error"})
@@ -630,7 +663,7 @@ class Handler(BaseHTTPRequestHandler):
             if segments == ["api", "sessions"]:
                 return self._proxy(
                     ["sessions", "--json", "--source", self.server.source],
-                    500, extra)
+                    500, extra, timeout=RENDER_TIMEOUT)
             # /tty/<name>: the dashboard's terminal link. The name is
             # unquoted already, so valid_name runs before anything else.
             if len(segments) == 2 and segments[0] == "tty":
@@ -960,12 +993,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- routes -----------------------------------------------------------
 
-    def _run(self, argv):
+    def _run(self, argv, timeout=CLI_TIMEOUT):
         cmd = ["bash", TOOL, "--root", self.server.root] + argv
-        return subprocess.run(cmd, capture_output=True, timeout=CLI_TIMEOUT)
+        return subprocess.run(cmd, capture_output=True, timeout=timeout)
 
-    def _proxy(self, argv, failure_status, extra):
-        result = self._run(argv)
+    def _proxy(self, argv, failure_status, extra, timeout=CLI_TIMEOUT):
+        result = self._run(argv, timeout=timeout)
         if result.returncode != 0:
             message = (result.stderr or result.stdout).decode(
                 "utf-8", "replace").strip() or "command failed"
@@ -1002,7 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
                 with open(flash_path, "w", encoding="utf-8") as handle:
                     handle.write(flash_text)
                 argv += ["--flash-file", flash_path]
-            result = self._run(argv)
+            result = self._run(argv, timeout=RENDER_TIMEOUT)
             if result.returncode != 0:
                 message = (result.stderr or result.stdout).decode(
                     "utf-8", "replace").strip() or "snapshot failed"
