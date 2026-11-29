@@ -44,6 +44,9 @@ suite_header 'gui suite'
 TOKEN=s3cret
 
 servers=()
+# Optional "VAR=value" assignments for the next start_server, so one check can
+# pin a bound the server would otherwise read from its default.
+SERVER_ENV=()
 cleanup_servers() {
     local pid
     for pid in ${servers[@]+"${servers[@]}"}; do
@@ -148,7 +151,8 @@ start_server() {
     local err="$TMP/$tag.err"
     : >"$out"
     : >"$err"
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" "$@" \
+    env "${SERVER_ENV[@]+"${SERVER_ENV[@]}"}" \
+        bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" "$@" \
         >"$out" 2>"$err" &
     local pid=$!
     servers+=("$pid")
@@ -570,6 +574,30 @@ check test "$code" = 200
 check contains "$(cat "$TMP/concord-page.html")" '<span class="badge">blocked</span>'
 check stop_server "$SERVER_PID" "$SERVER_BASE"
 rm -rf "$WT/.concord"
+
+# ---- an inventory read that outruns its bound is a 504, not a crash (#237) ----
+# `/` shells out to `gui --snapshot`, which is one full `sessions` read; on a
+# phone that measured 95 s while the cap on an action is 30 s. The read gets its
+# own bound, and a read that outruns it must name the cap instead of falling
+# through to the blanket 500 with a traceback.
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+SERVER_ENV=('FB_GUI_RENDER_TIMEOUT=0.01')
+start_server timeout || true
+timeout_base=$SERVER_BASE
+SERVER_ENV=()
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 30 -o "$TMP/timeout.json" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$timeout_base/" || true)
+check test "$code" = 504
+check json_ok "$(cat "$TMP/timeout.json")"
+check contains "$(cat "$TMP/timeout.json")" 'timed out after 0.01s'
+# The action bound is separate: one session's status still answers inside it,
+# so pinning the render bound cannot shorten the cap on a mutating route.
+code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$timeout_base/api/session/test-999/pane" || true)
+check test "$code" = 200
+check stop_server "$SERVER_PID" "$timeout_base"
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2
