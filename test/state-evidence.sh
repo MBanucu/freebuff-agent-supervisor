@@ -54,7 +54,9 @@ if bash "$TOOL" --root "$REPO" watch test-999 --timeout 1 --poll 1 \
     >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/watch.out")" 'state=working'
-check contains "$(cat "$TMP/watch.out")" 'state=timeout'
+# The verdict says the watch was stopped; the state stays what the pane was
+# (#260), so a stop is not read as a failed session.
+check contains "$(cat "$TMP/watch.out")" 'verdict=timeout'
 
 # watch: a refused session is not reported as finished
 fake_session test-999 "$REFUSED_PANE"

@@ -83,6 +83,9 @@ check contains "$(cat "$TMP/watch.out")" 'released=yes retry=1/1'
 check contains "$(cat "$TMP/watch.out")" 'retried=no reason=exhausted'
 check contains "$(cat "$TMP/watch.out")" 'sent=no'
 check contains "$(cat "$WT/.supervisor.log")" 'reason=exhausted retry=1/1 sent=no'
+# The verdict names the state it reached and the attempts it spent, instead of
+# letting the watch run on and call the stop a timeout (#260).
+check contains "$(cat "$TMP/watch.out")" 'state=released-retry attempts=1/1 verdict=exhausted'
 
 # ---- other overlays are refusals: no Enter ----
 for pane in REFUSED_PANE HOURS_PANE STRIKE_PANE; do

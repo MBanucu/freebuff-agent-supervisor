@@ -200,7 +200,7 @@ suite_lock_release() {
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released tail brief-refusals readiness-submission wait-actions hours
     model-choice monitor reuse record replay export finish pool suite-lock
-    runner-areas send-model queue)
+    runner-areas send-model queue recovery)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The

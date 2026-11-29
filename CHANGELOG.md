@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `watch` reports the state it reached with a separate verdict instead of
+  calling every non-done outcome a timeout: `state=working verdict=timeout`
+  when `--timeout` stops it, and `state=released-retry attempts=N/M
+  verdict=exhausted` when the retry budget is spent, at which point it stops
+  once instead of polling on (#260).
 - `gc` reaps a `record-writer` whose session is gone but whose pid file still
   names it, instead of skipping that worktree: a writer that outlives a session
   that died without `stop` kept a core busy for hours (#276).

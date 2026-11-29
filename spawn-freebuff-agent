@@ -1012,9 +1012,12 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                               [--retry-released [--max-retries N]]
       Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
-      past the window, 1 on timeout, 2 when the session is gone, 3 when the
-      agent reported blocked and 4 when it reported failed. Never stops
-      anything. A capacity queue gets one bounded attempt per run: wait
+      past the window, 1 when watching stopped, 2 when the session is gone,
+      3 when the agent reported blocked and 4 when it reported failed. A stop
+      is not a failure: the last line names the state the pane was in and a
+      `verdict=timeout` (--timeout expired) or `verdict=exhausted` (the
+      released-retry budget was spent), so a retry that worked is never
+      reported as a timeout. Never stops anything. A capacity queue gets one bounded attempt per run: wait
       --queue-wait seconds, change the model, or print queue=exhausted; the
       ledger's 2-switch budget is shared with send and start, so a watcher
       cannot loop on a queue.
@@ -8935,7 +8938,10 @@ watch_run() {
     while :; do
         now=$(date +%s)
         if [ "$timeout" -gt 0 ] && [ $((now - start)) -ge "$timeout" ]; then
-            note "state=timeout elapsed=$((now - start))s"
+            # --timeout means stop watching, not that the session failed. The
+            # verdict says why the watch ended and the state says what it saw
+            # (#260): a retry that worked used to be reported as a timeout.
+            note "state=${last_state:-unknown} verdict=timeout elapsed=$((now - start))s"
             return 1
         fi
         state=$(session_state "$name")
@@ -9019,6 +9025,14 @@ watch_run() {
                     sleep "$retry_backoff"
                 fi
             done
+        fi
+        if [ "$retry_exhausted" = 1 ]; then
+            # The budget is spent and the pane is still released: name the
+            # state it reached and stop once, instead of polling to the
+            # timeout and calling that the outcome (#260).
+            now=$(date +%s)
+            note "state=released-retry attempts=$retries/$retry_max verdict=exhausted elapsed=$((now - start))s"
+            return 1
         fi
         if [ "$state" = idle ]; then
             pane=$("$tmux" capture-pane -p -t "$session" 2>/dev/null || true)
