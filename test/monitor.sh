@@ -453,3 +453,5 @@ check contains "$(bash "$TOOL" --help 2>&1)" 'monitor [--interval N]'
 
 fake_clear
 rm -f "$LEDGER" "$LEDGER.1"
+
+# probe: a comment-only edit, so the diff touches this area and nothing else
