@@ -29,8 +29,11 @@ printf '2026-01-01T00:00:00Z model=DeepSeek V4.1 Flash price=2x elapsed=1.1s ses
     >"$REPO/.worktrees/test-two/.supervisor.log"
 printf 'state=blocked\npr=https://example.test/pr/18\ncommit=abc1234\ntests=ok <b>&"quoted"</b>\n' \
     >"$WT/.agent-result"
-fake_session test-999 "$BUSY_PANE"
-fake_add_session test-two
+# test-999 is a stopped worktree on purpose: it is the card with no ledger
+# entries, so it must render exactly as it did before #261 while the two live
+# fixtures below gain their first lines during this snapshot.
+rm -f "$REPO/.supervisor-transitions.jsonl"*
+fake_session test-two "$BUSY_PANE"
 fake_add_session ghost
 bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/snap.html" --no-gh \
     >"$TMP/gui.out"
@@ -66,6 +69,26 @@ check test "$(printf '%s' "$live_card" | grep -c '<dt>idle</dt>')" = 1
 check contains "$live_card" '<dt>model</dt>'
 check contains "$live_card" 'DeepSeek V4.1 Flash <span class="tag">2x</span>'
 check test "$(printf '%s' "$done_card" | grep -c '<dt>model</dt>')" = 0
+# The transition ledger's phrase (#261) is a card row, not a second pane
+# read: the snapshot's sessions call records the first transition and the
+# phrase comes back from that same ledger.
+check contains "$live_card" '<dt>state</dt>'
+check contains "$live_card" 'working, since '
+# A session the ledger has never seen gets no row, so its card keeps its
+# bytes. Moving the live session to another state grows the ledger; the
+# stopped card must still compare equal, which is the snapshot equality other
+# issues rely on.
+check test "$(printf '%s' "$done_card" | grep -c '<dt>state</dt>')" = 0
+fake_session test-two "$IDLE_PANE"
+fake_add_session ghost
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/snap2.html" --no-gh \
+    >/dev/null
+SNAP2=$(cat "$TMP/snap2.html")
+done_after=$(printf '%s\n' "$SNAP2" | card_of test-999)
+check test "$done_after" = "$done_card"
+check test "$(printf '%s' "$done_after" | grep -c '<dt>state</dt>')" = 0
+live_after=$(printf '%s\n' "$SNAP2" | card_of test-two)
+check contains "$live_after" 'idle, since '
 # arbitrary text is escaped, never markup
 check contains "$SNAP" 'ok &lt;b&gt;&amp;&quot;quoted&quot;&lt;/b&gt;'
 check test "$(printf '%s' "$SNAP" | grep -c '<b>')" = 0
