@@ -512,6 +512,17 @@ The decision trail `status --explain` prints, and the `evidence` object
 `status --json` carries, are documented with the JSON in
 [machine-readable output](docs/machine-readable-output.md).
 
+A live `status` or `sessions` read also appends to
+`.supervisor-transitions.jsonl`: one whole line per state change, carrying the
+UTC time, the state it came from and went to, the rule that decided it, the
+attempt number and the action. A poll that sees the same state appends
+nothing, lines are never rewritten, and the file rotates to `.1` at 1 MiB, so
+the history stays bounded. Both JSON views read it back as `since`,
+`attempts`, the last three `transitions` and a dashboard `phrase` such as
+`released, 3 retries, since 17:31`; the GUI card shows that phrase from the
+same read, not from a second pane read, and omits the row for a session the
+ledger has not seen (#261).
+
 ## Inspect and control
 
 ```bash
@@ -953,7 +964,9 @@ same optional dependency as `gui --serve`); `--raw` does not.
 lines as JSON, for a GUI, a dashboard or a script. The human output is
 unchanged and the JSON is built in bash without `jq`. The shapes, the `null`
 rules for a missing value and the classifier's `evidence` object are in
-[machine-readable output](docs/machine-readable-output.md).
+[machine-readable output](docs/machine-readable-output.md). Both views also
+carry the transition ledger's `since`, `attempts`, `transitions` and `phrase`,
+which is what the GUI card renders.
 
 `sessions --json-lines` streams the inventory instead of waiting for the
 slowest field: one `{"type": "row"}` per session from the file-only fields, a
@@ -1014,8 +1027,9 @@ policy](docs/vendor-policy.md).
   silences), plus `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
   `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
   `.supervisor-hours`, `.supervisor-models` (the day's observed queue/cost
-  set), `.supervisor-transitions.jsonl` (one line per transition, rotated to
-  `.supervisor-transitions.jsonl.1`), `.supervisor-record`, `session.cast`,
+  set), `.supervisor-transitions.jsonl` (one append-only line per transition
+  with its evidence and attempt, rotated to `.supervisor-transitions.jsonl.1`),
+  `.supervisor-record`, `session.cast`,
   `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
   `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
   redacted chrome window is sent to `gh`, which is the only other thing that

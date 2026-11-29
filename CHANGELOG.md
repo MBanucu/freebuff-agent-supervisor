@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `status --json` and `sessions --json` read a session's history back from the
+  append-only `.supervisor-transitions.jsonl` ledger: `since`, `attempts`, the
+  last three `transitions` (time, from, to, evidence, attempt and action) and
+  the dashboard `phrase` (`released, 3 retries, since 17:31`). A live read
+  appends one whole line per state change with its evidence and attempt
+  number, an unchanged poll appends nothing, and the ledger rotates to `.1` at
+  1 MiB so it stays bounded; the GUI card shows the phrase without a second
+  pane read, and a session with no ledger entries renders exactly as before
+  (#261).
 - `--queue-wait N` puts one bounded policy on the vendor's capacity queue for
   `start`, `send`, `reuse` and `watch`: wait up to N seconds (default 120)
   without a key, leave the model for a clean zero-hour entry, and re-send the

@@ -24,7 +24,7 @@ snapshot_html() {
     local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local line key value name state idle watcher worktree result branch pr
-    local model_name model_hours in_model=0
+    local model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card
     local cls pr_html refresh='' css_file age=0 rendered
     css_file=$(stylesheet_file)
@@ -49,7 +49,7 @@ snapshot_html() {
         case "$line" in
             '  {'*)
                 name='' state='' idle='' watcher='' worktree='' result=''
-                branch='' pr='' model_name='' model_hours='' in_model=0
+                branch='' pr='' model_name='' model_hours='' phrase='' in_model=0
                 continue
                 ;;
             '  }'*)
@@ -80,6 +80,12 @@ snapshot_html() {
                 card+="<dl>"$'\n'
                 if [ -n "$idle" ]; then
                     card+="<dt>idle</dt><dd>${idle}s</dd>"$'\n'
+                fi
+                # The ledger's short phrase, not a second pane read (#261):
+                # `released, 3 retries, since 17:31`. A session the ledger has
+                # never seen gets no row at all, so its card is unchanged.
+                if [ -n "$phrase" ]; then
+                    card+="<dt>state</dt><dd>$(html_escape "$phrase")</dd>"$'\n'
                 fi
                 card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
                 card+="<dt>worktree</dt><dd>$(html_escape "$worktree")</dd>"$'\n'
@@ -180,6 +186,7 @@ snapshot_html() {
         case "$key" in
             name) name=$value ;;
             state) state=$value ;;
+            phrase) phrase=$value ;;
             idle_seconds) idle=$value ;;
             watcher) watcher=$value ;;
             worktree) worktree=$value ;;
