@@ -462,6 +462,51 @@ out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
 git -C "$WT" checkout test/999 >/dev/null 2>&1
 
+# ---- a stalled tree is not a done one (#169) ----
+
+# The watcher stopped this run on its idle window and the tree still carries
+# uncommitted work with no .agent-result: nothing finished, so neither the
+# table nor the issue may say done. `stalled` is the word, and resume is the
+# way back into it.
+STALL_WT="$REPO/.worktrees/test-stalled"
+bash "$TOOL" --root "$REPO" start --issue 1201 --name test-stalled \
+    --branch test/stalled --title T --url U --no-start >/dev/null
+printf 'half-done\n' >"$STALL_WT/wip.txt"
+printf '=== 2026-01-01T00:00:00Z stop name=test-stalled reason=idle session=fb-test-stalled ===\n' \
+    >>"$STALL_WT/.supervisor.log"
+fake_clear
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-stalled" { print $2 }')" = stalled
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-stalled)
+check contains "$out" 'state=stalled'
+
+# A result file is the finish, whatever the diff says: done stays done.
+printf 'state=done\npr=https://example.test/pr/9\n' >"$STALL_WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-stalled)
+check contains "$out" 'state=done'
+check test -z "$(printf '%s\n' "$out" | grep '^state=stalled' || true)"
+rm -f "$STALL_WT/.agent-result"
+
+# An idle stop with a clean tree is only stopped: there is no unfinished work
+# to name, so `stalled` must not be claimed on the watcher's reason alone.
+rm -f "$STALL_WT/wip.txt"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-stalled" { print $2 }')" = stopped
+
+# The issue mirror gets the same word instead of the done the idle stop used
+# to produce: the label is where an unfinished run read as a finish loudest.
+printf 'issue=1201\nslug=owner/repo\nbranch=test/stalled\nsession=fb-test-stalled\n' \
+    >"$STALL_WT/.supervisor-gh"
+printf 'half-done\n' >"$STALL_WT/wip.txt"
+: >"$GH_LOG"
+fake_session test-stalled "$IDLE_PANE"
+if bash "$TOOL" --root "$REPO" autostop test-stalled --idle-seconds 0 --poll 0 \
+    --timeout 10 >"$TMP/stall.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$GH_LOG")" '--add-label status:stalled'
+check test -z "$(grep -F -- '--add-label status:done' "$GH_LOG" || true)"
+check contains "$(cat "$STALL_WT/.supervisor.log")" 'reason=idle'
+
 # leave the fixture as it was found
 if [ -n "$RESULT_SAVED" ]; then
     printf '%s\n' "$RESULT_SAVED" >"$WT/.agent-result"

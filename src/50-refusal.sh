@@ -23,11 +23,33 @@ state_is_terminal() {
     # state_is_terminal STATE -> 0 when the run is over and the session can no
     # longer take a turn. Idle time is meaningless there: a done card reading
     # `idle 5495s` is a contradiction, not a clock (#57). `refused` is not in
-    # this set: stop clears the refusal and the pane is still live.
+    # this set: stop clears the refusal and the pane is still live. Neither is
+    # `stalled`: that run did not finish, it only stopped being driven.
     case "${1:-}" in
         done|blocked|failed|stopped) return 0 ;;
     esac
     return 1
+}
+
+worktree_stalled() {
+    # worktree_stalled WORKTREE -> 0 when the watcher's idle window is the last
+    # thing that happened, no .agent-result was written and the tree still has
+    # uncommitted work. That run did not finish, it went quiet, so status and
+    # sessions call it `stalled` instead of `done` and the table stops
+    # claiming a finish the tree does not have (#169). Only a resume that
+    # proved its submission supersedes the stop: an attempt that failed leaves
+    # the tree exactly as stalled as it found it.
+    local wt=$1 last
+    if [ -f "$wt/$RESULT_FILE" ]; then
+        return 1
+    fi
+    last=$(grep -E '^=== .* stop .* reason=|resume=yes' \
+        "$wt/.supervisor.log" 2>/dev/null | tail -n 1 || true)
+    case "$last" in
+        *'reason=idle'*) ;;
+        *) return 1 ;;
+    esac
+    [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]
 }
 
 refusal_recorded() {

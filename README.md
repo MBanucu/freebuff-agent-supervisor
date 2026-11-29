@@ -390,20 +390,32 @@ spawn-freebuff-agent monitor --once      # one scan, for cron
 spawn-freebuff-agent monitor             # follow every live session
 spawn-freebuff-agent stop 103-example            # hard kill
 spawn-freebuff-agent stop 103-example --graceful # end the turn first
+spawn-freebuff-agent finish 103-example --dry-run  # print the recipe
+spawn-freebuff-agent finish 103-example          # commit, merge, check, push, PR
 spawn-freebuff-agent gc --dry-run
 ```
 
 `watch` prints
-`state=working|idle|done|blocked|failed|refused|unknown|missing`, and exits
-`0` when the result file says `done` or the pane has been idle past the
+`state=working|released|idle|done|blocked|failed|refused|unknown|missing`, and
+exits `0` when the result file says `done` or the pane has been idle past the
 window, `1` on `--timeout`, `2` when the session is gone, `3` when the result
 file says `blocked` and `4` when it says `failed`. It never stops anything.
-`autostop` is `watch` followed by a stop and an evidence record; a `done`,
-`blocked` or `failed` result is stopped and the exit status is watch's (0, 3
-or 4). `autostop --keep-warm` keeps that finished session until its paid hour
-ends and then stops it, so the hold cannot outlive the hour it was kept for.
-`start --auto-stop` runs it detached, with `--keep-warm` when the launch had
-it.
+`released` is the client's released-session overlay: the model slot is gone
+and the pane offers `Enter: retry`, which the hours and concurrent-session
+refusals do not. `--retry-released` makes the watcher press that Enter: one
+key per attempt, then a bounded proof that the overlay is gone and a turn (or
+the fresh idle prompt) is back. `--max-retries N` bounds the attempts
+(default 2), and each is recorded as `released=yes retry=1/2` followed by
+`retried=yes` or `retried=no reason=…` in `.supervisor.log`; an exhausted set
+prints `retried=no reason=exhausted` with `sent=no`. The retry never types into the
+hours, concurrent-session or other refusal frames, and a run it salvaged
+carries `retries=N` in `.agent-result` so it is not read as a clean first
+attempt. `autostop` is `watch` followed by a stop and an evidence record; a
+`done`, `blocked` or `failed` result is stopped and the exit status is watch's
+(0, 3 or 4). `autostop --keep-warm` keeps that finished session until its paid
+hour ends and then stops it, so the hold cannot outlive the hour it was kept
+for. `start --auto-stop` runs it detached, with `--keep-warm` when the launch
+had it.
 
 `monitor` follows every live `fb-*` session at once and records what changes,
 not what is steady: each scan classifies each session with the same state
@@ -496,7 +508,9 @@ source=account|local` while the window the first message bought is open,
 record. `reuse=yes remaining=1234s`, `reuse=no reason=expired` and
 `reuse=unknown reason=no-record` are that window as the one question a `/new`
 asks: a message inside the hour is admitted without another charge, and after
-`expiresAt` it is a new admission. The window is written to
+`expiresAt` it is a new admission. A live pane on the released-session overlay
+is `reuse=no reason=released` with the `--retry-released` hint, because no
+new message can be admitted until that session is retried. The window is written to
 `.worktrees/<name>/.supervisor-hour` once `start` proves the first
 submission; the account API's `admittedAt`/`expiresAt` is preferred for a live
 session when it answers, and a disagreement beyond a minute is printed as
@@ -601,7 +615,10 @@ the daily refill. Neither overlay is waited out as a submit timeout.
 `send NAME -- TEXT` passes text that starts with a dash. It refuses to type
 into a pane showing the concurrent-session, hours or released-session overlay,
 where Enter takes over another session, opens the model picker or retries a
-released one instead of submitting the text, and says which overlay it saw.
+released one instead of submitting the text, and says which overlay it saw. A
+released pane is refused with `reason=released` and a hint naming `watch NAME
+--retry-released`; `status` says `reuse=no reason=released` for the same pane
+instead of claiming the paid hour can take a `/new`.
 
 `reuse NAME [--issue N] [--prompt TEXT]` (alias: `send --new`) sends
 `/new <brief>` into a live session, clearing the old conversation while the
@@ -660,6 +677,34 @@ slot as deliberately held until `hour.ends_at`, which is what a following
 `start --reuse` or `reuse` spends.
 
 `stop` only kills the tmux session; the worktree and branch remain.
+
+`finish NAME` turns a worktree whose agent turn ended into a PR without a new
+vendor session: no TUI, no account slot and no paid hour. That is the case the
+released-session and idle-turn worktrees leave behind — a substantial diff, no
+`.agent-result` and no PR. It runs the five steps a reviewer ran by hand:
+commit whatever is staged or dirty (`git add -A`; the subject is the brief's
+title with ` (#issue)`, and the body only says why the commit exists), merge
+the base ref (`origin/main` when it exists, else `main`), rebuild with
+`./build.sh` and `./build.sh --check`, run the area the branch touched
+(`--area A` names `test/A.sh`, and a rebuild that changes the artifact is
+committed as `chore: rebuild the artifact (#N)`), then push the branch and run
+`gh pr create` with the check count in the body. `--no-merge` and `--no-build`
+skip those steps and `--dry-run` prints the plan, including the composed
+subject, without writing. The result is one line,
+`finish=pr name=… branch=… commit=… merged=… checks=N pr=N url=…`; `--json`
+emits the same fields as one object.
+
+A worktree that still has a live session is refused (`use send or stop
+first`), as is a clean tree with no commit of its own (`finish: nothing to
+finish`), an open PR for the branch (`pr=N url=…`), a missing `gh` or remote,
+and an issue it cannot name. A merge conflict stops with `finish=no
+reason=conflict files=…` and leaves the conflict in place: `finish` never picks
+a side with `-X ours` or `-X theirs`. A failing area opens no PR, prints the
+`FAIL` lines and keeps the worktree and branch. On success the branch is
+pushed, `.agent-result` records `state=done`, the PR URL, the commit and the
+checks, so `status` reads the finished run afterwards; the brief, the result,
+the refusal and the other run evidence are excluded from git and never
+committed. Like every other subcommand, run it from the main checkout.
 
 ## Machine-readable output
 

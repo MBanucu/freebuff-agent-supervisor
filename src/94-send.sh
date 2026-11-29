@@ -79,7 +79,7 @@ send() {
     # A released session draws no composer: Enter retries with the model
     # picker's choice and starts a new session, so the text would be lost.
     if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
-        die "send: fb-$name is on the released-session overlay; no keys were sent (its Enter retries with a model and starts a new session; press Enter in the pane, then send again)"
+        die "send: fb-$name is on the released-session overlay; no keys were sent reason=released (press Enter in the pane, or run watch $name --retry-released, then send again)"
     fi
     "$tmux" send-keys -t "fb-$name" -l "$text"
     sleep 0.2
@@ -243,7 +243,7 @@ reuse() {
             fi
         fi
         write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" \
-            "$branch" "$base"
+            "$branch" "$base" "$(launch_pr_base "$wt")"
     fi
     set_task_generation "$wt/.task.md" "$generation" ||
         die "reuse: could not write generation=$generation to $wt/.task.md; nothing was sent"
