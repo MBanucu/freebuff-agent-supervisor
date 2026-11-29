@@ -736,3 +736,73 @@ done
 rm -rf "$WT/.concord"
 rm -f "$WT/.agent-result"
 fake_session test-999 "$IDLE_PANE"
+
+# ---- the transition ledger (#261) ----
+# The ledger is append-only: one whole line per transition, in the order the
+# states were observed, and a reader that polls an unchanged session adds
+# nothing. The fixture starts from an empty ledger so the attempt counts below
+# are the fixture's own, not another check's.
+TRANS="$REPO/.supervisor-transitions.jsonl"
+rm -f "$TRANS" "$TRANS.1"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+bash "$TOOL" --root "$REPO" status --json --no-gh test-999 >/dev/null
+fake_session test-999 "$BUSY_PANE"
+bash "$TOOL" --root "$REPO" status --json --no-gh test-999 >/dev/null
+fake_session test-999 "$IDLE_PANE"
+out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+check test -f "$TRANS"
+check test "$(wc -l <"$TRANS" | tr -d ' ')" = 3
+check contains "$(sed -n 1p "$TRANS")" '"name":"test-999"'
+check contains "$(sed -n 1p "$TRANS")" '"from":""'
+check contains "$(sed -n 1p "$TRANS")" '"to":"idle"'
+check contains "$(sed -n 1p "$TRANS")" '"evidence":"resting-prompt"'
+check contains "$(sed -n 1p "$TRANS")" '"attempt":1'
+check contains "$(sed -n 1p "$TRANS")" '"action":"observe"'
+check contains "$(sed -n 2p "$TRANS")" '"from":"idle"'
+check contains "$(sed -n 2p "$TRANS")" '"to":"working"'
+check contains "$(sed -n 2p "$TRANS")" '"evidence":"busy-marker"'
+check contains "$(sed -n 3p "$TRANS")" '"from":"working"'
+check contains "$(sed -n 3p "$TRANS")" '"to":"idle"'
+# The second entry into idle is attempt 2, and the lines stayed in order: a
+# rewrite or a lost append would change the sequence or its length.
+check contains "$(sed -n 3p "$TRANS")" '"attempt":2'
+check test "$(sed -E 's/.*"to":"([^"]*)".*/\1/' "$TRANS" | paste -sd, -)" = idle,working,idle
+# The ledger and the JSON agree: existing keys are still there, and the new
+# fields read the same line the writer appended.
+since=$(sed -n 3p "$TRANS" | sed -E 's/.*"at":"([^"]*)".*/\1/')
+check json_ok "$out"
+check contains "$out" '"state": "unknown"'
+check contains "$out" '"session_state": "idle"'
+check contains "$out" '"evidence": {'
+check contains "$out" '"since": "'"$since"'"'
+check contains "$out" '"attempts": 2'
+check contains "$out" '"transitions": ['
+check test "$(printf '%s' "$out" | grep -o '"at": "' | wc -l | tr -d ' ')" = 3
+check contains "$out" '"phrase": "idle, 2 retries, since '"${since:11:5}"'"'
+# A poll with no change appends nothing.
+bash "$TOOL" --root "$REPO" status --json --no-gh test-999 >/dev/null
+check test "$(wc -l <"$TRANS" | tr -d ' ')" = 3
+# sessions exposes the same fields on its row, beside the keys it already had.
+out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+check json_ok "$out"
+check contains "$out" '"name": "test-999"'
+check contains "$out" '"worktree":'
+check contains "$out" '"since": "'"$since"'"'
+check contains "$out" '"attempts": 2'
+check contains "$out" '"transitions": ['
+check contains "$out" '"phrase": "idle, 2 retries, since '"${since:11:5}"'"'
+check test "$(wc -l <"$TRANS" | tr -d ' ')" = 3
+
+# Rotation is bounded and keeps a whole line: a ledger at the cap is renamed
+# to .1 before the append, so the new file starts with this transition and the
+# old file, not a truncated line, holds the history.
+{ sed -n 3p "$TRANS"; head -c 1048576 /dev/zero | tr '\0' 'x'; } >"$TRANS.over"
+mv -f "$TRANS.over" "$TRANS"
+fake_session test-999 "$BUSY_PANE"
+out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+check test -f "$TRANS.1"
+check test "$(wc -l <"$TRANS" | tr -d ' ')" = 1
+check contains "$(cat "$TRANS")" '"from":"idle"'
+check contains "$(cat "$TRANS")" '"to":"working"'
+check contains "$out" '"attempts": 1'
+rm -f "$TRANS" "$TRANS.1"

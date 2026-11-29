@@ -230,8 +230,8 @@ queue_leave() {
     # The policy reads these lines back instead of a counter, so the 2-switch
     # budget spans a send and a later watch of the same session (#269).
     attempt=$(( $(transition_count "$name" model-switch) + 1 ))
-    transition_append "$name" "$session" queueing model-switch "$from" \
-        "$position" "$attempt" switch
+    transition_append "$name" "$session" queueing model-switch \
+        capacity-queue "$from" "$position" "$attempt" switch
     model_memory_queued "$from" || model_memory_note queued - "$from"
     if [ -z "$held" ]; then
         # watch has no held text: the switch itself is the action, and the

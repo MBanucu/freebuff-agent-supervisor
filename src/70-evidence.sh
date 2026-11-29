@@ -807,19 +807,20 @@ transition_day() {
 }
 
 transition_append() {
-    # transition_append NAME SESSION FROM TO MODEL POSITION ATTEMPT ACTION ->
-    # one ledger line, built whole before the append so a short write
-    # interleaves whole lines. Rotation renames first, like the monitor's
-    # ledger: a concurrent writer's open fd follows the file it opened.
-    local name=${1-} session=${2-} from=${3-} to=${4-} model=${5-}
-    local position=${6-} attempt=${7:-0} action=${8-}
+    # transition_append NAME SESSION FROM TO EVIDENCE MODEL POSITION ATTEMPT \
+    #                   ACTION -> one ledger line, built whole before the
+    # append so a short write interleaves whole lines. Rotation renames first,
+    # like the monitor's ledger: a concurrent writer's open fd follows the file
+    # it opened, so its line lands in one file and never across both.
+    local name=${1-} session=${2-} from=${3-} to=${4-} evidence=${5-}
+    local model=${6-} position=${7-} attempt=${8:-0} action=${9-}
     local file line size
     file=$(transition_ledger_file)
     line=$(printf '{"ts":%s,"at":%s,"name":%s,"session":%s,"from":%s,"to":%s,"evidence":%s,"model":%s,"position":%s,"attempt":%s,"action":%s}' \
         "$(date +%s)" "$(json_str "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")" \
         "$(json_str "$name")" "$(json_str "$session")" \
         "$(json_str "$from")" "$(json_str "$to")" \
-        "$(json_str capacity-queue)" "$(json_str "$model")" \
+        "$(json_str "$evidence")" "$(json_str "$model")" \
         "$(json_str "$position")" "$attempt" "$(json_str "$action")")
     mkdir -p "$(dirname -- "$file")" 2>/dev/null || true
     if [ -f "$file" ]; then
@@ -849,6 +850,150 @@ transition_count() {
         -v day="\"at\":\"$day" '
         index($0, name) && index($0, to) && index($0, day) { n++ }
         END { printf "%d", n + 0 }' "$file" 2>/dev/null || printf '0'
+}
+
+# Set by transition_summary: what the ledger says the session's last state was,
+# when that run began, how many times it entered that state, and the evidence
+# behind the last entry. Empty when the session has no state transition yet.
+TRANSITION_LAST=''
+TRANSITION_SINCE=''
+TRANSITION_ATTEMPTS=''
+TRANSITION_EVIDENCE=''
+
+transition_summary() {
+    # transition_summary NAME -> read a session's state history back from the
+    # ledger, in one pass so a concurrent append is never half-read. A line to
+    # `model-switch` is the queue policy's transition, not a session state, so
+    # it is skipped here: the state phrase must name what the pane is doing,
+    # not a key the actor pressed.
+    local name=${1-} file out
+    TRANSITION_LAST=''
+    TRANSITION_SINCE=''
+    TRANSITION_ATTEMPTS=''
+    TRANSITION_EVIDENCE=''
+    file=$(transition_ledger_file)
+    [ -f "$file" ] || return 0
+    out=$(awk -v name="$name" '
+        function str(line, key,    pat, at, v, q) {
+            pat = "\"" key "\":\""
+            at = index(line, pat)
+            if (!at) return ""
+            v = substr(line, at + length(pat))
+            q = index(v, "\"")
+            if (q) v = substr(v, 1, q - 1)
+            return v
+        }
+        {
+            if (str($0, "name") != name) next
+            to = str($0, "to")
+            if (to == "" || to == "model-switch") next
+            n++
+            state[n] = to
+            at[n] = str($0, "at")
+            evidence[n] = str($0, "evidence")
+        }
+        END {
+            if (n == 0) exit
+            last = state[n]
+            since = at[n]
+            for (i = n - 1; i >= 1; i--) {
+                if (state[i] != last) break
+                since = at[i]
+            }
+            count = 0
+            for (i = 1; i <= n; i++) if (state[i] == last) count++
+            printf "last=%s\nsince=%s\nattempts=%d\nevidence=%s\n", \
+                last, since, count, evidence[n]
+        }
+    ' "$file" 2>/dev/null || true)
+    TRANSITION_LAST=$(printf '%s\n' "$out" | sed -n 's/^last=//p')
+    TRANSITION_SINCE=$(printf '%s\n' "$out" | sed -n 's/^since=//p')
+    TRANSITION_ATTEMPTS=$(printf '%s\n' "$out" | sed -n 's/^attempts=//p')
+    TRANSITION_EVIDENCE=$(printf '%s\n' "$out" | sed -n 's/^evidence=//p')
+}
+
+transition_observe() {
+    # transition_observe NAME SESSION STATE EVIDENCE -> append one line only
+    # when the verdict differs from the ledger's last state for that session,
+    # so a reader that polls every second records a transition, not a
+    # heartbeat. The attempt is the number of times the session has entered
+    # this state, which is what `released, 3 retries` counts (#261).
+    local name=${1-} session=${2-} state=${3-} evidence=${4-} file attempt
+    case "$state" in
+        ''|'-'|model-switch) return 0 ;;
+    esac
+    transition_summary "$name"
+    [ "$TRANSITION_LAST" != "$state" ] || return 0
+    file=$(transition_ledger_file)
+    attempt=0
+    if [ -f "$file" ]; then
+        attempt=$(awk -v name="$name" -v state="$state" '
+            function str(line, key,    pat, at, v, q) {
+                pat = "\"" key "\":\""
+                at = index(line, pat)
+                if (!at) return ""
+                v = substr(line, at + length(pat))
+                q = index(v, "\"")
+                if (q) v = substr(v, 1, q - 1)
+                return v
+            }
+            str($0, "name") == name && str($0, "to") == state { n++ }
+            END { printf "%d", n + 0 }' "$file" 2>/dev/null || printf '0')
+    fi
+    transition_append "$name" "$session" "$TRANSITION_LAST" "$state" \
+        "$evidence" '' '' "$((attempt + 1))" observe
+}
+
+transition_phrase() {
+    # transition_phrase STATE -> the dashboard's short phrase for that state,
+    # `released, 3 retries, since 17:31`, or nothing when the ledger's last
+    # state is not the one asked for. The clock is the ledger's UTC stamp, so
+    # the card needs no second pane read to say what happened. Entering a state
+    # for the first time is not a retry, so that run reads `released, since
+    # 17:31`: the count starts where the word does, at two.
+    local state=${1-} when
+    [ -n "$state" ] && [ "$TRANSITION_LAST" = "$state" ] || return 0
+    [ -n "$TRANSITION_SINCE" ] || return 0
+    when=${TRANSITION_SINCE:11:5}
+    if is_num "$TRANSITION_ATTEMPTS" && [ "$TRANSITION_ATTEMPTS" -gt 1 ]; then
+        printf '%s, %s retries, since %s' \
+            "$state" "$TRANSITION_ATTEMPTS" "$when"
+    else
+        printf '%s, since %s' "$state" "$when"
+    fi
+}
+
+transition_tail_json() {
+    # transition_tail_json NAME [LIMIT] -> the last LIMIT ledger entries for a
+    # session as one JSON array, oldest first. It is the same line the writer
+    # appended, read back field by field, so a caller sees the transition, its
+    # evidence and the attempt without a JSON parser.
+    local name=${1-} limit=${2:-3} file line first=1
+    local at from to evidence attempt action
+    file=$(transition_ledger_file)
+    printf '['
+    [ -f "$file" ] || {
+        printf ']'
+        return 0
+    }
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        at=$(monitor_field "$line" at)
+        from=$(monitor_field "$line" from)
+        to=$(monitor_field "$line" to)
+        evidence=$(monitor_field "$line" evidence)
+        attempt=$(monitor_field "$line" attempt)
+        action=$(monitor_field "$line" action)
+        is_num "$attempt" || attempt=0
+        [ "$first" = 1 ] || printf ', '
+        first=0
+        printf '{"at": %s, "from": %s, "to": %s, "evidence": %s, "attempt": %s, "action": %s}' \
+            "$(json_nullable_str "$at")" "$(json_str "$from")" \
+            "$(json_str "$to")" "$(json_nullable_str "$evidence")" \
+            "$attempt" "$(json_str "$action")"
+    done <<<"$(grep -F "\"name\":\"$name\"" "$file" 2>/dev/null |
+        tail -n "$limit" || true)"
+    printf ']'
 }
 
 session_activity() {

@@ -47,10 +47,33 @@ from `finished` (the agent is done). Its boundary is the same `hour` object.
       "source": "local",
       "local": {"started_at": "2026-11-27T10:00:00Z", "ends_at": "2026-11-27T11:00:00Z"},
       "disagree": false
-    }
+    },
+    "since": "2026-11-27T10:31:00Z",
+    "attempts": 3,
+    "transitions": [
+      {"at": "2026-11-27T10:29:12Z", "from": "working", "to": "released", "evidence": "released-session", "attempt": 2, "action": "observe"},
+      {"at": "2026-11-27T10:30:02Z", "from": "released", "to": "working", "evidence": "busy-marker", "attempt": 1, "action": "observe"},
+      {"at": "2026-11-27T10:31:00Z", "from": "working", "to": "released", "evidence": "released-session", "attempt": 3, "action": "observe"}
+    ],
+    "phrase": "released, 3 retries, since 10:31"
   }
 ]
 ```
+
+`since`, `attempts`, `transitions` and `phrase` come from the append-only
+transition ledger (`.supervisor-transitions.jsonl`), not from the pane: a live
+`sessions` or `status` read appends one whole line per state change, and an
+unchanged poll appends nothing. `since` is the UTC time the current run of
+`state` began, `attempts` is how many times the session has entered that state
+and `transitions` is the last three entries oldest first (`at`, `from`, `to`,
+`evidence`, `attempt`, `action`); the queue policy's `model-switch` lines are
+not session states and are skipped. `phrase` is
+`<state>, <N> retries, since HH:MM`, or `<state>, since HH:MM` when the session
+has entered that state only once — the first entry is not a retry. It is
+`null` unless the ledger's last state is the row's `state`; it is what the GUI
+card prints. All four are
+`null`/`[]` for a session the ledger has not recorded. The ledger rotates to
+`.1` at 1 MiB, so `attempts` counts the entries still in the file.
 
 The `model` object is the choice `start --model` recorded in
 `.supervisor.log`: `name` is the picker entry and `hours` its cost class
@@ -108,8 +131,10 @@ the exit status is non-zero when `sent` is false.
 `model` object (`name` and `hours`, both `null` when none was recorded), the
 `hours` object, the `hour` and `reuse` objects, the `result_*` keys from
 `.agent-result`, `record`, `duration` and `bytes` from the session cast, the
-pane tail as a `pane` string, and the classifier's decision as the `evidence`
-object documented below.
+pane tail as a `pane` string, the classifier's decision as the `evidence`
+object documented below, and the same ledger fields `sessions` carries:
+`since`, `attempts`, `transitions` and `phrase`. A live `status` appends to
+the ledger when `session_state` changed, so repeated calls do not grow it.
 
 `record` is the cast's file name (`session.cast` while a session is live,
 `session.cast.gz` after `stop` gzipped it), and `duration` and `bytes` are its

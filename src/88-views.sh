@@ -189,6 +189,7 @@ status() {
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
     local conc_block conc_status="" conc_task="" conc_reason=""
+    local tr_phrase='' tr_json='[]'
     [ -d "$wt" ] || die "status: no worktree at $wt"
     branch=$(worktree_branch "$wt")
     session="fb-$name"
@@ -362,6 +363,17 @@ status() {
         fi
     fi
 
+    # One ledger line per transition (#261). Only a live verdict is recorded:
+    # a stopped row's `missing` is not a transition of the session, and letting
+    # it overwrite `released` would erase the reason the session ended. The
+    # phrase is read back from the same ledger, never from a second pane read.
+    if [ "$running" = 1 ]; then
+        transition_observe "$name" "$session" "$sstate" \
+            "$(evidence_field "$evidence" rule)"
+    fi
+    transition_summary "$name"
+    tr_phrase=$(transition_phrase "$sstate")
+
     # The paid hour behind `reuse` (#129): the account's admittedAt/expiresAt
     # for a live session when the server answers, otherwise the window start
     # recorded at the first proven submission. account_read is bounded by its
@@ -531,6 +543,15 @@ status() {
     printf '    "window_sha256": %s,\n' "$(json_nullable_str "$ev_sha")"
     printf '    "stable_scans": %s\n' "$(json_nullable_num "$ev_scans")"
     printf '  },\n'
+    # The transition ledger's view of the same session (#261), additive: the
+    # last state it recorded, when that run began, how many times it entered
+    # it, the last three entries and the dashboard's one-line phrase. All are
+    # null/[] for a session the ledger has never seen.
+    tr_json=$(transition_tail_json "$name" 3)
+    printf '  "since": %s,\n' "$(json_nullable_str "$TRANSITION_SINCE")"
+    printf '  "attempts": %s,\n' "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+    printf '  "transitions": %s,\n' "$tr_json"
+    printf '  "phrase": %s,\n' "$(json_nullable_str "$tr_phrase")"
     printf '  "pane": %s\n' "$(json_nullable_str "$pane")"
     printf '}\n'
 }
@@ -708,7 +729,7 @@ sessions() {
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
     local name wt tree worktree running state idle activity now idle_secs
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
-    local pane hours model model_name model_hours model_show
+    local pane hours model model_name model_hours model_show rule block tr_phrase tr_json
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row
@@ -826,6 +847,9 @@ sessions() {
         idle=-
         finished=no
         warm=no
+        rule=''
+        tr_phrase=''
+        tr_json='[]'
         [ -d "$wt" ] && tree=yes
 
         # Phase 1: files only. No git, gh or tmux, so a reader can paint these
@@ -899,7 +923,12 @@ sessions() {
                     warm=yes
                     warm_count=$((warm_count + 1))
                 fi
-                state=$(session_state "$name" "$source")
+                # One classification, read for both the state and the rule:
+                # the same capture session_state made before, and the rule is
+                # what the transition ledger records as its evidence (#261).
+                block=$(classify_state "$name" "$REFUSAL_WINDOW" "$source")
+                state=$(evidence_field "$block" state)
+                rule=$(evidence_field "$block" rule)
                 # A finished run whose TUI is still alive holds a vendor slot.
                 # The count is what a refused start points at; gc frees it.
                 if state_is_terminal "$state"; then
@@ -966,6 +995,36 @@ sessions() {
                     "$(json_nullable_str "$HOURS_VALUE")" \
                     "$(json_nullable_num "$HOURS_AGE")" \
                     "$(json_nullable_str "$HOURS_SOURCE")"
+            fi
+        fi
+
+        # The transition ledger (#261): a live row's verdict is appended when
+        # it differs from the last one, so a dashboard read records history
+        # instead of only displaying it. A stopped row never appends, and its
+        # phrase appears only when the ledger's last state is the one the row
+        # shows, so a stale `released` cannot label a stopped session.
+        if [ "$p2" = 1 ]; then
+            if [ "$running" = yes ]; then
+                transition_observe "$name" "fb-$name" "$state" "$rule"
+            fi
+            # Both JSON shapes print these, so the table path pays one ledger
+            # pass per live row (inside transition_observe) and reads nothing
+            # back. --json-lines patches them like every other phase-2 field,
+            # because its phases have to merge into the --json row.
+            if [ "$json" = 1 ] || [ "$json_lines" = 1 ]; then
+                transition_summary "$name"
+                tr_phrase=$(transition_phrase "$state")
+                tr_json=$(transition_tail_json "$name" 3)
+            fi
+            if [ "$json_lines" = 1 ]; then
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "since", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$TRANSITION_SINCE")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "attempts", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "transitions", "value": %s}\n' \
+                    "$(json_str "$name")" "$tr_json"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "phrase", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$tr_phrase")"
             fi
         fi
 
@@ -1064,7 +1123,14 @@ sessions() {
             printf '      "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
             printf '      "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
             printf '    },\n'
-            printf '    "hour": %s\n' "$(hour_window_json)"
+            printf '    "hour": %s,\n' "$(hour_window_json)"
+            # The transition ledger's view (#261), additive like status's:
+            # the last state, its start, its attempt count, the last three
+            # entries and the dashboard's phrase.
+            printf '    "since": %s,\n' "$(json_nullable_str "$TRANSITION_SINCE")"
+            printf '    "attempts": %s,\n' "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+            printf '    "transitions": %s,\n' "$tr_json"
+            printf '    "phrase": %s\n' "$(json_nullable_str "$tr_phrase")"
             printf '  }'
         elif [ "$json_lines" = 0 ]; then
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
