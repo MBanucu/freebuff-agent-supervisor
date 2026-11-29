@@ -30,7 +30,9 @@ send() {
     # `--` was previously taken as the text itself, so a message passed that
     # way typed `--` (or landed in an overlay) instead of failing (#121).
     # `send --new ...` is the #128 alias for reuse: a /new and a fresh brief,
-    # not a follow-up in the same conversation.
+    # not a follow-up in the same conversation. `send NAME --resume TEXT` is
+    # the #204 follow-up for a stopped session: relaunch the worktree and type
+    # the sentence as its first message.
     #
     # The Enter is not proof (#203). Like a launch, send types the text as one
     # literal argv, presses Enter once and then waits for the submission gate:
@@ -43,14 +45,19 @@ send() {
     local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
     local title_before sent queued_json refusal
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
-    local -a reuse_args=() reuse_mode=0
+    local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
+    local new_hour=0 assume_hour=0 max_sessions=0
     for arg in "$@"; do
         [ "$arg" = -- ] && break
+        [ "$arg" != --resume ] || resume_seen=1
         if [ "$arg" = --new ]; then
             reuse_mode=1
             break
         fi
     done
+    if [ "$reuse_mode" = 1 ] && [ "$resume_seen" = 1 ]; then
+        die "send: --new and --resume are different operations; pick one"
+    fi
     for arg in "$@"; do
         [ "$arg" = --new ] || reuse_args+=("$arg")
     done
@@ -67,6 +74,10 @@ send() {
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --) shift; text="$*"; text_set=1; break ;;
+            --resume) resume_mode=1 ;;
+            --new-hour) new_hour=1 ;;
+            --assume-hour) assume_hour=1 ;;
+            --max-sessions) max_sessions=${2:-}; shift ;;
             *)
                 if [ -z "$name" ]; then
                     name=$1
@@ -109,6 +120,23 @@ send() {
     [ "$submit_timeout" -ge 1 ] ||
         die "send: --submit-timeout must be at least 1 second"
     is_duration "$poll" || die "send: --poll must be a positive number of seconds"
+    if [ "$resume_mode" = 1 ]; then
+        is_num "$max_sessions" || die "send: --max-sessions must be a number"
+        tmux=$(tmux_bin) || die "send: tmux not found"
+        # The flag is for a stopped session; a live one takes a plain send.
+        if "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            note "send=fb-$name resumed=no sent=no reason=running"
+            die "send: fb-$name is running; --resume is for a stopped session (use send $name TEXT)"
+        fi
+        local -a resume_flags=(--prompt "$text")
+        [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
+        [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
+        [ "$max_sessions" = 0 ] ||
+            resume_flags+=(--max-sessions "$max_sessions")
+        RESUME_REPORT=send
+        resume "$name" "${resume_flags[@]}"
+        return 0
+    fi
     tmux=$(tmux_bin) || die "send: tmux not found"
     session="fb-$name"
     # A session killed outside `stop` still has a cast to settle: close the

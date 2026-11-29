@@ -539,7 +539,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --dry-run          print the plan, change nothing
       --help             this text
 
-  spawn-freebuff-agent resume NAME [--prompt TEXT]
+  spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
+                                 [--assume-hour] [--max-sessions N]
       Relaunch Freebuff in the worktree that is already there, on the branch
       it is already on: no new worktree, no new branch, and .supervisor.log
       is kept and appended to. It is the way back into a run the vendor let
@@ -550,11 +551,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       file and both suites, commit, push, open the PR against main and write
       .agent-result. Readiness and submission are proven exactly as start
       does, and a failed resume is named the same way (ready=no reason=...,
-      sent=no). On success it prints
-      resumed=yes name=... branch=... worktree=...
+      sent=no). The previous .agent-result is archived as
+      .agent-result.<generation> and .task.md gets generation=N, so the new
+      run cannot be read as the old one. On success it prints
+      resumed=yes name=... branch=... worktree=... generation=N
       A live session is refused (use send), and so is a worktree with no
       commit of its own and a clean tree (nothing to resume).
+      The hour is guarded like reuse: an expired window needs --new-hour (a
+      new admission and a new charge), and an unknown one needs
+      --assume-hour.
       --prompt TEXT      send this message instead of the resume brief
+      --new-hour         allow a resume after the paid hour expired, which
+                         is a new admission and a new charge
+      --assume-hour      allow a resume when no paid-hour window is known
+      --max-sessions N   jitter the send when N > 1, like start
       --ready-timeout N  as start (default: 120)
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
@@ -819,6 +829,17 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
       --json              emit one JSON object instead of the key=value line
+
+  spawn-freebuff-agent send NAME --resume TEXT [--new-hour] [--assume-hour]
+                                               [--max-sessions N]
+      Follow up a finished run: relaunch the session in its existing worktree
+      and branch and type TEXT as the first message, with the same readiness
+      and submission proofs a launch has. The generation is bumped and the
+      previous .agent-result archived, as reuse does. It prints
+      send=fb-NAME resumed=yes generation=N sent=yes proof=turn-began
+      A live session is not resumed (use a plain send); it prints
+      resumed=no and stops. The hour is guarded as resume: an expired window
+      needs --new-hour and an unknown one needs --assume-hour.
 
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
@@ -5903,14 +5924,18 @@ resume() {
     # is the missing finish rather than the issue again, and the send goes
     # through the same readiness and submission proofs as a launch, so a
     # failed resume is named the same way (ready=no reason=..., sent=no).
-    local name="" prompt_text="" no_check=0
+    local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
-    local submit_timeout="$SUBMIT_TIMEOUT"
+    local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
+    local generation hour_state jitter_max jitter
     while [ $# -gt 0 ]; do
         case "$1" in
             --prompt) prompt_text=${2:-}; shift 2 ;;
+            --new-hour) new_hour=1; shift ;;
+            --assume-hour) assume_hour=1; shift ;;
+            --max-sessions) max_sessions=${2:-}; shift 2 ;;
             --ready-timeout) ready_timeout=${2:-}; shift 2 ;;
             --ready-poll) ready_poll=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
@@ -5930,6 +5955,7 @@ resume() {
     is_duration "$ready_poll" || die "resume: --ready-poll must be a positive number of seconds"
     is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
     [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
+    is_num "$max_sessions" || die "resume: --max-sessions must be a number"
 
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
@@ -5947,6 +5973,30 @@ resume() {
         die "resume: nothing to resume in $wt: no commit of its own on $branch and a clean tree (the branch is still at its base)"
     fi
 
+    # A relaunch is a new admission, so it is guarded like reuse: an expired
+    # window needs an explicit yes, and no window at all is not an open one.
+    # The refusal costs no launch and no keystroke.
+    account_read >/dev/null 2>&1 || true
+    hour_window "$name" 1
+    hour_state=$HOUR_STATE
+    if [ "$hour_state" = expired ] && [ "$new_hour" = 0 ]; then
+        die "resume: the paid hour for $session expired; resuming is a new admission and a new charge. Pass --new-hour to spend one, or start a new session for the next task."
+    fi
+    if [ "$hour_state" = unknown ] && [ "$assume_hour" = 0 ] &&
+        [ "$new_hour" = 0 ]; then
+        die "resume: no paid-hour window is recorded for $session, so resume cannot tell what the relaunch will charge. Pass --assume-hour to resume anyway, or --new-hour to accept a possible charge."
+    fi
+
+    # The new run is a new generation: the old result is archived and the task
+    # stamp moves on, so a finished generation cannot make this one look
+    # finished (#204, the same rule reuse follows).
+    generation=$(( $(task_generation "$wt/.task.md") + 1 ))
+    ensure_excludes
+    archive_result "$wt" "$((generation - 1))" ||
+        die "resume: could not archive $wt/$RESULT_FILE; nothing was sent"
+    set_task_generation "$wt/.task.md" "$generation" ||
+        die "resume: could not write generation=$generation to $wt/.task.md; nothing was sent"
+
     if [ "$no_check" = 0 ] && [ "${FREEBUFF_SKIP_PREFLIGHT:-}" != 1 ]; then
         preflight tmux freebuff stty git
     fi
@@ -5955,7 +6005,7 @@ resume() {
 
     sent=$(compose_resume_brief "$name" "$branch" "$wt" "$prompt_text")
     brief_hash_value=$(brief_hash "$sent")
-    refuse_sent_brief "$brief_hash_value"
+    refuse_sent_brief "$brief_hash_value" resume
 
     # The log outlives the session and is where a stopped run is read from, so
     # a resume appends to it instead of starting a new one.
@@ -6008,6 +6058,12 @@ resume() {
         die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=${READY_REASON:-unknown}, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed."
     fi
 
+    jitter_max=$(brief_jitter_max "$max_sessions")
+    if [ "$jitter_max" -gt 0 ]; then
+        jitter=$((RANDOM % (jitter_max + 1)))
+        sleep "$jitter"
+    fi
+
     title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
     "$tmux" send-keys -t "$session" -l "$sent"
     sleep 0.5
@@ -6048,10 +6104,17 @@ resume() {
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" \
         "$SUBMIT_PROOF" "$SUBMIT_ELAPSED" >>"$wt/.supervisor.log"
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+    # The accepted first message opened a new paid hour: the relaunch is a new
+    # admission, so the old record (which the guard above just read) is the
+    # previous window, not this run's.
+    hour_record "$wt" || true
     note "session=$session"
     note 'sent=yes'
     note "submit_proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s"
-    note "resumed=yes name=$name branch=$branch worktree=$wt"
+    note "resumed=yes name=$name branch=$branch worktree=$wt generation=$generation"
+    if [ "${RESUME_REPORT:-}" = send ]; then
+        note "send=$session resumed=yes generation=$generation sent=yes proof=${SUBMIT_PROOF}"
+    fi
     "$tmux" capture-pane -p -t "$session" -S -8 2>/dev/null || true
 
     # The mirror follows the run, not the launch: a resumed tree is working
@@ -9384,7 +9447,9 @@ send() {
     # `--` was previously taken as the text itself, so a message passed that
     # way typed `--` (or landed in an overlay) instead of failing (#121).
     # `send --new ...` is the #128 alias for reuse: a /new and a fresh brief,
-    # not a follow-up in the same conversation.
+    # not a follow-up in the same conversation. `send NAME --resume TEXT` is
+    # the #204 follow-up for a stopped session: relaunch the worktree and type
+    # the sentence as its first message.
     #
     # The Enter is not proof (#203). Like a launch, send types the text as one
     # literal argv, presses Enter once and then waits for the submission gate:
@@ -9397,14 +9462,19 @@ send() {
     local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
     local title_before sent queued_json refusal
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
-    local -a reuse_args=() reuse_mode=0
+    local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
+    local new_hour=0 assume_hour=0 max_sessions=0
     for arg in "$@"; do
         [ "$arg" = -- ] && break
+        [ "$arg" != --resume ] || resume_seen=1
         if [ "$arg" = --new ]; then
             reuse_mode=1
             break
         fi
     done
+    if [ "$reuse_mode" = 1 ] && [ "$resume_seen" = 1 ]; then
+        die "send: --new and --resume are different operations; pick one"
+    fi
     for arg in "$@"; do
         [ "$arg" = --new ] || reuse_args+=("$arg")
     done
@@ -9421,6 +9491,10 @@ send() {
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --) shift; text="$*"; text_set=1; break ;;
+            --resume) resume_mode=1 ;;
+            --new-hour) new_hour=1 ;;
+            --assume-hour) assume_hour=1 ;;
+            --max-sessions) max_sessions=${2:-}; shift ;;
             *)
                 if [ -z "$name" ]; then
                     name=$1
@@ -9463,6 +9537,23 @@ send() {
     [ "$submit_timeout" -ge 1 ] ||
         die "send: --submit-timeout must be at least 1 second"
     is_duration "$poll" || die "send: --poll must be a positive number of seconds"
+    if [ "$resume_mode" = 1 ]; then
+        is_num "$max_sessions" || die "send: --max-sessions must be a number"
+        tmux=$(tmux_bin) || die "send: tmux not found"
+        # The flag is for a stopped session; a live one takes a plain send.
+        if "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            note "send=fb-$name resumed=no sent=no reason=running"
+            die "send: fb-$name is running; --resume is for a stopped session (use send $name TEXT)"
+        fi
+        local -a resume_flags=(--prompt "$text")
+        [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
+        [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
+        [ "$max_sessions" = 0 ] ||
+            resume_flags+=(--max-sessions "$max_sessions")
+        RESUME_REPORT=send
+        resume "$name" "${resume_flags[@]}"
+        return 0
+    fi
     tmux=$(tmux_bin) || die "send: tmux not found"
     session="fb-$name"
     # A session killed outside `stop` still has a cast to settle: close the
