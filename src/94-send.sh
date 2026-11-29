@@ -243,7 +243,7 @@ reuse() {
             fi
         fi
         write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" \
-            "$branch" "$base"
+            "$branch" "$base" "$(launch_pr_base "$wt")"
     fi
     set_task_generation "$wt/.task.md" "$generation" ||
         die "reuse: could not write generation=$generation to $wt/.task.md; nothing was sent"

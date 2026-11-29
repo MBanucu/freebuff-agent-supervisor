@@ -1,7 +1,7 @@
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
 start() {
-    local issue="" name="" branch="" base="main" title="" url="" task_file=""
+    local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
     local wake_lock=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
@@ -17,6 +17,7 @@ start() {
             --name) name=${2:-}; shift 2 ;;
             --branch) branch=${2:-}; shift 2 ;;
             --base) base=${2:-}; shift 2 ;;
+            --pr-base) pr_base=${2:-}; shift 2 ;;
             --task-file) task_file=${2:-}; shift 2 ;;
             --title) title=${2:-}; shift 2 ;;
             --url) url=${2:-}; shift 2 ;;
@@ -57,8 +58,10 @@ start() {
     esac
     name=${name:-"issue-$issue"}
     branch=${branch:-"issue/$issue"}
+    pr_base=${pr_base:-$base}
     valid_name "$name" || die "start: name may only contain letters, digits, _ and -"
     [ -n "$branch" ] || die "start: branch is empty"
+    [ -n "$pr_base" ] || die "start: --pr-base is empty"
     is_num "$idle" || die "start: --idle-seconds must be a number"
     is_num "$poll" || die "start: --poll must be a number"
     is_num "$ready_timeout" || die "start: --ready-timeout must be a number of seconds"
@@ -137,6 +140,7 @@ start() {
         note "worktree=$wt"
         note "branch=$branch"
         note "base=$base"
+        [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
         note "session=$session"
         note "task=$wt/.task.md"
         note "result=$result"
@@ -232,11 +236,12 @@ start() {
         [ -f "$task_file" ] || die "start: task file not found: $task_file"
         cp "$task_file" "$wt/.task.md"
     else
-        write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" "$branch" "$base"
+        write_task "$wt/.task.md" "$slug" "$issue" "$title" "$url" "$branch" "$base" "$pr_base"
     fi
 
     note "created=$wt"
     note "branch=$branch"
+    [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
     note "task=$wt/.task.md"
     note "result=$result"
 
@@ -553,5 +558,193 @@ start() {
         note "autostop=pid:$watcher_pid"
         note "log=$log"
     fi
+}
+
+# ---- resume ----
+# The way back into a tree that was stopped before it finished: the same
+# worktree on the same branch, appending to the same .supervisor.log, with no
+# new worktree and no new branch (#169).
+worktree_has_own_commits() {
+    # worktree_has_own_commits WORKTREE -> 0 when HEAD carries a commit the
+    # base it was cut from does not. The base is the one .task.md records; a
+    # custom brief names none, so main and origin/main are the fallback and a
+    # tree with neither is treated as having its own work rather than being
+    # called empty on a guess.
+    local wt=$1 base count candidate
+    base=$(launch_base "$wt")
+    if [ -z "$base" ]; then
+        for candidate in main origin/main; do
+            if git -C "$wt" rev-parse --verify --quiet "$candidate^{commit}" >/dev/null 2>&1; then
+                base=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "$base" ] || return 0
+    count=$(git -C "$wt" rev-list --count "$base..HEAD" 2>/dev/null || true)
+    is_num "${count-}" || count=0
+    [ "$count" -gt 0 ]
+}
+
+resume() {
+    # resume NAME [--prompt TEXT] -> relaunch the TUI in the worktree that is
+    # already there, on the branch it is already on. The brief a resume types
+    # is the missing finish rather than the issue again, and the send goes
+    # through the same readiness and submission proofs as a launch, so a
+    # failed resume is named the same way (ready=no reason=..., sent=no).
+    local name="" prompt_text="" no_check=0
+    local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
+    local submit_timeout="$SUBMIT_TIMEOUT"
+    local wt session branch tmux fb cmd sent brief_hash_value
+    local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --prompt) prompt_text=${2:-}; shift 2 ;;
+            --ready-timeout) ready_timeout=${2:-}; shift 2 ;;
+            --ready-poll) ready_poll=${2:-}; shift 2 ;;
+            --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
+            --no-check) no_check=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "resume: unsupported argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "resume: at most one NAME"
+                name=$1; shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "resume: NAME is required"
+    valid_name "$name" || die "resume: invalid name"
+    is_num "$ready_timeout" || die "resume: --ready-timeout must be a number of seconds"
+    [ "$ready_timeout" -ge 1 ] || die "resume: --ready-timeout must be at least 1 second"
+    is_duration "$ready_poll" || die "resume: --ready-poll must be a positive number of seconds"
+    is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
+    [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
+
+    wt="$ROOT/.worktrees/$name"
+    session="fb-$name"
+    [ -d "$wt" ] || die "resume: no worktree at $wt (start the issue first)"
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        die "resume: $session is running; use send"
+    fi
+    branch=$(worktree_branch "$wt")
+    # A tree whose branch never left its base and has nothing uncommitted has
+    # nothing to finish: typing the brief again would be a second launch of
+    # the issue, which the ledger would refuse anyway.
+    if [ -z "$(git -C "$wt" status --short 2>/dev/null || true)" ] &&
+        ! worktree_has_own_commits "$wt"; then
+        die "resume: nothing to resume in $wt: no commit of its own on $branch and a clean tree (the branch is still at its base)"
+    fi
+
+    if [ "$no_check" = 0 ] && [ "${FREEBUFF_SKIP_PREFLIGHT:-}" != 1 ]; then
+        preflight tmux freebuff stty git
+    fi
+    tmux=$(tmux_bin) || die "resume: tmux not found; install tmux or set FREEBUFF_TMUX"
+    fb=$(freebuff_bin) || die "resume: freebuff not found; set FREEBUFF_BIN"
+
+    sent=$(compose_resume_brief "$name" "$branch" "$wt" "$prompt_text")
+    brief_hash_value=$(brief_hash "$sent")
+    refuse_sent_brief "$brief_hash_value"
+
+    # The log outlives the session and is where a stopped run is read from, so
+    # a resume appends to it instead of starting a new one.
+    printf '%s resume=start name=%s branch=%s session=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" "$session" \
+        >>"$wt/.supervisor.log"
+
+    printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
+    "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
+
+    wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
+    if [ "$ready_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the launch'
+        refusal_record "$wt" "$refusal"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "ready=no reason=refused elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session"
+        note "session=$session"
+        note "refusal=$refusal"
+        note 'sent=no'
+        die "resume: Freebuff refused the launch before the brief was sent: $refusal (no keys typed; worktree kept at $wt)"
+    fi
+    if [ "$ready_rc" -eq 3 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        trust_dir="$wt/.agents"
+        if [ ! -d "$trust_dir" ] && [ -d "$ROOT/.worktrees/.agents" ]; then
+            trust_dir="$ROOT/.worktrees/.agents"
+        fi
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "ready=no reason=trust-prompt elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session dir=$trust_dir"
+        note "session=$session"
+        note 'trust_prompt=yes'
+        note "trust_dir=$trust_dir"
+        note 'sent=no'
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        die "resume: Freebuff stopped at its trust prompt for $trust_dir in $session: answer y once in an interactive launch in $wt (freebuff --cwd $wt), or start the session with --trust-agents. No key was typed; stopped it, worktree kept ($wt)."
+    fi
+    if [ "$ready_rc" -ne 0 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        printf '%s\n' '--- last pane lines ---'
+        printf '%s\n' "$pane"
+        ready_pane_dump "$wt" "$pane"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "ready=no reason=${READY_REASON:-unknown} elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none}"
+        note "session=$session"
+        note "ready=no reason=${READY_REASON:-unknown}"
+        note 'sent=no'
+        die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=${READY_REASON:-unknown}, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed."
+    fi
+
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$sent"
+    sleep 0.5
+    "$tmux" send-keys -t "$session" C-m
+
+    await_submission "$tmux" "$session" "$title_before" \
+        "$submit_timeout" "$ready_poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 2 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        refusal=$(refusal_sentence "$pane")
+        [ -n "$refusal" ] || refusal='Freebuff refused the brief'
+        refusal_record "$wt" "$refusal"
+        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
+        note "session=$session"
+        note "refusal=$refusal"
+        note 'sent=no'
+        die "resume: Freebuff refused the brief: $refusal (not resent; worktree kept at $wt)"
+    fi
+    if [ "$submit_rc" -ne 0 ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
+        ready_note "$wt" "submit=no elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        note "session=$session"
+        note 'sent=no'
+        note 'submit_proof=none'
+        note "submit_elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s"
+        printf '%s\n' '--- pane lines the check read ---'
+        printf '%s\n' "$pane"
+        die "resume: the prompt did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --ready-poll $ready_poll). No keys were retyped, stopped it, worktree kept ($wt)."
+    fi
+
+    brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # The proven resume is the event that ends the stall: an attempt that fails
+    # above leaves the tree as resumable as it found it.
+    printf '%s resume=yes name=%s branch=%s proof=%s elapsed=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" \
+        "$SUBMIT_PROOF" "$SUBMIT_ELAPSED" >>"$wt/.supervisor.log"
+    ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
+    note "session=$session"
+    note 'sent=yes'
+    note "submit_proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s"
+    note "resumed=yes name=$name branch=$branch worktree=$wt"
+    "$tmux" capture-pane -p -t "$session" -S -8 2>/dev/null || true
+
+    # The mirror follows the run, not the launch: a resumed tree is working
+    # again, so the issue must stop claiming the stop it was read at.
+    gh_state "$wt" working "🤖 **subagent resumed** — session \`$session\` continues branch \`$branch\` in \`.worktrees/$name\`; \`spawn-freebuff-agent status $name\` is the local view."
 }
 

@@ -367,5 +367,108 @@ out=$(bash "$TOOL" --root "$REPO" status test-warm --no-gh)
 check contains "$out" 'input=unknown'
 rm -f "$FAKE_DIR/ready_after"
 fake_clear
+
+# ---- resume a stalled tree in place (#169) ----
+
+# A run that went idle with uncommitted work and no .agent-result cannot be
+# finished through start: it refuses an existing worktree and branch. resume
+# relaunches in that worktree on that branch, appends to the log it found, and
+# proves the prompt the same way a launch does.
+RESUME_WT="$REPO/.worktrees/test-resume"
+bash "$TOOL" --root "$REPO" start --issue 1101 --name test-resume \
+    --branch test/resume --title T --url U --no-start >/dev/null
+printf 'work in progress\n' >"$RESUME_WT/wip.txt"
+printf 'old line\n' >>"$RESUME_WT/.supervisor.log"
+printf '=== 2026-01-01T00:00:00Z stop name=test-resume reason=idle session=fb-test-resume ===\ndirty=yes\n' \
+    >>"$RESUME_WT/.supervisor.log"
+fake_clear
+# The tree the watcher left is stalled, and that is the state resume answers.
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-resume)
+check contains "$out" 'state=stalled'
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+if bash "$TOOL" --root "$REPO" resume test-resume --ready-timeout 30 \
+    --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/resume.out")" \
+    "resumed=yes name=test-resume branch=test/resume worktree=$RESUME_WT"
+check contains "$(cat "$TMP/resume.out")" 'sent=yes'
+check contains "$(cat "$TMP/resume.out")" 'submit_proof=turn-began'
+# no new worktree and no new branch: the same tree and branch. The launch the
+# fake tmux recorded is the proof that the prompt went to that worktree.
+check test "$(git -C "$RESUME_WT" branch --show-current)" = test/resume
+check grep -qF -- "$RESUME_WT" "$FAKE_DIR/launch"
+check grep -qF 'Resume session test-resume on branch test/resume' "$FAKE_DIR/sent"
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+# the log it found is kept and appended to, not replaced
+check contains "$(cat "$RESUME_WT/.supervisor.log")" 'old line'
+check contains "$(cat "$RESUME_WT/.supervisor.log")" 'resume=start name=test-resume'
+check contains "$(cat "$RESUME_WT/.supervisor.log")" 'submit=yes proof=turn-began'
+check test -f "$RESUME_WT/wip.txt"
+
+# A session that is already live is refused without a keystroke.
+fake_session test-resume "$IDLE_PANE"
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" resume test-resume >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/resume.out")" 'resume: fb-test-resume is running; use send'
+check test ! -s "$FAKE_DIR/sent"
+fake_clear
+
+# A clean tree whose branch never left its base has nothing to resume: it is
+# not a stalled run, and replaying the brief would only be a second launch.
+bash "$TOOL" --root "$REPO" start --issue 1102 --name test-resume-clean \
+    --branch test/resume-clean --title T --url U --no-start >/dev/null
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" resume test-resume-clean >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/resume.out")" 'nothing to resume'
+check test ! -s "$FAKE_DIR/sent"
+check test -z "$(cat "$FAKE_DIR/launch")"
+
+# A commit of its own is work even when the tree is clean, so that tree is
+# resumable: the refusal is about an empty tree, not about a tidy one.
+CWT="$REPO/.worktrees/test-resume-committed"
+bash "$TOOL" --root "$REPO" start --issue 1103 --name test-resume-committed \
+    --branch test/resume-committed --title T --url U --no-start >/dev/null
+printf 'committed work\n' >"$CWT/work.txt"
+git -C "$CWT" add work.txt
+git -C "$CWT" commit -qm 'test: committed work'
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+if bash "$TOOL" --root "$REPO" resume test-resume-committed --ready-timeout 30 \
+    --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/resume.out")" 'resumed=yes name=test-resume-committed'
+
+# No worktree is not a resume either: the error names the missing path.
+if bash "$TOOL" --root "$REPO" resume test-resume-nope >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/resume.out")" "resume: no worktree at $REPO/.worktrees/test-resume-nope"
+
+# A resume whose pane never becomes ready fails the way a launch does: the
+# reason is named, sent=no is printed, and the session is stopped.
+FWT="$REPO/.worktrees/test-resume-fail"
+bash "$TOOL" --root "$REPO" start --issue 1104 --name test-resume-fail \
+    --branch test/resume-fail --title T --url U --no-start >/dev/null
+printf 'unfinished\n' >"$FWT/wip.txt"
+printf '100\n' >"$FAKE_DIR/ready_after"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+if bash "$TOOL" --root "$REPO" resume test-resume-fail --ready-timeout 5 \
+    --ready-poll 0.5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/resume.out")" 'ready=no reason=no-tty'
+check contains "$(cat "$TMP/resume.out")" 'sent=no'
+check grep -qxF 'fb-test-resume-fail' "$FAKE_DIR/killed"
+check test -d "$FWT"
+rm -f "$FAKE_DIR/ready_after"
+
+# A resume that was proven submitted is no longer stalled: the log's last
+# lifecycle event is the resume, so the table must not claim the old stop.
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-resume)
+check test -z "$(printf '%s\n' "$out" | grep '^state=stalled' || true)"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-resume" { print $2 }')" != stalled
+
 rm -f "$FAKE_DIR/fast_sleep"
 fake_clear

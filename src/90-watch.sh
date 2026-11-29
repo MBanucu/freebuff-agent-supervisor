@@ -57,7 +57,17 @@ reap() {
 
     local gstate
     case "$reason" in
-        done|idle) gstate=done ;;
+        done) gstate=done ;;
+        idle)
+            # The idle window ends a run that never wrote a result: a tree
+            # still carrying uncommitted work is stalled, not done (#169), and
+            # the label is where that word used to lie loudest.
+            if worktree_stalled "$wt"; then
+                gstate=stalled
+            else
+                gstate=done
+            fi
+            ;;
         blocked) gstate=blocked ;;
         failed) gstate=failed ;;
         *) gstate=stopped ;;
