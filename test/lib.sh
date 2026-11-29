@@ -274,6 +274,8 @@ chmod +x "$TMP/account-bin/curl"
 : >"$FAKE_DIR/killed"
 : >"$FAKE_DIR/escaped"
 : >"$FAKE_DIR/sent"
+: >"$FAKE_DIR/pipe"
+rm -f "$FAKE_DIR/pipe_cmd"
 cat >"$TMP/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
 d=${FAKE_TMUX_DIR:?}
@@ -413,6 +415,32 @@ case "${1:-}" in
             esac
         fi
         ;;
+    pipe-pane)
+        # pipe-pane [-o] -t SESSION [COMMAND]: the pane recorder (#180). The
+        # command is kept so a test can feed it bytes the way tmux would
+        # through fake_pipe_write; a call with no COMMAND is the close.
+        session=''
+        cmd=''
+        prev=''
+        for arg in "${@:2}"; do
+            if [ "$prev" = -t ]; then
+                session=$arg
+                prev=''
+                continue
+            fi
+            case "$arg" in
+                -o|-t) prev=$arg ;;
+                *) cmd=$arg ;;
+            esac
+        done
+        if [ -n "$cmd" ]; then
+            printf '%s\n' "$cmd" >"$d/pipe_cmd"
+            printf 'open %s\n' "$session" >>"$d/pipe"
+        else
+            rm -f "$d/pipe_cmd"
+            printf 'close %s\n' "$session" >>"$d/pipe"
+        fi
+        ;;
     kill-session)
         printf '%s\n' "${3:-}" >>"$d/killed"
         if [ -f "$d/session" ]; then
@@ -455,6 +483,15 @@ export FAKE_TMUX_DIR="$FAKE_DIR"
 cat >"$TMP/bin/stty" <<'FAKE'
 #!/usr/bin/env bash
 d=${FAKE_TMUX_DIR:?}
+# `stty -F tty size` answers the pane geometry a cast header records (#180),
+# as the 180x55 pane tmux was asked for. The raw-mode readings below are the
+# mode checks; nothing here needs a real tty.
+for arg in "$@"; do
+    if [ "$arg" = size ]; then
+        printf '55 180\n'
+        exit 0
+    fi
+done
 if [ -f "$d/raw_after" ]; then
     left=$(cat "$d/raw_after" 2>/dev/null || printf '0')
     if [ "$left" -gt 0 ]; then
@@ -479,6 +516,34 @@ export FREEBUFF_BIN="$TMP/bin/freebuff"
 # The send-path areas opt in to PATH too; until then the real tools answer, so
 # status input mode matches a launch that has not reached a pane.
 
+# ---- fake clock for the session cast (#180) ----
+# A cast times its events with `date +%s%N`. A test that wants the same bytes
+# twice, or an exact duration, puts this stub first on PATH: `+%s%N` answers
+# the stored clock and steps it, `+%s` answers that clock in whole seconds, and
+# every other date call is the real date.
+REAL_DATE=$(command -v date)
+FAKE_CLOCK_BIN="$TMP/clock-bin"
+fake_clock() {
+    # fake_clock NS [STEP_NS] -> start the stub clock at NS and advance it by
+    # STEP_NS on every `+%s%N` read (default 1 second).
+    local now=${1:-0} step=${2:-1000000000}
+    mkdir -p "$FAKE_CLOCK_BIN"
+    printf '%s\n' "$now" >"$FAKE_CLOCK_BIN/now"
+    cat >"$FAKE_CLOCK_BIN/date" <<FAKE
+#!/usr/bin/env bash
+now=\$(cat "$FAKE_CLOCK_BIN/now" 2>/dev/null || printf '%s' "$now")
+case "\${1:-}" in
+    '+%s%N')
+        printf '%s\\n' "\$now"
+        printf '%s\\n' "\$((now + $step))" >"$FAKE_CLOCK_BIN/now"
+        ;;
+    '+%s') printf '%s\\n' "\$((now / 1000000000))" ;;
+    *) exec "$REAL_DATE" "\$@" ;;
+esac
+FAKE
+    chmod +x "$FAKE_CLOCK_BIN/date"
+}
+
 fake_session() {
     printf '%s\n' "$2" >"$FAKE_DIR/pane"
     printf 'fb-%s\n' "$1" >"$FAKE_DIR/session"
@@ -486,6 +551,8 @@ fake_session() {
     : >"$FAKE_DIR/killed"
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/launch"
+    : >"$FAKE_DIR/pipe"
+    rm -f "$FAKE_DIR/pipe_cmd"
 }
 
 fake_clear() {
@@ -493,6 +560,19 @@ fake_clear() {
     : >"$FAKE_DIR/killed"
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/launch"
+    : >"$FAKE_DIR/pipe"
+    rm -f "$FAKE_DIR/pipe_cmd"
+}
+
+fake_pipe_write() {
+    # fake_pipe_write TEXT -> what tmux would feed the open pane pipe: TEXT is
+    # handed to the recorder command's stdin unchanged. Returns 1 when no pipe
+    # is open, so a test can tell a closed pipe from an empty cast.
+    local cmd
+    [ -f "$FAKE_DIR/pipe_cmd" ] || return 1
+    cmd=$(cat "$FAKE_DIR/pipe_cmd")
+    [ -n "$cmd" ] || return 1
+    printf '%s' "$1" | eval "$cmd"
 }
 
 fake_add_session() {

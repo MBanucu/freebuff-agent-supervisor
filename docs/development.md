@@ -28,6 +28,7 @@ starts a real agent.
 | `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API, and the paid-hour window behind `reuse`. |
 | `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
 | `test/reuse.sh` | Area: `reuse` / `send --new` — `/new` into a live session, the generation and result archive, the pane and hour guards, and the brief ledger. |
+| `test/record.sh` | Area: the session cast (#180) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, and the fields status and `.agent-result` carry. |
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
@@ -86,6 +87,7 @@ Find the area that owns the behaviour:
 | Model picker, `--model`, `models --source account`, the model key and its lock | `test/model-choice.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | `reuse` / `send --new`, generations and the hour guard | `test/reuse.sh` |
+| Session cast, `--record`, the writer's output and the byte cap | `test/record.sh` |
 
 A check is one `check` call:
 
@@ -204,6 +206,9 @@ same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
   rest, plus the larger real captures under `testdata/panes/` and the
   `pane_fixture` / `fake_session` / `fake_clear` / `fake_add_session` /
   `launch_brief` helpers;
+- the fake tmux's `pipe-pane`, which keeps the recorder command so
+  `fake_pipe_write` can feed it pane bytes the way tmux would, and `fake_clock`,
+  whose `date` stub steps `+%s%N` so a cast's event times are the test's;
 - `check`, `contains`, `json_ok` and the cleanup hook that removes `$TMP`.
 
 `gui-test.sh` sources the same file and adds only its server harness, so a

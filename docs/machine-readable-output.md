@@ -101,8 +101,17 @@ the exit status is non-zero when `sent` is false.
 `session_state`, `turn_state`, `turn_outcome`, `commit`, `wake_lock`, the
 `model` object (`name` and `hours`, both `null` when none was recorded), the
 `hours` object, the `hour` and `reuse` objects, the `result_*` keys from
-`.agent-result`, the pane tail as a `pane` string, and the classifier's
-decision as the `evidence` object documented below.
+`.agent-result`, `record`, `duration` and `bytes` from the session cast, the
+pane tail as a `pane` string, and the classifier's decision as the `evidence`
+object documented below.
+
+`record` is the cast's file name (`session.cast` while a session is live,
+`session.cast.gz` after `stop` gzipped it), and `duration` and `bytes` are its
+length in seconds and its size; all three are `null` for a run launched with
+`--record=off` or a worktree that never recorded. They are the same three
+fields `stop` writes into `.agent-result`, so a reviewer finds the recording
+from either file, and the human view prints them as one `record=... duration=...
+bytes=...` line when there is one.
 
 `turn_state` is the turn log's verdict (`working`, `finished`, `failed` or
 `unknown`) and `turn_outcome` its `outputType` (`lastMessage` or `error`).

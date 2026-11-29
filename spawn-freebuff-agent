@@ -21,7 +21,7 @@
 #   argv and usage:
 #     usage, die, note, is_num, is_duration, valid_name
 #   tmux, freebuff, stty and git discovery:
-#     repo_slug, tmux_bin, freebuff_bin, stty_bin, exclude_path,
+#     repo_slug, tmux_bin, freebuff_bin, stty_bin, tool_path, exclude_path,
 #     ensure_excludes
 #   the preflight:
 #     preflight_termux, preflight_pkg, preflight_hint, preflight_run,
@@ -66,6 +66,11 @@
 #     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
 #   the issue mirror:
 #     gh_state_color, gh_state
+#   the session cast:
+#     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
+#     record_geometry, record_header, record_write_state, record_state,
+#     record_log, record_detach, record_annotate_result, record_finish,
+#     record_marker, record_writer
 #   start:
 #     start
 #   status, list, sessions, hours and models:
@@ -102,6 +107,18 @@ CONCORD_FILE='.concord/WORK_STATE.json'
 # Written next to a worktree at launch: issue and slug, so a transition later
 # (blocked, done, stopped) can label the right issue without asking the pane.
 GH_STATE_FILE='.supervisor-gh'
+# The session cast (#180): `start --record` writes a timed asciicast v2 file
+# beside the worktree, so a turn that died leaves what the TUI drew instead of
+# the 55-line sample the pane ever offered. It is on by default; `auto` uses
+# the vendor's `asciinema rec` when it is installed and this file's own writer
+# otherwise. The cap is per session because a phone has no room for an
+# unbounded one, and the bare file is gzipped when the session ends.
+RECORD_FILE='session.cast'
+# start's own record of what was recorded: mode, file, start time and, once
+# the session ended, the duration and size. status reads it after the cast is
+# gzipped or the worktree is the only thing left.
+RECORD_STATE='.supervisor-record'
+RECORD_MAX_BYTES=8388608
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
 # file lives in the repository root and the last BRIEF_LEDGER_KEEP hashes are
@@ -385,6 +402,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          A launch that lands while another client is still
                          booting is delayed the same way before tmux starts.
       --no-start         create the worktree and brief, do not launch
+      --record[=auto|builtin|off]
+                         record the session as an asciicast v2 file at
+                         .worktrees/<name>/session.cast (default: auto).
+                         auto runs the vendor's `asciinema rec` when it is
+                         installed and the builtin writer otherwise (builtin
+                         pipes the pane through this tool, off records
+                         nothing). The file is gzipped when the session
+                         ends, and .agent-result and `status --json` name it.
+                         FREEBUFF_ASCIINEMA points the lookup at another
+                         recorder.
+      --record-max-bytes N
+                         stop recording at N bytes with a truncation marker
+                         event instead of filling the disk (default:
+                         8388608)
       --prompt TEXT      send this message instead of the default brief
       --model NAME       choose this model in the TUI before the brief is
                          typed: an exact picker name, or a unique
@@ -895,6 +926,17 @@ stty_bin() {
     command -v stty 2>/dev/null
 }
 
+tool_path() {
+    # tool_path -> this shipped file as an absolute path, so a tmux pipe can
+    # run the recorder subcommand after start has returned. $0 is either a
+    # path (bash script, ./spawn-freebuff-agent, an installed copy) or a name
+    # on PATH; both resolve to something tmux's shell can execute.
+    case "$0" in
+        */*) printf '%s/%s' "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)" "$(basename -- "$0")" ;;
+        *) command -v -- "$0" 2>/dev/null || printf '%s' "$0" ;;
+    esac
+}
+
 exclude_path() {
     local common
     common=$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null || true)
@@ -920,6 +962,7 @@ ensure_excludes() {
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
         "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
         "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
         "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
@@ -3972,6 +4015,368 @@ gh_state() {
     return 0
 }
 
+# ---- the session cast ----
+# A timed asciicast v2 file beside the worktree (#180). The pane is otherwise
+# only ever sampled, so a turn that died leaves no view of what the TUI drew in
+# the minutes before. `start --record` runs the vendor recorder when it is
+# installed and otherwise pipes the pane through this file's own writer, the
+# `record-writer` subcommand, which appends one event per line the pane writes
+# with a monotonic time from `date +%s%N`. It is line based on purpose: bash's
+# `read` is the only reader the tool ships, a TUI redraw is line structured,
+# and no new runtime dependency is spent on a cast. A writer that cannot write
+# closes the pipe and logs the reason; recording never fails a launch.
+asciinema_bin() {
+    # asciinema_bin -> the vendor recorder, or nothing. FREEBUFF_ASCIINEMA
+    # names it like FREEBUFF_TMUX names tmux, so a test can point at a stub; a
+    # value that does not execute is the builtin fallback, not an error.
+    if [ -n "${FREEBUFF_ASCIINEMA:-}" ]; then
+        command -v -- "$FREEBUFF_ASCIINEMA" 2>/dev/null || true
+        return 0
+    fi
+    command -v asciinema 2>/dev/null || true
+}
+
+record_ns_now() {
+    # record_ns_now -> the clock in nanoseconds. `date +%s%N` is what gives a
+    # cast its intra-second event times; a date without %N prints the
+    # directive literally, so whole seconds are scaled instead of writing a
+    # time that would not parse.
+    local now
+    now=$(date +%s%N 2>/dev/null || true)
+    case "$now" in
+        ''|*[!0-9]*) now=$(($(date +%s 2>/dev/null || printf 0) * 1000000000)) ;;
+    esac
+    printf '%s' "$now"
+}
+
+record_time() {
+    # record_time NS -> seconds with milliseconds, the asciicast event time
+    local ns=${1:-0} ms
+    case "$ns" in
+        ''|*[!0-9]*) ns=0 ;;
+    esac
+    [ "$ns" -ge 0 ] || ns=0
+    ms=$((ns / 1000000))
+    printf '%d.%03d' "$((ms / 1000))" "$((ms % 1000))"
+}
+
+record_mode_resolve() {
+    # record_mode_resolve MODE -> builtin, asciinema or off. `auto` prefers
+    # the vendor recorder only when it is installed, so a bare phone still
+    # records through the builtin writer.
+    case "${1:-auto}" in
+        off) printf 'off' ;;
+        asciinema) printf 'asciinema' ;;
+        builtin) printf 'builtin' ;;
+        *)
+            if [ -n "$(asciinema_bin)" ]; then
+                printf 'asciinema'
+            else
+                printf 'builtin'
+            fi
+            ;;
+    esac
+}
+
+record_geometry() {
+    # record_geometry TMUX SESSION -> RECORD_WIDTH/RECORD_HEIGHT from the
+    # pane's own tty, so a replay has the geometry the TUI drew. Every step is
+    # optional: a tmux that names no tty, or a stty without `size`, falls back
+    # to the size start asked tmux for.
+    local tmux=${1-} session=${2-} tty stty out
+    RECORD_WIDTH=$COLS
+    RECORD_HEIGHT=$ROWS
+    [ -n "$tmux" ] && [ -n "$session" ] || return 0
+    tty=$("$tmux" display-message -p -t "$session" '#{pane_tty}' 2>/dev/null || true)
+    [ -n "$tty" ] || return 0
+    stty=$(stty_bin 2>/dev/null || true)
+    [ -n "$stty" ] || return 0
+    out=$("$stty" -F "$tty" size 2>/dev/null || true)
+    case "$out" in
+        *' '*) ;;
+        *) return 0 ;;
+    esac
+    is_num "${out%% *}" || return 0
+    is_num "${out#* }" || return 0
+    [ "${out%% *}" -gt 0 ] && [ "${out#* }" -gt 0 ] || return 0
+    RECORD_HEIGHT=${out%% *}
+    RECORD_WIDTH=${out#* }
+    return 0
+}
+
+record_header() {
+    # record_header FILE WIDTH HEIGHT -> the asciicast v2 header, one line,
+    # with the geometry, the epoch and the environment a replay reads back,
+    # plus the tool that wrote it.
+    local file=${1-} width=${2:-$COLS} height=${3:-$ROWS} ts term shell shell_version
+    [ -n "$file" ] || return 1
+    ts=$(date +%s 2>/dev/null || true)
+    is_num "$ts" || ts=0
+    term=${TERM:-xterm-256color}
+    shell=${SHELL:-}
+    shell_version=${BASH_VERSION:-}
+    printf '{"version": 2, "width": %s, "height": %s, "timestamp": %s, "env": {"TERM": %s, "SHELL": %s, "SHELL_VERSION": %s}, "tool": {"name": "spawn-freebuff-agent", "version": %s}}\n' \
+        "$width" "$height" "$ts" "$(json_str "$term")" "$(json_str "$shell")" \
+        "$(json_str "$shell_version")" "$(json_str "$(state_issue_version)")" \
+        >>"$file" 2>/dev/null || return 1
+    return 0
+}
+
+record_write_state() {
+    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT]
+    # -> the sidecar status reads. Written whole then renamed, so a reader
+    # never sees half of it and a second stop cannot leave two records.
+    local wt=${1-} mode=${2-} file=${3-} started_ns=${4-} started_at=${5-}
+    local duration=${6-} bytes=${7-} closed_at=${8-} tmp
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    tmp="$wt/$RECORD_STATE.tmp"
+    {
+        printf 'mode=%s\nfile=%s\nstarted_at=%s\nstarted_ns=%s\n' \
+            "${mode:-builtin}" "${file:-$RECORD_FILE}" \
+            "${started_at:--}" "${started_ns:--}"
+        [ -z "$duration" ] || printf 'duration=%s\n' "$duration"
+        [ -z "$bytes" ] || printf 'bytes=%s\n' "$bytes"
+        [ -z "$closed_at" ] || printf 'closed_at=%s\n' "$closed_at"
+    } >"$tmp" 2>/dev/null || {
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+    }
+    mv -f "$tmp" "$wt/$RECORD_STATE" 2>/dev/null || {
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+    }
+    return 0
+}
+
+record_state() {
+    # record_state WORKTREE -> RECORD_NAME, RECORD_DURATION and RECORD_BYTES,
+    # empty when the run recorded nothing. The sidecar start wrote answers
+    # after the cast is closed; while the session is live the file itself
+    # answers, with the age of its start as the duration.
+    local wt=${1-} state file='' duration='' bytes='' started_ns='' now_ns diff
+    RECORD_NAME=''
+    RECORD_DURATION=''
+    RECORD_BYTES=''
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    state="$wt/$RECORD_STATE"
+    if [ -f "$state" ]; then
+        file=$(sed -n 's/^file=//p' "$state" 2>/dev/null | head -n 1 || true)
+        started_ns=$(sed -n 's/^started_ns=//p' "$state" 2>/dev/null | head -n 1 || true)
+        duration=$(sed -n 's/^duration=//p' "$state" 2>/dev/null | head -n 1 || true)
+        bytes=$(sed -n 's/^bytes=//p' "$state" 2>/dev/null | head -n 1 || true)
+    fi
+    case "$file" in
+        ''|-) file='' ;;
+    esac
+    [ -z "$file" ] || [ -f "$wt/$file" ] || file=''
+    # The gzip that ends a session renames the file, so prefer the copy that
+    # survived when the sidecar still names the bare one.
+    if [ -f "$wt/$RECORD_FILE.gz" ]; then
+        file="$RECORD_FILE.gz"
+    elif [ -z "$file" ] && [ -f "$wt/$RECORD_FILE" ]; then
+        file="$RECORD_FILE"
+    fi
+    [ -n "$file" ] || return 0
+    RECORD_NAME=$file
+    is_num "$started_ns" || started_ns=''
+    is_num "$duration" || duration=''
+    if [ -z "$duration" ] && [ -n "$started_ns" ]; then
+        now_ns=$(record_ns_now)
+        diff=$((now_ns - started_ns))
+        [ "$diff" -ge 0 ] || diff=0
+        duration=$((diff / 1000000000))
+    fi
+    is_num "$bytes" || bytes=''
+    if [ -z "$bytes" ]; then
+        bytes=$(wc -c <"$wt/$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || bytes=''
+    fi
+    RECORD_DURATION=$duration
+    RECORD_BYTES=$bytes
+    return 0
+}
+
+record_log() {
+    # record_log WORKTREE MESSAGE -> one line in .supervisor.log. The writer
+    # runs outside start's stdout, so the reason it stopped belongs where the
+    # rest of a run's evidence already is. Best effort: a log that cannot be
+    # written never takes the pane with it.
+    local wt=${1-} stamp
+    shift
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    stamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    printf '%s record=%s\n' "$stamp" "$*" \
+        >>"$wt/.supervisor.log" 2>/dev/null || true
+    return 0
+}
+
+record_detach() {
+    # record_detach TMUX SESSION -> close the pane pipe with no command, which
+    # flushes the last chunk and makes the writer exit before the session is
+    # killed. A session with no pipe is fine: tmux ignores the empty command.
+    local tmux=${1-} session=${2-}
+    [ -n "$tmux" ] && [ -n "$session" ] || return 0
+    "$tmux" pipe-pane -t "$session" 2>/dev/null || true
+    return 0
+}
+
+record_annotate_result() {
+    # record_annotate_result WORKTREE -> the cast's name, duration and size in
+    # .agent-result, so a reviewer who reads the result finds the recording.
+    # Rewritten rather than appended, because stop can run more than once.
+    local wt=${1-} file tmp
+    [ -n "$wt" ] || return 0
+    file="$wt/$RESULT_FILE"
+    [ -f "$file" ] || return 0
+    record_state "$wt"
+    [ -n "$RECORD_NAME" ] || return 0
+    tmp="$file.record.tmp"
+    if awk '!/^(record|duration|bytes)=/' "$file" >"$tmp" 2>/dev/null; then
+        {
+            printf 'record=%s\n' "$RECORD_NAME"
+            [ -z "$RECORD_DURATION" ] || printf 'duration=%s\n' "$RECORD_DURATION"
+            [ -z "$RECORD_BYTES" ] || printf 'bytes=%s\n' "$RECORD_BYTES"
+        } >>"$tmp" 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null || true
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+}
+
+record_finish() {
+    # record_finish WORKTREE -> settle the cast a session left. The pipe is
+    # already closed by then; the bare file is gzipped when gzip is there, the
+    # duration and size are written beside the worktree, and the three fields
+    # are put into .agent-result. Without gzip the bare file stays and is
+    # still readable, and no cookbook installs a dependency for this.
+    local wt=${1-} state='' file mode='' started_ns='' started_at='' now_ns diff
+    local duration='' bytes='' closed_at='' old_duration='' old_closed_at=''
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    [ -f "$wt/$RECORD_FILE" ] || [ -f "$wt/$RECORD_FILE.gz" ] ||
+        [ -f "$wt/$RECORD_STATE" ] || return 0
+    state="$wt/$RECORD_STATE"
+    if [ -f "$state" ]; then
+        mode=$(sed -n 's/^mode=//p' "$state" 2>/dev/null | head -n 1 || true)
+        started_ns=$(sed -n 's/^started_ns=//p' "$state" 2>/dev/null | head -n 1 || true)
+        started_at=$(sed -n 's/^started_at=//p' "$state" 2>/dev/null | head -n 1 || true)
+        # A second stop must not move the boundary: the duration is the run's
+        # own, and only the first close knows when the session ended.
+        old_duration=$(sed -n 's/^duration=//p' "$state" 2>/dev/null | head -n 1 || true)
+        old_closed_at=$(sed -n 's/^closed_at=//p' "$state" 2>/dev/null | head -n 1 || true)
+    fi
+    is_num "$old_duration" || old_duration=''
+    is_num "$old_closed_at" || old_closed_at=''
+    if [ -f "$wt/$RECORD_FILE" ] && command -v gzip >/dev/null 2>&1; then
+        gzip -n -f "$wt/$RECORD_FILE" 2>/dev/null || true
+    fi
+    if [ -f "$wt/$RECORD_FILE.gz" ]; then
+        file="$RECORD_FILE.gz"
+    elif [ -f "$wt/$RECORD_FILE" ]; then
+        file="$RECORD_FILE"
+    else
+        return 0
+    fi
+    is_num "$started_ns" || started_ns=''
+    if [ -z "$started_ns" ] && is_num "$started_at"; then
+        started_ns=$((started_at * 1000000000))
+    fi
+    duration=$old_duration
+    closed_at=$old_closed_at
+    if [ -z "$duration" ] && [ -n "$started_ns" ]; then
+        now_ns=$(record_ns_now)
+        diff=$((now_ns - started_ns))
+        [ "$diff" -ge 0 ] || diff=0
+        duration=$((diff / 1000000000))
+    fi
+    bytes=$(wc -c <"$wt/$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "$bytes" || bytes=''
+    if [ -z "$closed_at" ]; then
+        closed_at=$(date +%s 2>/dev/null || true)
+        is_num "$closed_at" || closed_at=''
+    fi
+    record_write_state "$wt" "${mode:-builtin}" "$file" \
+        "$started_ns" "$started_at" "$duration" "$bytes" "$closed_at" || true
+    record_annotate_result "$wt"
+    ready_note "$wt" "record=closed file=$file${duration:+ duration=${duration}s}${bytes:+ bytes=$bytes}"
+    return 0
+}
+
+record_marker() {
+    # record_marker WORKTREE TEXT -> one asciicast marker event in the open
+    # cast. `reuse` writes one per generation, so the second task is visible
+    # in the same file instead of in a second one. Silent when the run records
+    # nothing, and never a reason to fail the send.
+    local wt=${1-} text=${2-} state file started_ns now_ns diff
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    state="$wt/$RECORD_STATE"
+    [ -f "$state" ] || return 0
+    file=$(sed -n 's/^file=//p' "$state" 2>/dev/null | head -n 1 || true)
+    file=${file:-$RECORD_FILE}
+    case "$file" in
+        *.gz) return 0 ;;
+    esac
+    [ -f "$wt/$file" ] || return 0
+    started_ns=$(sed -n 's/^started_ns=//p' "$state" 2>/dev/null | head -n 1 || true)
+    is_num "$started_ns" || return 0
+    now_ns=$(record_ns_now)
+    diff=$((now_ns - started_ns))
+    [ "$diff" -ge 0 ] || diff=0
+    printf '[%s, "m", %s]\n' "$(record_time "$diff")" "$(json_str "$text")" \
+        >>"$wt/$file" 2>/dev/null || true
+    return 0
+}
+
+record_writer() {
+    # record_writer --file CAST --start-ns NS --max-bytes N --worktree WT ->
+    # the pane's stdout becomes asciicast events, one per line read, until EOF,
+    # the byte cap or a failed write. tmux runs it as the pipe-pane command and
+    # closes the pipe when it exits; a TUI that keeps running never notices.
+    local file='' start_ns='' max='' wt='' chunk='' nl=0 now_ns diff t line total=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --file) file=${2:-}; shift 2 ;;
+            --start-ns) start_ns=${2:-}; shift 2 ;;
+            --max-bytes) max=${2:-}; shift 2 ;;
+            --worktree) wt=${2:-}; shift 2 ;;
+            *) shift ;;
+        esac
+    done
+    [ -n "$file" ] || return 0
+    is_num "$start_ns" || start_ns=$(record_ns_now)
+    is_num "$max" || max=$RECORD_MAX_BYTES
+    [ "$max" -gt 0 ] || max=$RECORD_MAX_BYTES
+    local LC_ALL=C
+    total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "$total" || total=0
+    while :; do
+        chunk=''
+        if IFS= read -r chunk; then
+            nl=1
+        else
+            nl=0
+            [ -n "$chunk" ] || break
+        fi
+        now_ns=$(record_ns_now)
+        diff=$((now_ns - start_ns))
+        [ "$diff" -ge 0 ] || diff=0
+        t=$(record_time "$diff")
+        [ "$nl" = 1 ] && chunk+=$'\n'
+        line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$chunk")")
+        if [ $((total + ${#line} + 1)) -gt "$max" ]; then
+            record_log "$wt" "stopped reason=max-bytes bytes=$total"
+            line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
+            printf '%s\n' "$line" >>"$file" 2>/dev/null || true
+            break
+        fi
+        if ! printf '%s\n' "$line" >>"$file" 2>/dev/null; then
+            record_log "$wt" "stopped reason=write bytes=$total"
+            break
+        fi
+        total=$((total + ${#line} + 1))
+        [ "$nl" = 1 ] || break
+    done
+    return 0
+}
+
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
 start() {
@@ -3984,6 +4389,7 @@ start() {
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
+    local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -3999,6 +4405,9 @@ start() {
             --no-gh) no_gh=1; shift ;;
             --no-check) no_check=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
+            --record) record_want=auto; shift ;;
+            --record=*) record_want=${1#--record=}; shift ;;
+            --record-max-bytes) record_max=${2:-}; shift 2 ;;
             --idle-seconds) idle=${2:-}; idle_set=1; shift 2 ;;
             --poll) poll=${2:-}; poll_set=1; shift 2 ;;
             --ready-timeout) ready_timeout=${2:-}; shift 2 ;;
@@ -4047,6 +4456,13 @@ start() {
         die "start: --idle-seconds and --poll require --auto-stop"
     fi
     is_num "$max_sessions" || die "start: --max-sessions must be a number"
+    case "$record_want" in
+        auto|builtin|off) ;;
+        *) die "start: --record must be auto, builtin or off" ;;
+    esac
+    is_num "$record_max" || die "start: --record-max-bytes must be a number"
+    [ "$record_max" -gt 0 ] ||
+        die "start: --record-max-bytes must be greater than zero"
     if [ "$max_sessions" = 0 ] && [ "$wait_slot" = 1 ]; then
         die "start: --wait-slot needs --max-sessions N (nothing to wait for otherwise)"
     fi
@@ -4072,6 +4488,9 @@ start() {
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
     result="$wt/$RESULT_FILE"
+    # `auto` is resolved once, before a worktree is spent, so the dry-run plan
+    # names the recorder that would actually run.
+    record_mode=$(record_mode_resolve "$record_want")
     # The brief and its identity are known before anything is created, so a
     # duplicate is a hard error rather than a spent worktree and a strike.
     sent=$(compose_brief "$name" "$branch" "$wt" "$issue" "$prompt_text")
@@ -4114,6 +4533,11 @@ start() {
         note "session=$session"
         note "task=$wt/.task.md"
         note "result=$result"
+        if [ "$record_mode" = off ]; then
+            note 'record=off'
+        else
+            note "record=$record_mode file=$wt/$RECORD_FILE max_bytes=$record_max"
+        fi
         note "brief_hash=$brief_hash_value"
         note "brief_chars=${#sent}"
         [ "$jitter_max" = 0 ] || note "jitter_max=${jitter_max}s"
@@ -4237,6 +4661,12 @@ start() {
     else
         printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
     fi
+    # The vendor recorder wraps the client instead of the pane, so asciinema
+    # writes the file itself; the builtin writer is opened on the pane below.
+    if [ "$record_mode" = asciinema ]; then
+        printf -v cmd '%q rec --overwrite --append %q -c %q' \
+            "$(asciinema_bin)" "$wt/$RECORD_FILE" "$cmd"
+    fi
     # Stagger the launch itself, not only the send: a second client that
     # reaches tmux in the same second as a booting one is the case #138
     # stopped on, and a retry succeeding seconds later is the proof it is a
@@ -4248,6 +4678,35 @@ start() {
         sleep "$launch_jitter"
     fi
     "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
+
+    # The cast opens before the TUI is trusted, so the boot frame is part of
+    # the evidence. Every failure here is logged and swallowed: a disk that is
+    # full or a tmux without pipe-pane must not cost the launch, because the
+    # session is still worth running without its recording.
+    if [ "$record_mode" != off ]; then
+        local record_start_ns record_start_at
+        record_start_ns=$(record_ns_now)
+        record_start_at=$(date +%s 2>/dev/null || true)
+        is_num "$record_start_at" || record_start_at=''
+        if record_write_state "$wt" "$record_mode" "$RECORD_FILE" \
+            "$record_start_ns" "$record_start_at" '' '' ''; then
+            ready_note "$wt" "record=started mode=$record_mode file=$RECORD_FILE max_bytes=$record_max session=$session"
+        else
+            record_log "$wt" 'stopped reason=state'
+        fi
+        if [ "$record_mode" = builtin ]; then
+            record_geometry "$tmux" "$session"
+            if record_header "$wt/$RECORD_FILE" "$RECORD_WIDTH" "$RECORD_HEIGHT"; then
+                pipe_cmd=$(printf '%q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
+                    "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
+                    "$record_start_ns" "$record_max" "$wt")
+                "$tmux" pipe-pane -o -t "$session" "$pipe_cmd" 2>/dev/null ||
+                    record_log "$wt" 'stopped reason=pipe-pane'
+            else
+                record_log "$wt" 'stopped reason=cast'
+            fi
+        fi
+    fi
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
     if [ "$ready_rc" -eq 2 ]; then
@@ -4655,6 +5114,7 @@ status() {
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local record_name="" record_duration="" record_bytes=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -4718,6 +5178,16 @@ status() {
             [ -z "$result_commit" ] || printf 'result_commit=%s\n' "$result_commit"
             [ -z "$result_tests" ] || printf 'result_tests=%s\n' "$result_tests"
         fi
+    fi
+    # The session cast (#180) is found from the worktree whether the session
+    # is live or long gone, so a reviewer can replay what the TUI drew.
+    record_state "$wt"
+    record_name=$RECORD_NAME
+    record_duration=$RECORD_DURATION
+    record_bytes=$RECORD_BYTES
+    if [ "$json" = 0 ] && [ -n "$record_name" ]; then
+        printf 'record=%s duration=%s bytes=%s\n' \
+            "$record_name" "${record_duration:--}" "${record_bytes:--}"
     fi
 
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
@@ -4911,6 +5381,9 @@ status() {
     printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
     printf '  "result_commit": %s,\n' "$(json_nullable_str "$result_commit")"
     printf '  "result_tests": %s,\n' "$(json_nullable_str "$result_tests")"
+    printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
+    printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
+    printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
@@ -5653,11 +6126,17 @@ reap() {
     } >>"$log"
 
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        # Closing the pipe first flushes the last chunk the pane wrote; the
+        # writer then exits on EOF, before the kill can take it with the pty.
+        record_detach "$tmux" "$session"
         "$tmux" kill-session -t "$session"
         note "stopped=$session reason=$reason log=$log"
     else
         note "stopped=no (session already gone) reason=$reason log=$log"
     fi
+    # Settle the cast either way: a session that died on its own still leaves
+    # a readable recording, and the worktree is where the reviewer looks.
+    record_finish "$wt"
     # The stop is what ends a refusal; the sentence stays in the log above.
     clear_refusal "$wt"
 
@@ -6937,8 +7416,13 @@ send() {
     valid_name "$name" || die "send: invalid name"
     [ -n "$text" ] || die "send: TEXT is required"
     tmux=$(tmux_bin) || die "send: tmux not found"
-    "$tmux" has-session -t "fb-$name" 2>/dev/null ||
+    # A session killed outside `stop` still has a cast to settle: close the
+    # record before the refusal, so the file is gzipped and named rather than
+    # left as a bare sample nobody looks for.
+    "$tmux" has-session -t "fb-$name" 2>/dev/null || {
+        record_finish "$ROOT/.worktrees/$name"
         die "send: session fb-$name is not running"
+    }
     # The overlay's Enter takes over and stops another live session, and the
     # hours overlay's Enter opens the model picker. Never type into either: a
     # follow-up is not worth killing a sibling agent or losing the text.
@@ -7012,8 +7496,10 @@ reuse() {
     local jitter_max jitter title_before submit_rc slug title url base
     tmux=$(tmux_bin) || die "reuse: tmux not found"
     session="fb-$name"
-    "$tmux" has-session -t "$session" 2>/dev/null ||
+    "$tmux" has-session -t "$session" 2>/dev/null || {
+        record_finish "$ROOT/.worktrees/$name"
         die "reuse: session $session is not running"
+    }
     wt="$ROOT/.worktrees/$name"
     [ -d "$wt" ] || die "reuse: no worktree at $wt (start launched no run for $name)"
 
@@ -7181,6 +7667,9 @@ reuse() {
         die "reuse: the /new brief did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the turn never began and the chat title did not change. No keys were retyped and the pane is left for inspection."
     fi
 
+    # The cast stays one file per session: the new generation is a marker
+    # event in it, not a second recording to line up with this one.
+    record_marker "$wt" "reuse generation=$generation"
     # Recorded only once the send is proven, so a swallowed /new never blocks
     # a deliberate retry. A new hour only starts when this run paid for one.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
@@ -7221,14 +7710,19 @@ stop() {
 
     if ! "$tmux" has-session -t "fb-$name" 2>/dev/null; then
         # The session may already be gone after a refused launch; stop is
-        # still the action that clears the recorded refusal.
+        # still the action that clears the recorded refusal. A cast it left
+        # is settled here too, so a session killed outside the tool still ends
+        # gzipped and named.
+        record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         note "stopped=no (fb-$name not running)"
         return 0
     fi
 
     if [ "$graceful" = 0 ]; then
+        record_detach "$tmux" "fb-$name"
         "$tmux" kill-session -t "fb-$name"
+        record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         note "stopped=fb-$name"
         # A plain stop is a state change too: the issue must not keep saying
@@ -7307,6 +7801,9 @@ if [ $# -gt 0 ]; then
 fi
 case "$cmd" in
     start) start "$@" ;;
+    # Internal: the pipe-pane writer `start --record=builtin` runs. Not in
+    # usage, because nobody calls it by hand.
+    record-writer) record_writer "$@" ;;
     status) status "$@" ;;
     list|ls) list_agents "$@" ;;
     sessions|ps) sessions "$@" ;;

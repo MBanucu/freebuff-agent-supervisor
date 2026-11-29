@@ -63,6 +63,17 @@ stty_bin() {
     command -v stty 2>/dev/null
 }
 
+tool_path() {
+    # tool_path -> this shipped file as an absolute path, so a tmux pipe can
+    # run the recorder subcommand after start has returned. $0 is either a
+    # path (bash script, ./spawn-freebuff-agent, an installed copy) or a name
+    # on PATH; both resolve to something tmux's shell can execute.
+    case "$0" in
+        */*) printf '%s/%s' "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)" "$(basename -- "$0")" ;;
+        *) command -v -- "$0" 2>/dev/null || printf '%s' "$0" ;;
+    esac
+}
+
 exclude_path() {
     local common
     common=$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null || true)
@@ -88,6 +99,7 @@ ensure_excludes() {
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
         "$RESULT_FILE.*" '.supervisor.log' "$GH_STATE_FILE" "$BRIEF_LEDGER" \
         "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
         "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done

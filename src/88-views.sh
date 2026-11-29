@@ -124,6 +124,7 @@ status() {
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local record_name="" record_duration="" record_bytes=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -187,6 +188,16 @@ status() {
             [ -z "$result_commit" ] || printf 'result_commit=%s\n' "$result_commit"
             [ -z "$result_tests" ] || printf 'result_tests=%s\n' "$result_tests"
         fi
+    fi
+    # The session cast (#180) is found from the worktree whether the session
+    # is live or long gone, so a reviewer can replay what the TUI drew.
+    record_state "$wt"
+    record_name=$RECORD_NAME
+    record_duration=$RECORD_DURATION
+    record_bytes=$RECORD_BYTES
+    if [ "$json" = 0 ] && [ -n "$record_name" ]; then
+        printf 'record=%s duration=%s bytes=%s\n' \
+            "$record_name" "${record_duration:--}" "${record_bytes:--}"
     fi
 
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
@@ -380,6 +391,9 @@ status() {
     printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
     printf '  "result_commit": %s,\n' "$(json_nullable_str "$result_commit")"
     printf '  "result_tests": %s,\n' "$(json_nullable_str "$result_tests")"
+    printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
+    printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
+    printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
