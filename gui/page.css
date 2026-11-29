@@ -79,3 +79,8 @@ footer { margin-top: 1.5rem; color: var(--muted); font-size: .78rem; }
 .action-page pre { margin: 0 0 1rem; white-space: pre-wrap;
   background: var(--card); border: 1px solid var(--line); border-radius: 8px;
   padding: .8rem; font-size: .82rem; }
+/* The live view (#247): one pane capture, wrapped rather than truncated, and
+   kept to the viewport so a meta refresh does not scroll away the header. A
+   long unbroken line still wraps because the server sends text, not a layout. */
+.action-page pre.pane { overflow-wrap: anywhere; max-height: 70vh;
+  overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
