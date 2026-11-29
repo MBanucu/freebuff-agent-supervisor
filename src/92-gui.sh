@@ -296,10 +296,7 @@ gui() {
             *) die "gui: unsupported argument: $1" ;;
         esac
     done
-    case "$source" in
-        pane|log|concord|auto) ;;
-        *) die "gui: --source must be pane, log, concord or auto" ;;
-    esac
+    source_arg gui "$source"
     if ! is_num "$send_max" || [ "$send_max" -lt 1 ]; then
         die "gui: --send-max must be a positive number of characters"
     fi
