@@ -6,7 +6,9 @@
 # The server is started on --port 0 and reports its listening URL; readiness
 # is a poll of that port, never a fixed sleep. Every server started here is
 # killed by the cleanup hook and each one is checked closed afterwards, so a
-# failing check cannot leave a listener behind.
+# failing check cannot leave a listener behind. A run killed outright never
+# reaches the hook, so each server also asks to exit when its launcher is gone
+# (FB_GUI_EXIT_WITH_PARENT, #279).
 set -euo pipefail
 
 no_wait=''
@@ -153,7 +155,8 @@ start_server() {
     : >"$err"
     # START_TOOL lets one block start a guarded copy of the tool, which is
     # how the live view is proved never to run `sessions`.
-    env "${SERVER_ENV[@]+"${SERVER_ENV[@]}"}" \
+    env FB_GUI_EXIT_WITH_PARENT=1 FB_GUI_PARENT_PID=$$ \
+        "${SERVER_ENV[@]+"${SERVER_ENV[@]}"}" \
         bash "${START_TOOL:-$TOOL}" --root "$REPO" gui --serve --port 0 \
         --token "$TOKEN" "$@" >"$out" 2>"$err" &
     local pid=$!
@@ -762,6 +765,52 @@ code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
     "$timeout_base/api/session/test-999/pane" || true)
 check test "$code" = 200
 check stop_server "$SERVER_PID" "$timeout_base"
+
+# ---- a killed launcher does not leave its server behind (#279) ----
+# The EXIT trap cannot run when the harness is killed outright, so the server
+# has to notice by itself. This launcher exits at once and leaves the server
+# reparented to init, which is exactly what a killed run looks like from
+# inside the server.
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+watch_out="$TMP/parentwatch.out"
+watch_pidfile="$TMP/parentwatch.pid"
+: >"$watch_out"
+rm -f "$watch_pidfile"
+bash -c 'env FB_GUI_EXIT_WITH_PARENT=1 FB_GUI_PARENT_PID=$$ \
+    bash "$1" --root "$2" gui --serve \
+    --port 0 --token "$3" >"$4" 2>&1 & printf "%s\n" $! >"$5"' _ \
+    "$TOOL" "$REPO" "$TOKEN" "$watch_out" "$watch_pidfile"
+watch_pid=''
+for ((i = 0; i < 100; i++)); do
+    watch_pid=$(cat "$watch_pidfile" 2>/dev/null || true)
+    [ -n "$watch_pid" ] && break
+    sleep 0.05
+done
+servers+=("$watch_pid")
+watch_base=''
+for ((i = 0; i < 200; i++)); do
+    watch_base=$(sed -n 's/^listening=//p' "$watch_out" 2>/dev/null | head -n 1)
+    [ -n "$watch_base" ] && break
+    sleep 0.05
+done
+check test -n "$watch_base"
+# The launcher has exited. The server must follow on its own, without the
+# cleanup hook: `kill -0` fails and the port stops answering.
+gone=0
+for ((i = 0; i < 100; i++)); do
+    if ! kill -0 "$watch_pid" 2>/dev/null; then
+        gone=1
+        break
+    fi
+    sleep 0.1
+done
+check test "$gone" -eq 1
+if [ -n "$watch_base" ]; then
+    closed=1
+    curl -sS --max-time 1 -o /dev/null "$watch_base/api/sessions" \
+        2>/dev/null && closed=0
+    check test "$closed" -eq 1
+fi
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2

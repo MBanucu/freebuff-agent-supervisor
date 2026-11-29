@@ -1387,6 +1387,22 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def _exit_when_pid_dies(pid, interval=0.5):
+    # Watch the pid the launcher named, because a SIGKILLed tree leaves no
+    # other trace: nobody runs an EXIT trap then, so a test run cut short used
+    # to leave its server listening for the life of the phone (#279). The pid
+    # is named rather than read from getppid() because the launcher can be
+    # gone before this process starts, and then getppid() already answers the
+    # subreaper. `os._exit` rather than `sys.exit`: this runs on a daemon
+    # thread, where SystemExit would end the thread and leave the server up.
+    while True:
+        time.sleep(interval)
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            os._exit(0)
+
+
 def main(argv=None):
     args = parse_args(argv)
     if not 0 <= args.port <= 65535:
@@ -1479,6 +1495,16 @@ def main(argv=None):
     # server) has to unwind through the cleanup below instead of exiting
     # outright and leaving ttyd behind.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+    # Opt-in, because a deliberately backgrounded server must outlive the
+    # shell that started it: the test harness asks for the watch so a killed
+    # run cannot leave a listener behind (#279). FB_GUI_PARENT_PID names the
+    # process that must stay alive; without it the parent at startup is used.
+    if os.environ.get("FB_GUI_EXIT_WITH_PARENT") == "1":
+        watch = os.environ.get("FB_GUI_PARENT_PID", "")
+        watch = int(watch) if watch.isdigit() else os.getppid()
+        threading.Thread(target=_exit_when_pid_dies, args=(watch,),
+                         daemon=True).start()
 
     try:
         httpd.serve_forever()
