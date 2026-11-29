@@ -627,43 +627,87 @@ finished_live_names() {
     printf '%s' "$out"
 }
 
+phase_set() {
+    # phase_set LIST -> the phases in LIST as digits in 1,2,3 order ("12"),
+    # and all three for an empty list. A phase can be selected alone (#240):
+    # `1` for the first paint, `2,3` for the fill-in. Anything but 1, 2 or 3
+    # is refused, because a typo that silently dropped a phase would ship a
+    # page that is missing fields.
+    local list=${1-} rest out='' p
+    [ -n "$list" ] || list=1,2,3
+    rest=${list//,/}
+    case "$rest" in
+        ''|*[!123]*)
+            die "sessions: unknown phase in: $list (expected 1, 2 or 3)"
+            ;;
+    esac
+    for p in 1 2 3; do
+        case ",$list," in
+            *",$p,"*) out+=$p ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
 sessions() {
-    # sessions -> one table over every fb-* session and every worktree, so a
-    # session with no worktree is visible before gc reaps it. --json is a
+    # sessions [--json | --json-lines] [--phases 1,2,3] [--no-gh] [--source S]
+    # -> one table over every fb-* session and every worktree, so a session
+    # with no worktree is visible before gc reaps it. --json is a
     # serialization of the same rows: one array of objects, `[]` when empty.
-    local no_gh=0 json=0 name wt worktree running state idle activity now idle_secs
+    # --json-lines is the same read as a stream, one JSON object per line: a
+    # `row` per session from the file-only fields, then a `patch` per slow
+    # field as it is read, then a `done` summary. printf flushes, so a reader
+    # paints the rows before the slow reads finish (#240).
+    local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
+    local name wt tree worktree running state idle activity now idle_secs
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
-    local finished=no finished_count=0 source=pane acct=0
+    local finished=no finished_count=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
-    local slot_row task_row gen_row
-    local names=() x first=1
+    local slot_row task_row task_p1 gen_row
+    local names=() x first=1 started
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
+            --json-lines) json_lines=1; shift ;;
+            --phases)
+                want_phases=1
+                [ $# -ge 2 ] || die 'sessions: --phases needs a value'
+                phases=$(phase_set "$2")
+                shift 2
+                ;;
             --no-gh) no_gh=1; shift ;;
             --source) source=${2:-}; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             *) die "sessions: unsupported argument: $1" ;;
         esac
     done
-    source_arg sessions "$source"
-    tmux=$(tmux_bin 2>/dev/null || true)
-    now=$(date +%s)
-
-    # One account answer for the whole table, and only while there is exactly
-    # one live session: the API names the account's active session by its
-    # window, not by the tool's session name, so with several live rows the
-    # answer cannot be attributed to one of them (#129).
-    acct=0
-    if [ "$(live_session_count)" = 1 ] && account_read; then
-        acct=1
+    if [ "$json" = 1 ] && [ "$json_lines" = 1 ]; then
+        die 'sessions: --json and --json-lines are exclusive'
     fi
+    if [ "$want_phases" = 1 ] && [ "$json_lines" = 0 ]; then
+        die 'sessions: --phases needs --json-lines'
+    fi
+    if [ "$want_phases" = 1 ]; then
+        case "$phases" in *1*) ;; *) p1=0 ;; esac
+        case "$phases" in *2*) ;; *) p2=0 ;; esac
+        case "$phases" in *3*) ;; *) p3=0 ;; esac
+    fi
+    source_arg sessions "$source"
+    started=$(date +%s)
+    now=$started
+    # tmux is phase 2's runtime: a phase-1 read must not even look for it.
+    tmux=''
+    [ "$p2" = 0 ] || tmux=$(tmux_bin 2>/dev/null || true)
 
-    while IFS= read -r name; do
-        [ -n "$name" ] || continue
-        names+=("$name")
-    done <<<"$(live_sessions | sed 's/^fb-//')"
+    # A session with no worktree is only visible through tmux, so the name
+    # list is phase 2's when phase 2 runs and the worktrees alone otherwise.
+    if [ "$p2" = 1 ]; then
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            names+=("$name")
+        done <<<"$(live_sessions | sed 's/^fb-//')"
+    fi
 
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
@@ -677,6 +721,9 @@ sessions() {
     if [ ${#names[@]} -eq 0 ]; then
         if [ "$json" = 1 ]; then
             printf '[]\n'
+        elif [ "$json_lines" = 1 ]; then
+            printf '{"type": "done", "sessions": 0, "seconds": %s}\n' \
+                "$(($(date +%s) - started))"
         else
             note 'no sessions'
         fi
@@ -684,8 +731,9 @@ sessions() {
     fi
     mapfile -t names < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
 
-    # One gh call for every branch, instead of one per row.
-    if [ "$no_gh" = 0 ]; then
+    # One gh call for every branch, instead of one per row: phase 3, and the
+    # only place this command asks the network for the PR column.
+    if [ "$p3" = 1 ] && [ "$no_gh" = 0 ]; then
         slug=$(repo_slug || true)
         if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
             prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state open \
@@ -694,7 +742,9 @@ sessions() {
         fi
     fi
 
-    if [ "$json" = 1 ]; then
+    if [ "$json_lines" = 1 ]; then
+        :
+    elif [ "$json" = 1 ]; then
         printf '[\n'
     elif [ -n "$prs" ]; then
         printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
@@ -717,93 +767,211 @@ sessions() {
         model_show=-
         slot_row=no
         task_row=''
+        task_p1=''
         gen_row=''
-        if [ -d "$wt" ]; then
-            worktree=yes
-            trees=$((trees + 1))
-            branch=$(worktree_branch "$wt")
-            slot_is "$name" && slot_row=yes
-            task_row=$(slot_task_name "$wt")
-            gen_row=$(slot_task_generation "$wt")
-            result=$(result_state "$wt")
-            [ -n "$result" ] || result=-
-            watcher=$(watcher_state "$wt")
-            wake_lock=$(wake_lock_state "$wt")
-            # The model start recorded, with its cost class, so a mixed pool
-            # can be read straight from the table (#136).
-            model=$(model_state "$wt")
-            model_name=${model%%$'\t'*}
-            model_hours=${model#*$'\t'}
-            [ -z "$model_name" ] || model_show="$model_name ($model_hours)"
-        else
-            worktree=missing
-            branch=-
-            result=-
-            watcher=-
-        fi
+        tree=no
+        worktree=missing
+        branch=-
+        result=-
+        watcher=-
         running=no
+        state=-
         idle=-
         finished=no
         warm=no
-        if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
-            running=yes
-            live=$((live + 1))
-            # The hold is the marker plus a live session: the marker alone is
-            # run evidence, not a slot anyone is keeping.
-            if [ -d "$wt" ] && warm_marked "$wt"; then
-                warm=yes
-                warm_count=$((warm_count + 1))
+        [ -d "$wt" ] && tree=yes
+
+        # Phase 1: files only. No git, gh or tmux, so a reader can paint these
+        # rows before the slow reads finish. branch and model are absent here
+        # for now: they still need a git call per row (#230) and a log grep
+        # per row (#231), so they arrive as phase-2 patches until those land.
+        if [ "$p1" = 1 ]; then
+            if [ "$tree" = yes ]; then
+                worktree=yes
+                trees=$((trees + 1))
+                slot_is "$name" && slot_row=yes
+                # The slot record and .task.md answer without git; a task that
+                # needs the branch is left to phase 2.
+                task_row=$(slot_task_name "$wt" '')
+                gen_row=$(slot_task_generation "$wt")
+                result=$(result_state "$wt")
+                [ -n "$result" ] || result=-
             fi
-            state=$(session_state "$name" "$source")
-            # A finished run whose TUI is still alive holds a vendor slot. The
-            # count is what a refused start points at; `gc` is what frees it.
-            if state_is_terminal "$state"; then
-                finished=yes
-                finished_count=$((finished_count + 1))
+            task_p1=$task_row
+            # The ledger reading; a live pane upgrades it in phase 2.
+            if hours_read "fb-$name" ""; then
+                if [ "$HOURS_FRESH" = 1 ]; then
+                    hours=$HOURS_VALUE
+                else
+                    hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
+                fi
+            else
+                hours=-
             fi
-            # A finished run has no idle time, even while its TUI process is
-            # still alive: null in JSON, `-` in the table, no idle on the card.
-            if ! state_is_terminal "$state"; then
-                activity=$(session_activity "$name" 2>/dev/null || true)
-                if is_num "$activity"; then
-                    idle_secs=$((now - activity))
-                    [ "$idle_secs" -ge 0 ] || idle_secs=0
-                    idle="${idle_secs}s"
+            if [ "$json_lines" = 1 ]; then
+                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
+                    "$(json_str "$name")" "$(json_str "$source")" \
+                    "$(json_str "$worktree")" "$(json_nullable_str "$result")" \
+                    "$([ "$slot_row" = yes ] && printf true || printf false)" \
+                    "$(json_nullable_str "$task_row")" \
+                    "$(json_nullable_num "$gen_row")" \
+                    "$(json_nullable_str "$HOURS_VALUE")" \
+                    "$(json_nullable_num "$HOURS_AGE")" \
+                    "$(json_nullable_str "$HOURS_SOURCE")"
+            fi
+        fi
+
+        # Phase 2: the local runtime. tmux for a live row, plus the per-row
+        # branch and model reads that stay slow calls until #230 and #231.
+        if [ "$p2" = 1 ]; then
+            if [ "$tree" = yes ]; then
+                branch=$(worktree_branch "$wt")
+                # The branch is what phase 1 could not use for the task.
+                if [ -z "$task_row" ]; then
+                    task_row=$(slot_task_name "$wt" "$branch")
+                fi
+                # The model start recorded, with its cost class, so a mixed
+                # pool can be read straight from the table (#136).
+                watcher=$(watcher_state "$wt")
+                wake_lock=$(wake_lock_state "$wt")
+                model=$(model_state "$wt")
+                model_name=${model%%$'\t'*}
+                model_hours=${model#*$'\t'}
+                [ -z "$model_name" ] || model_show="$model_name ($model_hours)"
+            else
+                branch=-
+                result=-
+                watcher=-
+            fi
+            if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+                running=yes
+                live=$((live + 1))
+                # The hold is the marker plus a live session: the marker alone
+                # is run evidence, not a slot anyone is keeping.
+                if [ "$tree" = yes ] && warm_marked "$wt"; then
+                    warm=yes
+                    warm_count=$((warm_count + 1))
+                fi
+                state=$(session_state "$name" "$source")
+                # A finished run whose TUI is still alive holds a vendor slot.
+                # The count is what a refused start points at; gc frees it.
+                if state_is_terminal "$state"; then
+                    finished=yes
+                    finished_count=$((finished_count + 1))
+                fi
+                # A finished run has no idle time, even while its TUI process
+                # is still alive: null in JSON, `-` in the table, no idle on
+                # the card.
+                if ! state_is_terminal "$state"; then
+                    activity=$(session_activity "$name" 2>/dev/null || true)
+                    if is_num "$activity"; then
+                        idle_secs=$((now - activity))
+                        [ "$idle_secs" -ge 0 ] || idle_secs=0
+                        idle="${idle_secs}s"
+                    fi
+                fi
+                # The live pane is read for an hours line; a row whose session
+                # is not running, or whose pane carries none, falls back to the
+                # ledger and says how old that reading is (#108).
+                pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
+            elif [ "$tree" = yes ]; then
+                state=$(result_state "$wt")
+                [ -n "$state" ] || state=stopped
+                [ -z "$(refusal_recorded "$wt")" ] || state=refused
+            else
+                state=-
+            fi
+            if hours_read "fb-$name" "$pane"; then
+                if [ "$HOURS_FRESH" = 1 ]; then
+                    hours=$HOURS_VALUE
+                else
+                    hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
+                fi
+            else
+                hours=-
+            fi
+            if [ "$json_lines" = 1 ]; then
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "branch", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$branch")"
+                if [ "$task_row" != "$task_p1" ]; then
+                    printf '{"type": "patch", "name": %s, "phase": 2, "field": "task", "value": %s}\n' \
+                        "$(json_str "$name")" "$(json_nullable_str "$task_row")"
+                fi
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "model", "value": {"name": %s, "hours": %s}}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$model_name")" \
+                    "$(json_nullable_str "$model_hours")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "watcher", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$watcher")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "wake_lock", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$wake_lock")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "state", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$state")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "idle_seconds", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_num "$idle_secs")"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "finished", "value": %s}\n' \
+                    "$(json_str "$name")" \
+                    "$([ "$finished" = yes ] && printf true || printf false)"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "warm", "value": %s}\n' \
+                    "$(json_str "$name")" \
+                    "$([ "$warm" = yes ] && printf true || printf false)"
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "hours", "value": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
+                    "$(json_str "$name")" \
+                    "$(json_nullable_str "$HOURS_VALUE")" \
+                    "$(json_nullable_num "$HOURS_AGE")" \
+                    "$(json_nullable_str "$HOURS_SOURCE")"
+            fi
+        fi
+
+        # Phase 3: the one expensive git call for the stalled overlay, then the
+        # network. The branch is a phase-2 read, but a bare `--phases 3` needs
+        # it to match a PR, so it is read here when phase 2 did not run.
+        if [ "$p3" = 1 ]; then
+            # One account answer for the whole table, and only while there is
+            # exactly one live session: the API names the account's active
+            # session by its window, not by the tool's session name, so with
+            # several live rows the answer cannot be attributed to one of
+            # them (#129). Asked here, after the rows are painted, so the
+            # network cannot hold the first line back. It needs the phase-2
+            # inventory to count the live rows, so `--phases 3` alone reports
+            # the local hour window only.
+            if [ "$acct_done" = 0 ]; then
+                acct_done=1
+                if [ "$p2" = 1 ] && [ "$(live_session_count)" = 1 ] &&
+                    account_read; then
+                    acct=1
                 fi
             fi
-            # The live pane is read for an hours line; a row whose session is
-            # not running, or whose pane carries none, falls back to the
-            # ledger and says how old that reading is (#108).
-            pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
-        elif [ "$worktree" = yes ]; then
-            state=$(result_state "$wt")
-            [ -n "$state" ] || state=stopped
-            if [ "$state" = stopped ] && worktree_stalled "$wt"; then
+            if [ "$p2" = 0 ] && [ "$tree" = yes ]; then
+                branch=$(worktree_branch "$wt")
+            fi
+            if [ "$p2" = 1 ] && [ "$running" = no ] && [ "$state" = stopped ] &&
+                worktree_stalled "$wt"; then
                 state=stalled
+                if [ "$json_lines" = 1 ]; then
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
+                        "$(json_str "$name")" "$(json_nullable_str "$state")"
+                fi
             fi
-            [ -z "$(refusal_recorded "$wt")" ] || state=refused
-        else
-            state=-
-        fi
-
-        if hours_read "fb-$name" "$pane"; then
-            if [ "$HOURS_FRESH" = 1 ]; then
-                hours=$HOURS_VALUE
+            # The paid-hour window: the account's row for a live session when
+            # the table could read one, otherwise the record start wrote. A
+            # stopped row never borrows the live session's account answer.
+            if [ "$running" = yes ]; then
+                hour_window "$name" "$acct"
             else
-                hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
+                hour_window "$name" 0
             fi
-        else
-            hours=-
+            if [ -n "$prs" ] && [ "$branch" != '-' ]; then
+                pr=$(printf '%s\n' "$prs" |
+                    awk -v b="$branch" '$1 == b { print $2; exit }')
+            fi
+            if [ "$json_lines" = 1 ]; then
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
+                    "$(json_str "$name")" "$(json_nullable_str "$pr")"
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "hour", "value": %s}\n' \
+                    "$(json_str "$name")" "$(hour_window_json)"
+            fi
         fi
 
-        # The paid-hour window: the account's row for a live session when the
-        # table could read one, otherwise the record start wrote. A stopped
-        # row never borrows the live session's account answer.
-        if [ "$running" = yes ]; then
-            hour_window "$name" "$acct"
-        else
-            hour_window "$name" 0
-        fi
         # A warm row names the boundary it is kept to. `-` is an unknown
         # window, not an open one: gc --keep-warm skips that row rather than
         # stopping it on a guess.
@@ -811,11 +979,6 @@ sessions() {
             warm_show="yes until=${HOUR_ENDS_AT:--}"
         else
             warm_show=no
-        fi
-
-        if [ -n "$prs" ] && [ "$branch" != '-' ]; then
-            pr=$(printf '%s\n' "$prs" |
-                awk -v b="$branch" '$1 == b { print $2; exit }')
         fi
 
         if [ "$json" = 1 ]; then
@@ -856,22 +1019,27 @@ sessions() {
             printf '    },\n'
             printf '    "hour": %s\n' "$(hour_window_json)"
             printf '  }'
-        elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
-            [ -n "$pr" ] || pr=-
-            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
-                "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                "$branch" "$pr" "$model_show" "${wake_lock:--}" \
-                "$warm_show" "$hours"
-        else
-            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
-                "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                "$branch" "$model_show" "${wake_lock:--}" \
-                "$warm_show" "$hours"
+        elif [ "$json_lines" = 0 ]; then
+            if [ -n "$prs" ] && [ "$branch" != '-' ]; then
+                [ -n "$pr" ] || pr=-
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
+                    "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
+                    "$branch" "$pr" "$model_show" "${wake_lock:--}" \
+                    "$warm_show" "$hours"
+            else
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
+                    "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
+                    "$branch" "$model_show" "${wake_lock:--}" \
+                    "$warm_show" "$hours"
+            fi
         fi
     done
 
     if [ "$json" = 1 ]; then
         printf '\n]\n'
+    elif [ "$json_lines" = 1 ]; then
+        printf '{"type": "done", "sessions": %s, "seconds": %s}\n' \
+            "$total" "$(($(date +%s) - started))"
     else
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
@@ -887,7 +1055,6 @@ sessions() {
         done
     fi
 }
-
 hours() {
     # hours [NAME] [--source pane|account] [--json] -> the remaining hour
     # budget. The default source is a live pane and stays the default until

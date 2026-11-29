@@ -494,6 +494,7 @@ The decision trail `status --explain` prints, and the `evidence` object
 spawn-freebuff-agent list
 spawn-freebuff-agent sessions
 spawn-freebuff-agent sessions --json
+spawn-freebuff-agent sessions --json-lines --phases 1   # first paint
 spawn-freebuff-agent export 103-example            # newest chat as markdown
 spawn-freebuff-agent export 103-example --all --format json
 spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --watch 5
@@ -920,6 +921,15 @@ same optional dependency as `gui --serve`); `--raw` does not.
 lines as JSON, for a GUI, a dashboard or a script. The human output is
 unchanged and the JSON is built in bash without `jq`. The shapes, the `null`
 rules for a missing value and the classifier's `evidence` object are in
+[machine-readable output](docs/machine-readable-output.md).
+
+`sessions --json-lines` streams the inventory instead of waiting for the
+slowest field: one `{"type": "row"}` per session from the file-only fields, a
+`{"type": "patch", "phase": 2|3, "field": ...}` per field as it is read, and
+a final `{"type": "done", "sessions": N, "seconds": S}`. `--phases 1` is
+file reads only and calls no git, `gh` or tmux, so a reader can paint before
+the slow reads finish; `--phases 2` is the tmux runtime and `--phases 3` is
+`gh` plus the one `git status` behind `stalled`. The protocol is in
 [machine-readable output](docs/machine-readable-output.md).
 
 ## Static snapshot and browser GUI

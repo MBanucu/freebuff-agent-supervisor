@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CI job without a TTY; `--follow` prints only the lines that changed,
   `--until done` stops when `.agent-result` appears, and a missing session is
   exit 5 (#30).
+- `sessions --json-lines` streams the inventory as one JSON object per line —
+  a row per session from the file-only fields, a patch per slow field as it is
+  read, then a summary — so a reader can paint before the slow reads finish;
+  `--phases 1|2|3` selects which reads run (#240).
 
 ## [0.1.0] - 2026-11-29
 

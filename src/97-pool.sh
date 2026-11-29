@@ -32,12 +32,15 @@ slot_field() {
 }
 
 slot_task_name() {
-    # slot_task_name WORKTREE -> the task the slot currently holds, e.g.
-    # `issue-124`. The record is the slot's own memory of an assignment; a
+    # slot_task_name WORKTREE [BRANCH] -> the task the slot currently holds,
+    # e.g. `issue-124`. The record is the slot's own memory of an assignment; a
     # slot created by `pool add` and never assigned has none, so the task
     # header and then the branch name are tried. A detached slot answers
-    # empty rather than inventing `issue-HEAD`.
-    local wt=${1-} task issue branch
+    # empty rather than inventing `issue-HEAD`. BRANCH, when passed, is the
+    # branch already read for this row: sessions reads it once, and its
+    # phase-1 pass may not call git, so it passes an empty one and lets phase
+    # 2 fill the branch fallback in (#240).
+    local wt=${1-} task issue branch=${2-__read__}
     [ -n "$wt" ] || return 0
     task=$(slot_field "$wt" task)
     if [ -n "$task" ]; then
@@ -49,7 +52,7 @@ slot_task_name() {
         printf 'issue-%s' "$issue"
         return 0
     fi
-    branch=$(worktree_branch "$wt")
+    [ "$branch" != __read__ ] || branch=$(worktree_branch "$wt")
     case "$branch" in
         ''|'?'|HEAD) ;;
         *) printf '%s' "${branch//\//-}" ;;
