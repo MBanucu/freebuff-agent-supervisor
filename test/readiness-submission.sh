@@ -386,7 +386,7 @@ fake_clear
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-resume)
 check contains "$out" 'state=stalled'
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
-if bash "$TOOL" --root "$REPO" resume test-resume --ready-timeout 30 \
+if bash "$TOOL" --root "$REPO" resume test-resume --assume-hour --ready-timeout 30 \
     --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/resume.out")" \
@@ -435,8 +435,8 @@ git -C "$CWT" add work.txt
 git -C "$CWT" commit -qm 'test: committed work'
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" resume test-resume-committed --ready-timeout 30 \
-    --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+if bash "$TOOL" --root "$REPO" resume test-resume-committed --assume-hour \
+    --ready-timeout 30 --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/resume.out")" 'resumed=yes name=test-resume-committed'
 
@@ -454,8 +454,8 @@ printf 'unfinished\n' >"$FWT/wip.txt"
 printf '100\n' >"$FAKE_DIR/ready_after"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" resume test-resume-fail --ready-timeout 5 \
-    --ready-poll 0.5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+if bash "$TOOL" --root "$REPO" resume test-resume-fail --assume-hour \
+    --ready-timeout 5 --ready-poll 0.5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/resume.out")" 'ready=no reason=no-tty'
 check contains "$(cat "$TMP/resume.out")" 'sent=no'
@@ -469,6 +469,69 @@ out=$(bash "$TOOL" --root "$REPO" status --no-gh test-resume)
 check test -z "$(printf '%s\n' "$out" | grep '^state=stalled' || true)"
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-resume" { print $2 }')" != stalled
+
+# ---- send --resume: a follow-up after the run ended (#204) ----
+
+# The common follow-up arrives when there is no live session left: relaunch
+# the worktree and type the sentence as its first message, not the resume
+# brief. The generation moves on and the old result is archived, so the
+# previous `done` cannot be read as this run's evidence.
+SRWT="$REPO/.worktrees/test-send-resume"
+bash "$TOOL" --root "$REPO" start --issue 1105 --name test-send-resume \
+    --branch test/send-resume --title T --url U --no-start >/dev/null
+printf 'committed work\n' >"$SRWT/work.txt"
+git -C "$SRWT" add work.txt
+git -C "$SRWT" commit -qm 'test: work before the follow-up'
+printf 'state=done\npr=https://example.test/pr/9\n' >"$SRWT/.agent-result"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+    'rebase the PR on main and fix conflicts' --assume-hour \
+    >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/send-resume.out")" \
+    'send=fb-test-send-resume resumed=yes generation=2 sent=yes proof=turn-began'
+check grep -qF 'rebase the PR on main and fix conflicts' "$FAKE_DIR/sent"
+check test -z "$(grep -F 'Resume session test-send-resume' "$FAKE_DIR/sent" || true)"
+check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
+check grep -qF -- "$SRWT" "$FAKE_DIR/launch"
+check contains "$(cat "$SRWT/.task.md")" 'generation=2'
+check test -f "$SRWT/.agent-result.1"
+check contains "$(cat "$SRWT/.agent-result.1")" 'state=done'
+check test ! -f "$SRWT/.agent-result"
+
+# A live session is not resumed: the flag is for a stopped one, and the
+# refusal names which happened instead of launching a second client.
+fake_session test-send-resume "$IDLE_PANE"
+if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+    'try again' --assume-hour >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/send-resume.out")" 'resumed=no'
+check contains "$(cat "$TMP/send-resume.out")" 'is running; --resume is for a stopped session'
+check test -z "$(cat "$FAKE_DIR/launch")"
+check test ! -s "$FAKE_DIR/sent"
+fake_clear
+
+# An expired paid hour needs an explicit yes: the relaunch is a new admission
+# and a new charge, and nothing is launched without --new-hour.
+printf 'started_epoch=%s\nends_epoch=%s\n' 1000 2000 \
+    >"$SRWT/.supervisor-hour"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+    'open the PR now' >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/send-resume.out")" 'expired'
+check contains "$(cat "$TMP/send-resume.out")" '--new-hour'
+check test -z "$(cat "$FAKE_DIR/launch")"
+check test ! -s "$FAKE_DIR/sent"
+
+# The same hour with --new-hour is a deliberate spend and resumes.
+fake_clear
+if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+    'open the PR now' --new-hour >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/send-resume.out")" 'resumed=yes generation=3 sent=yes'
 
 rm -f "$FAKE_DIR/fast_sleep"
 fake_clear

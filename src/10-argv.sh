@@ -424,7 +424,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --dry-run          print the plan, change nothing
       --help             this text
 
-  spawn-freebuff-agent resume NAME [--prompt TEXT]
+  spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
+                                 [--assume-hour] [--max-sessions N]
       Relaunch Freebuff in the worktree that is already there, on the branch
       it is already on: no new worktree, no new branch, and .supervisor.log
       is kept and appended to. It is the way back into a run the vendor let
@@ -435,11 +436,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       file and both suites, commit, push, open the PR against main and write
       .agent-result. Readiness and submission are proven exactly as start
       does, and a failed resume is named the same way (ready=no reason=...,
-      sent=no). On success it prints
-      resumed=yes name=... branch=... worktree=...
+      sent=no). The previous .agent-result is archived as
+      .agent-result.<generation> and .task.md gets generation=N, so the new
+      run cannot be read as the old one. On success it prints
+      resumed=yes name=... branch=... worktree=... generation=N
       A live session is refused (use send), and so is a worktree with no
       commit of its own and a clean tree (nothing to resume).
+      The hour is guarded like reuse: an expired window needs --new-hour (a
+      new admission and a new charge), and an unknown one needs
+      --assume-hour.
       --prompt TEXT      send this message instead of the resume brief
+      --new-hour         allow a resume after the paid hour expired, which
+                         is a new admission and a new charge
+      --assume-hour      allow a resume when no paid-hour window is known
+      --max-sessions N   jitter the send when N > 1, like start
       --ready-timeout N  as start (default: 120)
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
@@ -687,6 +697,17 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       concurrent-session, hours or released-session overlay instead of typing
       into it; a released pane is refused with reason=released and the hint
       that names --retry-released. `send --new ...` is an alias for reuse.
+
+  spawn-freebuff-agent send NAME --resume TEXT [--new-hour] [--assume-hour]
+                                               [--max-sessions N]
+      Follow up a finished run: relaunch the session in its existing worktree
+      and branch and type TEXT as the first message, with the same readiness
+      and submission proofs a launch has. The generation is bumped and the
+      previous .agent-result archived, as reuse does. It prints
+      send=fb-NAME resumed=yes generation=N sent=yes proof=turn-began
+      A live session is not resumed (use a plain send); it prints
+      resumed=no and stops. The hour is guarded as resume: an expired window
+      needs --new-hour and an unknown one needs --assume-hour.
 
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
