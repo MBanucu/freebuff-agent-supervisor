@@ -387,6 +387,111 @@ record_writer() {
     return 0
 }
 
+record_cast_read() {
+    # record_cast_read FILE -> the cast's raw bytes, decompressing the gzip
+    # copy stop leaves. gzip is optional everywhere else, so a machine that
+    # cannot decompress says why instead of replaying a binary file.
+    local file=${1-}
+    [ -n "$file" ] && [ -f "$file" ] || return 1
+    case "$file" in
+        *.gz)
+            command -v gzip >/dev/null 2>&1 || {
+                printf 'gzip is required to read %s\n' "$file" >&2
+                return 1
+            }
+            gzip -dc -- "$file"
+            ;;
+        *) cat -- "$file" ;;
+    esac
+}
+
+record_cast_text() {
+    # record_cast_text FILE [LINES] -> the output bytes the cast recorded, in
+    # event order, with json_str's escapes decoded. Marker events and the
+    # header carry no output and are skipped. LINES keeps the last LINES lines
+    # for an excerpt. This is a reader, never a writer: the cast on disk stays
+    # exactly as the pane wrote it.
+    local file=${1-} lines=${2-} text
+    text=$(record_cast_read "$file") || return 1
+    text=$(printf '%s\n' "$text" | awk '
+        function hex(h,   i, n, d) {
+            n = 0
+            h = tolower(h)
+            for (i = 1; i <= length(h); i++) {
+                d = index("0123456789abcdef", substr(h, i, 1)) - 1
+                if (d < 0) return -1
+                n = n * 16 + d
+            }
+            return n
+        }
+        /^\[[0-9]+\.[0-9]+, "o", / {
+            s = $0
+            sub(/^\[[0-9]+\.[0-9]+, "o", /, "", s)
+            sub(/\]$/, "", s)
+            s = substr(s, 2, length(s) - 2)
+            out = ""
+            while (length(s) > 0) {
+                c = substr(s, 1, 1)
+                if (c != "\\") { out = out c; s = substr(s, 2); continue }
+                e = substr(s, 2, 1)
+                s = substr(s, 3)
+                if (e == "n") out = out "\n"
+                else if (e == "t") out = out "\t"
+                else if (e == "r") out = out "\r"
+                else if (e == "b") out = out sprintf("%c", 8)
+                else if (e == "f") out = out sprintf("%c", 12)
+                else if (e == "u") {
+                    out = out sprintf("%c", hex(substr(s, 1, 4)))
+                    s = substr(s, 5)
+                }
+                else out = out e
+            }
+            printf "%s", out
+        }
+    ')
+    if is_num "$lines" && [ "$lines" -gt 0 ]; then
+        printf '%s\n' "$text" | tail -n "$lines"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+record_disk_bytes() {
+    # record_disk_bytes -> the bytes every worktree's cast occupies. One cast
+    # per worktree: the gzip copy is what stop leaves, and the bare one is a
+    # session that is still live or a stop without gzip.
+    local wt file total=0 bytes
+    [ -d "$ROOT/.worktrees" ] || {
+        printf '0'
+        return 0
+    }
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        file=''
+        if [ -f "$wt/$RECORD_FILE.gz" ]; then
+            file="$wt/$RECORD_FILE.gz"
+        elif [ -f "$wt/$RECORD_FILE" ]; then
+            file="$wt/$RECORD_FILE"
+        fi
+        [ -n "$file" ] || continue
+        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || continue
+        total=$((total + bytes))
+    done
+    printf '%s' "$total"
+}
+
+record_mtime() {
+    # record_mtime FILE -> the file's modification time in epoch seconds. The
+    # stat and date spellings differ across a phone and a laptop, so both are
+    # tried; nothing is guessed when neither answers.
+    local file=${1-} ts
+    ts=$(stat -c %Y -- "$file" 2>/dev/null || true)
+    is_num "$ts" || ts=$(date -r "$file" +%s 2>/dev/null || true)
+    is_num "$ts" || return 1
+    printf '%s' "$ts"
+}
+
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
 start() {
