@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `start --model` names a promotional picker entry, which the frame draws with
+  `·` separators and no `•`, so a zero-hour model is selectable instead of
+  reported as missing (#271).
 - `gui --serve` always states whether terminal links are on, off or missing —
   naming the ttyd it found — and probes ttyd on every render, so a binary
   installed under a running server shows up at the next reload (#254).

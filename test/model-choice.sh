@@ -120,6 +120,29 @@ check contains "$(cat "$REPO/.worktrees/test-model-fast/.supervisor.log")" \
 # Choosing a model is a step before the brief, not a replacement for it.
 check grep -qF 'Read the file .task.md' "$FAKE_DIR/sent"
 
+# ---- a promotional entry, which draws no bullet (#271) ----
+
+# The box draws `Solar Pro 4 · Upstage flagship · Promotional`: no `•`, so the
+# entry used to be dropped and `--model 'Solar Pro 4'` refused while the marker
+# sat on the name. These are the zero-hour models an empty account needs.
+printf '%s\n' "$MODEL_PROMO_PICKER_PANE" >"$FAKE_DIR/picker_pane"
+printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
+pane_hours "$FAKE_DIR/picker_pane" 5/21
+fresh
+if bash "$TOOL" --root "$REPO" start --issue 1118 --name test-model-promo \
+    --branch test/model-promo --title T --url U --model 'Solar Pro 4' \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+out=$(cat "$TMP/start.out")
+check contains "$out" 'model=Solar Pro 4 price=free'
+check contains "$out" 'sent=yes'
+check contains "$(cat "$REPO/.worktrees/test-model-promo/.supervisor.log")" \
+    'model=Solar Pro 4 price=free'
+# The promotional line is the price the frame draws, not a name.
+check test -z "$(printf '%s\n' "$out" | grep -F 'Promotional' || true)"
+# Back to the standard frame, which the sections below start from.
+picker_on
+
 # ---- a model the picker prices at two hours ----
 
 fresh
