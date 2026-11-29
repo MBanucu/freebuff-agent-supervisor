@@ -43,6 +43,8 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    replay) replay "$@" ;;
+    recordings) recordings "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;

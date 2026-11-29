@@ -71,12 +71,13 @@
 #     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
 #     record_geometry, record_header, record_write_state, record_state,
 #     record_log, record_detach, record_annotate_result, record_finish,
-#     record_marker, record_writer
+#     record_marker, record_writer, record_cast_read, record_cast_text,
+#     record_disk_bytes, record_mtime
 #   start and resume:
 #     start, resume, worktree_has_own_commits
 #   status, list, sessions, hours and models:
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
-#     worktree_branch, status, list_agents,
+#     worktree_branch, status, recordings_scan, replay, recordings, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
@@ -84,7 +85,8 @@
 #   the state monitor:
 #     monitor_field, monitor_history, monitor_first_seen, monitor_record,
 #     monitor_print, monitor_append, monitor_window, monitor_evidence,
-#     monitor_scan, monitor, redact_escape, redact_window, state_issue_note,
+#     monitor_scan, monitor, redact_escape, redact_text, redact_window,
+#     state_issue_note,
 #     state_issue_ledger, state_issue_known, state_issue_record,
 #     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
 #     state_issue_version, state_issue_body, state_issue_file
@@ -628,6 +630,35 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   launch should pick from when the account's hours are short
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
+
+  spawn-freebuff-agent replay NAME [--text] [--unredacted]
+      Print what the session cast recorded, in event order. The cast is a
+      complete terminal recording, so the output is redacted by default with
+      the same list the issue-filing path uses: $HOME as ~, worktree paths as
+      <worktree>, emails as <email>, bearer tokens, authToken values, sk- keys
+      and long hex or base64 runs as <token>, and accessTier/email fields
+      blanked. The file on disk is never changed. --text is the only mode and
+      is accepted explicitly for scripts.
+      --unredacted
+                  print the raw bytes for a local replay. This is never
+                  implied by another flag: it warns on stderr and names
+                  itself in the first output line.
+
+  spawn-freebuff-agent recordings [NAME] [--json]
+  spawn-freebuff-agent recordings --prune --older-than N
+  spawn-freebuff-agent recordings --prune --max-bytes N
+      List the session casts under .worktrees/, one line each with name,
+      record, bytes, age_seconds and live, then casts=<n> total_bytes=<n>:
+      the disk the casts alone occupy, so a phone filling up is visible.
+      NAME limits the list to one worktree. --json emits the rows as one
+      object with count, total_bytes and a short redacted excerpt per cast.
+      --prune deletes casts only, oldest first, and prints
+      pruned=N bytes=M kept=K. It never deletes a live session's cast, a
+      worktree or .supervisor.log. --older-than N deletes casts older than N
+      days; --max-bytes N deletes oldest first until the casts are under the
+      cap and never deletes the newest one. stop leaves every cast in place:
+      retention is this explicit command, so a cron line such as
+      `recordings --prune --older-than 14` is the operator's choice.
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
@@ -4718,6 +4749,111 @@ record_writer() {
     return 0
 }
 
+record_cast_read() {
+    # record_cast_read FILE -> the cast's raw bytes, decompressing the gzip
+    # copy stop leaves. gzip is optional everywhere else, so a machine that
+    # cannot decompress says why instead of replaying a binary file.
+    local file=${1-}
+    [ -n "$file" ] && [ -f "$file" ] || return 1
+    case "$file" in
+        *.gz)
+            command -v gzip >/dev/null 2>&1 || {
+                printf 'gzip is required to read %s\n' "$file" >&2
+                return 1
+            }
+            gzip -dc -- "$file"
+            ;;
+        *) cat -- "$file" ;;
+    esac
+}
+
+record_cast_text() {
+    # record_cast_text FILE [LINES] -> the output bytes the cast recorded, in
+    # event order, with json_str's escapes decoded. Marker events and the
+    # header carry no output and are skipped. LINES keeps the last LINES lines
+    # for an excerpt. This is a reader, never a writer: the cast on disk stays
+    # exactly as the pane wrote it.
+    local file=${1-} lines=${2-} text
+    text=$(record_cast_read "$file") || return 1
+    text=$(printf '%s\n' "$text" | awk '
+        function hex(h,   i, n, d) {
+            n = 0
+            h = tolower(h)
+            for (i = 1; i <= length(h); i++) {
+                d = index("0123456789abcdef", substr(h, i, 1)) - 1
+                if (d < 0) return -1
+                n = n * 16 + d
+            }
+            return n
+        }
+        /^\[[0-9]+\.[0-9]+, "o", / {
+            s = $0
+            sub(/^\[[0-9]+\.[0-9]+, "o", /, "", s)
+            sub(/\]$/, "", s)
+            s = substr(s, 2, length(s) - 2)
+            out = ""
+            while (length(s) > 0) {
+                c = substr(s, 1, 1)
+                if (c != "\\") { out = out c; s = substr(s, 2); continue }
+                e = substr(s, 2, 1)
+                s = substr(s, 3)
+                if (e == "n") out = out "\n"
+                else if (e == "t") out = out "\t"
+                else if (e == "r") out = out "\r"
+                else if (e == "b") out = out sprintf("%c", 8)
+                else if (e == "f") out = out sprintf("%c", 12)
+                else if (e == "u") {
+                    out = out sprintf("%c", hex(substr(s, 1, 4)))
+                    s = substr(s, 5)
+                }
+                else out = out e
+            }
+            printf "%s", out
+        }
+    ')
+    if is_num "$lines" && [ "$lines" -gt 0 ]; then
+        printf '%s\n' "$text" | tail -n "$lines"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+record_disk_bytes() {
+    # record_disk_bytes -> the bytes every worktree's cast occupies. One cast
+    # per worktree: the gzip copy is what stop leaves, and the bare one is a
+    # session that is still live or a stop without gzip.
+    local wt file total=0 bytes
+    [ -d "$ROOT/.worktrees" ] || {
+        printf '0'
+        return 0
+    }
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        file=''
+        if [ -f "$wt/$RECORD_FILE.gz" ]; then
+            file="$wt/$RECORD_FILE.gz"
+        elif [ -f "$wt/$RECORD_FILE" ]; then
+            file="$wt/$RECORD_FILE"
+        fi
+        [ -n "$file" ] || continue
+        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || continue
+        total=$((total + bytes))
+    done
+    printf '%s' "$total"
+}
+
+record_mtime() {
+    # record_mtime FILE -> the file's modification time in epoch seconds. The
+    # stat and date spellings differ across a phone and a laptop, so both are
+    # tried; nothing is guessed when neither answers.
+    local file=${1-} ts
+    ts=$(stat -c %Y -- "$file" 2>/dev/null || true)
+    is_num "$ts" || ts=$(date -r "$file" +%s 2>/dev/null || true)
+    is_num "$ts" || return 1
+    printf '%s' "$ts"
+}
+
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
 start() {
@@ -5764,7 +5900,7 @@ status() {
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
-    local record_name="" record_duration="" record_bytes=""
+    local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -5840,6 +5976,9 @@ status() {
     record_name=$RECORD_NAME
     record_duration=$RECORD_DURATION
     record_bytes=$RECORD_BYTES
+    # The disk report: every worktree's cast, not just this one, so a phone
+    # filling up is visible before a launch fails on space (#182).
+    cast_total=$(record_disk_bytes)
     if [ "$json" = 0 ] && [ -n "$record_name" ]; then
         printf 'record=%s duration=%s bytes=%s\n' \
             "$record_name" "${record_duration:--}" "${record_bytes:--}"
@@ -6047,6 +6186,7 @@ status() {
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
+    printf '  "cast_total_bytes": %s,\n' "$(json_nullable_num "$cast_total")"
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
@@ -6088,6 +6228,187 @@ status() {
     printf '  },\n'
     printf '  "pane": %s\n' "$(json_nullable_str "$pane")"
     printf '}\n'
+}
+
+recordings_scan() {
+    # recordings_scan [NAME] -> one tab-separated row per worktree cast:
+    # modification time, bytes, worktree name, file and live yes/no. Sorted
+    # oldest first so prune walks deletion candidates in order. A worktree has
+    # one cast: the gzip copy stop leaves, or the bare file of a live session.
+    local filter=${1:-} tmux name wt file bytes ts live rows=''
+    tmux=$(tmux_bin 2>/dev/null || true)
+    [ -d "$ROOT/.worktrees" ] || return 0
+    for wt in "$ROOT"/.worktrees/*; do
+        [ -d "$wt" ] || continue
+        name=$(basename -- "$wt")
+        valid_name "$name" || continue
+        [ -z "$filter" ] || [ "$filter" = "$name" ] || continue
+        file=''
+        if [ -f "$wt/$RECORD_FILE.gz" ]; then
+            file="$wt/$RECORD_FILE.gz"
+        elif [ -f "$wt/$RECORD_FILE" ]; then
+            file="$wt/$RECORD_FILE"
+        else
+            continue
+        fi
+        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+        is_num "$bytes" || bytes=0
+        ts=$(record_mtime "$file" 2>/dev/null || true)
+        is_num "$ts" || ts=0
+        live=no
+        if [ -n "$tmux" ] &&
+            "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            live=yes
+        fi
+        rows+="${ts}"$'\t'"${bytes}"$'\t'"${name}"$'\t'"${file}"$'\t'"${live}"$'\n'
+    done
+    [ -z "$rows" ] || printf '%s' "$rows" | sort -n -k1,1
+}
+
+replay() {
+    # replay NAME [--text] [--unredacted] -> the cast's recorded output on
+    # stdout. Redaction is on by default because a cast is a complete terminal
+    # recording: tokens, emails and home paths are in it by nature. The raw
+    # file on disk is never changed: a redacted recording is a worse witness.
+    # --unredacted is a local debugging aid, so it warns on stderr and names
+    # itself in the header; no other flag implies it.
+    local name='' unredacted=0 wt file
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --text) shift ;;
+            --unredacted) unredacted=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "replay: unsupported argument: $1" ;;
+            *) name=$1; shift ;;
+        esac
+    done
+    [ -n "$name" ] || die "replay: NAME is required"
+    valid_name "$name" || die "replay: invalid name"
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || die "replay: no worktree at $wt"
+    record_state "$wt"
+    [ -n "$RECORD_NAME" ] || die "replay: no cast for $name"
+    file="$wt/$RECORD_NAME"
+    # --text is the only mode, accepted explicitly for scripts; a bare replay
+    # behaves the same rather than printing raw asciicast JSON.
+    if [ "$unredacted" = 1 ]; then
+        printf 'replay=unredacted name=%s file=%s\n' "$name" "$RECORD_NAME"
+        printf 'replay: warning: --unredacted prints the raw cast to this terminal\n' >&2
+        record_cast_text "$file"
+    else
+        printf 'replay=redacted name=%s file=%s\n' "$name" "$RECORD_NAME"
+        record_cast_text "$file" | redact_text
+    fi
+}
+
+recordings() {
+    # recordings [NAME] [--json] [--prune [--older-than N|--max-bytes N]] ->
+    # the casts on disk, or the retention pass over them. Prune deletes casts,
+    # oldest first, and never a live session's, a worktree or a log; `stop`
+    # leaves the cast for the reviewer, and this is the explicit decision.
+    local json=0 prune=0 older='' max='' name_filter='' policy=0
+    local rows ts bytes name file live count=0 total=0 now cutoff=0
+    local pruned=0 freed=0 kept=0 newest_file='' excerpt first=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            --prune) prune=1; shift ;;
+            --older-than) older=${2:-}; shift 2 ;;
+            --max-bytes) max=${2:-}; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "recordings: unsupported argument: $1" ;;
+            *) name_filter=$1; shift ;;
+        esac
+    done
+    if [ -n "$name_filter" ]; then
+        valid_name "$name_filter" || die "recordings: invalid name"
+    fi
+    if [ -n "$older" ]; then
+        is_num "$older" || die "recordings: --older-than must be a number"
+        policy=$((policy + 1))
+    fi
+    if [ -n "$max" ]; then
+        is_num "$max" || die "recordings: --max-bytes must be a number"
+        policy=$((policy + 1))
+    fi
+    if [ "$prune" = 1 ]; then
+        [ "$policy" -eq 1 ] ||
+            die "recordings: --prune needs --older-than N or --max-bytes N"
+    elif [ "$policy" -gt 0 ]; then
+        die "recordings: --older-than and --max-bytes need --prune"
+    fi
+    rows=$(recordings_scan "$name_filter")
+    count=$(printf '%s\n' "$rows" | grep -c . || true)
+    total=$(record_disk_bytes)
+    is_num "$count" || count=0
+    is_num "$total" || total=0
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=0
+
+    if [ "$prune" = 1 ]; then
+        [ -z "$older" ] || cutoff=$((now - older * 86400))
+        # The newest cast is never deleted by the byte cap: the newest witness
+        # is the one a reviewer is about to read.
+        newest_file=$(printf '%s\n' "$rows" |
+            awk -F '\t' 'NF { f = $4 } END { print f }')
+        while IFS=$'\t' read -r ts bytes name file live; do
+            [ -n "$file" ] || continue
+            if [ "$live" = yes ]; then
+                printf 'prune=skipped reason=live name=%s\n' "$name"
+                continue
+            fi
+            if [ -n "$older" ]; then
+                is_num "$ts" || ts=0
+                [ "$ts" -lt "$cutoff" ] || continue
+            else
+                [ "$total" -gt "$max" ] || continue
+                [ "$file" != "$newest_file" ] || continue
+            fi
+            rm -f -- "$file" 2>/dev/null || continue
+            printf 'prune=deleted name=%s bytes=%s\n' "$name" "$bytes"
+            pruned=$((pruned + 1))
+            freed=$((freed + bytes))
+            total=$((total - bytes))
+            [ "$total" -ge 0 ] || total=0
+        done < <(printf '%s\n' "$rows")
+        kept=$((count - pruned))
+        [ "$kept" -ge 0 ] || kept=0
+        if [ "$json" = 1 ]; then
+            printf '{"pruned":%s,"bytes":%s,"kept":%s}\n' \
+                "$pruned" "$freed" "$kept"
+        else
+            printf 'pruned=%s bytes=%s kept=%s\n' "$pruned" "$freed" "$kept"
+        fi
+        return 0
+    fi
+
+    if [ "$json" = 1 ]; then
+        printf '{\n  "recordings": [\n'
+        while IFS=$'\t' read -r ts bytes name file live; do
+            [ -n "$file" ] || continue
+            excerpt=$(record_cast_text "$file" 12 2>/dev/null | redact_text || true)
+            [ "$first" = 1 ] || printf ',\n'
+            first=0
+            [ "$ts" -le "$now" ] || ts=$now
+            printf '    {"name": %s, "record": %s, "bytes": %s, "age_seconds": %s, "live": %s, "excerpt": %s}' \
+                "$(json_str "$name")" "$(json_str "${file##*/}")" \
+                "$(json_nullable_num "$bytes")" \
+                "$(json_nullable_num "$((now - ts))")" \
+                "$([ "$live" = yes ] && printf true || printf false)" \
+                "$(json_str "$excerpt")"
+        done < <(printf '%s\n' "$rows")
+        printf '\n  ],\n  "count": %s,\n  "total_bytes": %s\n}\n' \
+            "$count" "$total"
+        return 0
+    fi
+
+    while IFS=$'\t' read -r ts bytes name file live; do
+        [ -n "$file" ] || continue
+        [ "$ts" -le "$now" ] || ts=$now
+        printf 'name=%s record=%s bytes=%s age_seconds=%s live=%s\n' \
+            "$name" "${file##*/}" "$bytes" "$((now - ts))" "$live"
+    done < <(printf '%s\n' "$rows")
+    printf 'casts=%s total_bytes=%s\n' "$count" "$total"
 }
 
 list_agents() {
@@ -7591,16 +7912,25 @@ redact_escape() {
     printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\]/\\&/g'
 }
 
-redact_window() {
-    # redact_window (stdin) -> text fit to leave the machine: $HOME becomes
-    # ~, a worktree path <worktree>, an email <email>, and a long hex or
-    # base64 run <token>. Paths are replaced by their literal text, so no
-    # character in a real path is ever read as a pattern. Only the reported
-    # window should come through here; the fingerprint travels in the marker.
+redact_text() {
+    # redact_text (stdin) -> text fit to leave the machine. This is the one
+    # redaction list, shared by the issue-filing window and by every cast read
+    # (replay and recordings excerpts), so a pattern added here cannot protect
+    # one path only. $HOME becomes ~, a worktree path <worktree>, an email
+    # <email>, a bearer token, an authToken value, an sk- key, a long hex or
+    # base64 run <token>, and the account's accessTier/email fields are
+    # blanked. Paths are replaced by their literal text, so no character in a
+    # real path is ever read as a pattern.
     local -a rules=(-e 's/[[:space:]]+$//'
+        -e 's/([Bb]earer)[[:space:]]+[A-Za-z0-9._~+/=-]+/\1 <token>/g'
+        -e 's/"authToken"[[:space:]]*:[[:space:]]*"[^"]*"/"authToken": "<token>"/g'
+        -e 's/"accessTier"[[:space:]]*:[[:space:]]*"[^"]*"/"accessTier": "<redacted>"/g'
+        -e 's/"email"[[:space:]]*:[[:space:]]*"[^"]*"/"email": "<email>"/g'
+        -e 's/(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}/\1<token>/g'
         -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}/<email>/g'
         -e 's/[0-9a-fA-F]{16,}/<token>/g'
-        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g')
+        -e 's|[A-Za-z0-9+/]{32,}={0,2}|<token>|g'
+        -e 's|/data/data/com[.]termux/files/home|~|g')
     local home root
     home="${HOME:-}"
     root=$(redact_escape "$ROOT/.worktrees")
@@ -7611,6 +7941,12 @@ redact_window() {
         rules=(-e "s|$(redact_escape "$home")|~|g" "${rules[@]}")
     fi
     sed -E "${rules[@]}"
+}
+
+redact_window() {
+    # redact_window (stdin) -> the issue-filing window. Only the reported
+    # window should come through here; the fingerprint travels in the marker.
+    redact_text
 }
 
 state_issue_note() {
@@ -9405,6 +9741,8 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    replay) replay "$@" ;;
+    recordings) recordings "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;

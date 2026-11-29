@@ -300,3 +300,128 @@ if bash "$TOOL" --root "$REPO" stop test-mark >/dev/null 2>&1; then rc=0; else r
 PATH=$_record_path_before
 export PATH
 unset FREEBUFF_ASCIINEMA
+
+# ---- replay redacts on read and never touches the file (#182) ---- #
+
+# The restored PATH is the suite's, not this area's; the launch path still
+# needs the fake stty it was given at the top.
+PATH="$TMP/bin:$PATH"
+export PATH
+fake_clear
+: >"$FAKE_DIR/ready"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
+if launch_brief test-redact 2110 --no-gh --record=builtin >"$TMP/redact-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_REDACT="$REPO/.worktrees/test-redact"
+CAST_REDACT="$WT_REDACT/$RECORD_FILE"
+SECRET_TOKEN='Bearer abcdef1234567890'
+SECRET_SK='sk-live-0123456789abcdef'
+SECRET_JSON='{"authToken":"tok-secret-value","accessTier":"full","email":"acct@example.com"}'
+SECRET_TERMUX='/data/data/com.termux/files/home/private'
+SECRET_MAIL='dev@example.com'
+SECRET_TEXT="$SECRET_TOKEN
+$SECRET_SK
+$SECRET_JSON
+home: $HOME/secret/path termux: $SECRET_TERMUX mail: $SECRET_MAIL"
+fake_pipe_write "$SECRET_TEXT"$'\n'
+raw_before=$(cksum "$CAST_REDACT")
+
+if bash "$TOOL" --root "$REPO" replay test-redact --text >"$TMP/redact-replay.out" 2>"$TMP/redact-replay.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+redacted=$(cat "$TMP/redact-replay.out")
+check contains "$redacted" 'replay=redacted name=test-redact'
+check contains "$redacted" 'Bearer <token>'
+check contains "$redacted" '"authToken": "<token>"'
+check contains "$redacted" '"accessTier": "<redacted>"'
+check contains "$redacted" '"email": "<email>"'
+check contains "$redacted" '<token>'
+check contains "$redacted" '<email>'
+check contains "$redacted" '~/secret/path'
+check contains "$redacted" 'termux: ~/private'
+case "$redacted" in
+    *abcdef1234567890*|*sk-live-*|*tok-secret-value*|*acct@example.com*|*dev@example.com*|*"$SECRET_TERMUX"*) check false ;;
+    *) check true ;;
+esac
+check test "$(cksum "$CAST_REDACT")" = "$raw_before"
+check test -z "$(cat "$TMP/redact-replay.err")"
+
+# --unredacted is explicit, warns on stderr and says so in the header.
+if bash "$TOOL" --root "$REPO" replay test-redact --unredacted >"$TMP/raw-replay.out" 2>"$TMP/raw-replay.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/raw-replay.out")" 'replay=unredacted name=test-redact'
+check contains "$(cat "$TMP/raw-replay.out")" "$SECRET_TOKEN"
+check contains "$(cat "$TMP/raw-replay.out")" "$SECRET_SK"
+check contains "$(cat "$TMP/raw-replay.err")" 'warning:'
+check test "$(cksum "$CAST_REDACT")" = "$raw_before"
+
+# recordings --json carries the excerpt redacted and the disk total.
+out=$(bash "$TOOL" --root "$REPO" recordings --json)
+check json_ok "$out"
+check contains "$out" '"recordings":'
+check contains "$out" '"total_bytes":'
+check contains "$out" '"name": "test-redact"'
+check contains "$out" '<token>'
+out=$(bash "$TOOL" --root "$REPO" recordings test-redact)
+check contains "$out" 'name=test-redact record=session.cast'
+check contains "$out" 'casts=1 total_bytes='
+out=$(bash "$TOOL" --root "$REPO" status test-redact --no-gh --json)
+check json_ok "$out"
+check contains "$out" '"cast_total_bytes": '
+check test "$(sed -n 's/.*"cast_total_bytes": \([0-9][0-9]*\).*/\1/p' <<<"$out")" -gt 0
+if bash "$TOOL" --root "$REPO" stop test-redact >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
+# ---- recordings --prune: older-than deletes old casts, keeps a live one ---- #
+
+PRUNE_REPO="$TMP/prune-repo"
+mkdir -p "$PRUNE_REPO/.worktrees/test-old" "$PRUNE_REPO/.worktrees/test-older" \
+    "$PRUNE_REPO/.worktrees/test-new" "$PRUNE_REPO/.worktrees/test-live"
+for rec in test-old test-older test-new test-live; do
+    head -c 120 /dev/zero | tr '\0' x >"$PRUNE_REPO/.worktrees/$rec/$RECORD_FILE"
+done
+touch -d '8 days ago' "$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE"
+touch -d '30 days ago' "$PRUNE_REPO/.worktrees/test-older/$RECORD_FILE"
+touch -d '1 day ago' "$PRUNE_REPO/.worktrees/test-new/$RECORD_FILE"
+touch -d '1 day ago' "$PRUNE_REPO/.worktrees/test-live/$RECORD_FILE"
+fake_session test-live "$IDLE_PANE"
+out=$(bash "$TOOL" --root "$PRUNE_REPO" recordings --prune --older-than 7)
+check contains "$out" 'pruned=2 bytes='
+check contains "$out" 'kept=2'
+check test ! -e "$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE"
+check test ! -e "$PRUNE_REPO/.worktrees/test-older/$RECORD_FILE"
+check test -f "$PRUNE_REPO/.worktrees/test-new/$RECORD_FILE"
+check test -f "$PRUNE_REPO/.worktrees/test-live/$RECORD_FILE"
+check contains "$out" 'prune=skipped reason=live name=test-live'
+check test -z "$(grep 'name=test-live$' <<<"$(grep '^prune=deleted' <<<"$out" || true)" || true)"
+
+# ---- recordings --prune --max-bytes stops at the cap and keeps the newest ---- #
+
+CAP_REPO="$TMP/cap-repo"
+mkdir -p "$CAP_REPO/.worktrees/test-cap-old" \
+    "$CAP_REPO/.worktrees/test-cap-mid" "$CAP_REPO/.worktrees/test-cap-new"
+for rec in test-cap-old test-cap-mid test-cap-new; do
+    head -c 300 /dev/zero | tr '\0' x >"$CAP_REPO/.worktrees/$rec/$RECORD_FILE"
+done
+touch -d '3 days ago' "$CAP_REPO/.worktrees/test-cap-old/$RECORD_FILE"
+touch -d '2 days ago' "$CAP_REPO/.worktrees/test-cap-mid/$RECORD_FILE"
+touch -d '1 day ago' "$CAP_REPO/.worktrees/test-cap-new/$RECORD_FILE"
+fake_clear
+out=$(bash "$TOOL" --root "$CAP_REPO" recordings --prune --max-bytes 100)
+check contains "$out" 'pruned=2 bytes=600 kept=1'
+check test ! -e "$CAP_REPO/.worktrees/test-cap-old/$RECORD_FILE"
+check test ! -e "$CAP_REPO/.worktrees/test-cap-mid/$RECORD_FILE"
+check test -f "$CAP_REPO/.worktrees/test-cap-new/$RECORD_FILE"
+check test -z "$(grep 'name=test-cap-new$' <<<"$(grep '^prune=deleted' <<<"$out" || true)" || true)"
+# A cap below one cast still leaves the newest witness in place.
+mkdir -p "$CAP_REPO/.worktrees/test-cap-only"
+head -c 300 /dev/zero | tr '\0' x >"$CAP_REPO/.worktrees/test-cap-only/$RECORD_FILE"
+touch -d '1 hour ago' "$CAP_REPO/.worktrees/test-cap-only/$RECORD_FILE"
+out=$(bash "$TOOL" --root "$CAP_REPO" recordings --prune --max-bytes 0)
+check test -f "$CAP_REPO/.worktrees/test-cap-only/$RECORD_FILE"
+check test ! -e "$CAP_REPO/.worktrees/test-cap-new/$RECORD_FILE"
+check contains "$out" 'pruned=1 bytes=300 kept=1'
+
+# Leave the suite's PATH as it was for the areas after this one.
+PATH="$_record_path_before"
+export PATH
