@@ -666,6 +666,13 @@ STRIKE_PANE='Freebuff did not send this message to the model. It breaks the usag
 │  ▍Enter a coding task or / for commands
 ╰──────────────────╯
  DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: New chat'
+# Agent prose that quotes the refusal vocabulary while the turn is in flight
+# (#63): the thinking paragraph is a mention of the policy, not the vendor's
+# answer, and the busy marker below it is the evidence.
+POLICY_PROSE_PANE='The refusal docs mention the concurrent-session limit and "Not enough hours" for the day.
+thinking...                                      12s  ■ Esc
+╭──────────────────╮
+│  ▍Add to the current task (/ for commands)'
 # The account budget line is part of the same refusal vocabulary.
 BUDGET_PANE='Your account budget for today is exhausted.
 ╭──────────────────╮
