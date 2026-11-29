@@ -8687,7 +8687,18 @@ redact_text() {
     root=$(redact_escape "$ROOT/.worktrees")
     # The worktree rule runs first: a checkout under HOME would otherwise be
     # redacted to a path shaped like ~/... instead of <worktree>.
-    rules=(-e "s|($root)/[^/[:space:]]*|<worktree>|g" "${rules[@]}")
+    #
+    # The window is normalised before it is redacted, and the normaliser
+    # rewrites a digit run carrying a unit (a scratch suffix ending in "6s",
+    # say) to <time>. The literal $ROOT/.worktrees rule then misses a path
+    # whose prefix was rewritten and the raw worktree name leaves the machine
+    # (#212), so two more rules match a path before /.worktrees/ whatever its
+    # prefix: the key= form first (it keeps the key), then a bare path after a
+    # space. The second uses # as its delimiter because sed reads an unescaped
+    # | as the end of the s command, not as alternation.
+    rules=(-e 's|=[^[:space:]]*/[.]worktrees/[^/[:space:]]*|=<worktree>|g' \
+        -e 's#(^|[[:space:]])[^[:space:]]*/[.]worktrees/[^/[:space:]]*#\1<worktree>#g' \
+        -e "s|($root)/[^/[:space:]]*|<worktree>|g" "${rules[@]}")
     if [ -n "$home" ]; then
         rules=(-e "s|$(redact_escape "$home")|~|g" "${rules[@]}")
     fi
