@@ -108,21 +108,25 @@ if run_areas_suite --no-wait --areas nope; then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check contains "$areas_err" 'unknown area: nope'
 
-# `--areas monitor` is the real area from the issue: it runs on its own through
-# the real runner and prints the area-only count, not the suite's. It uses a
-# lock of its own so it does not wait on this suite.
-monitor_rc=0
-FB_SUITE_LOCK_DIR="$TMP/areas-monitor-lock" \
-    bash "$ROOT/spawn-freebuff-agent-test.sh" --no-wait --areas monitor \
-    >"$TMP/areas-monitor.out" 2>"$TMP/areas-monitor.err" || monitor_rc=$?
-monitor_out=$(cat "$TMP/areas-monitor.out")
-monitor_err=$(cat "$TMP/areas-monitor.err")
-check test "$monitor_rc" -eq 0
-check contains "$monitor_err" 'areas=monitor source=areas'
-check test "$(printf '%s' "$monitor_out" | grep -c '^ok [0-9][0-9]* checks$')" -eq 1
-# monitor has more checks than the three-check fixture, so this is not the
-# whole suite and not the fixture either.
-check test "$(printf '%s' "$monitor_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
+# `--areas build-sync` is the real area from the issue: it runs on its own
+# through the real runner and prints the area-only count, not the suite's. The
+# area does not have to be `monitor`: the proof is "more checks than the
+# three-check fixture", and build-sync is the cheapest real area (21 checks,
+# 2.7 s on the phone), so this costs seconds instead of a second monitor run
+# (#219). It needs no python3, unlike export. It uses a lock of its own so it
+# does not wait on this suite.
+buildsync_rc=0
+FB_SUITE_LOCK_DIR="$TMP/areas-buildsync-lock" \
+    bash "$ROOT/spawn-freebuff-agent-test.sh" --no-wait --areas build-sync \
+    >"$TMP/areas-buildsync.out" 2>"$TMP/areas-buildsync.err" || buildsync_rc=$?
+buildsync_out=$(cat "$TMP/areas-buildsync.out")
+buildsync_err=$(cat "$TMP/areas-buildsync.err")
+check test "$buildsync_rc" -eq 0
+check contains "$buildsync_err" 'areas=build-sync source=areas'
+check test "$(printf '%s' "$buildsync_out" | grep -c '^ok [0-9][0-9]* checks$')" -eq 1
+# build-sync has 21 checks today, more than the three-check fixture, so this is
+# neither the whole suite nor the fixture. A two-check area would fail here.
+check test "$(printf '%s' "$buildsync_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
     -gt 3
 
 # --changed end to end: a working-tree edit in the scratch tree selects its
