@@ -15,7 +15,7 @@ starts a real agent.
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `95-replay.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
-| `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
+| `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
@@ -153,6 +153,15 @@ reports a run that checked nothing; a docs-only diff prints `areas=none`.
 `--areas nope` exits 2 and names the area. An area-only run takes the same
 lock and header, prints the area-only `ok N checks` line and exits 1 on a
 failed check. The whole pair is still the commit gate and what CI runs.
+
+Every run also says what it cost, on stderr: one `area=<name> checks=N
+seconds=S` line as each area finishes, then `suite=cli areas=N checks=N
+seconds=S`. `--areas` and `--changed` report the same way, so an area-only run
+says what it cost too. stdout keeps the single `ok N checks` line, so nothing
+that reads the suite has to change. The seconds are wall clock, so a loaded
+machine shows inflated ones: they are for finding the slow area — a regression
+names its area instead of adding a minute to a number — and never a gate
+(#218).
 
 Both runners take a shared lock
 (`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so worktrees that start a suite

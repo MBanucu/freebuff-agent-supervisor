@@ -96,6 +96,13 @@ check test "$rc" -eq 0
 check contains "$areas_out" 'ok 3 checks'
 check contains "$areas_err" 'areas=passfixture source=areas'
 
+# #218: the area run says what it cost on stderr, and stdout is untouched: one
+# `area=` line carrying the fixture's own count, one `suite=` line for the run.
+check test "$(printf '%s\n' "$areas_out" | tail -n 1)" = 'ok 3 checks'
+check test "$(printf '%s\n' "$areas_err" |
+    grep -cE '^area=passfixture checks=3 seconds=[0-9]+$')" -eq 1
+check contains "$areas_err" 'suite=cli areas=1 checks=3 seconds='
+
 # A failing area still fails the runner: failed=0 is a promise of the area run,
 # not a summary that always says ok.
 if run_areas_suite --no-wait --areas failfixture; then rc=0; else rc=$?; fi
