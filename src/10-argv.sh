@@ -595,8 +595,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       text: that is sent=yes proof=queued queued=yes, not a failure. A pane on
       the concurrent-session, hours or released-session overlay is refused
       instead of typed into; a released pane is refused with reason=released
-      and the hint that names --retry-released. `send --new ...` is an alias
-      for reuse. --json emits name, sent, proof, queued, reason and chars.
+      and the hint that names --retry-released. `send --new ...` is an
+      alias for reuse. --json emits name, sent, proof, queued, reason and
+      chars.
       --file PATH         read the text from PATH instead of the argument
       --stdin             read the text from standard input (one message)
       --submit-timeout N  seconds after the Enter to see the text accepted
