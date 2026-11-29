@@ -820,6 +820,191 @@ if [ -n "$watch_base" ]; then
     check test "$closed" -eq 1
 fi
 
+# ---- the capture is text, and the wrap is the stylesheet's job (#251) ----
+# A pane carries escape sequences, markup that looks live and one line far
+# wider than the page. The view is text: the escapes never reach the page, the
+# markup is escaped, the whole long line arrives (the server does not cut it),
+# and the stylesheet wraps it instead of a server-side truncation.
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+long_line="LONG-LINE-$(printf 'x%.0s' {1..1200})"
+printf '\033[1;31mred\033[0m <script>alert(1)</script> & keep\n%s\n' \
+    "$long_line" >"$FAKE_DIR/pane"
+start_server paneview --session-refresh 1 || true
+paneview_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+check test "$(sed -n 's/^session_refresh=//p' "$TMP/paneview.out")" = 1
+code=$(curl -sS --max-time 10 -o "$TMP/paneview.html" \
+    -D "$TMP/paneview.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$paneview_base/session/test-999" || true)
+check test "$code" = 200
+paneview_page=$(cat "$TMP/paneview.html")
+check contains "$paneview_page" \
+    'red &lt;script&gt;alert(1)&lt;/script&gt; &amp; keep'
+check test "$(LC_ALL=C grep -c $'\033' "$TMP/paneview.html" || true)" = 0
+# The line reached the page whole: a cut would be the server enforcing a
+# width, and the stylesheet below is where a width belongs.
+check contains "$paneview_page" "$long_line"
+check contains "$paneview_page" \
+    '.action-page pre.pane { overflow-wrap: anywhere'
+check contains "$paneview_page" 'white-space: pre-wrap'
+check contains "$paneview_page" '<meta http-equiv="refresh" content="1">'
+check contains "$paneview_page" 'This view reloads every 1 s.'
+
+# ---- ?lines= is the view's own bound: 55 default, capped at 300 (#251) ----
+# The fake tmux records the tails captures ask for, so these are the numbers
+# that reached tmux, not an inference from the page's height. The file is
+# cleared per request: the view captures first and its header `status` read
+# captures after it, so the first line is the view's own bound.
+# want|query: no query is the default, the last row is the cap's own case
+# (the URL asks for the whole scrollback).
+for lines_case in '55|' '7|?lines=7' '300|?lines=100000'; do
+    want=${lines_case%%|*}
+    rm -f "$FAKE_DIR/capture_s"
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+        -H "Authorization: Bearer $TOKEN" \
+        "$paneview_base/session/test-999${lines_case#*|}" || true)
+    check test "$code" = 200
+    check test "$(head -n 1 "$FAKE_DIR/capture_s" 2>/dev/null || true)" \
+        = "-$want"
+done
+# Zero is a whole number but not a tail: a capture from line 0 is the
+# scrollback, so it is refused like a non-number instead of clamped to 1.
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$paneview_base/session/test-999?lines=0" || true)
+check test "$code" = 400
+
+# ---- a card's namesake view route resolves (#248) ----
+# The dashboard heading's link lands with #248; the route that link will name
+# is checked per card here, so the link cannot be added onto a 404 or a 500.
+# A card with a worktree gets a view; an orphan without one does not, which is
+# why the renderer leaves that card unlinked.
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+fake_add_session ghost
+code=$(curl -sS --max-time 60 -o "$TMP/cards.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$paneview_base/" || true)
+check test "$code" = 200
+python3 - "$TMP/cards.html" >"$TMP/cards.tsv" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    page = handle.read()
+cards = re.findall(r'<article class="card[^"]*">(.*?)</article>', page, re.S)
+print(len(cards))
+for card in cards:
+    name = re.search(r'<h2>(?:<a href="[^"]*">)?([^<]*)(?:</a>)?</h2>', card)
+    worktree = re.search(r"<dt>worktree</dt><dd>([^<]*)</dd>", card)
+    print(name.group(1), worktree.group(1))
+PY
+check test "$(head -n 1 "$TMP/cards.tsv")" = 2
+while read -r card_name card_worktree; do
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+        -H "Authorization: Bearer $TOKEN" \
+        "$paneview_base/session/$card_name" || true)
+    if [ "$card_worktree" = yes ]; then
+        check test "$code" = 200
+    else
+        check test "$code" = 404
+    fi
+done < <(tail -n +2 "$TMP/cards.tsv")
+# And every session link the page does carry is followed: the assertion
+# #248's href lands on top of, so a link to a name with no view fails here.
+while read -r card_link; do
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+        -H "Authorization: Bearer $TOKEN" "$paneview_base$card_link" || true)
+    check test "$code" = 200
+done < <(grep -oE 'href="/session/[^"]+"' "$TMP/cards.html" |
+    sed 's/^href="//; s/"$//')
+
+# ---- auth and headers on the view route (#251) ----
+# The view is a page, but it answers like the API does: no token is 401 with
+# the scheme named, and every answer that refuses carries the full header set
+# so a refusal cannot be framed as somebody else's page.
+code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/view401.headers" \
+    -w '%{http_code}' "$paneview_base/session/test-999" || true)
+check test "$code" = 401
+check grep -qi '^WWW-Authenticate: Bearer realm="freebuff"' \
+    "$TMP/view401.headers"
+check_security_headers "$TMP/view401.headers"
+code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/view400.headers" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$paneview_base/session/test-999?lines=nope" || true)
+check test "$code" = 400
+check_security_headers "$TMP/view400.headers"
+fake_clear
+code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/view409.headers" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$paneview_base/session/test-999" || true)
+check test "$code" = 409
+check_security_headers "$TMP/view409.headers"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+check stop_server "$SERVER_PID" "$paneview_base"
+
+# ---- --session-refresh 0 drops the tag and says so (#251) ----
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+start_server refresh0 --session-refresh 0 || true
+refresh0_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+check test "$(sed -n 's/^session_refresh=//p' "$TMP/refresh0.out")" = 0
+code=$(curl -sS --max-time 10 -o "$TMP/refresh0.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$refresh0_base/session/test-999" || true)
+check test "$code" = 200
+check test "$(grep -c 'http-equiv="refresh"' "$TMP/refresh0.html" || true)" = 0
+check contains "$(cat "$TMP/refresh0.html")" 'This view does not reload.'
+check stop_server "$SERVER_PID" "$refresh0_base"
+
+# A fractional interval is refused at startup, not floored to 1 s: reloading
+# twice as often as asked is worse than saying no.
+if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+    --session-refresh 0.5 >"$TMP/session-refresh-half.out" 2>&1; then
+    half_rc=0
+else
+    half_rc=$?
+fi
+check test "$half_rc" = 2
+check contains "$(cat "$TMP/session-refresh-half.out")" \
+    "invalid int value: '0.5'"
+check contains "$(cat "$TMP/session-refresh-half.out")" '--session-refresh'
+
+# ---- a failing inventory read never reaches the view (#251) ----
+# The slow case above proves the view does not call `sessions` by timing; this
+# one proves it from the guard's own log with a `sessions` that exits 1: every
+# view answer is still the pane page, and the failing call never ran.
+fail_tool="$TMP/fail-tool"
+mkdir -p "$fail_tool"
+ln -sfn "$ROOT/gui" "$fail_tool/gui"
+: >"$TMP/fail.log"
+{
+    printf '#!/usr/bin/env bash\n'
+    printf 'printf "%%s\\n" "$*" >>"%s"\n' "$TMP/fail.log"
+    printf 'for arg in "$@"; do\n'
+    printf '    case "$arg" in\n'
+    printf '        sessions) exit 1 ;;\n'
+    printf '    esac\n'
+    printf 'done\n'
+    tail -n +2 "$TOOL"
+} >"$fail_tool/spawn-freebuff-agent"
+chmod +x "$fail_tool/spawn-freebuff-agent"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+START_TOOL="$fail_tool/spawn-freebuff-agent"
+start_server failinventory || true
+START_TOOL="$TOOL"
+fail_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/fail-view.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$fail_base/session/test-999" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/fail-view.html")" 'Enter a coding task'
+# Not one `sessions` call reached the fake, so the failing read is not on this
+# path; the header's one `status` read is, and still answers.
+check test "$(grep -cE '(^| )sessions( |$)' "$TMP/fail.log" || true)" = 0
+check test "$(grep -cE '(^| )status test-999( |$)' "$TMP/fail.log" || true)" \
+    -ge 1
+check stop_server "$SERVER_PID" "$fail_base"
+
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2
     exit 1
