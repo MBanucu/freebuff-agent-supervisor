@@ -38,6 +38,10 @@ RECORD_FILE='session.cast'
 # the session ended, the duration and size. status reads it after the cast is
 # gzipped or the worktree is the only thing left.
 RECORD_STATE='.supervisor-record'
+# The pid the builtin writer writes beside the cast, so stop can end the
+# process tmux was handed. The `.pid` suffix is already ignored by the
+# repository's .gitignore, and start excludes it in the worktree below.
+RECORD_WRITER_PID='.supervisor-record.pid'
 RECORD_MAX_BYTES=8388608
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
