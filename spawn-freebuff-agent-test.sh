@@ -35,7 +35,7 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 suite_lock_acquire 'cli suite' "${no_wait:-wait}"
 suite_header 'cli suite'
 
-for area in build-sync cli-json snapshot-gui state-evidence lifecycle-sessions \
+for area in build-sync cli-json export snapshot-gui state-evidence lifecycle-sessions \
     released brief-refusals readiness-submission wait-actions hours model-choice \
     monitor reuse record finish suite-lock; do
     # shellcheck source=/dev/null

@@ -88,6 +88,10 @@
 #     state_issue_ledger, state_issue_known, state_issue_record,
 #     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
 #     state_issue_version, state_issue_body, state_issue_file
+#   exporting a conversation:
+#     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known,
+#     chat_meta_mtime, chat_latest, chat_message_count, export_fail,
+#     export_raw, export_chat
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
@@ -629,6 +633,39 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
 
+  spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
+                                [--format md|json|txt] [--out FILE] [--raw]
+                                [--tool-output-lines N]
+      Read a session's conversation from the client's local chat store, which
+      is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
+      TUI, no network and no gh. NAME is the worktree/session name, and the
+      default chat is the newest by chat-meta.json's messagesMtimeMs,
+      falling back to the ISO8601 directory name.
+      md (default) renders user and assistant turns with their timestamps,
+      tool calls as fenced JSON, and tool output truncated to
+      --tool-output-lines; an unknown block or message variant is kept as
+      fenced JSON. json emits the normalised message array (with --all, one
+      {chat, messages} object per chat); txt is the same without markdown.
+      --chat TIMESTAMP  read this chat instead of the newest
+      --latest          the newest chat (the default)
+      --all             every chat in the project directory; already one
+                        document, or an array when --format json
+      --format F        md, json or txt (default md)
+      --out FILE        write there instead of stdout; the file is created
+                        0600 because a transcript can carry secrets
+      --raw             copy chat-messages.json untouched instead of
+                        rendering it; needs no python3
+      --tool-output-lines N
+                        tool output lines to keep in md and txt (default 40)
+      Without --out the document is stdout and the summary is stderr, so
+      `export NAME --format json | ...` stays valid JSON. Prints
+      path=... messages=... bytes=... chat=...; with --all one line per chat
+      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      NAME is not one of this repository's worktrees, 5 when the store or
+      its layout is missing (the message names the expected path), and 6 as
+      state=partial when chat-messages.json cannot be parsed after a brief
+      retry — no half-written document is emitted.
+
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model
@@ -862,6 +899,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       accepted, but a worktree-less session is stopped by plain gc now.
 
 Environment:
+  FREEBUFF_CONFIG_DIR the Freebuff config root (default:
+                      ${XDG_CONFIG_HOME:-$HOME/.config}/manicode); export and
+                      the turn log read the chat store below it
   FREEBUFF_BIN        freebuff executable (default: freebuff on PATH)
   FREEBUFF_TMUX       tmux executable (default: tmux on PATH, then nix-shell)
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on
@@ -2636,7 +2676,7 @@ classify_chrome() {
 freebuff_config_dir() {
     # freebuff_config_dir -> the client's config root. FREEBUFF_CONFIG_DIR
     # wins, as it does in the client; otherwise the client's own default.
-    printf '%s' "${FREEBUFF_CONFIG_DIR:-${HOME:-}/.config/manicode}"
+    printf '%s' "${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/manicode}"
 }
 
 turn_log_path() {
@@ -6767,6 +6807,537 @@ models() {
     printf 'models=%s session=%s\n' "$count" "$session"
 }
 
+# ---- export ----
+# Reading a session's conversation from the client's local chat store (#35).
+# The primary export path is the file Freebuff already wrote: no TUI, no
+# network call and no gh. The store is
+# <config>/projects/<name>/chats/<ISO8601>/chat-messages.json, with chat-meta
+# beside it for the newest-chat pick. Parsing JSON in bash is not reasonable,
+# so the renderer is python3; it is optional like gui --serve, and the rest of
+# the CLI never notices it is missing.
+chat_store_dir() {
+    printf '%s/projects' "$(freebuff_config_dir)"
+}
+
+chat_project_dir() {
+    # chat_project_dir NAME -> the client's project directory. The client names
+    # it basename(cwd), and a worktree name is unique, so the name is not
+    # re-derived from git here.
+    printf '%s/%s' "$(chat_store_dir)" "$(basename -- "$ROOT/.worktrees/$1")"
+}
+
+chat_chats_dir() {
+    printf '%s/chats' "$(chat_project_dir "$1")"
+}
+
+chat_known() {
+    # chat_known NAME -> 0 when the name is one of this repository's
+    # worktrees, which is what `list` enumerates. A name the tool never made is
+    # not an export target even if a stray project directory shares it.
+    [ -d "$ROOT/.worktrees/${1:-}" ]
+}
+
+chat_meta_mtime() {
+    # chat_meta_mtime CHATDIR -> chat-meta.json's messagesMtimeMs, empty when
+    # the file or the key is missing. It is one number on one line, so sed is
+    # enough; a missing value falls back to the directory name.
+    sed -n 's/.*"messagesMtimeMs"[[:space:]]*:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+        "${1-}/chat-meta.json" 2>/dev/null | head -n 1 || true
+}
+
+chat_latest() {
+    # chat_latest CHATSDIR -> the newest chat's directory name. Newest is the
+    # largest messagesMtimeMs; chats without one sort last and fall back to the
+    # name, which is the ISO8601 timestamp.
+    local chats=$1 d name mtime latest=''
+    while IFS=$'\t' read -r mtime name; do
+        latest=$name
+    done <<<"$(for d in "$chats"/*/; do
+        [ -d "$d" ] || continue
+        [ -f "$d/chat-messages.json" ] || continue
+        name=$(basename -- "$d")
+        mtime=$(chat_meta_mtime "$d")
+        printf '%s\t%s\n' "${mtime:-0}" "$name"
+    done | sort -t$'\t' -k1,1n -k2,2r)"
+    printf '%s' "$latest"
+}
+
+chat_message_count() {
+    # chat_message_count CHATDIR -> the count in chat-meta.json, or - when
+    # there is none. --raw needs a count without parsing the file it copies.
+    local n
+    n=$(sed -n 's/.*"messageCount"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+        "${1-}/chat-meta.json" 2>/dev/null | head -n 1 || true)
+    printf '%s' "${n:--}"
+}
+
+export_fail() {
+    # export_fail CODE MESSAGE -> the exit codes the issue documents, one
+    # meaning each, so a script can tell a missing chat from a missing store.
+    printf 'spawn-freebuff-agent: %s\n' "$2" >&2
+    exit "$1"
+}
+
+export_raw() {
+    # export_raw NAME FILE OUT -> copy the vendor's chat-messages.json
+    # untouched. No python3 is needed because nothing is parsed, which is the
+    # point of --raw: the caller gets the exact bytes the client wrote.
+    local name=$1 file=$2 out=$3 dir bytes count
+    dir=$(dirname -- "$file")
+    bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "${bytes:-}" || bytes=0
+    count=$(chat_message_count "$dir")
+    if [ -n "$out" ]; then
+        (umask 077 && cat -- "$file" >"$out") ||
+            die "export: cannot write $out"
+        chmod 600 "$out" 2>/dev/null || true
+        printf 'path=%s messages=%s bytes=%s chat=%s\n' \
+            "$out" "$count" "$bytes" "$name"
+    else
+        cat -- "$file" || die "export: cannot read $file"
+        printf 'path=stdout messages=%s bytes=%s chat=%s\n' \
+            "$count" "$bytes" "$name" >&2
+    fi
+}
+
+export_chat() {
+    local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
+    local tool_lines=40 projects chats d n attempt rc=0 partial=''
+    local -a chat_names=() py_args=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --chat)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --chat needs a timestamp'
+                chat=$2
+                shift 2
+                ;;
+            --latest) latest=1; shift ;;
+            --all) all=1; shift ;;
+            --format)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --format needs a value'
+                format=$2
+                format_set=1
+                shift 2
+                ;;
+            --out)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --out needs a file'
+                out=$2
+                shift 2
+                ;;
+            --raw) raw=1; shift ;;
+            --tool-output-lines)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
+                tool_lines=$2
+                shift 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "export: unknown option: $1" ;;
+            *)
+                [ -z "$name" ] || die 'export: one NAME'
+                name=$1
+                shift
+                ;;
+        esac
+    done
+
+    [ -n "$name" ] || die 'export: NAME is required'
+    valid_name "$name" || die 'export: invalid name'
+    is_num "$tool_lines" || die 'export: --tool-output-lines must be a number'
+    case "$format" in
+        md|json|txt) ;;
+        *) die 'export: --format must be md, json or txt' ;;
+    esac
+    if [ "$raw" = 1 ] && [ "$format_set" = 1 ] && [ "$format" != json ]; then
+        die 'export: --raw cannot be combined with --format md or txt'
+    fi
+    if [ "$all" = 1 ] && { [ -n "$chat" ] || [ "$latest" = 1 ]; }; then
+        die 'export: --all cannot be combined with --chat or --latest'
+    fi
+    if [ -n "$chat" ] && [ "$latest" = 1 ]; then
+        die 'export: --chat cannot be combined with --latest'
+    fi
+    if [ "$raw" = 1 ] && [ "$all" = 1 ]; then
+        die 'export: --raw cannot be combined with --all'
+    fi
+
+    chat_known "$name" ||
+        export_fail 4 "export: unknown session: $name (no worktree at $ROOT/.worktrees/$name)"
+
+    projects=$(chat_store_dir)
+    [ -d "$projects" ] ||
+        export_fail 5 "export: no chat store at $projects (expected projects/<name>/chats/<timestamp>)"
+    chats=$(chat_chats_dir "$name")
+    [ -d "$chats" ] ||
+        export_fail 5 "export: no chat layout at $chats (expected chat-messages.json per chat)"
+
+    if [ -n "$chat" ]; then
+        case "$chat" in
+            */*|.*|'') die "export: invalid chat: $chat" ;;
+        esac
+        d="$chats/$chat"
+        [ -d "$d" ] ||
+            export_fail 3 "export: no chat $chat for $name at $d"
+        [ -f "$d/chat-messages.json" ] ||
+            export_fail 5 "export: chat layout missing $d/chat-messages.json"
+        chat_names=("$chat")
+    else
+        local -a dirs=()
+        for d in "$chats"/*/; do
+            [ -d "$d" ] || continue
+            dirs+=("$(basename -- "$d")")
+        done
+        if [ "$all" = 1 ]; then
+            for n in ${dirs[@]+"${dirs[@]}"}; do
+                [ -f "$chats/$n/chat-messages.json" ] || continue
+                chat_names+=("$n")
+            done
+        else
+            n=$(chat_latest "$chats")
+            if [ -n "$n" ]; then
+                chat_names=("$n")
+            fi
+        fi
+        if [ ${#chat_names[@]} -eq 0 ]; then
+            if [ ${#dirs[@]} -gt 0 ]; then
+                export_fail 5 "export: chat layout missing under $chats (expected chat-messages.json)"
+            fi
+            export_fail 3 "export: no chat for $name at $chats"
+        fi
+    fi
+
+    if [ "$raw" = 1 ]; then
+        export_raw "$name" "$chats/${chat_names[0]}/chat-messages.json" "$out"
+        return 0
+    fi
+
+    command -v python3 >/dev/null 2>&1 ||
+        die 'export: python3 is required to read the chat store'
+
+    py_args=(--format "$format" --tool-output-lines "$tool_lines")
+    [ -n "$out" ] && py_args+=(--out "$out")
+    [ "$all" = 1 ] && py_args+=(--all)
+    for n in "${chat_names[@]}"; do
+        py_args+=(--chat "$n" --file "$chats/$n/chat-messages.json")
+    done
+
+    # A chat the agent is still writing can be read mid-write. Read once, and
+    # on a parse failure retry briefly; a file that never parses is reported
+    # as state=partial and leaves no half-written document behind.
+    for attempt in 1 2 3 4 5; do
+        rc=0
+        python3 - "${py_args[@]}" <<'PY' || rc=$?
+import json
+import os
+import sys
+
+
+def usage_error(message):
+    print('export: ' + message, file=sys.stderr)
+    sys.exit(2)
+
+
+def parse_args(argv):
+    opts = {
+        'format': 'md',
+        'tool_output_lines': 40,
+        'out': None,
+        'all': False,
+        'chats': [],
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ('--format', '--tool-output-lines', '--out', '--chat', '--file'):
+            if i + 1 >= len(argv):
+                usage_error(arg + ' needs a value')
+            value = argv[i + 1]
+            if arg == '--format':
+                opts['format'] = value
+            elif arg == '--tool-output-lines':
+                try:
+                    opts['tool_output_lines'] = int(value)
+                except ValueError:
+                    usage_error('--tool-output-lines must be a number')
+            elif arg == '--out':
+                opts['out'] = value
+            elif arg == '--chat':
+                opts['chats'].append([value, None])
+            else:
+                if not opts['chats'] or opts['chats'][-1][1] is not None:
+                    usage_error('--file without --chat')
+                opts['chats'][-1][1] = value
+            i += 2
+            continue
+        if arg == '--all':
+            opts['all'] = True
+            i += 1
+            continue
+        usage_error('unexpected argument: ' + arg)
+    if not opts['chats'] or any(path is None for _, path in opts['chats']):
+        usage_error('no chat file')
+    return opts
+
+
+def read_json(path):
+    # One read of the file this attempt renders: the caller retries a parse
+    # failure rather than merging two reads of a file that is still changing.
+    with open(path, 'rb') as handle:
+        raw = handle.read()
+    return raw, json.loads(raw.decode('utf-8'))
+
+
+def normalise_block(block):
+    if not isinstance(block, dict):
+        return {'type': 'json', 'value': block}
+    kind = block.get('type')
+    if kind == 'text':
+        content = block.get('content')
+        return {'type': 'text', 'text': content if isinstance(content, str) else ''}
+    if kind == 'tool':
+        name = block.get('toolName')
+        if not isinstance(name, str) or not name:
+            name = block.get('toolCallId') or 'tool'
+        return {
+            'type': 'tool',
+            'name': name,
+            'input': block.get('input'),
+            'output': block.get('output'),
+        }
+    if kind == 'mode-divider':
+        return {'type': 'mode-divider', 'mode': block.get('mode')}
+    # ask-user and any later vendor block: kept whole rather than dropped.
+    return {'type': 'json', 'value': block}
+
+
+ROLES = {'user': 'user', 'ai': 'assistant', 'assistant': 'assistant', 'error': 'error'}
+
+
+def normalise_message(message):
+    if not isinstance(message, dict):
+        return {
+            'role': 'unknown',
+            'variant': None,
+            'timestamp': None,
+            'content': '',
+            'blocks': [{'type': 'json', 'value': message}],
+        }
+    variant = message.get('variant')
+    role = ROLES.get(variant, 'unknown')
+    content = message.get('content')
+    if not isinstance(content, str):
+        content = '' if content is None else str(content)
+    blocks = []
+    raw_blocks = message.get('blocks')
+    if isinstance(raw_blocks, list):
+        blocks = [normalise_block(block) for block in raw_blocks]
+    if not blocks and content:
+        blocks = [{'type': 'text', 'text': content}]
+    out = {
+        'role': role,
+        'variant': variant,
+        'timestamp': message.get('timestamp'),
+        'content': content,
+        'blocks': blocks,
+    }
+    if role == 'unknown':
+        # An unknown variant is preserved whole, so a newer vendor shape is
+        # visible to the caller instead of silently becoming empty prose.
+        out['raw'] = message
+    return out
+
+
+def normalise_document(document):
+    if isinstance(document, list):
+        messages = document
+    elif isinstance(document, dict) and isinstance(document.get('messages'), list):
+        messages = document['messages']
+    else:
+        raise ValueError('not a message array')
+    return [normalise_message(message) for message in messages]
+
+
+def tool_output(output, limit):
+    if output is None:
+        return None, 0
+    if not isinstance(output, str):
+        output = json.dumps(output, ensure_ascii=False, indent=2)
+    lines = output.splitlines()
+    if len(lines) <= limit:
+        return output, 0
+    return '\n'.join(lines[:limit]), len(lines) - limit
+
+
+def md_block(block, limit):
+    kind = block.get('type')
+    if kind == 'text':
+        text = block.get('text') or ''
+        return text + '\n' if text else ''
+    if kind == 'mode-divider':
+        return '*mode: %s*\n' % (block.get('mode') or '?')
+    if kind == 'tool':
+        out = '**tool `%s`**\n\n```json\n%s\n```\n' % (
+            block.get('name'),
+            json.dumps(block.get('input'), ensure_ascii=False, indent=2),
+        )
+        body, more = tool_output(block.get('output'), limit)
+        if body is not None:
+            if more:
+                body += ('\n' if body else '') + '… (%d more lines)' % more
+            out += '\n```text\n%s\n```\n' % body
+        return out
+    return '```json\n%s\n```\n' % json.dumps(
+        block.get('value'), ensure_ascii=False, indent=2
+    )
+
+
+def render_md(messages, limit):
+    parts = []
+    for message in messages:
+        role = message.get('role') or 'unknown'
+        stamp = message.get('timestamp') or '-'
+        parts.append('\n## %s · %s\n\n' % (role, stamp))
+        for block in message.get('blocks') or []:
+            parts.append(md_block(block, limit))
+        if role == 'unknown':
+            parts.append('\n```json\n%s\n```\n' % json.dumps(
+                message.get('raw'), ensure_ascii=False, indent=2
+            ))
+    return ''.join(parts)
+
+
+def txt_block(block, limit):
+    kind = block.get('type')
+    if kind == 'text':
+        return (block.get('text') or '') + '\n'
+    if kind == 'mode-divider':
+        return 'mode: %s\n' % (block.get('mode') or '?')
+    if kind == 'tool':
+        out = 'tool: %s\n' % block.get('name')
+        out += 'input: %s\n' % json.dumps(
+            block.get('input'), ensure_ascii=False
+        )
+        body, more = tool_output(block.get('output'), limit)
+        if body is not None:
+            if more:
+                body += ('\n' if body else '') + '… (%d more lines)' % more
+            out += 'output:\n%s\n' % body
+        return out
+    return 'unknown block: %s\n' % json.dumps(
+        block.get('value'), ensure_ascii=False
+    )
+
+
+def render_txt(messages, limit):
+    parts = []
+    for message in messages:
+        role = message.get('role') or 'unknown'
+        stamp = message.get('timestamp') or '-'
+        parts.append('\n[%s] %s\n' % (stamp, role))
+        for block in message.get('blocks') or []:
+            parts.append(txt_block(block, limit))
+        if role == 'unknown':
+            parts.append('raw: %s\n' % json.dumps(
+                message.get('raw'), ensure_ascii=False
+            ))
+    return ''.join(parts)
+
+
+def render_chat(name, messages, fmt, limit):
+    if fmt == 'md':
+        return '# Conversation %s\n' % name + render_md(messages, limit)
+    if fmt == 'txt':
+        return '# %s\n' % name + render_txt(messages, limit)
+    return json.dumps(messages, ensure_ascii=False, indent=2) + '\n'
+
+
+def write_atomically(path, data):
+    directory = os.path.dirname(os.path.abspath(path)) or '.'
+    tmp = os.path.join(directory, '.%s.tmp.%d' % (os.path.basename(path), os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main():
+    opts = parse_args(sys.argv[1:])
+    chats = []
+    for name, path in opts['chats']:
+        try:
+            _, document = read_json(path)
+            messages = normalise_document(document)
+        except (OSError, ValueError, UnicodeDecodeError):
+            # The caller retries this exit; it must not see a partial document.
+            return 6
+        chats.append((name, messages))
+
+    fmt = opts['format']
+    limit = opts['tool_output_lines']
+    out = opts['out']
+    rendered = []
+    for name, messages in chats:
+        rendered.append(render_chat(name, messages, fmt, limit))
+
+    if fmt == 'json' and (opts['all'] or len(chats) > 1):
+        body = json.dumps(
+            [{'chat': name, 'messages': messages} for name, messages in chats],
+            ensure_ascii=False,
+            indent=2,
+        ) + '\n'
+    else:
+        body = ''.join(rendered)
+    data = body.encode('utf-8')
+
+    if out is not None:
+        try:
+            write_atomically(out, data)
+        except OSError as exc:
+            print('export: cannot write %s: %s' % (out, exc), file=sys.stderr)
+            return 1
+    else:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+    stream = sys.stdout if out is not None else sys.stderr
+    target = out if out is not None else 'stdout'
+    for index, (name, messages) in enumerate(chats):
+        print(
+            'path=%s messages=%d bytes=%d chat=%s'
+            % (target, len(messages), len(rendered[index].encode('utf-8')), name),
+            file=stream,
+        )
+    if opts['all'] or len(chats) > 1:
+        print('path=%s bytes=%d chats=%d' % (target, len(data), len(chats)), file=stream)
+    return 0
+
+
+sys.exit(main())
+PY
+        [ "$rc" -eq 6 ] || break
+        [ "$attempt" -lt 5 ] || break
+        sleep 0.2
+    done
+    if [ "$rc" -eq 6 ]; then
+        for n in "${chat_names[@]}"; do
+            partial+="${partial:+,}${n}"
+        done
+        printf 'state=partial chat=%s path=%s messages=0\n' \
+            "$partial" "${out:-stdout}" >&2
+        return 6
+    fi
+    if [ "$rc" -ne 0 ]; then
+        die "export: renderer failed (exit $rc)"
+    fi
+    return 0
+}
 # ---- watch, autostop, notify, reap and gc ----
 # The lifecycle: follow a run, stop what has finished or gone quiet, and record
 # the evidence the review needs. The state monitor at the end is the same
@@ -9404,6 +9975,7 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    export) export_chat "$@" ;;
     gui) gui "$@" ;;
     attach) attach "$@" ;;
     send) send "$@" ;;
