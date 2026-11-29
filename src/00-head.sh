@@ -95,6 +95,10 @@
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
+#   the slot pool:
+#     slot_record_path, slot_is, slot_field, slot_task_name,
+#     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner,
+#     slot_review_name, pool_launch, pool_assign, pool_add, pool_status, pool
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail

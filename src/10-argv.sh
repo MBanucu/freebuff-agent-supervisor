@@ -20,6 +20,13 @@ SOURCE_CHOICES=${SOURCE_VALUES// /|}
 # Written next to a worktree at launch: issue and slug, so a transition later
 # (blocked, done, stopped) can label the right issue without asking the pane.
 GH_STATE_FILE='.supervisor-gh'
+# The slot pool (#131): a slot is a long-lived worktree at a stable path whose
+# checkout changes between tasks, so the live TUI keeps one cwd while the
+# content under it moves. The name namespace cannot collide with a task name:
+# every slot is `slot-N`. The record beside the worktree names the task it
+# currently holds, the branch, the issue and the generation.
+SLOT_PREFIX='slot-'
+SLOT_RECORD='.supervisor-slot'
 # The session cast (#180): `start --record` writes a timed asciicast v2 file
 # beside the worktree, so a turn that died leaves what the TUI drew instead of
 # the 55-line sample the pane ever offered. It is on by default; `auto` uses
@@ -352,6 +359,15 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --reuse NAME       spend the launch on a warm session instead of a new
                          worktree: the brief is assigned with `reuse`, so the
                          session must still be the same issue and branch.
+      --slot N           assign this issue to slot-N instead of creating a new
+                         worktree. The slot is created if it does not exist,
+                         and `pool assign slot-N --issue N` then runs: the
+                         previous task is sealed, the slot is switched to the
+                         new branch in place (its live TUI keeps the same cwd)
+                         and the previous branch is spun out into a review
+                         worktree at `.worktrees/<old-task>`. Combining --slot
+                         with --reuse, --no-start or a custom --task-file is
+                         not supported.
       --no-start         create the worktree and brief, do not launch
       --record[=auto|builtin|off]
                          record the session as an asciicast v2 file at
@@ -743,6 +759,55 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --dry-run     print the five steps, with the composed commit subject,
                     and change nothing
       --json        emit one JSON object instead of the key=value line
+
+  spawn-freebuff-agent pool add [--slots N] [--base REF] [--issue N]
+                                [--name SLOT] [--dry-run] [--json]
+      Create N long-lived slot worktrees at .worktrees/slot-1..N, detached at
+      --base, ready to hand a task to. A slot is the one live session whose
+      checkout swaps between tasks, so its cwd never changes. With --issue,
+      the first slot is assigned immediately. Slots are cheap: no session is
+      launched until a slot is assigned. Prints `slot=<name> worktree=<path>
+      created=yes|no` per slot and `slots=N`.
+      --slots N   number of slots (default: 1)
+      --base REF  ref a new slot is detached at (default: main)
+      --issue N   assign this issue to the first slot after creating it
+      --name SLOT name the one slot instead of slot-1 (needs --slots 1)
+      --dry-run   print what would be created; create nothing
+      --json      emit one array of {slot, worktree, created}
+
+  spawn-freebuff-agent pool assign SLOT --issue N [--branch B] [--base REF]
+                                         [--name TASK] [--seal=MODE]
+                                         [--prompt TEXT] [--submit-timeout N]
+                                         [--poll N] [--max-sessions N]
+                                         [--no-gh] [--dry-run] [--json]
+      Give SLOT the next task without moving its live TUI: finish-gate the
+      pane (a working slot or an overlay is refused, no key is typed), seal
+      the old task (clean, or --seal), snapshot its evidence, check the new
+      branch out in the same directory, add the old branch as a review
+      worktree at .worktrees/<old-task> with the old .task.md/.agent-result,
+      write the new brief, and send `/new <brief>` to the still-live pane.
+      If the slot is stopped, the TUI is relaunched in the same directory
+      first, and the first brief is sent without a /new prefix. Nothing is
+      deleted: the slot is reused and the review worktree is the old task's
+      worktree, exactly as a normal run would have left it.
+      --seal=MODE refuse (default) when the slot is dirty and name the files;
+                  commit records `wip: <task> (sealed for slot reuse)` on the
+                  old branch; stash keeps the work in a labelled stash
+      --branch B  branch for the new task (default: issue/N)
+      --name T    task/review name (default: issue-N)
+      --base REF  ref a new branch is cut from (default: main)
+      --prompt TEXT  send this text instead of the default brief
+      --no-gh     do not move the issue label or write .supervisor-gh
+      --dry-run   print the plan; change nothing and type nothing
+      --json      one JSON object instead of the key=value line
+      A same-issue re-assign of the branch the slot already has bumps the
+      generation in place instead of making a second review worktree.
+
+  spawn-freebuff-agent pool status [--json]
+      List every slot with the task it currently holds, its branch,
+      generation, live state, whether the TUI is running, its warm hold and
+      the paid-hour state. A stopped slot is still listed: its worktree is
+      kept for the next assign.
 
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
                           [--keep-warm]

@@ -373,14 +373,16 @@ start() {
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
+    local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
-            --name) name=${2:-}; shift 2 ;;
-            --branch) branch=${2:-}; shift 2 ;;
-            --base) base=${2:-}; shift 2 ;;
+            --name) name=${2:-}; name_set=1; shift 2 ;;
+            --branch) branch=${2:-}; branch_set=1; shift 2 ;;
+            --base) base=${2:-}; base_set=1; shift 2 ;;
+            --slot) slot_want=${2:-}; shift 2 ;;
             --pr-base) pr_base=${2:-}; shift 2 ;;
             --task-file) task_file=${2:-}; shift 2 ;;
             --title) title=${2:-}; shift 2 ;;
@@ -465,6 +467,26 @@ start() {
     # The environment switch is for a shell that always wants the lock on a
     # phone, so every launch does not have to repeat the flag.
     [ "${FREEBUFF_WAKE_LOCK:-}" != 1 ] || wake_lock=1
+
+    # `start --slot N --issue N` is the pool's one-line form: it creates the
+    # slot if it is missing and hands the launch to pool assign, which keeps
+    # the session's cwd fixed and swaps the branch in place (#131).
+    if [ -n "$slot_want" ]; then
+        is_num "$slot_want" || die "start: --slot must be a number"
+        [ "$slot_want" -ge 1 ] || die "start: --slot must be at least 1"
+        local -a pool_flags=(--issue "$issue")
+        [ "$branch_set" = 0 ] || pool_flags+=(--branch "$branch")
+        [ "$base_set" = 0 ] || pool_flags+=(--base "$base")
+        [ "$name_set" = 0 ] || pool_flags+=(--name "$name")
+        [ -z "$prompt_text" ] || pool_flags+=(--prompt "$prompt_text")
+        [ -z "$pr_base" ] || pool_flags+=(--pr-base "$pr_base")
+        [ "$no_gh" = 0 ] || pool_flags+=(--no-gh)
+        [ "$dry" = 0 ] || pool_flags+=(--dry-run)
+        [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
+        pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
+        pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
+        return 0
+    fi
 
     # --reuse is the warm pool's consumer: it assigns this brief to the live
     # session instead of spending a worktree and an admission. It is the same
