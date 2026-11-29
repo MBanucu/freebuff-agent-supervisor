@@ -10,7 +10,8 @@
 # --areas runs only the named files through this runner, and --changed derives
 # the list from the diff plus the working tree. Both print `areas=... source=...`
 # first, so a log says what it actually ran (#183). The whole pair is still the
-# commit gate: --areas is for iterating.
+# commit gate: --areas is for iterating. `--jobs N` runs N areas at once, each
+# in a process of its own (#222).
 #
 # Each area also prints `area=<name> checks=N seconds=S` on stderr as it
 # finishes, and the run ends with `suite=cli areas=N checks=N seconds=S`, so a
@@ -25,9 +26,12 @@ areas_set=''
 areas_arg=''
 changed=''
 changed_base=''
+jobs=1
 while [ $# -gt 0 ]; do
     case $1 in
         --no-wait) no_wait=--no-wait ;;
+        --jobs) jobs=${2-}; shift ;;
+        --jobs=*) jobs=${1#--jobs=} ;;
         --areas) areas_set=1; areas_arg=${2-}; shift ;;
         --areas=*) areas_set=1; areas_arg=${1#--areas=} ;;
         --changed)
@@ -40,9 +44,10 @@ while [ $# -gt 0 ]; do
             ;;
         --changed=*) changed=1; changed_base=${1#--changed=} ;;
         -h|--help)
-            printf 'usage: %s [--no-wait] [--areas A,B] [--changed [BASE]]\n' \
+            printf 'usage: %s [--no-wait] [--jobs N] [--areas A,B] [--changed [BASE]]\n' \
                 "$(basename -- "$0")"
             printf '  --no-wait      do not wait for another suite (CI runs alone)\n'
+            printf '  --jobs N       run N areas at once, one process each (default 1)\n'
             printf '  --areas A,B    run only these area files (test/<area>.sh)\n'
             printf '  --changed      run the areas the git diff touches\n'
             printf '                 (BASE defaults to origin/main; an empty\n'
@@ -60,6 +65,9 @@ done
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 # shellcheck source=test/lib.sh
 . "$HERE/test/lib.sh"
+# --jobs starts each child through this path, not `$0`, so a run started as
+# `./spawn-freebuff-agent-test.sh` from another directory still finds itself.
+self=$HERE/$(basename -- "$0")
 
 area_die() {
     # area_die MESSAGE... -> say why and exit 2. The harness's ERR trap would
@@ -73,6 +81,13 @@ area_die() {
 
 if [ -n "$areas_set" ] && [ -n "$changed" ]; then
     area_die "$0: use --areas or --changed, not both"
+fi
+
+case $jobs in
+    ''|*[!0-9]*) area_die "$0: --jobs wants a number, not '$jobs'" ;;
+esac
+if [ "$jobs" -lt 1 ]; then
+    area_die "$0: --jobs must be at least 1"
 fi
 
 # Selected area names, in the order they run. `chosen` says how they were
@@ -150,18 +165,147 @@ run_area() {
     area_count=$((area_count + 1))
 }
 
+# ---- N areas at once (#222) ----
+# The twenty areas are independent: each sources test/lib.sh, gets its own
+# $TMP, fake tmux and gh stub, and needs nothing the previous one left behind.
+# They ran in one process only because the runner sources them in order.
+# `--jobs N` runs each area as its own `bash "$0" --no-wait --areas <area>`, so
+# an area gets exactly the process — and the temp repo — a contributor's
+# area-only run gets. That also makes the fixture leak of #200 structurally
+# impossible: there is no next area in the same process to leak into.
+suite_area_hint() {
+    # suite_area_hint NAME -> the seconds that area took on the maintainer's
+    # phone, read off #218's `area=` lines. It only picks a start order for
+    # --jobs: a stale hint costs a few seconds of parallelism, never a check.
+    case $1 in
+        lifecycle-sessions) printf 78 ;;
+        state-evidence) printf 75 ;;
+        model-choice) printf 53 ;;
+        readiness-submission) printf 44 ;;
+        monitor) printf 43 ;;
+        runner-areas) printf 43 ;;
+        wait-actions) printf 39 ;;
+        record) printf 34 ;;
+        brief-refusals) printf 30 ;;
+        reuse) printf 27 ;;
+        pool) printf 20 ;;
+        hours) printf 19 ;;
+        released) printf 19 ;;
+        replay) printf 14 ;;
+        cli-json) printf 14 ;;
+        finish) printf 12 ;;
+        snapshot-gui) printf 7 ;;
+        export) printf 5 ;;
+        build-sync) printf 3 ;;
+        suite-lock) printf 1 ;;
+        *) printf 0 ;;
+    esac
+}
+
+run_pool() {
+    # run_pool NAME... -> run each named area in its own process, at most
+    # $jobs at a time and the longest first, then print each one's stderr in
+    # the order given and add its counts to $total / $failed. A pid list and
+    # `kill -0` is enough here and works on the older bash a contributor may
+    # have, where `wait -n` does not.
+    local -a order=("$@") queue=() pids=() rcs=()
+    local work cursor=0 printed=0 running=0 progressed idx rc area line n hint
+    work=$(mktemp -d "${TMPDIR:-/tmp}/fb-areas.XXXXXX") || exit 1
+    {
+        local i
+        for i in "${!order[@]}"; do
+            printf '%s %s\n' "$(suite_area_hint "${order[$i]}")" "$i"
+        done
+    } | sort -k1,1nr -k2,2n >"$work/queue"
+    while read -r hint idx; do
+        queue+=("$idx")
+    done <"$work/queue"
+
+    while [ "$printed" -lt "${#order[@]}" ]; do
+        while [ "$running" -lt "$jobs" ] && [ "$cursor" -lt "${#queue[@]}" ]; do
+            idx=${queue[$cursor]}
+            cursor=$((cursor + 1))
+            # A lock directory of its own: the parent already holds the suite
+            # lock, and a child that queued on it would report "another suite
+            # is running" about its own parent on every one of twenty lines.
+            FB_SUITE_LOCK_DIR="$work/lock-$idx" \
+                bash "$self" --no-wait --areas "${order[$idx]}" \
+                >"$work/$idx.out" 2>"$work/$idx.err" &
+            pids[$idx]=$!
+            running=$((running + 1))
+        done
+        progressed=0
+        for idx in "${!order[@]}"; do
+            [ -n "${pids[$idx]-}" ] || continue
+            [ -z "${rcs[$idx]-}" ] || continue
+            if kill -0 "${pids[$idx]}" 2>/dev/null; then
+                continue
+            fi
+            rc=0
+            wait "${pids[$idx]}" || rc=$?
+            rcs[$idx]=$rc
+            running=$((running - 1))
+            progressed=1
+        done
+        # Print in the order a serial run would, whatever finished first, so
+        # two logs of the same suite read the same.
+        while [ "$printed" -lt "${#order[@]}" ] && [ -n "${rcs[$printed]-}" ]; do
+            area=${order[$printed]}
+            if [ -s "$work/$printed.err" ]; then
+                cat "$work/$printed.err" >&2
+            fi
+            rc=${rcs[$printed]}
+            if [ "$rc" -eq 0 ]; then
+                n=$(sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p' \
+                    "$work/$printed.out" | tail -n 1)
+                if [ -z "$n" ]; then
+                    printf 'error: %s exited 0 without an "ok N checks" line\n' \
+                        "$area" >&2
+                    n=1
+                    failed=$((failed + 1))
+                fi
+                total=$((total + n))
+            else
+                line=$(sed -n \
+                    's/^\([0-9][0-9]*\)\/\([0-9][0-9]*\) checks failed$/\1 \2/p' \
+                    "$work/$printed.err" | tail -n 1)
+                if [ -n "$line" ]; then
+                    failed=$((failed + ${line%% *}))
+                    total=$((total + ${line##* }))
+                else
+                    # A child that died from set -e without a FAIL line still
+                    # fails the run; its stderr is already above.
+                    printf 'error: %s exited %s without a summary line\n' \
+                        "$area" "$rc" >&2
+                    failed=$((failed + 1))
+                    total=$((total + 1))
+                fi
+            fi
+            printed=$((printed + 1))
+        done
+        if [ "$progressed" -eq 0 ] && [ "$running" -gt 0 ]; then
+            "${REAL_SLEEP:-sleep}" 0.2 2>/dev/null ||
+                "${REAL_SLEEP:-sleep}" 1
+        fi
+    done
+    rm -rf "$work"
+}
+
+run_list=()
 case $chosen in
-    areas|changed)
-        for area in "${selected[@]+"${selected[@]}"}"; do
-            run_area "$area"
-        done
-        ;;
-    *)
-        for area in "${SUITE_AREAS[@]}"; do
-            run_area "$area"
-        done
-        ;;
+    areas|changed) run_list=("${selected[@]+"${selected[@]}"}") ;;
+    *) run_list=("${SUITE_AREAS[@]}") ;;
 esac
+
+if [ "$jobs" -gt 1 ] && [ "${#run_list[@]}" -gt 1 ]; then
+    printf 'jobs=%d areas=%d\n' "$jobs" "${#run_list[@]}" >&2
+    run_pool "${run_list[@]}"
+    area_count=${#run_list[@]}
+else
+    for area in "${run_list[@]}"; do
+        run_area "$area"
+    done
+fi
 
 # `$SECONDS` runs from the shell's first line, so the suite total includes the
 # wait for another suite's lock: that is what this run cost.

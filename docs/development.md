@@ -163,6 +163,14 @@ machine shows inflated ones: they are for finding the slow area — a regression
 names its area instead of adding a minute to a number — and never a gate
 (#218).
 
+`--jobs N` runs N areas at once, each as `bash spawn-freebuff-agent-test.sh
+--no-wait --areas <area>`: one process per area, so an area gets its own `$TMP`
+and cannot see what another one left behind. The parent keeps the suite lock,
+starts the longest areas first (the order is a hint from the `area=` lines, not
+a promise), prints each area's stderr in `SUITE_AREAS` order whatever the
+completion order was, and sums the counts into the one `ok N checks` line. The
+default is 1, a serial run; CI passes `--jobs 4` (#222).
+
 Both runners take a shared lock
 (`${TMPDIR:-/tmp}/fb-supervisor-suite.lock`), so worktrees that start a suite
 at the same time queue rather than compete for the CPUs: the second run prints
