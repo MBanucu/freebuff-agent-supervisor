@@ -173,6 +173,78 @@ worktree_issue() {
     printf '%s' "$issue"
 }
 
+queue_leave() {
+    # queue_leave TMUX SESSION NAME TARGET HELD TIMEOUT POLL ->
+    # 0 when HELD began a turn on another model, 1 when the transition stopped,
+    # 2 when HELD was accepted but queued again. The vendor parks a queued turn
+    # (#267) and the hour is charged at submit, so leaving costs nothing:
+    # Escape, /model, the picker walk #125 already trusts, then HELD. HELD comes
+    # from the caller and is never read back from scrollback; a step that fails
+    # sends no further keys and says where it stopped (#268).
+    local tmux=$1 session=$2 name=$3 want=$4 held=$5 timeout=$6 poll=$7
+    local wt="$ROOT/.worktrees/$name" pane from steps='esc' polls i=0
+    local proof='' rc=0 title_before
+    pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+    from=$(model_footer "$pane")
+    if [ "$(model_norm "$from")" = "$(model_norm "$want")" ]; then
+        note "queue=left session=$session from=$from to=$want steps=none switched=no sent=no reason=same-model"
+        return 1
+    fi
+    "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+    # Escape abandons the parked turn. It is only safe to type /model once the
+    # composer reads `Enter a coding task`: a draft still in the line means the
+    # Escape did not settle the pane, and typing would append to that draft.
+    polls=$(ready_polls "$READY_TIMEOUT" "$poll")
+    while [ "$i" -lt "$polls" ]; do
+        pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+        if composer_cleared "$pane" &&
+            composer_line "$pane" | grep -qF 'Enter a coding task'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep "$poll"
+    done
+    if [ "$i" -ge "$polls" ]; then
+        note "queue=left session=$session from=$from to=$want steps=esc switched=no sent=no reason=draft-dirty"
+        return 1
+    fi
+    if ! model_choose "$tmux" "$session" "$wt" "$want"; then
+        note "queue=left session=$session from=$from to=$want steps=esc,model switched=no sent=no reason=no-target detail=$MODEL_ERROR"
+        return 1
+    fi
+    steps='esc,model,walk,select'
+    if printf '%s\n' "$MODEL_PRICE" | grep -qi 'paid plan'; then
+        note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=paid-plan"
+        return 1
+    fi
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$held"
+    sleep 0.2
+    "$tmux" send-keys -t "$session" C-m
+    await_submission "$tmux" "$session" "$title_before" "$timeout" "$poll" || rc=$?
+    proof=$SUBMIT_PROOF
+    steps=$steps',resend'
+    case "$rc" in
+        1)
+            note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=no-turn elapsed=${SUBMIT_ELAPSED}s"
+            return 1
+            ;;
+        2)
+            note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=refused elapsed=${SUBMIT_ELAPSED}s"
+            return 1
+            ;;
+    esac
+    if [ "$proof" != turn-began ]; then
+        # The re-send was accepted but the new model queues too. That is the
+        # policy's call (#269), not this transition's: report it, do not switch
+        # again here.
+        note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=queued elapsed=${SUBMIT_ELAPSED}s"
+        return 2
+    fi
+    note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=turn-began elapsed=${SUBMIT_ELAPSED}s"
+    return 0
+}
+
 send() {
     # send NAME TEXT, or send NAME -- TEXT for text that starts with a dash.
     # `--` was previously taken as the text itself, so a message passed that
@@ -194,7 +266,7 @@ send() {
     local title_before sent queued_json refusal
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
-    local new_hour=0 assume_hour=0 max_sessions=0
+    local new_hour=0 assume_hour=0 max_sessions=0 model_want='' model_mode=0
     for arg in "$@"; do
         [ "$arg" = -- ] && break
         [ "$arg" != --resume ] || resume_seen=1
@@ -226,6 +298,12 @@ send() {
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
+            --model)
+                model_want=${2:-}
+                [ -n "$model_want" ] || die "send: --model must name a model"
+                model_mode=1
+                shift 2
+                ;;
             *)
                 if [ -z "$name" ]; then
                     name=$1
@@ -311,6 +389,16 @@ send() {
     # session_state, because a finished result file would otherwise hide it.
     if turn_began "$pane"; then
         queued=1
+    fi
+    # `send NAME --model TARGET TEXT` leaves a queued model instead of queuing
+    # TEXT behind it (#268). It is a transition, not a second sender, so it
+    # returns the helper's verdict rather than the plain send's.
+    if [ "$model_mode" = 1 ]; then
+        [ "$queued" = 1 ] ||
+            die "send: --model is for a queued turn; fb-$name is not mid-turn"
+        queue_leave "$tmux" "$session" "$name" "$model_want" "$text" \
+            "$submit_timeout" "$poll"
+        return $?
     fi
     # The chat title before the send is the baseline the proof compares against.
     title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
