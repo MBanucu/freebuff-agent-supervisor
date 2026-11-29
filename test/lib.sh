@@ -227,10 +227,26 @@ case " ${1:-} ${2:-} " in
     ' issue create ')
         printf 'https://example.test/issues/1\n'
         ;;
-    ' issue edit '|' issue comment '|' label create '|' pr list ')
-        # Mutations answer nothing and pr list answers an empty list. A test
-        # asserts the argv it logged, not the output it invented.
-        [ " ${1:-} ${2:-} " != ' pr list ' ] || printf '[]'
+    ' issue edit '|' issue comment '|' label create ')
+        # Mutations answer nothing. A test asserts the argv it logged, not the
+        # output it invented.
+        ;;
+    ' pr list ')
+        # The open PR a branch already has, opt-in through $FAKE_GH_PR_LIST, so
+        # `finish` can be tested against a worktree that was finished already.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            printf 'gh: To get started with GitHub CLI, please run: gh auth login\n' >&2
+            exit 1
+        fi
+        cat "${FAKE_GH_PR_LIST:-/dev/null}" 2>/dev/null || true
+        ;;
+    ' pr create ')
+        # The URL a real gh prints on success; $FAKE_GH_PR_URL names the number
+        # the assertions and .agent-result then read back.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        printf '%s\n' "${FAKE_GH_PR_URL:-https://example.test/pr/1}"
         ;;
     *)
         printf 'fake gh: unexpected command: %s\n' "$*" >&2
@@ -247,6 +263,10 @@ export PATH="$TMP/gh-bin:$PATH"
 : >"$TMP/gh-list"
 export FAKE_GH_LIST="$TMP/gh-list"
 export FAKE_GH_FAIL="$TMP/gh-fail"
+# The open PR answer for `pr list`, and the URL `pr create` prints.
+: >"$TMP/gh-pr-list"
+export FAKE_GH_PR_LIST="$TMP/gh-pr-list"
+export FAKE_GH_PR_URL="https://example.test/pr/1"
 
 # ---- fake curl: the account API, opt-in through PATH (#124) ----
 # The account source reads one authenticated GET. This fake answers with the

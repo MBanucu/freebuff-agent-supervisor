@@ -29,7 +29,8 @@
 #   the wake lock:
 #     wake_lock_state, wake_lock_acquire
 #   state files and refusals:
-#     result_key, result_state, state_is_terminal, refusal_recorded,
+#     result_key, result_state, state_is_terminal, worktree_stalled,
+#     refusal_recorded,
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
 #     account_credentials_file, account_token, account_hours_div, account_read,
@@ -56,7 +57,7 @@
 #     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
 #     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
 #     refuse_sent_brief, task_generation, set_task_generation, archive_result,
-#     compose_brief, brief_jitter_max
+#     compose_brief, compose_resume_brief, brief_jitter_max
 #   the model picker and the key it writes:
 #     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
 #     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
@@ -71,10 +72,11 @@
 #     record_geometry, record_header, record_write_state, record_state,
 #     record_log, record_detach, record_annotate_result, record_finish,
 #     record_marker, record_writer
-#   start:
-#     start
+#   start and resume:
+#     start, resume, worktree_has_own_commits
 #   status, list, sessions, hours and models:
-#     print_explanation, launch_branch, worktree_branch, status, list_agents,
+#     print_explanation, launch_branch, launch_base, launch_pr_base,
+#     worktree_branch, status, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
@@ -90,6 +92,9 @@
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
 #     attach, send, worktree_issue, reuse, stop
+#   finishing a dead worktree:
+#     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
+#     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
 #   the dispatch:
 #     no functions: the --root peel, --help and the case over $cmd
 set -euo pipefail

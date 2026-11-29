@@ -37,6 +37,7 @@ case "$cmd" in
     # Internal: the pipe-pane writer `start --record=builtin` runs. Not in
     # usage, because nobody calls it by hand.
     record-writer) record_writer "$@" ;;
+    resume) resume "$@" ;;
     status) status "$@" ;;
     list|ls) list_agents "$@" ;;
     sessions|ps) sessions "$@" ;;
@@ -52,6 +53,7 @@ case "$cmd" in
     monitor) monitor "$@" ;;
     gc) gc "$@" ;;
     stop) stop "$@" ;;
+    finish) finish "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;

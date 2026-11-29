@@ -89,6 +89,19 @@ classify_chrome() {
         return 0
     fi
 
+    # A released session draws its overlay above a composer that may also look
+    # like a resting prompt, so the overlay is named before the prompt rule.
+    # This is not a refusal: the session is gone for now, but one Enter can
+    # start it again, and the retry is what watch --retry-released exists for.
+    matched=$(first_match "$RELEASED_OVERLAY_RE" "$chrome")
+    PANE_CHECKS+=$'\n'"check: released-overlay pattern=\"$RELEASED_OVERLAY_RE\": $([ -n "$matched" ] && printf yes || printf no)"
+    if [ -n "$matched" ]; then
+        PANE_STATE=released
+        PANE_RULE=released-overlay
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
     # The resting prompt means no turn is running, so it outranks the
     # protected strings: the startup `Can't reach Freebuff` banner lands in the
     # same 12-line window and would otherwise pin a finished session at
@@ -518,8 +531,8 @@ emit_evidence() {
 
 classify_state() {
     # classify_state NAME [WINDOW] [SOURCE] -> evidence block; line one is
-    # `state=done|refused|working|idle|unknown|missing`. SOURCE is pane (the
-    # default), log, concord or auto. Read-only: captures and reads files
+    # `state=done|refused|working|released|idle|unknown|missing`. SOURCE is
+    # pane (the default), log, concord or auto. Read-only: captures and reads files
     # only, never sends, stops or writes. A first pane scan that no rule claims
     # is captured again after a pause, and only the same normalised window
     # twice becomes `unknown`.
@@ -653,8 +666,8 @@ classify_state() {
 }
 
 session_state() {
-    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|idle|
-    # unknown|missing. SOURCE defaults to pane, so every existing caller keeps
+    # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|released|
+    # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
     # its meaning; sessions passes its own --source through.
     local block first
     block=$(classify_state "$1" "$REFUSAL_WINDOW" "${2:-pane}")
