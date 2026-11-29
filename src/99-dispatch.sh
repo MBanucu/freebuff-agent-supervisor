@@ -41,6 +41,8 @@ case "$cmd" in
     status) status "$@" ;;
     list|ls) list_agents "$@" ;;
     sessions|ps) sessions "$@" ;;
+    recordings) recordings "$@" ;;
+    replay) replay "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
     gui) gui "$@" ;;

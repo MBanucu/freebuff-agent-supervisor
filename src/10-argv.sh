@@ -480,6 +480,33 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       beside `warm=`: a warm session is still finished, but only the second
       count says its slot was deliberately kept.
 
+  spawn-freebuff-agent recordings [--json] [--stale] [--older-than N]
+      One row per worktree with a session cast, newest first:
+      name=... branch=... issue=... start=... duration=... bytes=...
+      events=N result=... . start is the cast header's UTC timestamp;
+      duration and bytes are the same values status reads from the #180
+      sidecar, and events counts the cast's event lines. --json emits the
+      rows as an array of objects with the same fields plus `cast` naming
+      the file. --stale keeps only casts older than --older-than days
+      (default 14), so a pruning pass has a caller.
+
+  spawn-freebuff-agent replay NAME [--at EVENT] [--speed N] [--text]
+                                 [--from T] [--to T] [--json]
+      Play NAME's session cast. --at seeks to the last .supervisor.log line
+      carrying EVENT before the cast's end, prints
+      `at=<seconds> event=<line>` and plays from there; `sent=yes`,
+      `refused=hours` and `released=yes` are the useful ones. The seek
+      aligns log timestamps with the cast header's `timestamp` and prints
+      `skew=<seconds>s` when the two disagree by more than a minute. An
+      event the recording does not contain exits 3 with
+      `replay: no <event> in this recording`. --text prints a stripped
+      transcript (ANSI removed, spinner redraws collapsed, markers as
+      `# text`) instead of a terminal replay; without asciinema on PATH,
+      replay falls back to --text with a note instead of failing.
+      --from T / --to T clip the range in seconds.
+      --speed N   playback speed for the player (default 1)
+      --json      emit {name, at, event, duration, cast, lines} for tooling
+
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
       pane: the welcome panel's `N/M hours remaining` first, then the fraction

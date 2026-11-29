@@ -119,6 +119,21 @@ fields `stop` writes into `.agent-result`, so a reviewer finds the recording
 from either file, and the human view prints them as one `record=... duration=...
 bytes=...` line when there is one.
 
+`recordings --json` is an array of the cast index, newest first, `[]` when no
+worktree has one. Each object repeats the human row — `name`, `branch`,
+`issue` (a number or `null`), `start` (the cast header's UTC stamp or
+`null`), `duration`, `bytes`, `events`, and `result` (the `.agent-result`
+state or `null`) — plus `cast`, the file name (`session.cast` while a session
+is live, `session.cast.gz` after `stop`). `--stale` filters the same array to
+casts older than `--older-than` days. The duration and byte count are the
+same sidecar values `status` reads, so the two views cannot disagree.
+
+`replay NAME --json` is one object: `name` without the `fb-` prefix, `at` the
+sought offset in seconds (or `null`), `event` the whole `.supervisor.log` line
+that matched (or `null`), `duration` and `cast` the values above, and `lines`
+the number of event lines in the cast. It prints the object instead of playing
+the cast, so a caller can find the minute and hand the offset to a player.
+
 `turn_state` is the turn log's verdict (`working`, `finished`, `failed` or
 `unknown`) and `turn_outcome` its `outputType` (`lastMessage` or `error`).
 They are additive and do not change `session_state` on their own: `null` when

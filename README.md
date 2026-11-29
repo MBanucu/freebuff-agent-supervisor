@@ -241,6 +241,49 @@ second one. `.agent-result` gains `record=session.cast.gz duration=<seconds>
 bytes=<size>`, and `status` prints the same line and carries the three fields
 in `--json`. Both files are run evidence and are excluded from git.
 
+### Finding and replaying a recording
+
+`recordings` indexes every worktree that has a cast, newest first:
+
+```bash
+spawn-freebuff-agent recordings
+spawn-freebuff-agent recordings --json
+spawn-freebuff-agent recordings --stale --older-than 14
+```
+
+The row is `name=… branch=… issue=… start=… duration=… bytes=… events=N
+result=…`. `start` is the cast header's UTC timestamp, `duration` and `bytes`
+are the same values `status` reads from `.supervisor-record`, `events` counts
+the cast's event lines, and `result` is `.agent-result`'s state (or `-`).
+`--stale` keeps only casts older than `--older-than` days (default 14), so a
+pruning pass has a caller; `--json` emits the rows as an array of objects with
+the same fields plus `cast` naming `session.cast` or `session.cast.gz`.
+
+`replay` plays a cast, and `--at` enters it at a supervisor event:
+
+```bash
+spawn-freebuff-agent replay 103-example --at sent=yes
+spawn-freebuff-agent replay 103-example --at refused=hours --text
+spawn-freebuff-agent replay 103-example --from 120 --to 300 --speed 2
+spawn-freebuff-agent replay 103-example --at released=yes --json
+```
+
+The index aligns `.supervisor.log`'s timestamps with the cast header's
+`timestamp`; `--at` seeks to the last line carrying that event before the
+cast's end and prints `at=<seconds> event=<line>` before playing from there.
+`sent=yes`, `refused=hours` and `released=yes` are the useful events. When the
+header and the `record=started` line disagree by more than a minute, replay
+prints `skew=<seconds>s` instead of pretending the seek is exact. An event
+the recording does not contain exits 3 with
+`replay: no <event> in this recording`.
+
+`--text` prints a stripped transcript instead of a terminal replay: ANSI
+sequences are dropped, a carriage return redraws the current line, repeated
+lines collapse, and marker events print as `# text`. Without `asciinema` on
+`PATH`, replay falls back to `--text` with a note and still exits 0.
+`--from`/`--to` clip the range in seconds, and `--json` emits
+`{name, at, event, duration, cast, lines}` without playing anything.
+
 `--auto-stop` starts a detached watcher after the prompt is sent. It stops
 `fb-<name>` as soon as the agent writes `.agent-result`, or when the pane has
 been idle for `--idle-seconds` (default 120) with `--poll` seconds between

@@ -34,6 +34,7 @@ PARTS=(
     90-watch.sh
     92-gui.sh
     94-send.sh
+    95-replay.sh
     96-finish.sh
     99-dispatch.sh
 )

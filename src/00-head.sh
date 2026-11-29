@@ -92,6 +92,10 @@
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
 #     attach, send, worktree_issue, reuse, stop
+#   the cast index and replay:
+#     record_cast_stream, record_cast_file, record_cast_meta,
+#     record_event_stamp, record_event_matches, record_seek_event,
+#     record_cast_text, record_cast_clip, is_offset, recordings, replay
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
