@@ -251,6 +251,17 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         "$send_base/api/session/test-999/send" || true)
     check test "$code" = 303
     check test "$(grep -cF -- '-l'$'\t'"$form_text"$'\t' "$FAKE_DIR/sent")" = 1
+    # The 5 s window is wall-clock time since the CLI accepted the send, so the
+    # second post comes straight after the first: rendering the page between
+    # them ate the window on a loaded runner and the check failed as 303.
+    : >"$FAKE_DIR/sent"
+    code=$(curl -sS --max-time 10 -o "$TMP/send-429.html" -w '%{http_code}' \
+        -b "$send_jar" -X POST -H "Origin: $send_base" \
+        --data-urlencode "nonce=$send_nonce" --data-urlencode 'text=twice' \
+        --data 'confirm=yes' "$send_base/api/session/test-999/send" || true)
+    check test "$code" = 429
+    check test ! -s "$FAKE_DIR/sent"
+    check contains "$(cat "$TMP/send-429.html")" 'one send per 5s per session'
     # the log names the length, never the text
     check contains "$(cat "$TMP/send.err")" 'length='
     check test -z "$(grep -F 'keep this' "$TMP/send.err" || true)"
@@ -260,16 +271,6 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     check test "$code" = 200
     check test "$(grep -cF "$form_text" "$TMP/send-after.html" || true)" = 0
     check test "$(grep -cF '</textarea><script>' "$TMP/send-after.html" || true)" = 0
-
-    # a second send inside the 5 s window is 429 and types nothing
-    : >"$FAKE_DIR/sent"
-    code=$(curl -sS --max-time 10 -o "$TMP/send-429.html" -w '%{http_code}' \
-        -b "$send_jar" -X POST -H "Origin: $send_base" \
-        --data-urlencode "nonce=$send_nonce" --data-urlencode 'text=twice' \
-        --data 'confirm=yes' "$send_base/api/session/test-999/send" || true)
-    check test "$code" = 429
-    check test ! -s "$FAKE_DIR/sent"
-    check contains "$(cat "$TMP/send-429.html")" 'one send per 5s per session'
 
     # without the checkbox the server refuses too, not just the markup
     : >"$FAKE_DIR/sent"
