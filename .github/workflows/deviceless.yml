@@ -20,7 +20,7 @@ jobs:
     steps:
       # Full history: the artifact rule below diffs against the base branch's
       # merge base, which a depth-1 clone does not have.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
