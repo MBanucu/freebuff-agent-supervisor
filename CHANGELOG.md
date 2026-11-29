@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gc` reaps a `record-writer` whose session is gone but whose pid file still
+  names it, instead of skipping that worktree: a writer that outlives a session
+  that died without `stop` kept a core busy for hours (#276).
 - `start --model` names a promotional picker entry, which the frame draws with
   `·` separators and no `•`, so a zero-hour model is selectable instead of
   reported as missing (#271).

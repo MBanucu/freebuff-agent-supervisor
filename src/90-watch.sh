@@ -526,6 +526,19 @@ gc() {
         state=$(session_state "$name")
         case "$state" in
             missing)
+                # The session is gone, so there is no pane left to record, but
+                # the writer can outlive it (#199): a writer whose session
+                # died without `stop` kept a core busy for hours. Only the pid
+                # its own file names is touched, and record_writer_stop checks
+                # the command line first, so a recycled pid is left alone.
+                if [ "$dry" = 1 ]; then
+                    [ ! -f "$ROOT/.worktrees/$name/$RECORD_WRITER_PID" ] ||
+                        note "would-reap-writer name=$name"
+                else
+                    record_writer_stop "$ROOT/.worktrees/$name" || true
+                    [ "$RECORD_WRITER_STOPPED" != yes ] ||
+                        note "reap-writer name=$name"
+                fi
                 continue
                 ;;
             done|blocked|failed)

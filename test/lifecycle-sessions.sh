@@ -87,6 +87,21 @@ printf 'fb-ghost\n' >"$FAKE_DIR/session"
 out=$(bash "$TOOL" --root "$REPO" gc --all --idle-hours 1 --dry-run)
 check contains "$out" 'would-stop name=ghost reason=orphan'
 
+# gc: a worktree whose session is gone has no pane left to record, so the
+# writer its pid file still names is offered for reaping; one whose session is
+# still live is recording and is left alone (#276). The pid is never signalled
+# by --dry-run, so a made-up one is enough to check the decision.
+fake_session test-999 "$IDLE_PANE"
+mkdir -p "$REPO/.worktrees/test-writer"
+printf '999999\n' >"$REPO/.worktrees/test-writer/.supervisor-record.pid"
+printf '999998\n' >"$WT/.supervisor-record.pid"
+out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
+check contains "$out" 'would-reap-writer name=test-writer'
+check test -z "$(printf '%s\n' "$out" |
+    grep 'would-reap-writer name=test-999' || true)"
+rm -f "$WT/.supervisor-record.pid"
+rm -rf "$REPO/.worktrees/test-writer"
+
 
 # ---- session inventory (#11) ----
 
