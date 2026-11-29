@@ -75,6 +75,22 @@ cast_lines_ok() {
     [ "$bad" = 0 ]
 }
 
+cast_bytes_wait() {
+    # cast_bytes_wait FILE EXPECTED -> wait up to 10s for the recorded bytes to
+    # equal EXPECTED. Chunk boundaries move with the writer's 200 ms read
+    # window, so the bytes are what a streaming assertion can name rather than
+    # the number of events they arrived in. The budget covers a busy runner,
+    # where the writer itself can take seconds to start before it reads the
+    # fifo: at 5s the first event of the test below missed the window.
+    local i=0
+    while [ "$i" -lt 100 ]; do
+        [ "$(cast_replay "$1")" = "$2" ] && return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # ---- the builtin writer: one timed event per line, replayed in order ---- #
 
 if launch_brief test-rec 2101 --no-gh --record=builtin >"$TMP/rec-start.out" 2>&1; then rc=0; else rc=$?; fi
@@ -147,6 +163,53 @@ check contains "$out" "\"record\": \"$OUT_REC\""
 check contains "$out" '"duration":'
 check contains "$out" '"bytes":'
 
+# ---- a pane that writes no newlines records while the pipe is open ---- #
+
+# A full-screen TUI redraws with carriage returns and escapes and may not
+# write `\n` for minutes. The writer reads bytes, so an event reaches the cast
+# while the pipe is still open; the line reader left the header alone until
+# EOF (#207). The test holds the pipe's write end and feeds it through a fifo,
+# which `fake_pipe_write` cannot do because it waits for the writer to exit.
+if launch_brief test-nl 2112 --no-gh --record=builtin >"$TMP/nl-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_NL="$REPO/.worktrees/test-nl"
+CAST_NL="$WT_NL/$RECORD_FILE"
+NONL_FIFO="$TMP/nonl.fifo"
+rm -f "$NONL_FIFO"
+mkfifo "$NONL_FIFO"
+eval "$(cat "$FAKE_DIR/pipe_cmd") <\"$NONL_FIFO\"" >/dev/null 2>&1 &
+NONL_PID=$!
+# Read-write keeps both ends of the fifo open without blocking, so the writer
+# never sees EOF until the test closes fd 8 at the end of the section.
+exec 8<>"$NONL_FIFO"
+printf 'red%s[1;31m' "$esc" >&8
+check cast_bytes_wait "$CAST_NL" "red${esc}[1;31m"
+printf 'raw%s[0m' "$esc" >&8
+check cast_bytes_wait "$CAST_NL" "red${esc}[1;31mraw${esc}[0m"
+# What `top` draws: a screen clear and rows ended with CR, split across two
+# writes with no line ending to synchronise them.
+top_a=$(printf '%s[H%s[2Jtop - 10:44:02 up 2 days\r\ntasks: 3 total, 1 running' "$esc" "$esc")
+top_b=$(printf '\r\nCpu(s): 3.1 us')
+printf '%s' "$top_a" >&8
+printf '%s' "$top_b" >&8
+check cast_bytes_wait "$CAST_NL" "red${esc}[1;31mraw${esc}[0m${top_a}${top_b}"
+exec 8>&-
+wait "$NONL_PID" 2>/dev/null || true
+check cast_lines_ok "$CAST_NL"
+# replay --text returns the pane's own bytes, in order, across the chunk and
+# escape boundaries the writer split them on.
+if bash "$TOOL" --root "$REPO" replay test-nl --text --unredacted \
+    >"$TMP/nl-replay.out" 2>"$TMP/nl-replay.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+# --text applies CR the way a terminal does, so the row drawn last is the one
+# that remains; that the cast holds the pane's bytes in order is checked on
+# the cast itself, above.
+check test "$(sed '1d' "$TMP/nl-replay.out")" = 'Cpu(s): 3.1 us'
+check contains "$(cat "$TMP/nl-replay.err")" 'warning:'
+check contains "$(cat "$TMP/nl-replay.out")" 'replay=unredacted name=test-nl'
+if bash "$TOOL" --root "$REPO" stop test-nl >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
 # ---- a session killed outside stop still leaves a readable cast ---- #
 
 if launch_brief test-kill 2102 --no-gh --record=builtin >"$TMP/kill-start.out" 2>&1; then rc=0; else rc=$?; fi
@@ -163,7 +226,7 @@ check test "$rc" -eq 0
 check test -f "$WT_KILL/$RECORD_FILE.gz" -o -f "$WT_KILL/$RECORD_FILE"
 check contains "$(cat "$TMP/kill-stop.out")" 'stopped=no (fb-test-kill not running)'
 
-# ---- the byte cap truncates at a line boundary and the TUI keeps running ---- #
+# ---- the byte cap truncates at a chunk boundary and the TUI keeps running ---- #
 
 if launch_brief test-max 2103 --no-gh --record=builtin --record-max-bytes 4096 \
     >"$TMP/max-start.out" 2>&1; then rc=0; else rc=$?; fi
@@ -177,6 +240,20 @@ check test "$(wc -c <"$WT_MAX/$RECORD_FILE" | tr -d ' ')" -lt 4500
 check test "$("$FREEBUFF_TMUX" has-session -t fb-test-max >/dev/null 2>&1; echo $?)" = 0
 check contains "$(cat "$WT_MAX/.supervisor.log")" 'record=stopped reason=max-bytes'
 if bash "$TOOL" --root "$REPO" stop test-max >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
+# A chunk boundary is not an event boundary, so the cap can fall inside an
+# escape sequence a TUI wrote. The chunk that would cross the cap becomes the
+# marker whole, which leaves every line of the cast parseable (#207).
+if launch_brief test-max2 2113 --no-gh --record=builtin --record-max-bytes 4096 \
+    >"$TMP/max2-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_MAX2="$REPO/.worktrees/test-max2"
+fake_pipe_write "$(printf '\033%.0s' {1..3000})"
+check contains "$(cat "$WT_MAX2/$RECORD_FILE")" 'truncated at 4096 bytes'
+check cast_lines_ok "$WT_MAX2/$RECORD_FILE"
+check test "$(wc -c <"$WT_MAX2/$RECORD_FILE" | tr -d ' ')" -lt 4500
+if bash "$TOOL" --root "$REPO" stop test-max2 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # ---- auto: the vendor recorder when installed, the builtin otherwise ---- #
