@@ -73,8 +73,10 @@
 #     record_log, record_detach, record_annotate_result, record_finish,
 #     record_marker, record_writer, record_cast_read, record_cast_text,
 #     record_disk_bytes, record_mtime
-#   start and resume:
-#     start, resume, worktree_has_own_commits
+#   claims and the launch:
+#     claims_bin, claims_paths_parse, claims_claimant, claims_check,
+#     claims_task_note, claims_changed_files, claims, start, resume,
+#     worktree_has_own_commits
 #   the cast index and replay:
 #     record_cast_file, record_cast_meta, record_event_stamp,
 #     record_event_matches, record_seek_event, record_cast_transcript,
