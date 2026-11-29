@@ -196,7 +196,7 @@ suite_lock_release() {
 # every area reads, so no single area can check it.
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released brief-refusals readiness-submission wait-actions hours model-choice
-    monitor reuse record finish suite-lock runner-areas)
+    monitor reuse record export finish suite-lock runner-areas)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The

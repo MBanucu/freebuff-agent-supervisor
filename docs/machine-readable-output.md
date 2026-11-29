@@ -117,7 +117,16 @@ length in seconds and its size; all three are `null` for a run launched with
 `--record=off` or a worktree that never recorded. They are the same three
 fields `stop` writes into `.agent-result`, so a reviewer finds the recording
 from either file, and the human view prints them as one `record=... duration=...
-bytes=...` line when there is one.
+bytes=...` line when there is one. `cast_total_bytes` is the disk every
+worktree's cast occupies together, so a phone filling up is visible from one
+`status --json`.
+
+`recordings [NAME] --json` is one object: `recordings` is an array of
+`{name, record, bytes, age_seconds, live, excerpt}` (the excerpt is a short
+redacted tail of the cast), and `count` and `total_bytes` are the number of
+casts and their combined size. `recordings --prune --older-than N --json` is
+`{pruned, bytes, kept}` instead. The filing path never reads `session.cast*`:
+an issue carries the pane window, never a cast.
 
 `turn_state` is the turn log's verdict (`working`, `finished`, `failed` or
 `unknown`) and `turn_outcome` its `outputType` (`lastMessage` or `error`).

@@ -532,6 +532,67 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
 
+  spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
+                                [--format md|json|txt] [--out FILE] [--raw]
+                                [--tool-output-lines N]
+      Read a session's conversation from the client's local chat store, which
+      is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
+      TUI, no network and no gh. NAME is the worktree/session name, and the
+      default chat is the newest by chat-meta.json's messagesMtimeMs,
+      falling back to the ISO8601 directory name.
+      md (default) renders user and assistant turns with their timestamps,
+      tool calls as fenced JSON, and tool output truncated to
+      --tool-output-lines; an unknown block or message variant is kept as
+      fenced JSON. json emits the normalised message array (with --all, one
+      {chat, messages} object per chat); txt is the same without markdown.
+      --chat TIMESTAMP  read this chat instead of the newest
+      --latest          the newest chat (the default)
+      --all             every chat in the project directory; already one
+                        document, or an array when --format json
+      --format F        md, json or txt (default md)
+      --out FILE        write there instead of stdout; the file is created
+                        0600 because a transcript can carry secrets
+      --raw             copy chat-messages.json untouched instead of
+                        rendering it; needs no python3
+      --tool-output-lines N
+                        tool output lines to keep in md and txt (default 40)
+      Without --out the document is stdout and the summary is stderr, so
+      `export NAME --format json | ...` stays valid JSON. Prints
+      path=... messages=... bytes=... chat=...; with --all one line per chat
+      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      NAME is not one of this repository's worktrees, 5 when the store or
+      its layout is missing (the message names the expected path), and 6 as
+      state=partial when chat-messages.json cannot be parsed after a brief
+      retry — no half-written document is emitted.
+  spawn-freebuff-agent replay NAME [--text] [--unredacted]
+      Print what the session cast recorded, in event order. The cast is a
+      complete terminal recording, so the output is redacted by default with
+      the same list the issue-filing path uses: $HOME as ~, worktree paths as
+      <worktree>, emails as <email>, bearer tokens, authToken values, sk- keys
+      and long hex or base64 runs as <token>, and accessTier/email fields
+      blanked. The file on disk is never changed. --text is the only mode and
+      is accepted explicitly for scripts.
+      --unredacted
+                  print the raw bytes for a local replay. This is never
+                  implied by another flag: it warns on stderr and names
+                  itself in the first output line.
+
+  spawn-freebuff-agent recordings [NAME] [--json]
+  spawn-freebuff-agent recordings --prune --older-than N
+  spawn-freebuff-agent recordings --prune --max-bytes N
+      List the session casts under .worktrees/, one line each with name,
+      record, bytes, age_seconds and live, then casts=<n> total_bytes=<n>:
+      the disk the casts alone occupy, so a phone filling up is visible.
+      NAME limits the list to one worktree. --json emits the rows as one
+      object with count, total_bytes and a short redacted excerpt per cast.
+      --prune deletes casts only, oldest first, and prints
+      pruned=N bytes=M kept=K. It never deletes a live session's cast, a
+      worktree or .supervisor.log. --older-than N deletes casts older than N
+      days; --max-bytes N deletes oldest first until the casts are under the
+      cap and never deletes the newest one. stop leaves every cast in place:
+      retention is this explicit command, so a cron line such as
+      `recordings --prune --older-than 14` is the operator's choice.
+
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model
@@ -765,6 +826,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       accepted, but a worktree-less session is stopped by plain gc now.
 
 Environment:
+  FREEBUFF_CONFIG_DIR the Freebuff config root (default:
+                      ${XDG_CONFIG_HOME:-$HOME/.config}/manicode); export and
+                      the turn log read the chat store below it
   FREEBUFF_BIN        freebuff executable (default: freebuff on PATH)
   FREEBUFF_TMUX       tmux executable (default: tmux on PATH, then nix-shell)
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on

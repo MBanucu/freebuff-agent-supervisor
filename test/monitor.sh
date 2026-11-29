@@ -226,7 +226,8 @@ rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore" "$FAKE_GH_FAIL
 # worktree path, a long hex run and an email.
 SECRET_PANE="⎘ • 6s • △▽
  home: $HOME worktree: $REPO/.worktrees/test-mon
- token: 0123456789abcdef0123456789abcdef mail: dev@example.com"
+ token: 0123456789abcdef0123456789abcdef mail: dev@example.com
+ auth: Bearer abcdef1234567890 key: sk-live-0123456789abcdef"
 fake_session test-mon "$SECRET_PANE"
 mon_once --file-issues --dry-run
 check test "$rc" -eq 0
@@ -236,8 +237,10 @@ check contains "$out" 'home: ~'
 check contains "$out" 'worktree: <worktree>'
 check contains "$out" 'token: <token>'
 check contains "$out" 'mail: <email>'
+check contains "$out" 'auth: Bearer <token>'
+check contains "$out" 'key: <token>'
 case "$out" in
-    *0123456789abcdef0123456789abcdef*|*"$HOME"*|*dev@example.com*) check false ;;
+    *0123456789abcdef0123456789abcdef*|*"$HOME"*|*dev@example.com*|*abcdef1234567890*|*sk-live-*) check false ;;
     *) check true ;;
 esac
 # The marker, both timestamps and the tool label travel with the body.
@@ -277,6 +280,33 @@ check contains "$(cat "$GH_LOG")" \
 check contains "$(cat "$GH_LOG")" '--body'
 check contains "$(cat "$GH_LOG")" "freebuff-state-fp: $fp1"
 check grep -q " fp=$fp1 " "$REPO/.state-monitor-issues"
+
+# The filing path never reads a cast: a worktree carrying one still files its
+# pane issue, and no cast byte reaches the gh argv (#182).
+CAST_PANE="⎘ • 6s • △▽
+ cast window: cast-only-chrome-not-a-pane"
+rm -f "$REPO/.state-monitor-issues"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+mkdir -p "$REPO/.worktrees/test-mon"
+printf '%s\n' '{"version": 2}' \
+    '[0.1, "o", "CASTMARKER-not-for-github token=Bearer abcdef1234567890"]' \
+    >"$REPO/.worktrees/test-mon/session.cast"
+fake_session test-mon "$CAST_PANE"
+mon_once --file-issues
+check test "$rc" -eq 0
+check test "$(grep -c '^issue create' "$GH_LOG")" -eq 1
+check test -z "$(grep -F 'CASTMARKER' "$GH_LOG" || true)"
+check test -z "$(grep -F 'abcdef1234567890' "$GH_LOG" || true)"
+rm -f "$REPO/.worktrees/test-mon/session.cast"
+rm -f "$REPO/.state-monitor-issues"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+fake_session test-mon "$SECRET_PANE"
+mon_once --file-issues
+check contains "$out" 'filed name=test-mon'
 
 # The ledger is the second layer: with the label query answering nothing, this
 # machine still knows it filed that chrome.

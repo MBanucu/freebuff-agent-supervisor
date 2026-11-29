@@ -200,7 +200,7 @@ classify_chrome() {
 freebuff_config_dir() {
     # freebuff_config_dir -> the client's config root. FREEBUFF_CONFIG_DIR
     # wins, as it does in the client; otherwise the client's own default.
-    printf '%s' "${FREEBUFF_CONFIG_DIR:-${HOME:-}/.config/manicode}"
+    printf '%s' "${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/manicode}"
 }
 
 turn_log_path() {
