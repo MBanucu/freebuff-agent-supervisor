@@ -38,7 +38,7 @@
 #     account_pool_body, account_price_hours, account_daily_json, account_models,
 #     hours_over_budget, hours_remaining, hours_read, hour_iso, hour_epoch,
 #     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason,
-#     refusal_notes
+#     warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON:
 #     json_str, json_nullable_str, json_nullable_num, html_escape,
 #     json_unescape, json_scalar, state_class, action_form, send_form,
@@ -75,7 +75,7 @@
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
 #     finished_live, finished_live_names, sessions, hours, models
 #   watch, autostop, notify, reap and gc:
-#     reap, watch_run, watch, autostop, notify, gc
+#     reap, watch_run, watch, autostop, warm_wait, notify, warm_evict_one, gc
 #   the state monitor:
 #     monitor_field, monitor_history, monitor_first_seen, monitor_record,
 #     monitor_print, monitor_append, monitor_window, monitor_evidence,
@@ -206,6 +206,12 @@ HOUR_SOURCE=''
 HOUR_LOCAL_STARTED_AT=''
 HOUR_LOCAL_ENDS_AT=''
 HOUR_DISAGREE=0
+# The warm pool (#130): a finished session can be kept alive until the paid
+# hour it already bought ends, because the next task in the same worktree can
+# spend the rest of that hour. Opt-in and off by default — an idle warm
+# session holds a vendor slot. The marker is run evidence beside the worktree;
+# the boundary is the same .supervisor-hour window reuse already guards.
+WARM_FILE='.supervisor-warm'
 # The account's own usage (#124): one authenticated GET answers what the pane
 # scrape works around, so the figure is the account's rather than a session's.
 # The token is the client's default.authToken and no fingerprint field or
@@ -413,6 +419,23 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          so a burst does not reach the TUI in one second.
                          A launch that lands while another client is still
                          booting is delayed the same way before tmux starts.
+      --keep-warm        leave a finished session alive until the paid hour it
+                         bought ends, instead of letting the run be stopped
+                         at once. The session keeps its vendor slot and its
+                         hour keeps running, so this is opt-in and off by
+                         default. With --auto-stop the watcher stops it at
+                         hour.ends_at; without one, `gc --keep-warm` or a
+                         later `start --evict-warm` does. Allowed without
+                         --max-sessions, but warns: the next launch can still
+                         be refused by the vendor.
+      --evict-warm       before refusing a launch because --max-sessions is
+                         reached, stop a warm session to free the slot:
+                         expired hours first, then the least remaining time.
+                         A `working` session is never evicted, and a session
+                         this flag did not mark warm is never touched.
+      --reuse NAME       spend the launch on a warm session instead of a new
+                         worktree: the brief is assigned with `reuse`, so the
+                         session must still be the same issue and branch.
       --no-start         create the worktree and brief, do not launch
       --prompt TEXT      send this message instead of the default brief
       --model NAME       choose this model in the TUI before the brief is
@@ -510,19 +533,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       One table over every fb-* session and every worktree: live state, idle
       time, attached autostop watcher, whether a worktree exists, the result
       state, the branch, the open PR, the model the run was launched with
-      (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start and
-      the last account hours reading (N/M for a live read, N/M age=47m for
-      the .supervisor-hours ledger, - when there is neither).
+      (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
+      warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
+      hours reading (N/M for a live read, N/M age=47m for the
+      .supervisor-hours ledger, - when there is neither).
       A worktree the watcher stopped on its idle window, with no result file
       and uncommitted work, reads `stalled` rather than `done` or `stopped`:
       the run did not finish, it went quiet, and `resume` is the way back in.
       Sessions with no worktree are listed here instead of only being
       reapable by gc --all. --json emits the same rows as an array of
-      objects, with the model as its own object ({name, hours}). --source
-      selects the live STATE column the same way status does
-      (@SOURCE_LIST@). --json carries each row's `hour` object, the
-      paid-hour window with its state and source; the table keeps its
-      width and does not gain an HOUR column.
+      objects, with the model as its own object ({name, hours}) and `warm` as
+      a boolean. --source selects the live STATE column the same way status
+      does (@SOURCE_LIST@). --json also carries each row's `hour` object, the
+      paid-hour window with its state and source; the table keeps its width
+      and does not gain an HOUR column. The last line counts `finished=`
+      beside `warm=`: a warm session is still finished, but only the second
+      count says its slot was deliberately kept.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -686,9 +712,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   --retry-released
 
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
+                                      [--keep-warm]
       Watch, then stop fb-<name> and record the run evidence. This is what
       start --auto-stop runs detached. A done, blocked or failed result stops
       the session; the exit status is watch's (0, 3 or 4).
+      --keep-warm leaves a finished session alive until its paid hour ends,
+      then stops it. Without it the session is stopped as soon as the run is
+      over. The hold starts even for a session launched without the flag.
 
   spawn-freebuff-agent notify NAME
       Report the next turn end from the client's per-chat log.jsonl: a
@@ -785,9 +815,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json        emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
+                          [--keep-warm]
       Stop finished sessions, sessions idle past N hours (default: 12),
       sessions stuck on the concurrent-session overlay, and fb-* sessions
       whose worktree no longer exists. Busy and approval panes are skipped.
+      --keep-warm skips a finished session marked warm while its paid hour is
+      still open (it prints `skip ... reason=warm`), and stops one whose hour
+      has expired. Without it a warm session is stopped like any other
+      finished one.
       --prune-worktrees also prints the git worktree remove / git branch -d
       command for each stopped session except a refused one; it never runs
       the command. Worktrees and branches are never removed. --all is still
@@ -856,6 +891,13 @@ Notes:
     JSON) rather than one being corrected. A session the tool did not start,
     or one whose first send was not proven, is unknown; the account balance
     and the process start are never used to guess the boundary.
+  - --keep-warm marks the worktree in .supervisor-warm and leaves the
+    finished session alive; the hour window is the boundary, not a timer in
+    the tool. `start --evict-warm` frees a slot at the --max-sessions limit
+    only from warm sessions, expired first and then the one with the least
+    remaining time; it never evicts a working session. `gc --keep-warm` is
+    the other reaper. Stopping a session (gc, stop, autostop) removes the
+    marker, because the slot it held is gone.
   - A brief is hashed into .supervisor-briefs.jsonl (last 20 kept) before it
     is typed; a repeat inside that window is a hard error and sends nothing,
     because Freebuff treats a repeated message as scripted use and counts a
@@ -1030,7 +1072,8 @@ ensure_excludes() {
     # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
         "$RESULT_FILE.*" '.supervisor.log' "$REFUSAL_FILE" "$GH_STATE_FILE" \
-        "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" '.concord/' "$STATE_LEDGER" \
+        "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
+        "$STATE_LEDGER" \
         "$STATE_ISSUE_LEDGER" "$STATE_IGNORE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
@@ -2072,6 +2115,38 @@ hour_reuse_reason() {
         active) ;;
         *) printf 'no-record' ;;
     esac
+}
+
+warm_record() {
+    # warm_record WORKTREE -> mark this run's finished slot as deliberately
+    # kept (#130). The marker is what sessions reports and what gc --keep-warm
+    # and start --evict-warm read; the boundary stays in .supervisor-hour, so
+    # a warm hold ends at the same hour reuse already guards.
+    local wt=${1-}
+    [ -n "$wt" ] && [ -d "$wt" ] || return 1
+    printf 'warm=yes\nsince=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$wt/$WARM_FILE" 2>/dev/null ||
+        return 1
+    return 0
+}
+
+warm_marked() {
+    # warm_marked WORKTREE -> 0 when the run asked to keep its slot warm.
+    # The marker alone is not a live hold: callers also check the session.
+    local wt=${1-} file
+    [ -n "$wt" ] || return 1
+    file="$wt/$WARM_FILE"
+    [ -f "$file" ] || return 1
+    grep -qx 'warm=yes' "$file" 2>/dev/null
+}
+
+warm_clear() {
+    # warm_clear WORKTREE -> the stop ends the hold with the slot it kept.
+    # Called wherever a session is reaped or killed, so a later start --reuse
+    # cannot read a warm marker for a session that is no longer running.
+    local wt=${1-}
+    [ -n "$wt" ] || return 0
+    rm -f "$wt/$WARM_FILE" 2>/dev/null || true
 }
 
 refusal_notes() {
@@ -4149,6 +4224,7 @@ start() {
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
+    local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -4178,6 +4254,13 @@ start() {
                     ''|*[!0-9]*) shift ;;
                     *) slot_wait=$2; shift 2 ;;
                 esac
+                ;;
+            --keep-warm) keep_warm=1; shift ;;
+            --evict-warm) evict_warm=1; shift ;;
+            --reuse)
+                reuse_name=${2:-}
+                [ -n "$reuse_name" ] || die "start: --reuse must name a session"
+                shift 2
                 ;;
             --dry-run) dry=1; shift ;;
             --no-start) nostart=1; shift ;;
@@ -4218,9 +4301,49 @@ start() {
     if [ "$max_sessions" = 0 ] && [ "$wait_slot" = 1 ]; then
         die "start: --wait-slot needs --max-sessions N (nothing to wait for otherwise)"
     fi
+    valid_name "$reuse_name" 2>/dev/null || [ -z "$reuse_name" ] ||
+        die "start: --reuse name may only contain letters, digits, _ and -"
     # The environment switch is for a shell that always wants the lock on a
     # phone, so every launch does not have to repeat the flag.
     [ "${FREEBUFF_WAKE_LOCK:-}" != 1 ] || wake_lock=1
+
+    # --reuse is the warm pool's consumer: it assigns this brief to the live
+    # session instead of spending a worktree and an admission. It is the same
+    # contract as the reuse command, so it requires the issue and the branch
+    # the worktree was launched with; the handler below sends nothing itself.
+    if [ -n "$reuse_name" ]; then
+        wt="$ROOT/.worktrees/$reuse_name"
+        [ -d "$wt" ] ||
+            die "start: --reuse $reuse_name has no worktree ($wt)"
+        warm_marked "$wt" ||
+            die "start: --reuse $reuse_name is not warm (no $WARM_FILE); launch it with --keep-warm first, or use the reuse command directly"
+        current_branch=$(worktree_branch "$wt")
+        [ "$current_branch" = "$branch" ] ||
+            die "start: --reuse $reuse_name is on branch $current_branch, not $branch; a warm session is reused only on the branch it was launched with"
+        current_issue=$(worktree_issue "$wt")
+        [ "$current_issue" = "$issue" ] ||
+            die "start: --reuse $reuse_name belongs to issue #${current_issue:-unknown}, not #$issue; start a new session for #$issue, or reuse the command with --allow-issue-change"
+        if [ "$dry" = 1 ]; then
+            note "reuse=$reuse_name"
+            note "session=fb-$reuse_name"
+            note "issue=$issue"
+            note "branch=$current_branch"
+            note "task=$wt/.task.md"
+            return 0
+        fi
+        local -a reuse_flags=(--issue "$issue" --submit-timeout "$submit_timeout" \
+            --poll "$ready_poll" --max-sessions "$max_sessions")
+        [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
+        [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
+        reuse "$reuse_name" "${reuse_flags[@]}"
+        return 0
+    fi
+
+    # A warm hold without a bound is allowed, but it is the case the budget
+    # warns about: the session keeps a slot the next launch may need.
+    if [ "$keep_warm" = 1 ] && [ "$max_sessions" = 0 ]; then
+        note 'warn=keep-warm-without-max-sessions hint=the next launch can still be refused by the vendor; pass --max-sessions N to bound the pool'
+    fi
 
     # A missing command has to be named before a worktree is spent on it, and a
     # client that exists but cannot execute must not look like a slow launch
@@ -4303,6 +4426,8 @@ start() {
         if [ "$max_sessions" -gt 0 ]; then
             note "max_sessions=$max_sessions live=$(live_session_count) wait_slot=$wait_slot"
         fi
+        [ "$keep_warm" = 0 ] || note 'keep_warm=yes'
+        [ "$evict_warm" = 0 ] || note 'evict_warm=yes'
         return 0
     fi
 
@@ -4326,11 +4451,27 @@ start() {
     # limit is reached: the pane stops on the overlay and never takes input.
     # Check before spending a worktree, and wait for a slot if asked.
     if [ "$max_sessions" -gt 0 ]; then
-        local live deadline
+        local live deadline capacity_tmux held
         live=$(live_session_count)
+        # Eviction is opt-in and only from the pool: a warm session whose hour
+        # has expired first, then the one with the least remaining time. A
+        # working session is never a candidate, and a plain run that was not
+        # marked warm is never touched. --no-start needs no slot, so it never
+        # kills anything.
+        if [ "$live" -ge "$max_sessions" ] && [ "$evict_warm" = 1 ] &&
+            [ "$nostart" = 0 ]; then
+            capacity_tmux=$(tmux_bin 2>/dev/null || true)
+            while [ "$live" -ge "$max_sessions" ] && [ -n "$capacity_tmux" ]; do
+                warm_evict_one "$capacity_tmux" || break
+                note "evicted=fb-$WARM_EVICT_NAME reason=$WARM_EVICT_REASON"
+                live=$(live_session_count)
+            done
+        fi
         if [ "$live" -ge "$max_sessions" ]; then
             if [ "$wait_slot" = 0 ]; then
-                die "start: $live fb-* session(s) already live (--max-sessions $max_sessions); stop one or pass --wait-slot"
+                held=$(finished_live_names "${capacity_tmux:-}")
+                [ -z "$held" ] || note "holding_slot=$held"
+                die "start: $live fb-* session(s) already live (--max-sessions $max_sessions); stop one, pass --evict-warm to stop a warm one, or pass --wait-slot. Nothing was created."
             fi
             deadline=$(( $(date +%s) + slot_wait ))
             note "waiting-for-slot=yes live=$live max=$max_sessions timeout=${slot_wait}s"
@@ -4654,6 +4795,17 @@ start() {
         note "hour_started_at=${HOUR_LOCAL_STARTED_AT:--}"
         note "hour_ends_at=${HOUR_LOCAL_ENDS_AT:--}"
     fi
+    # The hold is written only now: a run that never proved its submission has
+    # no hour to keep and no finished slot to protect. The marker is what
+    # sessions, gc --keep-warm and a later start --evict-warm read.
+    if [ "$keep_warm" = 1 ]; then
+        if warm_record "$wt"; then
+            ready_note "$wt" "warm=kept until=${HOUR_LOCAL_ENDS_AT:--}"
+            note "warm=yes until=${HOUR_LOCAL_ENDS_AT:--}"
+        else
+            note 'warm=no reason=marker-failed'
+        fi
+    fi
     # The switch has done its work: the snapshot goes back now, before any
     # later step can fail with the client's key still on this launch's model.
     model_key_put_back "$wt"
@@ -4674,6 +4826,8 @@ start() {
 
     if [ "$autostop" = 1 ]; then
         local script log watcher_pid
+        local -a watcher_flags=(--idle-seconds "$idle" --poll "$poll")
+        [ "$keep_warm" = 0 ] || watcher_flags+=(--keep-warm)
         case "$0" in
             */*) script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0") ;;
             *) script=$(command -v "$0" 2>/dev/null || printf '%s' "$0") ;;
@@ -4685,10 +4839,10 @@ start() {
         # still ignores SIGHUP, but the watcher stays in the caller's group.
         if command -v setsid >/dev/null 2>&1; then
             setsid "$script" --root "$ROOT" autostop "$name" \
-                --idle-seconds "$idle" --poll "$poll" </dev/null >>"$log" 2>&1 &
+                "${watcher_flags[@]}" </dev/null >>"$log" 2>&1 &
         else
             nohup "$script" --root "$ROOT" autostop "$name" \
-                --idle-seconds "$idle" --poll "$poll" </dev/null >>"$log" 2>&1 &
+                "${watcher_flags[@]}" </dev/null >>"$log" 2>&1 &
         fi
         watcher_pid=$!
         # watcher_state greps .supervisor.log; a note on stdout would never be
@@ -5496,6 +5650,7 @@ sessions() {
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model model_name model_hours model_show
     local finished=no finished_count=0 source=pane acct=0
+    local warm=no warm_show=no warm_count=0
     local names=() x first=1
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -5556,11 +5711,11 @@ sessions() {
     if [ "$json" = 1 ]; then
         printf '[\n'
     elif [ -n "$prs" ]; then
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH PR MODEL WAKE HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH PR MODEL WAKE WARM HOURS
     else
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH MODEL WAKE HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH MODEL WAKE WARM HOURS
     fi
 
     for name in "${names[@]}"; do
@@ -5597,9 +5752,16 @@ sessions() {
         running=no
         idle=-
         finished=no
+        warm=no
         if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
             running=yes
             live=$((live + 1))
+            # The hold is the marker plus a live session: the marker alone is
+            # run evidence, not a slot anyone is keeping.
+            if [ -d "$wt" ] && warm_marked "$wt"; then
+                warm=yes
+                warm_count=$((warm_count + 1))
+            fi
             state=$(session_state "$name" "$source")
             # A finished run whose TUI is still alive holds a vendor slot. The
             # count is what a refused start points at; `gc` is what frees it.
@@ -5650,6 +5812,14 @@ sessions() {
         else
             hour_window "$name" 0
         fi
+        # A warm row names the boundary it is kept to. `-` is an unknown
+        # window, not an open one: gc --keep-warm skips that row rather than
+        # stopping it on a guess.
+        if [ "$warm" = yes ]; then
+            warm_show="yes until=${HOUR_ENDS_AT:--}"
+        else
+            warm_show=no
+        fi
 
         if [ -n "$prs" ] && [ "$branch" != '-' ]; then
             pr=$(printf '%s\n' "$prs" |
@@ -5668,6 +5838,11 @@ sessions() {
                 printf '    "finished": true,\n'
             else
                 printf '    "finished": false,\n'
+            fi
+            if [ "$warm" = yes ]; then
+                printf '    "warm": true,\n'
+            else
+                printf '    "warm": false,\n'
             fi
             printf '    "watcher": %s,\n' "$(json_nullable_str "$watcher")"
             printf '    "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
@@ -5688,21 +5863,24 @@ sessions() {
             printf '  }'
         elif [ -n "$prs" ] && [ "$branch" != '-' ]; then
             [ -n "$pr" ] || pr=-
-            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %s\n' \
+            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
                 "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                "$branch" "$pr" "$model_show" "${wake_lock:--}" "$hours"
+                "$branch" "$pr" "$model_show" "${wake_lock:--}" \
+                "$warm_show" "$hours"
         else
-            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %s\n' \
+            printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
                 "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                "$branch" "$model_show" "${wake_lock:--}" "$hours"
+                "$branch" "$model_show" "${wake_lock:--}" \
+                "$warm_show" "$hours"
         fi
     done
 
     if [ "$json" = 1 ]; then
         printf '\n]\n'
     else
-        printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s\n' \
-            "$total" "$live" "$trees" "$((total - trees))" "$finished_count"
+        printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
+            "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
+            "$warm_count"
     fi
 }
 
@@ -6009,7 +6187,11 @@ models() {
 # follow, across every live session at once, into one ledger.
 reap() {
     # reap NAME REASON [EXTRA] -> record evidence under .worktrees, then kill
-    local name="$1" reason="$2" extra="${3:-}" session="fb-$name"
+    local name="$1" reason="$2" extra="${3:-}"
+    # Split from the line above: a local list expands every value before any
+    # assignment takes effect, so `fb-$name` there read the caller's name (or
+    # an empty one when start evicts another session).
+    local session="fb-$name"
     local wt="$ROOT/.worktrees/$name" log branch="" tmux pr=unknown slug dirty=no
     local pane="" retries
     tmux=$(tmux_bin 2>/dev/null || true)
@@ -6065,6 +6247,9 @@ reap() {
     fi
     # The stop is what ends a refusal; the sentence stays in the log above.
     clear_refusal "$wt"
+    # A warm hold ends with the slot it kept: no later start --reuse may read
+    # a marker for a session that is no longer running.
+    warm_clear "$wt"
 
     local gstate
     case "$reason" in
@@ -6323,12 +6508,13 @@ watch() {
 }
 
 autostop() {
-    local name="" idle=120 poll=5 timeout=0 rc=0
+    local name="" idle=120 poll=5 timeout=0 keep_warm=0 rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-seconds) idle=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --timeout) timeout=${2:-}; shift 2 ;;
+            --keep-warm) keep_warm=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "autostop: unsupported argument: $1" ;;
             *) name=$1; shift ;;
@@ -6344,10 +6530,48 @@ autostop() {
     case "$rc" in
         # 0 is done or the idle window; 3 and 4 are the result file's blocked
         # and failed. All three end the run, so the watcher still stops the
-        # session; the exit status keeps the outcome distinguishable.
-        0|3|4) reap "$name" "$(session_state "$name")" ;;
+        # session; the exit status keeps the outcome distinguishable. With
+        # --keep-warm the stop waits for the paid hour instead.
+        0|3|4)
+            if [ "$keep_warm" = 1 ]; then
+                warm_wait "$name" "$poll"
+            else
+                reap "$name" "$(session_state "$name")"
+            fi
+            ;;
     esac
     return "$rc"
+}
+
+warm_wait() {
+    # warm_wait NAME POLL -> keep a finished session alive until the paid hour
+    # it bought ends, then stop it (#130). Only autostop --keep-warm waits:
+    # start --keep-warm writes the marker and lets gc --keep-warm or the next
+    # start --evict-warm free the slot. An hour that is already expired is
+    # stopped at once, and an unknown one is left alone (there is no boundary
+    # to trust) with the marker so gc can report it.
+    local name=${1-} poll=${2:-5} wt deadline now tmux
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || { reap "$name" warm; return 0; }
+    warm_record "$wt" || true
+    hour_window "$name" 0
+    note "warm=kept name=$name hour=$HOUR_STATE until=${HOUR_ENDS_AT:--} remaining=${HOUR_REMAINING:--}"
+    case "$HOUR_STATE" in
+        expired) reap "$name" warm-expired ; return 0 ;;
+        active) ;;
+        *) return 0 ;;
+    esac
+    is_num "$poll" && [ "$poll" -ge 1 ] || poll=1
+    deadline=$(( $(date +%s) + HOUR_REMAINING ))
+    tmux=$(tmux_bin 2>/dev/null || true)
+    while :; do
+        now=$(date +%s)
+        [ "$now" -lt "$deadline" ] || break
+        [ -z "$tmux" ] ||
+            "$tmux" has-session -t "fb-$name" 2>/dev/null || break
+        sleep "$poll"
+    done
+    reap "$name" warm-expired
 }
 
 notify() {
@@ -6376,6 +6600,58 @@ notify() {
     turn_log_poll "$name"
 }
 
+warm_evict_one() {
+    # warm_evict_one TMUX -> 0 after stopping one warm session for its slot,
+    # 1 when none may be evicted (#130). The order is the pool's contract: an
+    # expired hour first, then the least remaining time, and an unknown window
+    # last (it is not evidence of an expiry). A session is a candidate only
+    # when it is live, marked warm and finished; a `working` session is never
+    # evicted. The hour record beside the worktree is the source, the same one
+    # reuse reads, so eviction cannot invent a boundary from the account's
+    # balance. Sets WARM_EVICT_NAME and WARM_EVICT_REASON.
+    local tmux=${1:-} name wt state rank remaining take best='' best_rank=9
+    local best_remaining=''
+    WARM_EVICT_NAME=''
+    WARM_EVICT_REASON=''
+    [ -n "$tmux" ] || return 1
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        name=${name#fb-}
+        wt="$ROOT/.worktrees/$name"
+        warm_marked "$wt" || continue
+        "$tmux" has-session -t "fb-$name" 2>/dev/null || continue
+        state=$(session_state "$name")
+        state_is_terminal "$state" || continue
+        hour_window "$name" 0
+        case "$HOUR_STATE" in
+            expired) rank=0; remaining=0 ;;
+            active) rank=1; remaining=$HOUR_REMAINING ;;
+            *) rank=2; remaining='' ;;
+        esac
+        take=0
+        if [ -z "$best" ] || [ "$rank" -lt "$best_rank" ]; then
+            take=1
+        elif [ "$rank" -eq "$best_rank" ] && [ "$rank" -eq 1 ] &&
+            [ "$remaining" -lt "$best_remaining" ]; then
+            take=1
+        fi
+        if [ "$take" = 1 ]; then
+            best=$name
+            best_rank=$rank
+            best_remaining=$remaining
+        fi
+    done <<<"$(live_sessions)"
+    [ -n "$best" ] || return 1
+    WARM_EVICT_NAME=$best
+    case "$best_rank" in
+        0) WARM_EVICT_REASON=warm-expired ;;
+        1) WARM_EVICT_REASON=warm-evict ;;
+        *) WARM_EVICT_REASON=warm-unknown ;;
+    esac
+    reap "$best" "$WARM_EVICT_REASON"
+    return 0
+}
+
 gc() {
     # Worktree removal is never automatic: --prune-worktrees only prints the
     # cleanup commands. A refused launch is never offered for pruning, because
@@ -6383,12 +6659,13 @@ gc() {
     # the agent's edits. A session whose worktree is already gone has nothing
     # left to review, so plain gc stops it instead of leaving the vendor slot
     # held behind --all.
-    local idle_hours=12 dry=0 prune=0
+    local idle_hours=12 dry=0 prune=0 keep_warm=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --idle-hours) idle_hours=${2:-}; shift 2 ;;
             --dry-run) dry=1; shift ;;
             --prune-worktrees) prune=1; shift ;;
+            --keep-warm) keep_warm=1; shift ;;
             --all) shift ;;  # accepted for compatibility; orphans are default
             -h|--help) usage; exit 0 ;;
             *) die "gc: unsupported argument: $1" ;;
@@ -6396,10 +6673,16 @@ gc() {
     done
     is_num "$idle_hours" || die "gc: --idle-hours must be a number"
 
-    local tmux now wt name session state idle_secs branch planned
-    local names=() orphans=() listed
+    local tmux now wt name session state idle_secs branch planned reason
+    local names=() orphans=() listed acct=0
     tmux=$(tmux_bin) || die "gc: tmux not found"
     now=$(date +%s)
+    # The account's row names the account's one active session, not one of
+    # several, so it is only read when the table has exactly one live row —
+    # the same rule sessions uses.
+    if [ "$keep_warm" = 1 ] && [ "$(live_session_count)" = 1 ] && account_read; then
+        acct=1
+    fi
 
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
@@ -6424,13 +6707,33 @@ gc() {
                 ;;
             done|blocked|failed)
                 # All three are a finished agent: blocked and failed still stop
-                # the session, and the reason names the result state.
+                # the session, and the reason names the result state. With
+                # --keep-warm a marked session whose hour is still open is the
+                # one exception; an expired one is stopped, and an unknown
+                # window is skipped because it is not evidence of an expiry.
+                reason=$state
+                if [ "$keep_warm" = 1 ] &&
+                    warm_marked "$ROOT/.worktrees/$name"; then
+                    hour_window "$name" "$acct"
+                    case "$HOUR_STATE" in
+                        active)
+                            note "skip name=$name reason=warm remaining=${HOUR_REMAINING}s until=${HOUR_ENDS_AT:--}"
+                            continue
+                            ;;
+                        expired) reason=warm-expired ;;
+                        *) reason=warm ;;
+                    esac
+                    if [ "$reason" = warm ]; then
+                        note "skip name=$name reason=warm state=unknown"
+                        continue
+                    fi
+                fi
                 planned=1
                 if [ "$dry" = 1 ]; then
-                    note "would-stop name=$name reason=$state"
+                    note "would-stop name=$name reason=$reason"
                 else
-                    note "stop name=$name reason=$state"
-                    reap "$name" "$state"
+                    note "stop name=$name reason=$reason"
+                    reap "$name" "$reason"
                 fi
                 ;;
             refused)
@@ -7785,8 +8088,10 @@ stop() {
 
     if ! "$tmux" has-session -t "fb-$name" 2>/dev/null; then
         # The session may already be gone after a refused launch; stop is
-        # still the action that clears the recorded refusal.
+        # still the action that clears the recorded refusal and any warm
+        # marker for a slot nobody holds.
         clear_refusal "$ROOT/.worktrees/$name"
+        warm_clear "$ROOT/.worktrees/$name"
         note "stopped=no (fb-$name not running)"
         return 0
     fi
@@ -7794,6 +8099,7 @@ stop() {
     if [ "$graceful" = 0 ]; then
         "$tmux" kill-session -t "fb-$name"
         clear_refusal "$ROOT/.worktrees/$name"
+        warm_clear "$ROOT/.worktrees/$name"
         note "stopped=fb-$name"
         # A plain stop is a state change too: the issue must not keep saying
         # status:working for a session that is gone.
