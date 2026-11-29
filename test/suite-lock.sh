@@ -69,4 +69,40 @@ check test -d "$lock"
 check test "$(cat "$lock/pid" 2>/dev/null)" = "999999"
 rm -rf "$lock"
 SUITE_LOCK_HELD=0
+
+# A path that is not a lock is not a holder (#289). A file where the directory
+# should be is replaced, and no line claims a suite is running.
+: >"$lock"
+suite_lock_acquire 'test suite' 2>"$lockdir/file.err"
+check test -d "$lock"
+check test "$(cat "$lock/pid" 2>/dev/null)" = "$$"
+check test ! -s "$lockdir/file.err"
+check suite_lock_release
+
+# A parent that does not exist is created, not reported as a holder.
+FB_SUITE_LOCK_DIR="$lockdir/deep/nest" suite_lock_acquire 'test suite' \
+    2>"$lockdir/deep.err"
+check test -d "$lockdir/deep/nest/fb-supervisor-suite.lock"
+check test "$(cat "$lockdir/deep/nest/fb-supervisor-suite.lock/pid" 2>/dev/null)" = "$$"
+check test ! -s "$lockdir/deep.err"
+check suite_lock_release
+
+# A directory with no pid is a holder that died between mkdir and its own pid
+# write: taken at once, with no wait line, even in wait mode.
+mkdir -p "$lock"
+FB_SUITE_LOCK_WAIT=0 suite_lock_acquire 'test suite' 2>"$lockdir/empty.err"
+check test "$(cat "$lock/pid" 2>/dev/null)" = "$$"
+check test ! -s "$lockdir/empty.err"
+check suite_lock_release
+
+# A path that cannot become a directory says so and runs unguarded, instead of
+# naming a pid it does not have.
+: >"$lockdir/afile"
+FB_SUITE_LOCK_DIR="$lockdir/afile/lock" suite_lock_acquire 'test suite' \
+    --no-wait 2>"$lockdir/notdir.err"
+check contains "$(cat "$lockdir/notdir.err")" \
+    "the lock path is not a directory ($lockdir/afile/lock/fb-supervisor-suite.lock); running unguarded"
+check test "$SUITE_LOCK_HELD" -eq 0
+rm -f "$lockdir/afile"
+
 unset FB_SUITE_LOCK_DIR

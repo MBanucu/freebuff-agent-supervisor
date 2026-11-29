@@ -187,6 +187,17 @@ cat >"$areas_suite/test/tmptwo.sh" <<JOBS
 printf '%s\n' "\$TMP" >"$TMP/jobs-tmp.two"
 check true
 JOBS
+# A --jobs child gets FB_ARTIFACT_CHECKED on its command line, so it is in that
+# child's environment (#291). It must be cleared before the area runs: a suite
+# the area launches (the stale fixture above) has to meet its own check, not
+# inherit a pass for a tree nobody looked at.
+cat >"$areas_suite/test/flagfixture.sh" <<'FLAGS'
+check test -z "${FB_ARTIFACT_CHECKED:-}"
+FLAGS
+if run_areas_suite --no-wait --jobs 2 --areas flagfixture,tmpone; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_out" 'ok 2 checks'
+
 if run_areas_suite --no-wait --jobs 2 --areas tmpone,tmptwo; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$(printf '%s\n' "$areas_out" | tail -n 1)" = 'ok 2 checks'
