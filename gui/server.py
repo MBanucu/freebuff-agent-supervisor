@@ -561,9 +561,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(204, "", "application/json", [])
 
         provided, source = self._form_token()
-        if not provided and method == "GET":
-            provided = (query.get("token") or [""])[0]
-            source = "query" if provided else ""
+        # `?token=` is the browser's one-time bootstrap, and it has to beat a
+        # token this server did not issue: a cookie outlives the process that
+        # set it, so after a restart with a generated token the page would
+        # stay 401 with no way back but clearing cookies by hand. A header or
+        # cookie that does match keeps its precedence, so a valid credential
+        # is never displaced by a wrong query string.
+        if method == "GET":
+            query_token = (query.get("token") or [""])[0]
+            if query_token and not hmac.compare_digest(
+                    provided.encode("utf-8"),
+                    self.server.token.encode("utf-8")):
+                provided, source = query_token, "query"
 
         if not hmac.compare_digest(provided.encode("utf-8"),
                                    self.server.token.encode("utf-8")):

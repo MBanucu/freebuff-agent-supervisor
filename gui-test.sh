@@ -336,6 +336,16 @@ nonce=$(sed -n 's/.*name="nonce" value="\([^"]*\)".*/\1/p' \
     "$TMP/page.html" | head -n 1)
 check test -n "$nonce"
 
+# A cookie from an earlier run outlives the server that set it, and a restart
+# with a generated token prints a new one: `?token=` has to win over a cookie
+# this server never issued and re-set it, or the dashboard answers 401 until
+# the browser's cookies are cleared by hand.
+code=$(curl -sS --max-time 10 -b 'fb_token=stale-token-from-an-earlier-run' \
+    -o /dev/null -D "$TMP/stale.h" -w '%{http_code}' \
+    "$base/?token=$TOKEN" || true)
+check test "$code" = 200
+check grep -qi '^set-cookie: fb_token=s3cret' "$TMP/stale.h"
+
 # The Refresh link goes to `/`, never back through `?token=`: the cookie set
 # by that token request carries the auth, so the reload keeps the page and
 # the session it shows.
