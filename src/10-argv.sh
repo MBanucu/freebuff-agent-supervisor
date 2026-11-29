@@ -582,11 +582,27 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Attach to the tmux session (detach with Ctrl-b d).
 
   spawn-freebuff-agent send NAME TEXT
+  spawn-freebuff-agent send NAME -- TEXT
+  spawn-freebuff-agent send NAME --file PATH|--stdin
+                                 [--submit-timeout N] [--poll N] [--json]
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
-      text that starts with a dash. It refuses a pane on the
-      concurrent-session, hours or released-session overlay instead of typing
-      into it; a released pane is refused with reason=released and the hint
-      that names --retry-released. `send --new ...` is an alias for reuse.
+      text that starts with a dash; --file and --stdin carry a long or
+      multi-line instruction, typed literally and submitted with one Enter.
+      The Enter is not proof: send prints
+      `send=fb-NAME sent=yes|no proof=... elapsed=...s`, with reason=no-turn
+      when the composer never cleared or no turn began (nothing is retyped and
+      the pane is left for inspection). A pane already mid-turn queues the
+      text: that is sent=yes proof=queued queued=yes, not a failure. A pane on
+      the concurrent-session, hours or released-session overlay is refused
+      instead of typed into; a released pane is refused with reason=released
+      and the hint that names --retry-released. `send --new ...` is an alias
+      for reuse. --json emits name, sent, proof, queued, reason and chars.
+      --file PATH         read the text from PATH instead of the argument
+      --stdin             read the text from standard input (one message)
+      --submit-timeout N  seconds after the Enter to see the text accepted
+                          (default: 20)
+      --poll N            seconds between submission checks (default: 0.5)
+      --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
@@ -808,6 +824,11 @@ Notes:
     change) and prints sent=yes with the signal that proved it. A send that
     never proves submission prints sent=no with the pane, stops the session
     and exits non-zero; the brief is not retyped.
+  - A follow-up is gated the same way. send types the text as one message,
+    presses Enter once and prints `send=fb-NAME sent=yes proof=... elapsed=...s`;
+    a swallowed Enter is sent=no reason=no-turn with the pane, never retyped
+    and never stopped. A pane that is already mid-turn queues the text and
+    says queued=yes instead of failing, because that turn is the agent's own.
   - A running agent runs shell commands with its normal approvals. Do not
     attach and type while it is working.
   - Every hours=N/M observation is appended to .supervisor-hours, one line

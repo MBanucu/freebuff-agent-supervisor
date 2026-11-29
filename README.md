@@ -422,6 +422,7 @@ spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --source concord
 spawn-freebuff-agent attach 103-example   # detach with Ctrl-b d
 spawn-freebuff-agent send 103-example "Also run the new test"
 spawn-freebuff-agent send 103-example -- "-a line that starts with a dash"
+spawn-freebuff-agent send 103-example --file notes.txt
 spawn-freebuff-agent watch 103-example --idle-seconds 120 --poll 5
 spawn-freebuff-agent autostop 103-example
 spawn-freebuff-agent notify 103-example
@@ -650,8 +651,18 @@ the next step to guesswork. The hours overlay is refused the same way, as
 a `hint=` naming both ways out: free finished sessions with `gc`, or wait for
 the daily refill. Neither overlay is waited out as a submit timeout.
 
-`send NAME TEXT` types a follow-up into the live session and presses Enter;
-`send NAME -- TEXT` passes text that starts with a dash. It refuses to type
+`send NAME TEXT` types a follow-up into the live session and presses Enter.
+`send NAME -- TEXT` passes text that starts with a dash; `--file PATH` and
+`--stdin` carry a long or multi-line instruction, typed literally and
+submitted with exactly one Enter. The Enter is not proof: send waits for the
+composer to clear and for the turn to begin (or the chat title to change) and
+prints `send=fb-NAME sent=yes proof=turn-began|chat-title elapsed=...s`. A
+pane that is already mid-turn queues the text rather than starting a turn,
+which is reported as `proof=queued queued=yes` and is not a failure. A
+swallowed Enter is `sent=no reason=no-turn` with the pane it read: nothing is
+retyped and the session is left alone, exactly like a launch's unproven
+brief. `--submit-timeout` and `--poll` bound that wait, and `--json` emits
+`name`, `sent`, `proof`, `queued`, `reason` and `chars`. It refuses to type
 into a pane showing the concurrent-session, hours or released-session overlay,
 where Enter takes over another session, opens the model picker or retries a
 released one instead of submitting the text, and says which overlay it saw. A
