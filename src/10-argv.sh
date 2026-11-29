@@ -528,6 +528,38 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
 
+  spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
+                                [--format md|json|txt] [--out FILE] [--raw]
+                                [--tool-output-lines N]
+      Read a session's conversation from the client's local chat store, which
+      is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
+      TUI, no network and no gh. NAME is the worktree/session name, and the
+      default chat is the newest by chat-meta.json's messagesMtimeMs,
+      falling back to the ISO8601 directory name.
+      md (default) renders user and assistant turns with their timestamps,
+      tool calls as fenced JSON, and tool output truncated to
+      --tool-output-lines; an unknown block or message variant is kept as
+      fenced JSON. json emits the normalised message array (with --all, one
+      {chat, messages} object per chat); txt is the same without markdown.
+      --chat TIMESTAMP  read this chat instead of the newest
+      --latest          the newest chat (the default)
+      --all             every chat in the project directory; already one
+                        document, or an array when --format json
+      --format F        md, json or txt (default md)
+      --out FILE        write there instead of stdout; the file is created
+                        0600 because a transcript can carry secrets
+      --raw             copy chat-messages.json untouched instead of
+                        rendering it; needs no python3
+      --tool-output-lines N
+                        tool output lines to keep in md and txt (default 40)
+      Without --out the document is stdout and the summary is stderr, so
+      `export NAME --format json | ...` stays valid JSON. Prints
+      path=... messages=... bytes=... chat=...; with --all one line per chat
+      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      NAME is not one of this repository's worktrees, 5 when the store or
+      its layout is missing (the message names the expected path), and 6 as
+      state=partial when chat-messages.json cannot be parsed after a brief
+      retry — no half-written document is emitted.
   spawn-freebuff-agent replay NAME [--text] [--unredacted]
       Print what the session cast recorded, in event order. The cast is a
       complete terminal recording, so the output is redacted by default with
@@ -790,6 +822,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       accepted, but a worktree-less session is stopped by plain gc now.
 
 Environment:
+  FREEBUFF_CONFIG_DIR the Freebuff config root (default:
+                      ${XDG_CONFIG_HOME:-$HOME/.config}/manicode); export and
+                      the turn log read the chat store below it
   FREEBUFF_BIN        freebuff executable (default: freebuff on PATH)
   FREEBUFF_TMUX       tmux executable (default: tmux on PATH, then nix-shell)
   FREEBUFF_STTY       stty executable for the raw-mode check (default: stty on
