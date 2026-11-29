@@ -213,11 +213,14 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     # confirmation checkbox the server also requires, a cap and a cooldown.
     # A server of its own keeps this block clear of the cooldown the bearer
     # send above just started, and --send-max 200 proves the flag, the
-    # textarea hint and the 413 together.
+    # textarea hint and the 413 together. The cooldown window is pinned to
+    # 600 s through the variable the guard reads, because a real 5 s window is
+    # wall clock: on a loaded machine the second post arrived after it had
+    # expired and the 429 never came (#188). A user still gets the 5 s default.
     : >"$TMP/send.out"
     : >"$TMP/send.err"
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
-        --send-max 200 >"$TMP/send.out" 2>"$TMP/send.err" &
+    FB_GUI_SEND_INTERVAL=600 bash "$TOOL" --root "$REPO" gui --serve --port 0 \
+        --token s3cret --send-max 200 >"$TMP/send.out" 2>"$TMP/send.err" &
     send_pid=$!
     send_base=$(wait_listening "$TMP/send.out" "$TMP/send.err" "$send_pid") ||
         send_base=''
@@ -252,9 +255,9 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         "$send_base/api/session/test-999/send" || true)
     check test "$code" = 303
     check test "$(grep -cF -- '-l'$'\t'"$form_text"$'\t' "$FAKE_DIR/sent")" = 1
-    # The 5 s window is wall-clock time since the CLI accepted the send, so the
-    # second post comes straight after the first: rendering the page between
-    # them ate the window on a loaded runner and the check failed as 303.
+    # The window is the pinned 600 s, so this post is inside it whatever the
+    # machine's load was: the window is wall clock, so the check would
+    # otherwise race it (#188).
     : >"$FAKE_DIR/sent"
     code=$(curl -sS --max-time 10 -o "$TMP/send-429.html" -w '%{http_code}' \
         -b "$send_jar" -X POST -H "Origin: $send_base" \
@@ -262,7 +265,7 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         --data 'confirm=yes' "$send_base/api/session/test-999/send" || true)
     check test "$code" = 429
     check test ! -s "$FAKE_DIR/sent"
-    check contains "$(cat "$TMP/send-429.html")" 'one send per 5s per session'
+    check contains "$(cat "$TMP/send-429.html")" 'one send per 600s per session'
     # the log names the length, never the text
     check contains "$(cat "$TMP/send.err")" 'length='
     check test -z "$(grep -F 'keep this' "$TMP/send.err" || true)"
