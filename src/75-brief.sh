@@ -19,11 +19,14 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 Implement the issue end to end in this worktree. Follow the repository's
 existing conventions. Add or update the tests the change needs.
 
-While you iterate, run the areas your change touches through the runner
-(\`./spawn-freebuff-agent-test.sh --changed\`); the full pair is for the
-commit. Both runners take a shared lock, so worktrees that run a suite at the
-same time queue instead of saturating the machine, and a suite that had to
-wait says so.
+Run the areas your change touches through the runner
+(\`./spawn-freebuff-agent-test.sh --changed\`): that is the same selection CI
+re-runs on the pull request, and a diff of a shared file expands to the whole
+pair. Do not run it again "for the commit": push, open the PR, then read its
+checks (\`gh pr checks NAME --watch\`) and fix what they report. The pair on
+the phone is the fallback for when CI cannot answer. Both runners take a shared
+lock, so worktrees that run a suite at the same time queue instead of
+saturating the machine, and a suite that had to wait says so.
 Report exactly what was run.
 
 ## Constraints
@@ -484,6 +487,6 @@ compose_resume_brief() {
         printf '%s' "$prompt"
         return 0
     fi
-    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Run the area file the change touches, then both suites (./spawn-freebuff-agent-test.sh and ./gui-test.sh). Commit with a conventional message, push $branch, open the PR against main with gh pr create, and write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Run the areas the change touches (./spawn-freebuff-agent-test.sh --changed, and ./gui-test.sh when the GUI is touched), commit with a conventional message, push $branch, open the PR against main with gh pr create, then read the PR's checks with gh pr checks and fix what they report instead of re-running the pair locally. Write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
 }
 

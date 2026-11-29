@@ -481,9 +481,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       go idle with uncommitted work and no .agent-result; `start` cannot do
       it, because it refuses an existing worktree and branch.
       The default prompt is the missing finish, not the issue again: read
-      .task.md and the uncommitted diff, finish what is left, run the area
-      file and both suites, commit, push, open the PR against main and write
-      .agent-result. Readiness and submission are proven exactly as start
+      .task.md and the uncommitted diff, finish what is left, run the areas
+      the change touches, commit, push, open the PR against main, read the
+      PR's checks and write .agent-result. Readiness and submission are proven exactly as start
       does, and a failed resume is named the same way (ready=no reason=...,
       sent=no). The previous .agent-result is archived as
       .agent-result.<generation> and .task.md gets generation=N, so the new
