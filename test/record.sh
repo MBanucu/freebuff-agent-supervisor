@@ -76,12 +76,14 @@ cast_lines_ok() {
 }
 
 cast_bytes_wait() {
-    # cast_bytes_wait FILE EXPECTED -> wait up to 5s for the recorded bytes to
+    # cast_bytes_wait FILE EXPECTED -> wait up to 10s for the recorded bytes to
     # equal EXPECTED. Chunk boundaries move with the writer's 200 ms read
     # window, so the bytes are what a streaming assertion can name rather than
-    # the number of events they arrived in.
+    # the number of events they arrived in. The budget covers a busy runner,
+    # where the writer itself can take seconds to start before it reads the
+    # fifo: at 5s the first event of the test below missed the window.
     local i=0
-    while [ "$i" -lt 50 ]; do
+    while [ "$i" -lt 100 ]; do
         [ "$(cast_replay "$1")" = "$2" ] && return 0
         sleep 0.1
         i=$((i + 1))
