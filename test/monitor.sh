@@ -252,6 +252,31 @@ fp1=$(sed -n 's/^would-file name=[^ ]* fingerprint=\([0-9a-f][0-9a-f]*\).*/\1/p'
     <<<"$out" | head -n 1)
 check test -n "$fp1"
 
+# A worktree path that is not under this checkout, and one whose digits the
+# normaliser already rewrote to <time>, must still come through as <worktree>:
+# the literal $ROOT/.worktrees rule alone misses both (#212).
+rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+: >"$LEDGER"
+OTHER_PANE="⎘ • 6s • △▽
+ worktree: /tmp/tmp.Qj1bNgbB6s/repo/.worktrees/other-co
+ build: /srv/build/.worktrees/other-co"
+fake_session other-mon "$OTHER_PANE"
+mon_once --file-issues --dry-run
+check test "$rc" -eq 0
+check contains "$out" 'would-file name=other-mon'
+check contains "$out" 'worktree: <worktree>'
+check contains "$out" 'build: <worktree>'
+case "$out" in
+    *other-co*|*Qj1bNgbB*|*/srv/build*) check false ;;
+    *) check true ;;
+esac
+# Back to the session and state the sections below were written for.
+fake_session test-mon "$SECRET_PANE"
+rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore"
+: >"$LEDGER"
+
 # An issue that already carries the marker means no create call, and the label
 # set is read with the one `issue list` the issue names.
 printf '<!-- freebuff-state-fp: %s -->\n\nold body\n' "$fp1" >"$FAKE_GH_LIST"
