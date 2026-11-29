@@ -67,8 +67,13 @@ send() {
     valid_name "$name" || die "send: invalid name"
     [ -n "$text" ] || die "send: TEXT is required"
     tmux=$(tmux_bin) || die "send: tmux not found"
-    "$tmux" has-session -t "fb-$name" 2>/dev/null ||
+    # A session killed outside `stop` still has a cast to settle: close the
+    # record before the refusal, so the file is gzipped and named rather than
+    # left as a bare sample nobody looks for.
+    "$tmux" has-session -t "fb-$name" 2>/dev/null || {
+        record_finish "$ROOT/.worktrees/$name"
         die "send: session fb-$name is not running"
+    }
     # The overlay's Enter takes over and stops another live session, and the
     # hours overlay's Enter opens the model picker. Never type into either: a
     # follow-up is not worth killing a sibling agent or losing the text.
@@ -142,8 +147,10 @@ reuse() {
     local jitter_max jitter title_before submit_rc slug title url base
     tmux=$(tmux_bin) || die "reuse: tmux not found"
     session="fb-$name"
-    "$tmux" has-session -t "$session" 2>/dev/null ||
+    "$tmux" has-session -t "$session" 2>/dev/null || {
+        record_finish "$ROOT/.worktrees/$name"
         die "reuse: session $session is not running"
+    }
     wt="$ROOT/.worktrees/$name"
     [ -d "$wt" ] || die "reuse: no worktree at $wt (start launched no run for $name)"
 
@@ -311,6 +318,9 @@ reuse() {
         die "reuse: the /new brief did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the turn never began and the chat title did not change. No keys were retyped and the pane is left for inspection."
     fi
 
+    # The cast stays one file per session: the new generation is a marker
+    # event in it, not a second recording to line up with this one.
+    record_marker "$wt" "reuse generation=$generation"
     # Recorded only once the send is proven, so a swallowed /new never blocks
     # a deliberate retry. A new hour only starts when this run paid for one.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
@@ -352,7 +362,9 @@ stop() {
     if ! "$tmux" has-session -t "fb-$name" 2>/dev/null; then
         # The session may already be gone after a refused launch; stop is
         # still the action that clears the recorded refusal and any warm
-        # marker for a slot nobody holds.
+        # marker for a slot nobody holds. A cast it left is settled here too,
+        # so a session killed outside the tool still ends gzipped and named.
+        record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         warm_clear "$ROOT/.worktrees/$name"
         note "stopped=no (fb-$name not running)"
@@ -360,7 +372,9 @@ stop() {
     fi
 
     if [ "$graceful" = 0 ]; then
+        record_detach "$tmux" "fb-$name"
         "$tmux" kill-session -t "fb-$name"
+        record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         warm_clear "$ROOT/.worktrees/$name"
         note "stopped=fb-$name"

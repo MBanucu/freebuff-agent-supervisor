@@ -20,6 +20,18 @@ SOURCE_CHOICES=${SOURCE_VALUES// /|}
 # Written next to a worktree at launch: issue and slug, so a transition later
 # (blocked, done, stopped) can label the right issue without asking the pane.
 GH_STATE_FILE='.supervisor-gh'
+# The session cast (#180): `start --record` writes a timed asciicast v2 file
+# beside the worktree, so a turn that died leaves what the TUI drew instead of
+# the 55-line sample the pane ever offered. It is on by default; `auto` uses
+# the vendor's `asciinema rec` when it is installed and this file's own writer
+# otherwise. The cap is per session because a phone has no room for an
+# unbounded one, and the bare file is gzipped when the session ends.
+RECORD_FILE='session.cast'
+# start's own record of what was recorded: mode, file, start time and, once
+# the session ended, the duration and size. status reads it after the cast is
+# gzipped or the worktree is the only thing left.
+RECORD_STATE='.supervisor-record'
+RECORD_MAX_BYTES=8388608
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
 # file lives in the repository root and the last BRIEF_LEDGER_KEEP hashes are
@@ -341,6 +353,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          worktree: the brief is assigned with `reuse`, so the
                          session must still be the same issue and branch.
       --no-start         create the worktree and brief, do not launch
+      --record[=auto|builtin|off]
+                         record the session as an asciicast v2 file at
+                         .worktrees/<name>/session.cast (default: auto).
+                         auto runs the vendor's `asciinema rec` when it is
+                         installed and the builtin writer otherwise (builtin
+                         pipes the pane through this tool, off records
+                         nothing). The file is gzipped when the session
+                         ends, and .agent-result and `status --json` name it.
+                         FREEBUFF_ASCIINEMA points the lookup at another
+                         recorder.
+      --record-max-bytes N
+                         stop recording at N bytes with a truncation marker
+                         event instead of filling the disk (default:
+                         8388608)
       --prompt TEXT      send this message instead of the default brief
       --model NAME       choose this model in the TUI before the brief is
                          typed: an exact picker name, or a unique
