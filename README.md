@@ -53,7 +53,8 @@ anything, and it never modifies the main worktree.
 - `python3` is optional and used only by `gui --serve`; every other command
   works without it.
 - `ttyd` is optional and used only by `gui --serve --ttyd` (or
-  `FREEBUFF_TTYD`); without it the dashboard simply has no terminal links.
+  `FREEBUFF_TTYD`); the served page says whether the terminal links are on,
+  off or missing, and probes for ttyd on every render.
 
 On Termux, `pkg install tmux git` is the base and `pkg install gh python ttyd`
 adds the optional parts. Keep the checkout under `$HOME`, not on

@@ -213,6 +213,22 @@ TTYD_USER = "fb"
 TTYD_READY_SECONDS = 5.0
 TTYD_MISSING = ("terminal links disabled: ttyd not found; "
                 "install ttyd or set FREEBUFF_TTYD")
+TTYD_OFF = "terminal links: off (started without --ttyd)"
+
+
+def ttyd_note(binary, wanted):
+    """The one status line a served page carries about terminal links (#254).
+
+    Three states, one sentence each: on and where the binary is, because that
+    path is what a reader has to check; off because `--ttyd` was not given;
+    and off because no binary was found, which is the same `TTYD_MISSING`
+    text the `/tty/<name>` 503 body carries, so the page and the route agree.
+    """
+    if binary:
+        return "terminal links: on (%s)" % binary
+    if wanted:
+        return TTYD_MISSING
+    return TTYD_OFF
 
 
 def valid_name(name):
@@ -428,6 +444,9 @@ class Server(ThreadingHTTPServer):
         self.source = source
         self.refresh = refresh
         self.session_refresh = session_refresh
+        # The startup probe, kept for `ttyd=`/`note=` on stdout and as the
+        # fallback for a viewer; `ttyd_now` is what a render and the /tty
+        # route ask, because ttyd can be installed or removed while serving.
         self.ttyd = ttyd
         self.ttyd_wanted = ttyd_wanted
         self.interactive = interactive
@@ -448,13 +467,25 @@ class Server(ThreadingHTTPServer):
         self.send_last = {}
         self.send_lock = threading.Lock()
 
-    def viewer(self, name):
+    def ttyd_now(self):
+        """The ttyd path for this render, or None when `--ttyd` was not given.
+
+        Probed per render instead of only at startup, so a ttyd installed
+        while the server runs turns the links on at the next reload rather
+        than leaving the page with no hint that a restart is needed. A
+        `shutil.which` is a few milliseconds against a page that shells out
+        to `sessions`.
+        """
+        return ttyd_bin() if self.ttyd_wanted else None
+
+    def viewer(self, name, ttyd=None):
         """(port, proc, error): the running viewer for NAME or a new one.
 
         One ttyd per session while its tab is open, so a second click reuses
         it instead of starting a second fleet member. `-o` makes ttyd exit
         when its single client disconnects, so a closed tab leaves nothing
-        behind.
+        behind. TTYD is the path this request resolved; the startup probe is
+        the fallback.
         """
         with self.viewers_lock:
             current = self.viewers.get(name)
@@ -466,7 +497,7 @@ class Server(ThreadingHTTPServer):
                 return None, None, "tmux not found; set FREEBUFF_TMUX"
             port = free_port()
             argv = [
-                self.ttyd, "-p", str(port),
+                ttyd or self.ttyd, "-p", str(port),
                 # Loopback only: ttyd is never exposed beyond this host.
                 "-i", "127.0.0.1",
                 "-c", "%s:%s" % (TTYD_USER, self.token),
@@ -897,14 +928,15 @@ class Handler(BaseHTTPRequestHandler):
         """
         if not valid_name(name):
             return self._json(400, {"error": "invalid name"}, extra=extra)
-        if not self.server.ttyd:
+        ttyd = self.server.ttyd_now()
+        if not ttyd:
             return self._json(503, {"error": TTYD_MISSING}, extra=extra)
         if not self._known(name):
             return self._json(404, {"error": "unknown session"}, extra=extra)
         if not self._running(name):
             return self._json(
                 409, {"error": "fb-%s is not running" % name}, extra=extra)
-        port, _, error = self.server.viewer(name)
+        port, _, error = self.server.viewer(name, ttyd)
         if error:
             return self._json(500, {"error": error}, extra=extra)
         self._send(302, b"", "text/plain; charset=utf-8",
@@ -1275,12 +1307,16 @@ class Handler(BaseHTTPRequestHandler):
             argv = ["gui", "--snapshot", path,
                     "--source", self.server.source,
                     "--send-max", str(self.server.send_max)]
-            if self.server.ttyd:
+            ttyd = self.server.ttyd_now()
+            if ttyd:
                 # The renderer owns the markup; it only has to know that a
                 # terminal link exists and where it points.
                 argv.append("--terminal-links")
-            elif self.server.ttyd_wanted:
-                argv += ["--terminal-note", TTYD_MISSING]
+            # Always one status line, not only on the error branch: a page
+            # with no links cannot tell "not installed" from "not requested"
+            # from "this build has no such feature" (#254).
+            argv += ["--terminal-note", ttyd_note(ttyd,
+                                                  self.server.ttyd_wanted)]
             # Read-only serves no forms at all, so a reader never gets a
             # button whose only outcome is a 403.
             if not self.server.read_only:

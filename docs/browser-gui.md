@@ -196,8 +196,16 @@ ttyd -p PORT -i 127.0.0.1 -c fb:TOKEN -o tmux attach -t fb-<name>
 - **Codes:** `302` to the viewer, `409` when `fb-<name>` is not running, `404`
   for a name with no worktree, `400` for a name that fails the same validation
   as every other route, and `503` when ttyd is missing.
-- **Without ttyd** the server still starts: the dashboard renders with no
-  terminal links and one line saying why, instead of returning a 500.
+- **The page says which state it is in.** A served dashboard always carries
+  one status line: `terminal links: on (/path/to/ttyd)` names the binary the
+  server found (from `FREEBUFF_TTYD` or PATH), `terminal links: off (started
+  without --ttyd)` says the feature was not asked for, and the missing case
+  is the same text the `/tty/<name>` 503 body carries. Without ttyd the
+  server still starts instead of returning a 500.
+- **ttyd is probed per render, not once at startup.** Installing it while the
+  server runs turns the links on at the next reload, and removing it turns
+  them off again. A `gui --snapshot` file has no status line: the note
+  belongs to serving, so a snapshot's bytes do not change.
 
 `FREEBUFF_TTYD` names the binary. When it is set, PATH is not consulted, so
 pointing it at a path that does not exist means "no ttyd" — useful on a

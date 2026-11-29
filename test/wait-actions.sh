@@ -499,6 +499,10 @@ FAKE_TTYD
         -H 'Authorization: Bearer s3cret' "$ttyd_base/" || true)
     check test "$code" = 200
     check contains "$(cat "$TMP/ttyd.body")" 'href="/tty/test-999"'
+    # The page says the feature is on and names the binary, so a reader can
+    # check the path instead of inferring the state from the links (#254).
+    check contains "$(cat "$TMP/ttyd.body")" \
+        "terminal links: on ($TMP/bin/ttyd)"
 
     # following it starts ttyd: loopback, basic auth, the tmux target, and
     # read-only by default (ttyd is read-only unless -W is given)
@@ -588,6 +592,25 @@ FAKE_TTYD
     check test "$need_rc" -ne 0
     check contains "$(cat "$TMP/ttyd-need.out")" 'needs --ttyd'
 
+    # without --ttyd the page says the feature is off, so a page with no
+    # terminal links cannot read as a broken one (#254). ttyd is installed
+    # here on purpose: the flag, not the binary, is what the line reports.
+    FREEBUFF_TTYD="$TMP/bin/ttyd" bash "$TOOL" --root "$REPO" gui \
+        --serve --port 0 --token s3cret \
+        >"$TMP/ttyd-off.out" 2>"$TMP/ttyd-off.err" &
+    ttyd_off=$!
+    off_base=$(wait_listening "$TMP/ttyd-off.out" "$TMP/ttyd-off.err" \
+        "$ttyd_off") || off_base=''
+    check test -n "$off_base"
+    code=$(curl -sS --max-time 10 -o "$TMP/ttyd-off.body" -w '%{http_code}' \
+        -H 'Authorization: Bearer s3cret' "$off_base/" || true)
+    check test "$code" = 200
+    check contains "$(cat "$TMP/ttyd-off.body")" \
+        'terminal links: off (started without --ttyd)'
+    check test "$(grep -c 'href="/tty/' "$TMP/ttyd-off.body" || true)" = 0
+    kill "$ttyd_off" 2>/dev/null || true
+    wait "$ttyd_off" 2>/dev/null || true
+
     # no ttyd: the server still runs, the dashboard has no links and says why
     FREEBUFF_TTYD="$TMP/not-a-ttyd" bash "$TOOL" --root "$REPO" gui \
         --serve --port 0 --token s3cret --ttyd \
@@ -601,12 +624,39 @@ FAKE_TTYD
         -H 'Authorization: Bearer s3cret' "$m_base/" || true)
     check test "$code" = 200
     check contains "$(cat "$TMP/ttyd-miss.body")" 'ttyd not found'
+    check contains "$(cat "$TMP/ttyd-miss.body")" \
+        'terminal links disabled: ttyd not found; install ttyd or set FREEBUFF_TTYD'
     check test "$(grep -c 'href="/tty/' "$TMP/ttyd-miss.body" || true)" = 0
     code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
         -H 'Authorization: Bearer s3cret' "$m_base/tty/test-999" || true)
     check test "$code" = 503
     kill "$ttyd_miss" 2>/dev/null || true
     wait "$ttyd_miss" 2>/dev/null || true
+
+    # ttyd installed while the server runs shows up at the next reload: the
+    # probe is per render, not a verdict taken once at startup (#254).
+    late_ttyd="$TMP/bin/ttyd-late"
+    rm -f "$late_ttyd"
+    FREEBUFF_TTYD="$late_ttyd" bash "$TOOL" --root "$REPO" gui \
+        --serve --port 0 --token s3cret --ttyd \
+        >"$TMP/ttyd-late.out" 2>"$TMP/ttyd-late.err" &
+    ttyd_late=$!
+    late_base=$(wait_listening "$TMP/ttyd-late.out" "$TMP/ttyd-late.err" \
+        "$ttyd_late") || late_base=''
+    check test -n "$late_base"
+    code=$(curl -sS --max-time 10 -o "$TMP/ttyd-late.before" -w '%{http_code}' \
+        -H 'Authorization: Bearer s3cret' "$late_base/" || true)
+    check contains "$(cat "$TMP/ttyd-late.before")" 'ttyd not found'
+    ln -s "$TMP/bin/ttyd" "$late_ttyd"
+    code=$(curl -sS --max-time 10 -o "$TMP/ttyd-late.after" -w '%{http_code}' \
+        -H 'Authorization: Bearer s3cret' "$late_base/" || true)
+    check test "$code" = 200
+    check contains "$(cat "$TMP/ttyd-late.after")" \
+        "terminal links: on ($late_ttyd)"
+    check contains "$(cat "$TMP/ttyd-late.after")" 'href="/tty/test-999"'
+    kill "$ttyd_late" 2>/dev/null || true
+    wait "$ttyd_late" 2>/dev/null || true
+    rm -f "$late_ttyd"
 
     unset FREEBUFF_TTYD FAKE_TTYD_DIR
     fake_clear
