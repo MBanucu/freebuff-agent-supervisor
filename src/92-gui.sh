@@ -288,7 +288,7 @@ gui() {
             # --meta-refresh so the renderer knows the interval.
             --meta-refresh) meta_refresh=${2:-}; shift 2 ;;
             --refresh-link) refresh_link=1; shift ;;
-            --port|--host|--token|--allow-host|--refresh)
+            --port|--host|--token|--allow-host|--refresh|--session-refresh)
                 [ $# -ge 2 ] || die "gui: $1 needs a value"
                 passthrough+=("$1" "$2"); shift 2 ;;
             --read-only) passthrough+=(--read-only); shift ;;

@@ -151,9 +151,11 @@ start_server() {
     local err="$TMP/$tag.err"
     : >"$out"
     : >"$err"
+    # START_TOOL lets one block start a guarded copy of the tool, which is
+    # how the live view is proved never to run `sessions`.
     env "${SERVER_ENV[@]+"${SERVER_ENV[@]}"}" \
-        bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" "$@" \
-        >"$out" 2>"$err" &
+        bash "${START_TOOL:-$TOOL}" --root "$REPO" gui --serve --port 0 \
+        --token "$TOKEN" "$@" >"$out" 2>"$err" &
     local pid=$!
     servers+=("$pid")
     SERVER_PID=$pid
@@ -460,6 +462,147 @@ check contains "$(cat "$WT/.supervisor.log")" 'pane_state=idle'
 
 check stop_server "$SERVER_PID" "$base"
 
+# ---- GET /session/NAME: the live pane view (#247) ----
+# One capture-pane per render and one status read for the header, so a tile
+# click does not inherit the dashboard's two-minute inventory read.
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+start_server view --session-refresh 3 || true
+view_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+check test "$(sed -n 's/^session_refresh=//p' "$TMP/view.out")" = 3
+code=$(curl -sS --max-time 10 -o "$TMP/view.html" -D "$TMP/view.headers" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$view_base/session/test-999" || true)
+check test "$code" = 200
+view_page=$(cat "$TMP/view.html")
+check contains "$view_page" '<title>fb-test-999</title>'
+check contains "$view_page" '<dt>branch</dt><dd><code>test/999</code></dd>'
+check contains "$view_page" '<pre class="pane">'
+check contains "$view_page" 'Enter a coding task or / for commands'
+check contains "$view_page" '<meta http-equiv="refresh" content="3">'
+check contains "$view_page" 'This view reloads every 3 s.'
+check contains "$view_page" 'action="/api/session/test-999/stop"'
+check contains "$view_page" 'action="/api/session/test-999/stop?graceful=1"'
+check contains "$view_page" 'action="/api/session/test-999/send"'
+check contains "$view_page" '<a href="/">back to the dashboard</a>'
+check_security_headers "$TMP/view.headers"
+
+# The capture is text: markup is escaped and an escape sequence never reaches
+# the page. The CSS is the shared stylesheet, not anything the pane sent.
+printf '\033[31mred\033[0m <script>alert(1)</script> & keep\n' \
+    >"$FAKE_DIR/pane"
+code=$(curl -sS --max-time 10 -o "$TMP/view-esc.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$view_base/session/test-999" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/view-esc.html")" \
+    'red &lt;script&gt;alert(1)&lt;/script&gt; &amp; keep'
+check test "$(LC_ALL=C grep -c $'\033' "$TMP/view-esc.html" || true)" = 0
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+
+# Auth and name validation are the routes' own: no token is 401 and a crafted
+# name is a 400 from valid_name, never a path.
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    "$view_base/session/test-999" || true)
+check test "$code" = 401
+code=$(curl -sS --max-time 10 --path-as-is -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$view_base/session/../etc" || true)
+check test "$code" = 400
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$view_base/session/%2e%2e%2fetc" || true)
+check test "$code" = 400
+
+# Unknown worktree 404; ?lines= takes a whole number and a huge value is
+# capped instead of asking tmux for the whole scrollback.
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$view_base/session/nope" || true)
+check test "$code" = 404
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$view_base/session/test-999?lines=abc" || true)
+check test "$code" = 400
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$view_base/session/test-999?lines=100000" || true)
+check test "$code" = 200
+
+# Nothing running is a 409, not an empty pane presented as a live session.
+fake_clear
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$view_base/session/test-999" || true)
+check test "$code" = 409
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+check stop_server "$SERVER_PID" "$view_base"
+
+# Missing tmux is a page that says so, never a 500 with a traceback.
+FREEBUFF_TMUX="$TMP/no-tmux" start_server notmux || true
+notmux_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/notmux.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$notmux_base/session/test-999" || true)
+check test "$code" = 503
+check contains "$(cat "$TMP/notmux.html")" 'tmux not found; set FREEBUFF_TMUX'
+check test "$(grep -cF 'internal error' "$TMP/notmux.html" || true)" = 0
+check stop_server "$SERVER_PID" "$notmux_base"
+
+# ---- the view never runs the inventory, and a slow status drops out ----
+# A copy of the tool with a guard in front of its dispatch logs every call and
+# makes `sessions` sleep for 30 s; the view still answers, so it cannot be on
+# that path. When `status` hangs too, the header loses the state instead of
+# the page: the capture is the page. A copy, not a wrapper, because the server
+# derives the tool it calls from its own path, so only a copy keeps every
+# internal call on the guard.
+slow_tool="$TMP/slow-tool"
+mkdir -p "$slow_tool"
+ln -sfn "$ROOT/gui" "$slow_tool/gui"
+: >"$TMP/slow.log"
+rm -f "$TMP/slow-status"
+{
+    printf '#!/usr/bin/env bash\n'
+    printf 'printf "%%s\\n" "$*" >>"%s"\n' "$TMP/slow.log"
+    printf 'for arg in "$@"; do\n'
+    printf '    case "$arg" in\n'
+    printf '        sessions) exec sleep 30 ;;\n'
+    printf '        status) [ -f "%s" ] && exec sleep 30 ;;\n' \
+        "$TMP/slow-status"
+    printf '    esac\n'
+    printf 'done\n'
+    tail -n +2 "$TOOL"
+} >"$slow_tool/spawn-freebuff-agent"
+chmod +x "$slow_tool/spawn-freebuff-agent"
+START_TOOL="$slow_tool/spawn-freebuff-agent"
+start_server slowview || true
+START_TOOL="$TOOL"
+slow_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/slow-view.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$slow_base/session/test-999" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/slow-view.html")" 'Enter a coding task'
+check test "$(grep -cE '(^| )sessions( |$)' "$TMP/slow.log" || true)" = 0
+# Nor does it render the dashboard, which is the other path to `sessions`.
+check test "$(grep -cF 'gui --snapshot' "$TMP/slow.log" || true)" = 0
+# The header does make its one status read; a 30 s status would only hang
+# this check if it were on the render path, which the next server proves.
+check test "$(grep -cE '(^| )status test-999( |$)' "$TMP/slow.log" || true)" -ge 1
+check stop_server "$SERVER_PID" "$slow_base"
+
+: >"$TMP/slow-status"
+START_TOOL="$slow_tool/spawn-freebuff-agent"
+start_server slowstatus || true
+START_TOOL="$TOOL"
+slow_status_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/slow-status.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
+    "$slow_status_base/session/test-999" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/slow-status.html")" 'Enter a coding task'
+check test "$(grep -cF '<dt>state</dt>' "$TMP/slow-status.html" || true)" = 0
+check stop_server "$SERVER_PID" "$slow_status_base"
+rm -f "$TMP/slow-status"
+
 # ---- --refresh: opt-in kiosk reload, refused under 5 s (#55) ----
 
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
@@ -484,8 +627,20 @@ if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
 check test "$bad_rc" = 2
 check contains "$(cat "$TMP/refresh-bad.out")" 'at least 5 seconds'
 
+# --session-refresh is the view's own interval: 0 is off, at least 1 s is
+# accepted, and a negative value is a startup refusal rather than a clamp.
+if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+    --session-refresh -1 >"$TMP/session-refresh-bad.out" 2>&1; then
+    session_bad_rc=0
+else
+    session_bad_rc=$?
+fi
+check test "$session_bad_rc" = 2
+check contains "$(cat "$TMP/session-refresh-bad.out")" 'at least 1 second'
+
 # ---- --read-only answers POST with 403 and leaves GET alone ----
 
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 start_server ro --read-only --refresh 10 --allow-host agents.test || true
 ro_base=$SERVER_BASE
 check test -n "$SERVER_PID"
@@ -510,6 +665,15 @@ check contains "$(cat "$TMP/ro-page.html")" \
     '<meta http-equiv="refresh" content="10">'
 check test "$(grep -c 'discards unsaved form text' \
     "$TMP/ro-page.html" || true)" = 0
+# The live view under --read-only is the same page with no form at all, and
+# its default interval is 2 s.
+code=$(curl -sS --max-time 10 -o "$TMP/ro-view.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$ro_base/session/test-999" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/ro-view.html")" 'Enter a coding task'
+check test "$(grep -cF '<form' "$TMP/ro-view.html" || true)" = 0
+check contains "$(cat "$TMP/ro-view.html")" \
+    '<meta http-equiv="refresh" content="2">'
 # --allow-host adds a proxy's own name, and only that name: it is how a
 # proxy that keeps its Host keeps working with the 421 check.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \

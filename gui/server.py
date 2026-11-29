@@ -11,6 +11,7 @@ Routes:
   GET  /                       the page `gui --snapshot` writes
   GET  /api/sessions           `sessions --json`, verbatim
   GET  /tty/N                  302 to a ttyd viewing `tmux attach -t fb-N`
+  GET  /session/N              a read-only pane view from one capture-pane
   GET  /api/session/N/pane     `status N --json`, verbatim
   POST /api/session/N/stop     `stop N`, plus `--graceful` with ?graceful=1
   POST /api/session/N/send     `send N TEXT`: a JSON body {"text": ...}, or
@@ -35,6 +36,15 @@ captured and how old that data was at render, and a Refresh link that
 reloads `/` through the cookie. `--refresh N` (default 0, off, at least 5 s)
 also emits a meta refresh for a kiosk view; the same tag is emitted in
 read-only mode, where no form can lose text to the reload.
+
+The live view (`GET /session/N`) is one `tmux capture-pane`: 64-131 ms
+measured on the phone, against 140 s for `sessions` with four agents live,
+so the view never calls the inventory. Its header's state and idle come from
+one `status N --json`, bounded by its own small SESSION_STATUS_TIMEOUT; when
+that read is slow it drops out of the header rather than holding the page. `--session-refresh N`
+(default 2, 0 off) reloads the view with a meta tag, and the page carries
+the same Stop / Stop (graceful) / Send forms a card does, none of them under
+`--read-only`.
 
 Auth: every request needs the token, compared in constant time. It is
 accepted as `Authorization: Bearer ...`, as the `fb_token` cookie, or as
@@ -94,6 +104,29 @@ MAX_BODY = 64 * 1024
 # type the same follow-up twice). The cap is the `--send-max` default.
 DEFAULT_SEND_MAX = 2000
 DEFAULT_SEND_INTERVAL = 5.0
+# The live session view (#247) is one `capture-pane`, so it must stay cheap:
+# the default tail is 55 lines, a URL can ask for more but not the whole
+# scrollback, and one status read feeds the header without delaying it past
+# a status bound of its own. The view reloads itself every DEFAULT_SESSION_REFRESH
+# seconds unless --session-refresh turns that off.
+SESSION_LINES = 55
+SESSION_LINES_MAX = 300
+DEFAULT_SESSION_REFRESH = 2
+# The view's own bound, separate from the inventory render bound above: the
+# page is one `capture-pane` plus one header `status`, so a hung CLI must cost
+# a header row, not a two-minute wait. It shares nothing with
+# RENDER_TIMEOUT, which bounds the slow `sessions` read behind `/` (#237).
+SESSION_STATUS_TIMEOUT = 1.5
+# What a capture may carry that is not text: CSI and OSC sequences, two-byte
+# escapes, and the C0 controls other than tab and newline. The view is text,
+# so none of these belongs in the page.
+ANSI_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+    r"|[\x00-\x08\x0b-\x1f\x7f]")
+# The states a card draws no Stop button for: the session is already over.
+TERMINAL_STATES = ("done", "stopped", "failed", "blocked")
 
 
 def _send_interval():
@@ -278,6 +311,87 @@ def tmux_bin():
     return os.environ.get("FREEBUFF_TMUX") or shutil.which("tmux")
 
 
+def pane_lines(query):
+    """The line count for the view: 55, or ?lines=N capped (#247).
+
+    A non-number or a zero is None, which the route answers 400: a capture
+    from line 0 is the scrollback, not a tail. A huge value is capped so a
+    URL cannot ask for the whole scrollback.
+    """
+    raw = (query.get("lines") or [""])[0].strip()
+    if not raw:
+        return SESSION_LINES
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    value = int(raw)
+    if value < 1:
+        return None
+    return min(value, SESSION_LINES_MAX)
+
+
+def pane_text(raw):
+    """A capture as display text: escape sequences and controls stripped."""
+    return ANSI_RE.sub("", raw)
+
+
+def worktree_branch(worktree):
+    """The branch a worktree has checked out, from its gitdir's HEAD.
+
+    One file read, no `git` subprocess: the view's budget is one capture and
+    `.git/worktrees/<dir>/HEAD` is what git itself wrote. A detached HEAD
+    answers with its short commit instead of nothing, so the header still
+    names where the worktree is.
+    """
+    git_path = os.path.join(worktree, ".git")
+    try:
+        if os.path.isdir(git_path):
+            gitdir = git_path
+        else:
+            with open(git_path, encoding="utf-8") as handle:
+                line = handle.readline().strip()
+            if not line.startswith("gitdir:"):
+                return ""
+            gitdir = line[len("gitdir:"):].strip()
+            if not os.path.isabs(gitdir):
+                gitdir = os.path.join(worktree, gitdir)
+        with open(os.path.join(gitdir, "HEAD"), encoding="utf-8") as handle:
+            head = handle.readline().strip()
+    except OSError:
+        return ""
+    prefix = "ref: refs/heads/"
+    if head.startswith(prefix):
+        return head[len(prefix):]
+    return head[:12]
+
+
+def form_html(nonce, action, label):
+    """One server-rendered POST form, the markup action_form emits (#247)."""
+    return (
+        '<form method="post" action="%s">'
+        '<input type="hidden" name="nonce" value="%s">'
+        '<button type="submit">%s</button></form>'
+    ) % (html.escape(action), html.escape(nonce), html.escape(label))
+
+
+def send_form_html(nonce, name, max_chars):
+    """The collapsed Send form of a card, for the live view (#247).
+
+    Same nonce, same route, same confirmation checkbox: the view is not a
+    second way to type into an agent.
+    """
+    return (
+        '<details class="send"><summary>Send a message</summary>'
+        '<form method="post" action="%s">'
+        '<input type="hidden" name="nonce" value="%s">'
+        '<textarea name="text" rows="3" maxlength="%s" '
+        'placeholder="A follow-up for fb-%s"></textarea>'
+        '<label><input type="checkbox" name="confirm" value="yes">'
+        ' I understand this types into the agent</label>'
+        '<button type="submit">Send</button></form></details>'
+    ) % (html.escape("/api/session/%s/send" % name), html.escape(nonce),
+         html.escape(str(max_chars)), html.escape(name))
+
+
 def free_port():
     """A loopback port the kernel says is free right now.
 
@@ -303,7 +417,8 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address, handler, root, token, read_only, style,
                  ttyd=None, ttyd_wanted=False, interactive=False,
                  allowed_hosts=frozenset(LOOPBACK_HOSTS), source="pane",
-                 send_max=DEFAULT_SEND_MAX, refresh=0):
+                 send_max=DEFAULT_SEND_MAX, refresh=0,
+                 session_refresh=DEFAULT_SESSION_REFRESH):
         super().__init__(address, handler)
         self.root = root
         self.token = token
@@ -312,6 +427,7 @@ class Server(ThreadingHTTPServer):
         self.read_only = read_only
         self.source = source
         self.refresh = refresh
+        self.session_refresh = session_refresh
         self.ttyd = ttyd
         self.ttyd_wanted = ttyd_wanted
         self.interactive = interactive
@@ -486,7 +602,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(303, b"", "text/plain; charset=utf-8",
                    extra + [("Location", location)])
 
-    def _page(self, code, title, body, extra=()):
+    def _page(self, code, title, body, extra=(), refresh=0):
         """A small server-rendered page, for a form's answer.
 
         This is the second markup, not a second stylesheet: the CSS is
@@ -496,6 +612,10 @@ class Handler(BaseHTTPRequestHandler):
         external assets, and the page keeps its own narrow CSP because the
         dashboard's policy arrives as an HTTP header.
         """
+        reload_tag = ""
+        if refresh > 0:
+            reload_tag = ('<meta http-equiv="refresh" content="%d">\n'
+                          % refresh)
         page = (
             "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width, "
@@ -503,10 +623,11 @@ class Handler(BaseHTTPRequestHandler):
             "<meta http-equiv=\"Content-Security-Policy\" "
             "content=\"default-src 'none'; style-src 'unsafe-inline'\">\n"
             "<meta name=\"referrer\" content=\"no-referrer\">\n"
+            "%s"
             "<title>%s</title>\n<style>\n%s</style>\n</head>\n<body>\n"
             "<main class=\"action-page\">\n%s\n</main>\n"
             "</body></html>\n"
-        ) % (html.escape(title), self.server.style, body)
+        ) % (reload_tag, html.escape(title), self.server.style, body)
         self._send(code, page.encode("utf-8"), "text/html; charset=utf-8",
                    extra)
 
@@ -668,6 +789,15 @@ class Handler(BaseHTTPRequestHandler):
             # unquoted already, so valid_name runs before anything else.
             if len(segments) == 2 and segments[0] == "tty":
                 return self._terminal(segments[1], extra)
+            # /session/<name>: the live view a tile click opens. Everything
+            # after the prefix is the name, so a crafted `../etc` is a 400
+            # from valid_name instead of a 404 that never looked at it.
+            if parsed.path.startswith("/session/"):
+                name = unquote(parsed.path[len("/session/"):])
+                if not valid_name(name):
+                    return self._json(
+                        400, {"error": "invalid name"}, extra=extra)
+                return self._session_view(name, query, extra)
             # Validate the name before it can reach a path or a subprocess.
             # Take everything between the prefix and /pane so that a crafted
             # `../etc` is a 400, not a 404 that never looked at the name.
@@ -780,16 +910,147 @@ class Handler(BaseHTTPRequestHandler):
         self._send(302, b"", "text/plain; charset=utf-8",
                    extra=extra + [("Location", "http://127.0.0.1:%d/" % port)])
 
-    def _running(self, name):
+    def _running(self, name, timeout=CLI_TIMEOUT):
         tmux = tmux_bin()
         if not tmux:
             return False
         try:
             result = subprocess.run([tmux, "has-session", "-t", "fb-" + name],
-                                    capture_output=True, timeout=CLI_TIMEOUT)
+                                    capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             return False
         return result.returncode == 0
+
+    def _session_view(self, name, query, extra):
+        """GET /session/NAME: the pane tail, from one capture-pane (#247).
+
+        One capture and at most one `status` read: `sessions` is the call the
+        dashboard owns and it can take two minutes with four agents running,
+        so a tile click never reaches it. The name has already passed
+        valid_name in `_route`.
+        """
+        if not self._known(name):
+            return self._json(404, {"error": "unknown session"}, extra=extra)
+        lines = pane_lines(query)
+        if lines is None:
+            return self._json(
+                400,
+                {"error": "lines must be a whole number from 1 to %d"
+                          % SESSION_LINES_MAX},
+                extra=extra)
+        tmux = tmux_bin()
+        if not tmux or not os.access(tmux, os.X_OK):
+            # A page that says why beats a JSON error: this is the page a
+            # reader opened, and the rest of the server still works. A
+            # configured path that is not executable means "no tmux", the
+            # way FREEBUFF_TTYD does, instead of a misleading 409.
+            return self._session_page(
+                503, name, extra, pane=None,
+                note="tmux not found; set FREEBUFF_TMUX", state=None, idle=None)
+        if not self._running(name, SESSION_STATUS_TIMEOUT):
+            return self._json(
+                409, {"error": "fb-%s is not running" % name}, extra=extra)
+        pane, note = self._capture(tmux, name, lines)
+        state, idle = self._view_status(name)
+        return self._session_page(200, name, extra, pane=pane, note=note,
+                                  state=state, idle=idle)
+
+    def _capture(self, tmux, name, lines):
+        """One `capture-pane` of the last LINES lines: (text, note).
+
+        A pane that vanished between the running check and this read answers
+        (None, note), so the view says so instead of raising a traceback.
+        """
+        argv = [tmux, "capture-pane", "-p", "-t", "fb-" + name,
+                "-S", "-%d" % lines]
+        try:
+            result = subprocess.run(argv, capture_output=True,
+                                    timeout=SESSION_STATUS_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, "the pane could not be read: %s" % exc
+        if result.returncode != 0:
+            message = result.stderr.decode("utf-8", "replace").strip()
+            return None, ("fb-%s stopped while this page was read%s"
+                          % (name, (": " + message) if message else ""))
+        return pane_text(result.stdout.decode("utf-8", "replace")), ""
+
+    def _view_status(self, name):
+        """(state, idle) from one `status NAME --json`, or (None, None).
+
+        The read is bounded by SESSION_STATUS_TIMEOUT: a slow status drops out
+        of the header instead of delaying the capture that is the page.
+        """
+        try:
+            result = self._run(
+                ["status", name, "--json", "--no-gh",
+                 "--source", self.server.source], SESSION_STATUS_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired):
+            return None, None
+        if result.returncode != 0:
+            return None, None
+        try:
+            payload = json.loads(result.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            return None, None
+        if not isinstance(payload, dict):
+            return None, None
+        state = payload.get("session_state") or payload.get("state")
+        idle = payload.get("idle_seconds")
+        return (state if isinstance(state, str) and state else None,
+                idle if isinstance(idle, int) else None)
+
+    def _session_page(self, code, name, extra, pane, note, state, idle):
+        """The live view's markup: header, the card's forms, one <pre>.
+
+        A capture that failed still gets a page: a note in place of the pane
+        and no refresh tag, never a 500 with a traceback.
+        """
+        worktree = os.path.join(self.server.root, ".worktrees", name)
+        branch = worktree_branch(worktree)
+        rows = ["<dt>worktree</dt><dd><code>%s</code></dd>"
+                % html.escape(worktree)]
+        if branch:
+            rows.append("<dt>branch</dt><dd><code>%s</code></dd>"
+                        % html.escape(branch))
+        if state:
+            rows.append("<dt>state</dt><dd>%s</dd>" % html.escape(state))
+        if idle is not None:
+            rows.append("<dt>idle</dt><dd>%ds</dd>" % idle)
+        actions = ""
+        if (not self.server.read_only and pane is not None
+                and state not in TERMINAL_STATES):
+            actions = (
+                '<div class="actions">%s%s%s</div>\n'
+                % (form_html(self.server.form_nonce,
+                             "/api/session/%s/stop" % name, "Stop"),
+                   form_html(self.server.form_nonce,
+                             "/api/session/%s/stop?graceful=1" % name,
+                             "Stop (graceful)"),
+                   send_form_html(self.server.form_nonce, name,
+                                  self.server.send_max)))
+        links = ['<a href="/">back to the dashboard</a>']
+        if self.server.ttyd:
+            links.append('<a href="/tty/%s">open in ttyd</a>'
+                         % html.escape(name))
+        if pane is None:
+            pane_html = '<p class="note">%s</p>\n' % html.escape(note)
+            reload_after = 0
+            interval = "This view does not reload."
+        else:
+            pane_html = '<pre class="pane">%s</pre>\n' % html.escape(pane)
+            reload_after = self.server.session_refresh
+            interval = ("This view reloads every %d s." % reload_after
+                        if reload_after else "This view does not reload.")
+        body = (
+            "<h1>fb-%s</h1>\n"
+            "<dl>\n%s\n</dl>\n"
+            "%s"
+            "<p class=\"note\">%s</p>\n"
+            "<p class=\"meta\">%s</p>\n"
+            "%s"
+        ) % (html.escape(name), "\n".join(rows), actions, interval,
+             " · ".join(links), pane_html)
+        self._page(code, "fb-" + name, body, extra, refresh=reload_after)
 
     def _known(self, name):
         """Whether the inventory knows this name: its worktree exists.
@@ -1072,6 +1333,11 @@ def parse_args(argv):
     parser.add_argument("--refresh", type=int, default=0, metavar="N",
                         help="reload the page every N seconds; 0 (default) "
                              "is off and N must be at least 5")
+    parser.add_argument("--session-refresh", type=int,
+                        default=DEFAULT_SESSION_REFRESH, metavar="N",
+                        help="reload the live session view every N seconds; "
+                             "0 is off and N must be at least 1 "
+                             "(default: %d)" % DEFAULT_SESSION_REFRESH)
     parser.add_argument("--ttyd", action="store_true",
                         help="add a terminal link per session, served by ttyd")
     parser.add_argument("--interactive", action="store_true",
@@ -1096,6 +1362,11 @@ def main(argv=None):
     if args.refresh < 0 or 0 < args.refresh < 5:
         print("gui: --refresh must be 0 (off) or at least 5 seconds: every "
               "reload shells out to sessions", file=sys.stderr)
+        return 2
+    # One capture is cheap, so a 1 s view reload is allowed; 0 turns it off.
+    if args.session_refresh < 0 or 0 < args.session_refresh < 1:
+        print("gui: --session-refresh must be 0 (off) or at least 1 second",
+              file=sys.stderr)
         return 2
     if args.send_max < 1:
         print("gui: --send-max must be a positive number of characters",
@@ -1138,7 +1409,8 @@ def main(argv=None):
             read_only=args.read_only, style=style, ttyd=ttyd,
             ttyd_wanted=args.ttyd, interactive=args.interactive,
             allowed_hosts=allowed, source=args.source,
-            send_max=args.send_max, refresh=args.refresh)
+            send_max=args.send_max, refresh=args.refresh,
+            session_refresh=args.session_refresh)
     except OSError as exc:
         print("gui: cannot listen on %s:%s: %s" % (args.host, args.port, exc),
               file=sys.stderr)
@@ -1153,6 +1425,7 @@ def main(argv=None):
     print("read_only=%s" % ("yes" if args.read_only else "no"), flush=True)
     print("source=%s" % args.source, flush=True)
     print("refresh=%d" % args.refresh, flush=True)
+    print("session_refresh=%d" % args.session_refresh, flush=True)
     if args.ttyd:
         print("ttyd=%s" % ("yes" if ttyd else "missing"), flush=True)
         if ttyd:
