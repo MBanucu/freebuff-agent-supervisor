@@ -16,7 +16,8 @@ starts a real agent.
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. |
-| `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
+| `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
+| `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
@@ -197,19 +198,25 @@ same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
 - the temporary git repo (`$REPO`), its initial commit and the
   `.worktrees/test-999` path (`$WT`);
 - the fake tmux (`$TMP/bin/tmux`, driven by `$FAKE_DIR`), the fake `stty`
-  that reports raw mode, the stub `freebuff` that exits 0, the fake `gh` and
-  the fake `curl` that answers the account API from `$FAKE_DIR`;
+  that reports raw mode, the stub `freebuff` that exits 0, the fail-closed
+  `gh` stub in `$TMP/gh-bin` (first on `PATH`, and named by `GH_BIN`) and the
+  fake `curl` that answers the account API from `$FAKE_DIR`;
 - the captured pane fixtures `IDLE_PANE`, `BUSY_PANE`, `REFUSED_PANE`,
   `STRIKE_PANE`, `BANNER_IDLE_PANE`, `TURN_PANE`, `SWALLOWED_PANE` and the
-  rest, plus the `fake_session` / `fake_clear` / `fake_add_session` /
+  rest, plus the larger real captures under `testdata/panes/` and the
+  `pane_fixture` / `fake_session` / `fake_clear` / `fake_add_session` /
   `launch_brief` helpers;
 - `check`, `contains`, `json_ok` and the cleanup hook that removes `$TMP`.
 
 `gui-test.sh` sources the same file and adds only its server harness, so a
 fixture change is one edit. The panes are captured from Freebuff 0.2.38; when
-the TUI changes, update the fixture and say which release you captured. The
-suites never exercise the real TUI — verify marker changes with one controlled
-run when upgrading Freebuff.
+the TUI changes, update the fixture and say which release you captured. A
+capture that is too large for a here-doc belongs in `testdata/panes/`, with
+what produced it, the date and any redaction in its `README.md`. The `gh` stub
+fails closed on an unexpected subcommand and sits first on `PATH`; a test
+asserts `command -v gh` resolves to it, so no suite can reach a developer's
+authenticated `gh` or the network. The suites never exercise the real TUI —
+verify marker changes with one controlled run when upgrading Freebuff.
 
 ## `.worktrees/` and the root ledgers
 

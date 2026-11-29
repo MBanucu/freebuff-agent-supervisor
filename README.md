@@ -305,6 +305,24 @@ session_state=done          # live: done, blocked, failed, idle, working, refuse
                             #       unknown or missing
 ```
 
+`session_state` is one of:
+
+| State | What it means | Where it comes from |
+| --- | --- | --- |
+| `idle` | The TUI is resting at its composer, so the last turn finished | `▍Enter a coding task` in the pane |
+| `working` | A turn is in flight, or the pane shows busy chrome | `thinking...`, `■ Esc`, `Add to the current task`, or the protected approval/retry window |
+| `done` | The agent finished and wrote its result | `.agent-result` with `state=done` |
+| `blocked` | The agent stopped and needs a decision | `.agent-result` with `state=blocked` |
+| `failed` | The agent gave up | `.agent-result` with `state=failed` |
+| `refused` | The vendor declined the brief or no session slot is free | `.refusal`, the refusal vocabulary, or the concurrent-session overlay |
+| `unknown` | No rule matched the pane, or a file source has no usable verdict | pane twice with the same normalised window, `concord=unknown-status` |
+| `missing` | There is no live `fb-*` session | the tmux inventory |
+
+`unknown` is the safe failure mode, not a synonym for idle or working: `watch`
+keeps waiting, `gc` skips it, and `stop --graceful` refuses to kill it. The
+markers that decide a pane state are captured from Freebuff 0.2.38 and listed
+in [TUI constraints](docs/tui-constraints.md#pane-markers-and-classification).
+
 **The Concord workspace (opt-in).** If the agent reports its work through
 [Concord](https://github.com/Get-Concord-AI/concord-mcp), the worktree has a
 `.concord/WORK_STATE.json` export. `status --source concord` reads the task on
@@ -396,6 +414,13 @@ to `.1` at `--ledger-max-bytes` (default 1 MB), and each record is one short
 append, so two monitors on one ledger interleave whole lines and never a
 truncated one.
 
+For cron, one scan per interval is enough; the ledger is the monitor's memory,
+so a `--once` run and a long loop see the same history. For example:
+
+```cron
+*/5 * * * * cd /path/to/repo && spawn-freebuff-agent monitor --once >>.state-monitor.log 2>&1
+```
+
 `--file-issues` files one issue per distinct unclassified pane, and the dedup
 is the whole feature: a monitor that opens a duplicate on every run is worse
 than one that files nothing. When a scan records the transition into
@@ -405,16 +430,32 @@ than one that files nothing. When a scan records the transition into
 primary mechanism, because the index lags right after a creation, which is
 exactly when a repeated scan runs — then `.state-monitor-issues`, the local
 ledger of what this machine filed, so a network failure or a second machine
-cannot produce a duplicate. Only the last twelve normalised chrome lines leave
-the machine, and only after redaction: `$HOME` becomes `~`, worktree paths
-`<worktree>`, emails `<email>`, and long hex or base64 runs `<token>`. A window
-that redaction leaves empty files nothing (`skipped=empty-window`), because an
-empty report is not evidence. `--max-issues` (default 1) caps a run,
-`--dry-run` prints the title and body it would send, and `--ignore-fp` records
-a fingerprint in `.state-monitor-ignore` so a known-benign chrome is silenced
-without touching code. A missing, unauthenticated or repo-less `gh` prints why,
-files nothing and still exits `0`: supervision must not fail because GitHub
-does.
+cannot produce a duplicate.
+
+The issue is labelled `state-unknown` (created with `--force` on first use) and
+titled `monitor: unknown pane state (fp <first 12 hex>)`. Its body is exactly:
+
+- the `<!-- freebuff-state-fp: FP -->` marker, first line;
+- the session name as `fb-NAME`, and the first and last time it was seen, as
+  epoch seconds;
+- the commit of the tool copy that filed it (`tool: spawn-freebuff-agent …`);
+- the last twelve normalised chrome lines, as its `### Window` block;
+- the classifier's decision trail, as its `### Evidence` block.
+
+Nothing else travels. The window is redacted first: `$HOME` becomes `~`,
+worktree paths `<worktree>`, emails `<email>`, and long hex or base64 runs
+`<token>`. A window that redaction leaves empty files nothing
+(`skipped=empty-window`), because an empty report is not evidence. No prompt,
+configuration file or repository content is sent.
+
+`--max-issues` (default 1) caps creations per run; the rest print
+`skipped=max-issues`. `--dry-run` prints the title and body it would send
+without creating anything, and `--ignore-fp FP` records the fingerprint in
+`.state-monitor-ignore`, one per line with `#` comments allowed, so a
+known-benign chrome is silenced without touching code. A missing,
+unauthenticated or repo-less `gh` prints why, files nothing and still exits
+`0`: supervision must not fail because GitHub does, and a later run retries
+because nothing was recorded.
 
 `list` prints the branch, session, running flag, live state and idle time.
 `status` prints the result state, the autostop `watcher`, `session_state`, idle

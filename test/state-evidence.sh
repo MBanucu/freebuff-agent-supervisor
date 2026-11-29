@@ -179,6 +179,25 @@ out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
 check contains "$out" 'skip name=test-999 reason=unknown'
 check test ! -s "$FAKE_DIR/killed"
 
+# ---- real 0.2.38 captures the rules do not claim (#45) ----
+# Each file under testdata/panes/ is served unchanged. A fixture is unknown
+# only after the same normalised window is read twice, and the second scan's
+# hash has to match the first: the fingerprint is what filing dedups on.
+for fixture in startup-announcement login-announcement shutdown-frame; do
+    fake_session test-999 "$(pane_fixture "$fixture.pane")"
+    out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+    check json_ok "$out"
+    check contains "$out" '"session_state": "unknown"'
+    check contains "$out" '"rule": "no-rule-matched"'
+    sha_a=$(printf '%s\n' "$out" |
+        sed -n 's/.*"window_sha256": "\([0-9a-f]*\)".*/\1/p')
+    out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+    sha_b=$(printf '%s\n' "$out" |
+        sed -n 's/.*"window_sha256": "\([0-9a-f]*\)".*/\1/p')
+    check test -n "$sha_a"
+    check test "$sha_a" = "$sha_b"
+done
+
 # watch: an approval prompt is not idle
 fake_session test-999 "$APPROVAL_PANE"
 if bash "$TOOL" --root "$REPO" watch test-999 --timeout 1 --poll 1 \
