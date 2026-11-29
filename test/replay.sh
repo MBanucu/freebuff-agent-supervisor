@@ -90,8 +90,11 @@ check contains "$out" \
 check contains "$out" 'events=3 result=-'
 check contains "$out" 'name=test-replay-new branch=test/test-replay-new issue=2202'
 check contains "$out" 'events=0 result=-'
-check test "$(printf '%s\n' "$out" | sed -n '1s/^name=\([^ ]*\).*/\1/p')" \
-    = test-replay-new
+# Newest first, read among this area's own casts: every area shares lib.sh's
+# temp repo, so a cast an earlier area left is listed too and an unfiltered
+# first line only holds when this file runs alone.
+check test "$(printf '%s\n' "$out" |
+    sed -n 's/^name=\(test-replay[^ ]*\).*/\1/p' | head -n 1)" = test-replay-new
 
 out=$(bash "$TOOL" --root "$REPO" recordings --json)
 check json_ok "$out"
@@ -101,7 +104,7 @@ check contains "$out" '"events": 3'
 check contains "$out" '"cast": "session.cast"'
 check contains "$out" "\"bytes\": $MAIN_BYTES"
 check test "$(printf '%s\n' "$out" |
-    sed -n 's/^    "name": "\([^"]*\)",$/\1/p' | head -n 1)" = test-replay-new
+    sed -n 's/^    "name": "\(test-replay[^"]*\)",$/\1/p' | head -n 1)" = test-replay-new
 # status reads the same sidecar, so its three cast fields are the index's.
 st=$(bash "$TOOL" --root "$REPO" status test-replay --no-gh --json)
 check json_ok "$st"
@@ -120,7 +123,9 @@ check json_ok "$out"
 check contains "$out" '"name": "test-replay"'
 check test -z "$(grep -F 'test-replay-new' <<<"$out" || true)"
 out=$(bash "$TOOL" --root "$REPO" recordings --stale --older-than 20)
-check contains "$out" 'no recordings'
+# Nothing of this area's survives the 20-day cutoff. The output may still name
+# another area's cast, so the check is about this area's names, not the line.
+check test -z "$(grep -F 'test-replay' <<<"$out" || true)"
 if bash "$TOOL" --root "$REPO" recordings --older-than 0 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 
