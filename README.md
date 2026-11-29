@@ -468,6 +468,8 @@ The decision trail `status --explain` prints, and the `evidence` object
 spawn-freebuff-agent list
 spawn-freebuff-agent sessions
 spawn-freebuff-agent sessions --json
+spawn-freebuff-agent export 103-example            # newest chat as markdown
+spawn-freebuff-agent export 103-example --all --format json
 spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --watch 5
 spawn-freebuff-agent status 103-example --lines 40
 spawn-freebuff-agent status 103-example --no-gh
@@ -809,6 +811,31 @@ pushed, `.agent-result` records `state=done`, the PR URL, the commit and the
 checks, so `status` reads the finished run afterwards; the brief, the result,
 the refusal and the other run evidence are excluded from git and never
 committed. Like every other subcommand, run it from the main checkout.
+
+## Exporting a conversation
+
+`export NAME [--chat TIMESTAMP] [--latest] [--all] [--format md|json|txt]
+[--out FILE] [--raw] [--tool-output-lines N]` reads the conversation the
+client already wrote under `<config>/projects/<name>/chats/<timestamp>/`, with
+no TUI, network call or `gh`. The config root is
+`${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/manicode}`. The
+default chat is the newest by `chat-meta.json`'s `messagesMtimeMs` (falling
+back to the directory name); `--chat` names one and `--all` writes every chat
+in the project directory. `md` renders user and assistant turns with their
+timestamps, tool calls as fenced JSON, and tool output cut to
+`--tool-output-lines` (default 40); `json` is the normalised message array;
+`txt` is the same content without markdown; `--raw` copies
+`chat-messages.json` untouched and needs no python3. A block or message
+variant the renderer does not know is kept as fenced JSON rather than
+dropped. `--out FILE` writes the document there, mode `0600`, because a
+transcript can contain code and whatever secrets the agent saw; without it
+the document is stdout and the summary (`path=… messages=… bytes=… chat=…`)
+is stderr, so piping to a JSON tool stays valid. Exit `3` is no chat for the
+session, `4` a name that is not a worktree, `5` a missing store or chat
+layout (the message names the path), and `6` `state=partial` when a file
+that is still being written does not parse after a brief retry; that path
+never leaves a truncated document behind. The renderer needs python3 (the
+same optional dependency as `gui --serve`); `--raw` does not.
 
 ## Machine-readable output
 

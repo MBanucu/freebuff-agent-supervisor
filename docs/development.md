@@ -13,12 +13,13 @@ starts a real agent.
 | Path | What lives there |
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
-| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
+| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then each area file in order, and prints `ok N checks`. `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). |
 | `test/lib.sh` | The shared harness: temporary git repo, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
+| `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
 | `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop and the capacity pre-flight. |
@@ -53,7 +54,7 @@ places:
 
 1. **The function.** Add `cmdname() { ... }` beside the related functions in
    the part that owns the area (`src/85-start.sh`, `src/88-views.sh`,
-   `src/94-send.sh`, ...), then run `./build.sh`. Parse flags with the same `while [ $# -gt 0 ]` /
+   `src/89-export.sh`, `src/94-send.sh`, ...), then run `./build.sh`. Parse flags with the same `while [ $# -gt 0 ]` /
    `case` shape as its neighbours, reject unknown flags with `die`, and keep
    the output plain `key=value` lines. `--json`, when present, is additive and
    must not change the human output.
@@ -81,6 +82,7 @@ Find the area that owns the behaviour:
 | Behaviour | Area file |
 | --- | --- |
 | CLI flags, exclude list, `--json` shape | `test/cli-json.sh` |
+| Reading a chat from the store, export formats and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
 | `autostop`, `gc`, `sessions`, graceful stop, capacity | `test/lifecycle-sessions.sh` |

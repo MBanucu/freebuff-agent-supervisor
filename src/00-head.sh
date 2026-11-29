@@ -90,6 +90,10 @@
 #     state_issue_ledger, state_issue_known, state_issue_record,
 #     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
 #     state_issue_version, state_issue_body, state_issue_file
+#   exporting a conversation:
+#     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known,
+#     chat_meta_mtime, chat_latest, chat_message_count, export_fail,
+#     export_raw, export_chat
 #   the GUI:
 #     snapshot_html, gui
 #   attach, send, reuse and stop:
