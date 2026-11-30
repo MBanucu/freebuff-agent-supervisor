@@ -230,84 +230,132 @@ check contains "$(cat "$TMP/start.out")" 'concurrent-session overlay'
 check test ! -s "$FAKE_DIR/sent"
 fake_clear
 
-# ---- the hours overlay (#107) ----
+# ---- the hours overlay is recoverable without spending an hour (#107/#259) ----
+# The overlay means the model on screen costs hours. A launch now walks to a
+# zero-hour entry, proves the switch, and types the brief there. Only a pane
+# whose picker has no zero-hour entry is refused; the refusal keeps the same
+# vocabulary as before.
 
-# The hours overlay is a refusal, not a slow start: it is already on screen
-# before the brief, so no keys are typed, the submit window is never entered,
-# and the output names the refusal and both ways out instead of a timeout.
-printf '%s\n' "$HOURS_PANE" >"$FAKE_DIR/pane"
-: >"$FAKE_DIR/sent"
-: >"$FAKE_DIR/killed"
+hours_setup() {
+    # hours_setup [PANE [PICKER]]: an hours overlay behind a resting composer,
+    # a picker whose first free entry is Solar Pro 4, and a selection that
+    # leaves the picker. Every file is reset so a previous recovery cannot
+    # answer this one.
+    printf '%s\n' "${1:-$HOURS_PANE}" >"$FAKE_DIR/pane"
+    printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
+    printf '%s\n' "${2:-$MODEL_PROMO_PICKER_PANE}" >"$FAKE_DIR/picker_pane"
+    printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
+    : >"$FAKE_DIR/sent"
+    : >"$FAKE_DIR/killed"
+    rm -f "$FAKE_DIR/pane_after_send" "$FAKE_DIR/picker_open"
+}
+
+rm -f "$REPO/.supervisor-models"
+hours_setup
 if launch_brief test-refuse-hours 1017 --submit-timeout 20 \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
-check test "$rc" -ne 0
+check test "$rc" -eq 0
 HOURS_OUT=$(cat "$TMP/start.out")
-check contains "$HOURS_OUT" 'refused=hours'
-check contains "$HOURS_OUT" 'Not enough hours'
-check contains "$HOURS_OUT" 'hint=stop finished sessions with:'
-check contains "$HOURS_OUT" 'wait for the daily hours to refill'
-# The captured panel carries no usage figure, so no hours= line is invented.
-check test -z "$(printf '%s\n' "$HOURS_OUT" | grep '^hours=' || true)"
-check test ! -s "$FAKE_DIR/sent"
-check grep -qxF 'fb-test-refuse-hours' "$FAKE_DIR/killed"
-HOURS_WT="$REPO/.worktrees/test-refuse-hours"
-check test -f "$HOURS_WT/.refusal"
-check contains "$(cat "$HOURS_WT/.refusal")" 'Not enough hours'
-check contains "$(cat "$HOURS_WT/.supervisor.log")" 'refused at='
-check test -z "$(grep -F 'pane:' "$HOURS_WT/.supervisor.log" || true)"
-# No fraction was on the panel, so no ledger line is invented for this session.
-check test -z "$(grep 'session=fb-test-refuse-hours$' "$REPO/.supervisor-hours" 2>/dev/null || true)"
+check contains "$HOURS_OUT" 'hours=left'
+check contains "$HOURS_OUT" 'from=DeepSeek V4.1 Flash'
+check contains "$HOURS_OUT" 'model=Solar Pro 4 price=free'
+check contains "$HOURS_OUT" 'submit=yes proof=turn-began'
+check contains "$HOURS_OUT" 'started=yes'
+check test ! -e "$REPO/.worktrees/test-refuse-hours/.refusal"
+# The refusal moved the launch to the promotional zero-hour entry, and the
+# refused model is remembered as costing hours.
+check contains "$(cat "$REPO/.worktrees/test-refuse-hours/.supervisor.log")" \
+    'hours=left from=DeepSeek V4.1 Flash'
+check test "$(awk -F'\t' '$2 == "DeepSeek V4.1 Flash" && $4 == "costs" { n++ } END { print n + 0 }' "$REPO/.supervisor-models")" -eq 1
+check test "$(awk -F'\t' '$2 == "Solar Pro 4" && $4 == "free" { n++ } END { print n + 0 }' "$REPO/.supervisor-models")" -eq 1
+# Escape dismissed the overlay before /model, and the brief went in once.
+check grep -qxF 'fb-test-refuse-hours' "$FAKE_DIR/escaped"
+check grep -qF '/model' "$FAKE_DIR/sent"
+check test "$(grep -cF 'Read the file .task.md' "$FAKE_DIR/sent")" -eq 1
+check test ! -s "$FAKE_DIR/killed"
+# The pre-brief choice is the launch's own model line, naming what it chose.
+check contains "$HOURS_OUT" 'source=picker'
 
-# A panel that also draws the account's usage reports it as hours=N/M; the
-# sentence alone does not carry a fraction, so nothing is guessed there.
-printf '%s\n%s\n' "$HOURS_PANE" 'Hours today: 1/2' >"$FAKE_DIR/pane"
-: >"$FAKE_DIR/sent"
-if launch_brief test-refuse-hours-quota 1018 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
-check test "$rc" -ne 0
-check contains "$(cat "$TMP/start.out")" 'refused=hours'
-check contains "$(cat "$TMP/start.out")" 'hours=1/2'
-check test ! -s "$FAKE_DIR/sent"
-# The observation is appended to the repository ledger with its source (#108).
-check contains "$(cat "$REPO/.supervisor-hours")" \
-    'hours=1/2 source=panel session=fb-test-refuse-hours-quota'
+# A panel that also draws the account's usage does not invent an hours= line:
+# the launch recovered instead of recording a refusal, and the fraction stays
+# out of the output.
+hours_setup "$(printf '%s\n%s' "$HOURS_PANE" 'Hours today: 1/2')"
+if launch_brief test-refuse-hours-quota 1018 >"$TMP/start.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'hours=left'
+check contains "$(cat "$TMP/start.out")" 'model=Solar Pro 4 price=free'
+check test -z "$(printf '%s\n' "$(cat "$TMP/start.out")" | grep -E '^hours=[0-9]' || true)"
+check test -z "$(grep 'session=fb-test-refuse-hours-quota$' "$REPO/.supervisor-hours" 2>/dev/null || true)"
+check contains "$(cat "$TMP/start.out")" 'started=yes'
 
 # The observed case: the pane was ready and the Enter was taken, then the
-# overlay appeared in place of the turn. That is the same refusal, so the
-# first submission poll reports it instead of spending --submit-timeout.
+# overlay appeared in place of the turn. The same brief is typed again on the
+# zero-hour model rather than reported as a refusal.
+hours_setup
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 printf '%s\n' "$HOURS_PANE" >"$FAKE_DIR/pane_after_send"
-: >"$FAKE_DIR/sent"
 if launch_brief test-refuse-hours-turn 1019 --prompt 'hours after the send' \
     --submit-timeout 20 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
-check test "$rc" -ne 0
+check test "$rc" -eq 0
 HOURS_TURN_OUT=$(cat "$TMP/start.out")
-check contains "$HOURS_TURN_OUT" 'refused=hours'
-check contains "$HOURS_TURN_OUT" 'submit_elapsed=0.0s'
-check contains "$HOURS_TURN_OUT" 'resent=no'
-check test -s "$FAKE_DIR/sent"
-HOURS_TURN_WT="$REPO/.worktrees/test-refuse-hours-turn"
-check contains "$(cat "$HOURS_TURN_WT/.refusal")" 'Not enough hours'
-check contains "$(cat "$REPO/.supervisor-briefs.jsonl")" '"refused": true'
-check test -z "$(grep -F 'pane:' "$HOURS_TURN_WT/.supervisor.log" || true)"
+check contains "$HOURS_TURN_OUT" 'hours=left'
+check contains "$HOURS_TURN_OUT" 'to=Solar Pro 4'
+check contains "$HOURS_TURN_OUT" 'switched=yes sent=yes proof=turn-began'
+check test ! -e "$REPO/.worktrees/test-refuse-hours-turn/.refusal"
+check contains "$(cat "$REPO/.supervisor-briefs.jsonl")" '"name": "test-refuse-hours-turn"'
+check test -z "$(grep -F 'test-refuse-hours-turn' "$REPO/.supervisor-briefs.jsonl" |
+    grep -F '"refused": true' || true)"
+check test "$(grep -cF 'hours after the send' "$FAKE_DIR/sent")" -eq 2
+check grep -qxF 'fb-test-refuse-hours-turn' "$FAKE_DIR/escaped"
 
-# The refused text is kept past the ledger window, so a retry after the hours
-# are back is refused locally with nothing typed.
+# The successful text is in the #48 ledger, so a retry with the same text is
+# refused locally with nothing typed and no second worktree.
 rm -f "$FAKE_DIR/pane_after_send"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
 if launch_brief test-refuse-hours-retry 1020 --prompt 'hours after the send' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
-check contains "$(cat "$TMP/start.out")" 'already refused'
+check contains "$(cat "$TMP/start.out")" 'refusing a duplicate brief'
 check test ! -s "$FAKE_DIR/sent"
 check test ! -e "$REPO/.worktrees/test-refuse-hours-retry"
 
-# send never types into the hours overlay either
+# No zero-hour entry: the picker lists Paid plans and a daily cap, so the
+# recovery cannot spend an hour. The launch names the absence and stops; the
+# worktree stays for inspection.
+hours_setup "$HOURS_PANE" "$MODEL_PICKER_SCROLLED_PANE"
+if launch_brief test-refuse-hours-none 1021 >"$TMP/start.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'model=none'
+check contains "$(cat "$TMP/start.out")" 'model_error=no zero-hour model'
+# /model was opened and dismissed; the brief itself was never typed.
+check test -z "$(grep -F 'Session test-refuse-hours-none' "$FAKE_DIR/sent" || true)"
+check grep -qxF 'fb-test-refuse-hours-none' "$FAKE_DIR/killed"
+check test ! -e "$REPO/.worktrees/test-refuse-hours-none/.refusal"
+check contains "$(cat "$REPO/.supervisor-models")" 'DeepSeek V4.1 Flash'
+
+# send never types into the hours overlay itself: it dismisses it, switches
+# to the zero-hour model, and types the follow-up there.
+hours_setup
 fake_session test-refuse-hours-send "$HOURS_PANE"
-: >"$FAKE_DIR/sent"
 if bash "$TOOL" --root "$REPO" send test-refuse-hours-send 'hello' \
-    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
-check test "$rc" -ne 0
-check contains "$(cat "$TMP/start.out")" 'hours overlay'
-check test ! -s "$FAKE_DIR/sent"
+    --submit-timeout 2 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'hours=left'
+check contains "$(cat "$TMP/start.out")" 'to=Solar Pro 4'
+check contains "$(cat "$TMP/start.out")" 'sent=yes proof=turn-began'
+check grep -qF 'hello' "$FAKE_DIR/sent"
+check grep -qxF 'fb-test-refuse-hours-send' "$FAKE_DIR/escaped"
+
+rm -f "$REPO/.supervisor-models" "$REPO/.supervisor-transitions.jsonl"
+rm -f "$FAKE_DIR/picker_pane" "$FAKE_DIR/pane_after_model" \
+    "$FAKE_DIR/pane_after_escape"
 fake_clear

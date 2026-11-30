@@ -577,7 +577,15 @@ case "${1:-}" in
                         # below the fold, which the marker logic cannot model.
                         mv "$d/picker_next_pane" "$d/pane"
                     elif [ -f "$d/picker_open" ]; then
-                        awk -v dir="$last" '
+                        # Opt-in overshoot: $d/picker_skip N moves N entries
+                        # per arrow key, so a picker that jumps over the wanted
+                        # entry can be tested without a real client.
+                        skip=1
+                        if [ -f "$d/picker_skip" ]; then
+                            skip=$(cat "$d/picker_skip" 2>/dev/null || printf 1)
+                            case "$skip" in ''|*[!0-9]*) skip=1 ;; esac
+                        fi
+                        awk -v dir="$last" -v skip="$skip" '
                             # An entry is a `│` row with a `•`, or the first row
                             # of a promotional box, which draws `·` and no
                             # bullet (#271).
@@ -598,7 +606,7 @@ case "${1:-}" in
                             END {
                                 if (n == 0) exit 1
                                 if (cur == 0) cur = 1
-                                tgt = cur + (dir == "Down" ? 1 : -1)
+                                tgt = cur + (dir == "Down" ? skip : -skip)
                                 if (tgt < 1) tgt = 1
                                 if (tgt > n) tgt = n
                                 for (i = 1; i <= n; i++) sub(/│ › /, "│   ", rows[at[i]])
@@ -1069,6 +1077,24 @@ MODEL_PROMO_PICKER_PANE=' ┌─────────────────
  └──────────────────────────────────────────────────────────────────────────────┘
  ┌──────────────────────────────────────────────────────────────────────────────┐
  │   Solar Mini 4 · Fast and light · Promotional                                │
+ │                         May use data for AI training                         │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ DeepSeek V4.1 Flash Fast • high · /tmp/x/proj · /model to change · Chat: New chat'
+# A free entry the vendor still charges for: the account refused an hour on
+# `DeepSeek V4.1 Flash Efficient` (#259), though this frame draws no hourly
+# multiplier under it. The observed refusal, not this line, is what marks it.
+MODEL_CHARGED_PICKER_PANE=' ┌──────────────────────────────────────────────────────────────────┐
+ │ 1/21 hours remaining                                             │
+ │ 15 day streak                                                    │
+ └──────────────────────────────────────────────────────────────────┘
+ ↑↓ choose model · Tab reasoning · Enter select · Esc cancel
+ PROMOTIONAL · Free while the promotion runs
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ › DeepSeek V4.1 Flash Efficient · Efficient · Promotional                    │
+ │                         May use data for AI training                         │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │   Solar Pro 4 · Upstage flagship · Promotional                               │
  │                         May use data for AI training                         │
  └──────────────────────────────────────────────────────────────────────────────┘
  DeepSeek V4.1 Flash Fast • high · /tmp/x/proj · /model to change · Chat: New chat'

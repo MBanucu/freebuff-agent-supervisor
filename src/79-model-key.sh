@@ -159,6 +159,16 @@ model_lock_release() {
     return 0
 }
 
+model_key_ensure() {
+    # model_key_ensure WORKTREE -> 0 with the lock held and the key snapshotted,
+    # taking them only when this process does not already hold them. A launch
+    # that chose a model holds the lock across its send; a plain `send` or a
+    # launch that took the client's default does not, and an hours recovery
+    # must not switch the model without the same guard.
+    [ "$MODEL_LOCK_HELD" = 1 ] && return 0
+    model_key_take "${1-}"
+}
+
 model_key_take() {
     # model_key_take WORKTREE -> 0 with the lock held and the key snapshotted,
     # 1 with MODEL_KEY_ERROR saying why not. Nothing is switched until this

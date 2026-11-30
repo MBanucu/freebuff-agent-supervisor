@@ -267,7 +267,83 @@ queue_leave() {
         note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=queued elapsed=${SUBMIT_ELAPSED}s"
         return 2
     fi
+    model_memory_success "$MODEL_RESOLVED" "$MODEL_PRICE" || true
     note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=turn-began elapsed=${SUBMIT_ELAPSED}s"
+    return 0
+}
+
+hours_leave() {
+    # hours_leave TMUX SESSION NAME HELD [WANT] TIMEOUT POLL ->
+    # 0 when HELD began a turn on another model, 1 when the transition stopped,
+    # 2 when HELD was accepted but queued. An hours refusal means the model
+    # already chosen spends hours: Escape clears the overlay, the picker walk
+    # chooses a zero-hour entry (never the refused one, never a Paid plan),
+    # and HELD is typed again. The refused name is remembered as costing hours
+    # first, so a picker that still calls it free cannot choose it again. This
+    # is the observed cost set of #259, kept beside the picker in
+    # .supervisor-models rather than in a second cache.
+    local tmux=$1 session=$2 name=$3 held=$4 want=${5-} timeout=$6 poll=$7
+    local wt="$ROOT/.worktrees/$name" pane from='' steps='esc' polls i=0
+    local title_before rc=0 proof attempt
+    pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+    from=$(model_refused_names "$pane" | head -n 1)
+    [ -n "$from" ] || from=$(model_footer "$pane")
+    model_refusal_note "$pane" || true
+    if [ -n "$want" ] &&
+        [ "$(model_norm "$want")" = "$(model_norm "$from")" ]; then
+        # --model named the model that just refused, so there is no point
+        # trying it again: fall back to the walk's own zero-hour target.
+        want=''
+    fi
+    "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+    # Escape dismisses the overlay and returns to the draft. Typing /model
+    # before the composer reads `Enter a coding task` would append to whatever
+    # is still in it, so the recovery waits for the clear line first.
+    polls=$(ready_polls "$READY_TIMEOUT" "$poll")
+    while [ "$i" -lt "$polls" ]; do
+        pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+        if composer_cleared "$pane" &&
+            composer_line "$pane" | grep -qF 'Enter a coding task'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep "$poll"
+    done
+    if [ "$i" -ge "$polls" ]; then
+        note "hours=left session=$session from=${from:--} model=none steps=esc switched=no sent=no reason=draft-dirty"
+        return 1
+    fi
+    if ! model_choose "$tmux" "$session" "$wt" "$want" "$from"; then
+        note "hours=left session=$session from=${from:--} model=none steps=esc switched=no sent=no reason=no-target detail=$MODEL_ERROR"
+        return 1
+    fi
+    steps='esc,model,walk,select'
+    attempt=$(( $(transition_count "$name" model-switch) + 1 ))
+    transition_append "$name" "$session" hours model-switch hours-refusal \
+        "$from" '-' "$attempt" switch
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$held"
+    sleep 0.2
+    "$tmux" send-keys -t "$session" C-m
+    await_submission "$tmux" "$session" "$title_before" "$timeout" "$poll" || rc=$?
+    proof=$SUBMIT_PROOF
+    steps=$steps',resend'
+    case "$rc" in
+        1)
+            note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=no-turn elapsed=${SUBMIT_ELAPSED}s"
+            return 1
+            ;;
+        2)
+            note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=refused elapsed=${SUBMIT_ELAPSED}s"
+            return 1
+            ;;
+    esac
+    if [ "$proof" != turn-began ]; then
+        note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=queued elapsed=${SUBMIT_ELAPSED}s"
+        return 2
+    fi
+    model_memory_success "$MODEL_RESOLVED" "$MODEL_PRICE" || true
+    note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=turn-began elapsed=${SUBMIT_ELAPSED}s"
     return 0
 }
 
@@ -469,12 +545,29 @@ send() {
         record_finish "$ROOT/.worktrees/$name"
         die "send: session $session is not running"
     }
-    # The overlay's Enter takes over and stops another live session, and the
-    # hours overlay's Enter opens the model picker. Never type into either: a
-    # follow-up is not worth killing a sibling agent or losing the text.
+    # The overlay's Enter takes over and stops another live session; never
+    # type into that one. The hours overlay's Enter opens the picker instead,
+    # and #259 recovers it: an hours-empty model is left for a zero-hour one
+    # and the text is typed onto that model. Nothing is ever typed into the
+    # overlay itself.
     pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
-    if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
-        die "send: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
+    if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE"; then
+        die "send: $session is on the concurrent-session overlay; no keys were sent (Enter would take over another session; stop it first)"
+    fi
+    if printf '%s\n' "$pane" | grep -qiE "$HOURS_OVERLAY_RE"; then
+        local hours_wt="$ROOT/.worktrees/$name" hours_rc=0
+        if ! model_key_ensure "$hours_wt"; then
+            note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+            die "send: $session is on the hours overlay and the model key could not be guarded ($MODEL_KEY_ERROR); no keys were sent"
+        fi
+        hours_leave "$tmux" "$session" "$name" "$text" "$model_want" \
+            "$submit_timeout" "$poll" || hours_rc=$?
+        model_key_put_back "$hours_wt"
+        if [ "$hours_rc" = 2 ]; then
+            queue_policy "$tmux" "$session" "$name" "$text" \
+                "$submit_timeout" "$poll" "$queue_wait" || hours_rc=$?
+        fi
+        return "$hours_rc"
     fi
     # A released session draws no composer: Enter retries with the model
     # picker's choice and starts a new session, so the text would be lost.
@@ -512,6 +605,34 @@ send() {
 
     await_submission "$tmux" "$session" "$title_before" \
         "$submit_timeout" "$poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 2 ]; then
+        # The turn was refused after it was typed. An hours refusal is not the
+        # end of the message: leave the charged model for a zero-hour one and
+        # send the same text again, proving the second turn before reporting
+        # it. The switch is guarded like every other picker write. If any step
+        # fails, the refusal below is reported unchanged.
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        if refusal_is_hours "$(refusal_sentence "$pane")"; then
+            local hours_wt="$ROOT/.worktrees/$name" hours_rc=0
+            if model_key_ensure "$hours_wt"; then
+                hours_leave "$tmux" "$session" "$name" "$text" "$model_want" \
+                    "$submit_timeout" "$poll" || hours_rc=$?
+                model_key_put_back "$hours_wt"
+                case "$hours_rc" in
+                    0)
+                        submit_rc=0
+                        queued=0
+                        ;;
+                    2)
+                        submit_rc=0
+                        queued=1
+                        ;;
+                esac
+            else
+                note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+            fi
+        fi
+    fi
     sent=no
     sent_json=false
     proof=$SUBMIT_PROOF
