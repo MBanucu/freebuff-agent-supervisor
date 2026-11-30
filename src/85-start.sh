@@ -1345,6 +1345,21 @@ start() {
         # another live session, so no keys are typed at all; the worktree and
         # the sentence are kept so status reports refused until stop.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        # One concurrent session per model (#304). The vendor's "in use
+        # elsewhere" overlay is narrower than the account-wide limit and it is
+        # not a refusal of the brief: another session already holds this
+        # model, and the same text runs on a different one. Its Enter moves
+        # the session here and stops the other instance, so nothing is typed
+        # and no .refusal is written; both ways out are named instead.
+        if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note 'refused=yes'
+            note "session=$session"
+            note 'refusal=model-busy'
+            note 'sent=no'
+            record_log "$wt" 'refusal=model-busy sent=no'
+            die "spawn-freebuff-agent: another session is already on this model: one concurrent session per model is allowed, and that model is in use (no keys typed; the overlay's Enter would move the session here and stop the other one). Stop the session holding it (sessions lists the live ones, stop NAME ends one), or start this launch with --model NAME for a free model. Worktree kept at $wt"
+        fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
         refusal_record "$wt" "$refusal"
@@ -1798,6 +1813,21 @@ resume() {
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
     if [ "$ready_rc" -eq 2 ]; then
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        # One concurrent session per model (#304). The vendor's "in use
+        # elsewhere" overlay is narrower than the account-wide limit and it is
+        # not a refusal of the brief: another session already holds this
+        # model, and the same text runs on a different one. Its Enter moves
+        # the session here and stops the other instance, so nothing is typed
+        # and no .refusal is written; both ways out are named instead.
+        if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note 'refused=yes'
+            note "session=$session"
+            note 'refusal=model-busy'
+            note 'sent=no'
+            record_log "$wt" 'refusal=model-busy sent=no'
+            die "spawn-freebuff-agent: another session is already on this model: one concurrent session per model is allowed, and that model is in use (no keys typed; the overlay's Enter would move the session here and stop the other one). Stop the session holding it (sessions lists the live ones, stop NAME ends one), or start this launch with --model NAME for a free model. Worktree kept at $wt"
+        fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
         refusal_record "$wt" "$refusal"
