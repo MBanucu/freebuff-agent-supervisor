@@ -304,6 +304,16 @@ status() {
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
+            # The rule that claimed the pane is the evidence for the word, and
+            # `--explain` prints every check behind it (#257). Printed only
+            # when the pane produced the answer: a result file or a recorded
+            # refusal has no rule.
+            if [ "$source" = pane ]; then
+                local ev_rule_plain
+                ev_rule_plain=$(evidence_field "$evidence" rule)
+                [ -z "$ev_rule_plain" ] ||
+                    printf 'evidence=%s\n' "$ev_rule_plain"
+            fi
             # A parked turn says what it is waiting for, so the queue is
             # readable without --explain (#267).
             if [ "$sstate" = queueing ]; then

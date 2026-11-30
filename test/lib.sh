@@ -248,7 +248,7 @@ suite_area_src() {
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;
         50-refusal.sh) printf 'brief-refusals hours model-choice\n' ;;
         60-json.sh) printf 'cli-json snapshot-gui wait-actions\n' ;;
-        70-evidence.sh) printf 'state-evidence queue\n' ;;
+        70-evidence.sh) printf 'state-evidence queue recovery\n' ;;
         75-brief.sh) printf 'readiness-submission brief-refusals\n' ;;
         78-picker.sh) printf 'model-choice\n' ;;
         79-model-key.sh) printf 'model-choice\n' ;;
@@ -933,6 +933,11 @@ NOMARKER_PANE='⎘ • 6s • △▽
 ╭──────────────────╮
 │  ▍Add to the current task (/ for commands)'
 REFUSED_PANE='Your concurrent-session limit across CLI and Desktop is reached.
+Enter: take over  Esc: back to draft'
+# The per-model overlay (#304), captured from 0.2.38 while another session
+# held the same model: it is narrower than the account-wide limit above, and
+# its Enter moves the session here instead of submitting the brief.
+MODEL_BUSY_PANE='Your paid session is in use elsewhere. Take over to move it here and stop its current instance.
 Enter: take over  Esc: back to draft'
 # The hours overlay (#107): the account has no hours left for the chosen
 # model. Its Enter opens the model picker, so it is a refusal that takes no

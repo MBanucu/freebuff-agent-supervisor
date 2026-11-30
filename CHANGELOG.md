@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of refusing the launch; a picker with none stops with `model=none`
   (#259).
 
+- `gui --snapshot --progressive` renders the card skeleton the phased page
+  patches: every phase-2/3 value is an empty cell carrying
+  `data-field="NAME:FIELD"` on a `data-name="NAME"` article, and the read is
+  `sessions --json-lines --phases 1`, so the paint waits for no tmux or gh.
+  Without the flag the page is unchanged and still carries no script (#241).
 - On the served dashboard a card's heading is a link to that session's live
   view, so a tile is a door and not just a label; a row with no worktree has
   nothing to open and keeps its plain heading, and a `gui --snapshot` file has

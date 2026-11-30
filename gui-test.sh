@@ -12,9 +12,11 @@
 set -euo pipefail
 
 no_wait=''
+local_ok=''
 while [ $# -gt 0 ]; do
     case $1 in
         --no-wait) no_wait=--no-wait ;;
+        --local-ok) local_ok=1 ;;
         -h|--help)
             printf 'usage: %s [--no-wait]\n' "$(basename -- "$0")"
             printf '  --no-wait  do not wait for another suite (CI runs alone)\n'
@@ -27,6 +29,15 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# Same gate as the CLI suite (#311): an agent session sends its checks to CI.
+if [ "${FREEBUFF_SUITE_CI_ONLY:-}" = 1 ] && [ -z "$local_ok" ]; then
+    printf '%s: local suites are off for this agent session\n' "$0" >&2
+    printf '  push the branch and read the checks: gh pr checks NAME --watch\n' >&2
+    printf '  a last-step check CI cannot answer is: %s --local-ok ...\n' \
+        "$(basename -- "$0")" >&2
+    exit 2
+fi
 
 # The CLI suite keeps working without python3; only the server needs it, so
 # this harness skips instead of failing when the pieces are missing.

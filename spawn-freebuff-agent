@@ -189,10 +189,19 @@ PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|ra
 # session that shows that answer is not healthy and idle: the account was
 # penalised. Keep the phrases specific enough that an agent discussing the
 # policy in its own prose does not match them.
-REFUSED_RE='Not enough hours|session limit|Take over to stop another session|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
 # Only the overlay offers an Enter that takes over another live session, so
 # send refuses to type into a pane carrying one of these strings.
-REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session'
+REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session|in use elsewhere|Take over to move it here'
+# One concurrent session per model, which is narrower than the account-wide
+# concurrent-session limit: measured on this account, a launch on Glyph
+# Cluster started and ran while Nemotron 3.5 Lightning held a live session,
+# and a second launch on the model already in use drew this overlay. Its
+# Enter moves the session here and stops the other instance, so it is never
+# pressed; the session is told to change model or stop the holder instead.
+# `Take over to stop another session` belongs to the account-wide overlay and
+# is deliberately absent here.
+MODEL_BUSY_RE='in use elsewhere|Take over to move it here'
 # The account's other refusal: no hours are left for the chosen model, so the
 # brief cannot run until the daily refill or another model. Its Enter opens the
 # model picker instead of submitting, and a wait for submission would sit out
@@ -204,6 +213,11 @@ HOURS_OVERLAY_RE='Not enough hours'
 # classifier names it `released` so a stuck wave is visible without reading
 # the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# The model picker is a full-screen frame with its own aid line. No composer
+# and no busy marker is drawn behind it, so a rule that only knows those two
+# calls an open picker `unknown`; it accepts navigation keys and nothing else
+# (#257).
+PICKER_RE='↑↓ choose model'
 # How a `watch --retry-released` attempt works: one Enter, then a bounded
 # proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
 # A retry never types into another overlay, and the attempts are bounded so a
@@ -590,6 +604,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
+      --no-local-suite   launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
+                         both test runners refuse without --local-ok: the
+                         suite belongs on CI, and the worktree is not meant
+                         to spend four phone cores on it
       --wake-lock        ask Termux for a partial wake lock before tmux starts,
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
@@ -627,6 +645,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
       --no-check         skip the preflight (tmux, freebuff, stty, git)
+      --no-local-suite   as start: the resumed session keeps the CI-only suite
+                         policy
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
@@ -839,6 +859,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
+                              [--progressive]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model
       it was launched with, with its cost class, beside the hours reading.
@@ -847,6 +868,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --watch N   rewrite the file every N seconds (adds a meta refresh)
       --no-gh     do not ask gh for the PR
       --source S  @SOURCE_LIST@ for the STATE column (see status)
+      --progressive
+                  render the skeleton the phased page patches: every
+                  phase-2/3 value is an empty element carrying
+                  data-field="NAME:FIELD" on an <article data-name="NAME">,
+                  and the read is `sessions --json-lines --phases 1`, so the
+                  page paints without waiting for tmux or gh. Without the
+                  flag the page is byte for byte the one above, still with no
+                  script and default-src 'none'.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
@@ -2947,6 +2976,25 @@ classify_chrome() {
     # matched), PANE_RULE, PANE_MATCHED and the checks that were run. The
     # order is the tool's existing precedence; only the terminal fallback
     # changed.
+    #
+    # The live-pane enum, in precedence order (#257). Every caller — status,
+    # sessions, watch, the GUI — prints the same word, and the rule name is the
+    # evidence for why it printed that word:
+    #
+    #   1. refused   the vendor declined: refusal prose or an overlay
+    #   2. queueing  capacity queue, with the model, position and ETA it draws
+    #   3. working   a busy marker is on screen
+    #   4. released  the vendor released the session; Enter re-admits it
+    #   5. picker    the model picker frame is open (navigation keys only)
+    #   6. idle      the resting composer: the last turn finished
+    #   7. working   the protected approval/rate-limit window
+    #   8. unknown   no rule matched, after two identical scans
+    #
+    # Two names are not pane states: `missing` comes from the tmux inventory
+    # (there is no pane to read), and done/blocked/failed come from the result
+    # file, which outranks the pane. A released overlay below a live turn is
+    # still released because rule 4 sits below 3; one that scrolled above a
+    # live turn is not, because only the bottom window is read.
     local pane="$1" chrome="$2" matched
     PANE_STATE=''
     PANE_RULE=''
@@ -3024,6 +3072,23 @@ classify_chrome() {
     if [ -n "$matched" ]; then
         PANE_STATE=released
         PANE_RULE=released-overlay
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
+    # The picker frame replaces the composer, so it is named before the
+    # resting-prompt rule: an open picker is a state to leave (arrows navigate,
+    # Enter selects, Esc cancels), not an idle session that accepts a brief
+    # (#257). A busy marker still outranks it above, which is what keeps an
+    # agent's prose about the picker from renaming a working turn.
+    # The aid line sits above the model boxes, not in the 12-line chrome
+    # window, so this one rule reads the whole captured pane. Its marker is the
+    # frame's own arrow legend, which no brief or agent sentence carries.
+    matched=$(first_match "$PICKER_RE" "$pane")
+    PANE_CHECKS+=$'\n'"check: picker pattern=\"$PICKER_RE\": $([ -n "$matched" ] && printf yes || printf no)"
+    if [ -n "$matched" ]; then
+        PANE_STATE=picker
+        PANE_RULE=picker
         PANE_MATCHED=$matched
         return 0
     fi
@@ -3858,15 +3923,16 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 Implement the issue end to end in this worktree. Follow the repository's
 existing conventions. Add or update the tests the change needs.
 
-Run the areas your change touches through the runner
-(\`./spawn-freebuff-agent-test.sh --changed\`): that is the same selection CI
-re-runs on the pull request, and a diff of a shared file expands to the whole
-pair. Do not run it again "for the commit": push, open the PR, then read its
-checks (\`gh pr checks NAME --watch\`) and fix what they report. The pair on
-the phone is the fallback for when CI cannot answer. Both runners take a shared
-lock, so worktrees that run a suite at the same time queue instead of
-saturating the machine, and a suite that had to wait says so.
-Report exactly what was run.
+Do not run the test suites on this machine: they belong on GitHub CI, which is
+free and has the cores this phone does not. Commit and push early (a draft PR
+is enough), read the checks with \`gh pr checks NAME --watch\`, and fix what
+they report; a re-run is another push, not a local suite. CI runs
+\`--changed\` on the pull request, which is the areas your diff touches.
+Use the local CPU only for a last-step verification when CI cannot answer for
+you, and then only the areas the change touches
+(\`./spawn-freebuff-agent-test.sh --areas ...\`, \`./gui-test.sh --no-wait\`).
+Both runners take a shared lock, so the worktrees that do run one queue instead
+of saturating the machine. Report exactly what was run, and where.
 
 ## Constraints
 
@@ -4328,7 +4394,7 @@ compose_resume_brief() {
         printf '%s' "$prompt"
         return 0
     fi
-    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Run the areas the change touches (./spawn-freebuff-agent-test.sh --changed, and ./gui-test.sh when the GUI is touched), commit with a conventional message, push $branch, open the PR against main with gh pr create, then read the PR's checks with gh pr checks and fix what they report instead of re-running the pair locally. Write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Do not run the suites locally: commit with a conventional message, push $branch, open the PR against main with gh pr create, then read the PR's checks with gh pr checks NAME --watch and fix what they report; a local run is only the last-step check CI cannot answer. Write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
 }
 
 # ---- the model picker ----
@@ -6091,7 +6157,7 @@ claims() {
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0
+    local wake_lock=0 no_local_suite=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -6123,6 +6189,7 @@ start() {
             --auto-stop) autostop=1; shift ;;
             --no-gh) no_gh=1; shift ;;
             --no-check) no_check=1; shift ;;
+            --no-local-suite) no_local_suite=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
@@ -6554,6 +6621,13 @@ start() {
         printf -v cmd '%q rec --append %q -c %q' \
             "$(asciinema_bin)" "$wt/$RECORD_FILE" "$cmd"
     fi
+    # #311: the session inherits the CI-only suite policy, and both runners
+    # refuse without --local-ok. Set after the recorder wrapped the client, so
+    # the variable reaches Freebuff itself.
+    if [ "$no_local_suite" = 1 ]; then
+        printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
+        ready_note "$wt" 'suite_policy=ci-only'
+    fi
     # Stagger the launch itself, not only the send: a second client that
     # reaches tmux in the same second as a booting one is the case #138
     # stopped on, and a retry succeeding seconds later is the proof it is a
@@ -6611,6 +6685,21 @@ start() {
         # dismisses it, and the model choice below switches to a zero-hour
         # model before the brief, so the launch can still proceed.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        # One concurrent session per model (#304). The vendor's "in use
+        # elsewhere" overlay is narrower than the account-wide limit and it is
+        # not a refusal of the brief: another session already holds this
+        # model, and the same text runs on a different one. Its Enter moves
+        # the session here and stops the other instance, so nothing is typed
+        # and no .refusal is written; both ways out are named instead.
+        if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note 'refused=yes'
+            note "session=$session"
+            note 'refusal=model-busy'
+            note 'sent=no'
+            record_log "$wt" 'refusal=model-busy sent=no'
+            die "spawn-freebuff-agent: another session is already on this model: one concurrent session per model is allowed, and that model is in use (no keys typed; the overlay's Enter would move the session here and stop the other one). Stop the session holding it (sessions lists the live ones, stop NAME ends one), or start this launch with --model NAME for a free model. Worktree kept at $wt"
+        fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
         if refusal_is_hours "$refusal"; then
@@ -7077,6 +7166,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
+    local no_local_suite=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local generation hour_state jitter_max jitter
@@ -7090,6 +7180,7 @@ resume() {
             --ready-poll) ready_poll=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --no-check) no_check=1; shift ;;
+            --no-local-suite) no_local_suite=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -7164,11 +7255,31 @@ resume() {
         >>"$wt/.supervisor.log"
 
     printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
+    if [ "$no_local_suite" = 1 ]; then
+        # #311: the resumed session keeps the CI-only suite policy.
+        printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
+        ready_note "$wt" 'suite_policy=ci-only'
+    fi
     "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
     if [ "$ready_rc" -eq 2 ]; then
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        # One concurrent session per model (#304). The vendor's "in use
+        # elsewhere" overlay is narrower than the account-wide limit and it is
+        # not a refusal of the brief: another session already holds this
+        # model, and the same text runs on a different one. Its Enter moves
+        # the session here and stops the other instance, so nothing is typed
+        # and no .refusal is written; both ways out are named instead.
+        if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note 'refused=yes'
+            note "session=$session"
+            note 'refusal=model-busy'
+            note 'sent=no'
+            record_log "$wt" 'refusal=model-busy sent=no'
+            die "spawn-freebuff-agent: another session is already on this model: one concurrent session per model is allowed, and that model is in use (no keys typed; the overlay's Enter would move the session here and stop the other one). Stop the session holding it (sessions lists the live ones, stop NAME ends one), or start this launch with --model NAME for a free model. Worktree kept at $wt"
+        fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
         refusal_record "$wt" "$refusal"
@@ -7578,6 +7689,16 @@ status() {
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
+            # The rule that claimed the pane is the evidence for the word, and
+            # `--explain` prints every check behind it (#257). Printed only
+            # when the pane produced the answer: a result file or a recorded
+            # refusal has no rule.
+            if [ "$source" = pane ]; then
+                local ev_rule_plain
+                ev_rule_plain=$(evidence_field "$evidence" rule)
+                [ -z "$ev_rule_plain" ] ||
+                    printf 'evidence=%s\n' "$ev_rule_plain"
+            fi
             # A parked turn says what it is waiting for, so the queue is
             # readable without --explain (#267).
             if [ "$sstate" = queueing ]; then
@@ -11134,10 +11255,58 @@ monitor() {
 
 # ---- the GUI ----
 # The static snapshot and the served page, both over `sessions --json`.
+json_line_field() {
+    # json_line_field LINE KEY -> the bare value of KEY in one line of
+    # `sessions --json-lines`, empty when the key is absent. A row line is flat
+    # except its trailing hours object, and the keys a phase-1 row carries
+    # into the card (name, worktree, result) are words: the name is validated,
+    # worktree is yes|missing and result is a `.agent-result` state, so a scan
+    # to the comma or the closing quote is exact. The value comes back
+    # unquoted for the caller's json_str.
+    local line=$1 key=$2 rest
+    rest=${line#*\"$key\": }
+    [ "$rest" != "$line" ] || return 0
+    case "$rest" in
+        \"*) rest=${rest#\"}; printf '%s' "${rest%%\"*}" ;;
+        *) rest=${rest%%,*}; printf '%s' "${rest%\}}" ;;
+    esac
+}
+
+json_rows_to_records() {
+    # json_rows_to_records -> the `sessions --json` record shape from a
+    # `--json-lines` stream, so a progressive page and a full page share one
+    # card path (#241). Only the phase-1 fields the card writes are kept; a
+    # patch or the done summary carries no row and is skipped, so a
+    # `--phases 1` stream and a complete one both render.
+    local line field value
+    while IFS= read -r line; do
+        case "$line" in
+            '{"type": "row"'*) ;;
+            *) continue ;;
+        esac
+        printf '  {\n'
+        for field in name worktree result; do
+            value=$(json_line_field "$line" "$field")
+            case "$value" in
+                ''|null) ;;
+                *) printf '    "%s": %s,\n' "$field" "$(json_str "$value")" ;;
+            esac
+        done
+        printf '  }\n'
+    done
+}
+
+field_attr() {
+    # field_attr NAME FIELD -> the data-field attribute a progressive card
+    # leaves for the patcher (#241): `NAME:FIELD`, escaped like every value so
+    # the attribute cannot end early.
+    printf 'data-field="%s"' "$(html_escape "$1:$2")"
+}
+
 snapshot_html() {
     # snapshot_html FILE JSON META [LINK_PREFIX] [NOTE] [FORM_NONCE] [FLASH]
     #               [SEND_MAX] [REFRESH_LINK] [GENERATED] [GENERATED_EPOCH]
-    #               [SESSION_PREFIX]
+    #               [SESSION_PREFIX] [PROGRESSIVE]
     # -> one self-contained page. `sessions --json` is the input: fixed keys,
     # one per line, so the reader below is a field scan rather than a general
     # JSON parser. META is empty for a page that does not reload itself and a
@@ -11156,12 +11325,17 @@ snapshot_html() {
     # SESSION_PREFIX is `/session/` on the served page, where each tile's
     # heading links to that session's live view (#248); a static snapshot has
     # no such route, so it keeps the plain heading and its bytes.
+    # PROGRESSIVE writes every phase-2/3 value as an empty cell carrying
+    # `data-field="NAME:FIELD"` on an `<article data-name="NAME">`, so a
+    # patch can fill it without a reload (#241). Its JSON is the
+    # `sessions --json-lines --phases 1` stream, which is folded into the
+    # record shape below; without it the page and its bytes are unchanged.
     # The CSS is inlined from gui/page.css, shared with gui/server.py's action
     # pages, so the page stays a single file with no external asset.
     local file="$1" json="$2" meta=${3:-} link_prefix=${4:-} note_text=${5:-}
     local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
-    local session_prefix=${12:-}
+    local session_prefix=${12:-} progressive=${13:-0}
     local line key value name state idle watcher worktree result branch pr
     local model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
@@ -11182,6 +11356,9 @@ snapshot_html() {
     fi
     if is_num "$meta" && [ "$meta" -gt 0 ]; then
         refresh="<meta http-equiv=\"refresh\" content=\"$meta\">"
+    fi
+    if [ "$progressive" = 1 ]; then
+        json=$(json_rows_to_records <<<"$json")
     fi
 
     while IFS= read -r line; do
@@ -11208,8 +11385,18 @@ snapshot_html() {
                             2>/dev/null || true)
                     fi
                 fi
-                cls=$(state_class "$state")
-                card="<article class=\"card state-$cls\">"$'\n'
+                # A progressive card colours from the phase-1 result and
+                # leaves the badge empty: the state patch moves both (#241).
+                if [ "$progressive" = 1 ]; then
+                    cls=$(state_class "${result:-}")
+                else
+                    cls=$(state_class "$state")
+                fi
+                card="<article class=\"card state-$cls\""
+                if [ "$progressive" = 1 ]; then
+                    card+=" data-name=\"$(html_escape "$name")\""
+                fi
+                card+=">"$'\n'
                 # A tile is a door on the served page (#248). A row with no
                 # worktree has no session to open, so it stays a plain
                 # heading whatever the page is.
@@ -11223,25 +11410,51 @@ snapshot_html() {
                 if [ "$worktree" != yes ]; then
                     card+="<span class=\"tag\">no worktree</span>"
                 fi
-                card+="<span class=\"badge\">"
-                card+="$(html_escape "${state:-unknown}")</span></header>"$'\n'
+                card+="<span class=\"badge\""
+                if [ "$progressive" = 1 ]; then
+                    card+=" $(field_attr "$name" state)"
+                fi
+                card+=">"
+                if [ "$progressive" = 1 ]; then
+                    card+="</span></header>"$'\n'
+                else
+                    card+="$(html_escape "${state:-unknown}")</span></header>"$'\n'
+                fi
                 card+="<dl>"$'\n'
-                if [ -n "$idle" ]; then
-                    card+="<dt>idle</dt><dd>${idle}s</dd>"$'\n'
+                if [ "$progressive" = 1 ]; then
+                    # The slow rows exist before their values do, so a patch
+                    # fills a cell instead of inserting a row (#241).
+                    card+="<dt>idle</dt><dd $(field_attr "$name" idle)></dd>"$'\n'
+                    card+="<dt>state</dt><dd $(field_attr "$name" phrase)></dd>"$'\n'
+                    card+="<dt>watcher</dt><dd $(field_attr "$name" watcher)></dd>"$'\n'
+                else
+                    if [ -n "$idle" ]; then
+                        card+="<dt>idle</dt><dd>${idle}s</dd>"$'\n'
+                    fi
+                    # The ledger's short phrase, not a second pane read (#261):
+                    # `released, 3 retries, since 17:31`. A session the ledger
+                    # has never seen gets no row at all, so its card is
+                    # unchanged.
+                    if [ -n "$phrase" ]; then
+                        card+="<dt>state</dt><dd>$(html_escape "$phrase")</dd>"$'\n'
+                    fi
+                    card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
                 fi
-                # The ledger's short phrase, not a second pane read (#261):
-                # `released, 3 retries, since 17:31`. A session the ledger has
-                # never seen gets no row at all, so its card is unchanged.
-                if [ -n "$phrase" ]; then
-                    card+="<dt>state</dt><dd>$(html_escape "$phrase")</dd>"$'\n'
-                fi
-                card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
                 card+="<dt>worktree</dt><dd>$(html_escape "$worktree")</dd>"$'\n'
                 card+="<dt>result</dt><dd>$(html_escape "${result:--}")</dd>"$'\n'
-                card+="<dt>branch</dt><dd><code>$(html_escape "${branch:--}")</code></dd>"$'\n'
+                if [ "$progressive" = 1 ]; then
+                    card+="<dt>branch</dt><dd><code $(field_attr "$name" branch)></code></dd>"$'\n'
+                else
+                    card+="<dt>branch</dt><dd><code>$(html_escape "${branch:--}")</code></dd>"$'\n'
+                fi
                 # The model and its cost class are one row, so `free` and
                 # `2x` are visible at a glance next to the hours reading (#136).
-                if [ -n "$model_name" ]; then
+                # The phase-2 patch carries both, so the skeleton has one
+                # cell each (#241).
+                if [ "$progressive" = 1 ]; then
+                    card+="<dt>model</dt><dd><span $(field_attr "$name" model)></span>"
+                    card+=" <span class=\"tag\" $(field_attr "$name" model_hours)></span></dd>"$'\n'
+                elif [ -n "$model_name" ]; then
                     card+="<dt>model</dt><dd>$(html_escape "$model_name")"
                     card+=" <span class=\"tag\">"
                     card+="$(html_escape "$model_hours")</span></dd>"$'\n'
@@ -11252,19 +11465,24 @@ snapshot_html() {
                     valid_name "$name"; then
                     card+="<dt>terminal</dt><dd><a href=\"$(html_escape "$link_prefix$name")\">open in ttyd</a></dd>"$'\n'
                 fi
-                if [ -n "$pr" ]; then
-                    case "$pr" in
-                        http://*|https://*)
-                            pr_html="<a href=\"$(html_escape "$pr")\">"
-                            pr_html+=$(html_escape "$pr")
-                            pr_html+='</a>'
-                            ;;
-                        *) pr_html=$(html_escape "$pr") ;;
-                    esac
+                if [ "$progressive" = 1 ]; then
+                    # The PR is phase 3: an empty cell until gh answers.
+                    card+="<dt>pr</dt><dd $(field_attr "$name" pr)></dd>"$'\n'
                 else
-                    pr_html='-'
+                    if [ -n "$pr" ]; then
+                        case "$pr" in
+                            http://*|https://*)
+                                pr_html="<a href=\"$(html_escape "$pr")\">"
+                                pr_html+=$(html_escape "$pr")
+                                pr_html+='</a>'
+                                ;;
+                            *) pr_html=$(html_escape "$pr") ;;
+                        esac
+                    else
+                        pr_html='-'
+                    fi
+                    card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
                 fi
-                card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
                 if [ -n "$commit" ]; then
                     card+="<dt>commit</dt><dd><code>$(html_escape "$commit")</code></dd>"$'\n'
                 fi
@@ -11423,7 +11641,7 @@ gui() {
     local links='' note_text='' ttyd=0 interactive=0 source=pane
     local form_nonce='' flash_file='' flash_text='' send_max=2000
     local meta_refresh='' refresh_link='' page_refresh captured_epoch captured
-    local session_prefix=''
+    local session_prefix='' progressive=0
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -11438,6 +11656,9 @@ gui() {
             # The served page links each tile's heading to its live view; a
             # snapshot does not pass this, so its bytes are unchanged (#248).
             --session-links) session_prefix=/session/; shift ;;
+            # The phased page's skeleton: empty data-field cells the patcher
+            # fills, from the phase-1 stream (#241).
+            --progressive) progressive=1; shift ;;
             --terminal-note) note_text=${2:-}; shift 2 ;;
             --form-nonce) form_nonce=${2:-}; shift 2 ;;
             --flash-file) flash_file=${2:-}; shift 2 ;;
@@ -11468,6 +11689,9 @@ gui() {
     if [ "$serve" = 0 ] && { [ "$ttyd" = 1 ] || [ "$interactive" = 1 ]; }; then
         die "gui: --ttyd and --interactive belong to --serve"
     fi
+    if [ "$progressive" = 1 ] && [ "$serve" = 1 ]; then
+        die "gui: --progressive belongs to --snapshot"
+    fi
 
     if [ "$serve" = 1 ]; then
         [ -z "$snapshot" ] ||
@@ -11495,6 +11719,10 @@ gui() {
     [ -z "$meta_refresh" ] || page_refresh=$meta_refresh
     while :; do
         args=(--json --source "$source")
+        if [ "$progressive" = 1 ]; then
+            # Phase 1 only: the skeleton must not wait for tmux or gh (#241).
+            args=(--json-lines --phases 1 --source "$source")
+        fi
         if [ "$no_gh" = 1 ]; then
             args+=(--no-gh)
         fi
@@ -11510,7 +11738,8 @@ gui() {
         fi
         snapshot_html "$snapshot" "$json" "$page_refresh" "$links" \
             "$note_text" "$form_nonce" "$flash_text" "$send_max" \
-            "$refresh_link" "$captured" "$captured_epoch" "$session_prefix"
+            "$refresh_link" "$captured" "$captured_epoch" "$session_prefix" \
+            "$progressive"
         if [ "$first" = 1 ]; then
             note "snapshot=$snapshot"
             [ -z "$watch" ] || note "watch_seconds=$watch"

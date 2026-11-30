@@ -152,6 +152,33 @@ check test ! -f "$REFUSE_WT/.refusal"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-refuse-overlay)
 check test -z "$(printf '%s\n' "$out" | grep 'session_state=refused' || true)"
 
+# The per-model overlay (#304): a second launch on a model that is already
+# in use is not a refusal of the brief. Nothing is typed, the worktree is
+# kept, both ways out are named, and no .refusal is written: the same text
+# runs on another model, so the ledger must not mark it refused.
+printf '%s\n' "$MODEL_BUSY_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/sent"
+if launch_brief test-refuse-model-busy 1012 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/start.out")" 'one concurrent session per model'
+check contains "$(cat "$TMP/start.out")" '--model'
+check contains "$(cat "$TMP/start.out")" 'refused=yes'
+check test ! -s "$FAKE_DIR/sent"
+check test ! -f "$REPO/.worktrees/test-refuse-model-busy/.refusal"
+check contains "$(cat "$REPO/.worktrees/test-refuse-model-busy/.supervisor.log")" 'refusal=model-busy'
+check test -z "$(grep -F 'pane:' "$REPO/.worktrees/test-refuse-model-busy/.supervisor.log" || true)"
+
+# send refuses the same overlay instead of typing an Enter that would move
+# the other session here.
+fake_session test-refuse-model-send "$MODEL_BUSY_PANE"
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" send test-refuse-model-send 'hello' \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/start.out")" 'concurrent-session overlay'
+check test ! -s "$FAKE_DIR/sent"
+fake_clear
+
 # The anti-automation refusal arrives as a finished turn after the send. The
 # fake pane flips only on Enter, so readiness sees a healthy prompt and start
 # must notice the refusal afterwards instead of printing started=yes.

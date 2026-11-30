@@ -65,10 +65,19 @@ PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|ra
 # session that shows that answer is not healthy and idle: the account was
 # penalised. Keep the phrases specific enough that an agent discussing the
 # policy in its own prose does not match them.
-REFUSED_RE='Not enough hours|session limit|Take over to stop another session|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
 # Only the overlay offers an Enter that takes over another live session, so
 # send refuses to type into a pane carrying one of these strings.
-REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session'
+REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session|in use elsewhere|Take over to move it here'
+# One concurrent session per model, which is narrower than the account-wide
+# concurrent-session limit: measured on this account, a launch on Glyph
+# Cluster started and ran while Nemotron 3.5 Lightning held a live session,
+# and a second launch on the model already in use drew this overlay. Its
+# Enter moves the session here and stops the other instance, so it is never
+# pressed; the session is told to change model or stop the holder instead.
+# `Take over to stop another session` belongs to the account-wide overlay and
+# is deliberately absent here.
+MODEL_BUSY_RE='in use elsewhere|Take over to move it here'
 # The account's other refusal: no hours are left for the chosen model, so the
 # brief cannot run until the daily refill or another model. Its Enter opens the
 # model picker instead of submitting, and a wait for submission would sit out
@@ -80,6 +89,11 @@ HOURS_OVERLAY_RE='Not enough hours'
 # classifier names it `released` so a stuck wave is visible without reading
 # the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# The model picker is a full-screen frame with its own aid line. No composer
+# and no busy marker is drawn behind it, so a rule that only knows those two
+# calls an open picker `unknown`; it accepts navigation keys and nothing else
+# (#257).
+PICKER_RE='↑↓ choose model'
 # How a `watch --retry-released` attempt works: one Enter, then a bounded
 # proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
 # A retry never types into another overlay, and the attempts are bounded so a
@@ -466,6 +480,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
+      --no-local-suite   launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
+                         both test runners refuse without --local-ok: the
+                         suite belongs on CI, and the worktree is not meant
+                         to spend four phone cores on it
       --wake-lock        ask Termux for a partial wake lock before tmux starts,
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
@@ -503,6 +521,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
       --no-check         skip the preflight (tmux, freebuff, stty, git)
+      --no-local-suite   as start: the resumed session keeps the CI-only suite
+                         policy
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
@@ -715,6 +735,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
+                              [--progressive]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model
       it was launched with, with its cost class, beside the hours reading.
@@ -723,6 +744,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --watch N   rewrite the file every N seconds (adds a meta refresh)
       --no-gh     do not ask gh for the PR
       --source S  @SOURCE_LIST@ for the STATE column (see status)
+      --progressive
+                  render the skeleton the phased page patches: every
+                  phase-2/3 value is an empty element carrying
+                  data-field="NAME:FIELD" on an <article data-name="NAME">,
+                  and the read is `sessions --json-lines --phases 1`, so the
+                  page paints without waiting for tmux or gh. Without the
+                  flag the page is byte for byte the one above, still with no
+                  script and default-src 'none'.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]

@@ -27,6 +27,7 @@ areas_arg=''
 changed=''
 changed_base=''
 jobs=1
+local_ok=''
 while [ $# -gt 0 ]; do
     case $1 in
         --no-wait) no_wait=--no-wait ;;
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         --changed=*) changed=1; changed_base=${1#--changed=} ;;
+        --local-ok) local_ok=1 ;;
         -h|--help)
             printf 'usage: %s [--no-wait] [--jobs N] [--areas A,B] [--changed [BASE]]\n' \
                 "$(basename -- "$0")"
@@ -52,6 +54,8 @@ while [ $# -gt 0 ]; do
             printf '  --changed      run the areas the git diff touches\n'
             printf '                 (BASE defaults to origin/main; an empty\n'
             printf '                 diff falls back to the pair)\n'
+            printf '  --local-ok     run despite FREEBUFF_SUITE_CI_ONLY (a last-step\n'
+            printf '                 check CI cannot answer)\n'
             exit 0
             ;;
         *)
@@ -61,6 +65,18 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# An agent session launched with --no-local-suite carries this (#311). The
+# brief says the suites belong on CI; this makes the runner hold the session to
+# it instead of trusting a model to read a paragraph while two other agents and
+# the GUI already use four cores. --local-ok is the documented escape hatch.
+if [ "${FREEBUFF_SUITE_CI_ONLY:-}" = 1 ] && [ -z "$local_ok" ]; then
+    printf '%s: local suites are off for this agent session\n' "$0" >&2
+    printf '  push the branch and read the checks: gh pr checks NAME --watch\n' >&2
+    printf '  a last-step check CI cannot answer is: %s --local-ok ...\n' \
+        "$(basename -- "$0")" >&2
+    exit 2
+fi
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 # shellcheck source=test/lib.sh
