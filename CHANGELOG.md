@@ -172,6 +172,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The runtime and distribution decision is recorded in
+  [`docs/runtime.md`](docs/runtime.md): one Go multicall binary, read paths
+  first, with the bash artifact kept as the oracle and the shipped tool until
+  the last slice. The first slice is #370. Today's commands and install are
+  unchanged (#355).
+
 - Both suites run the shipped artifact as an executable instead of through a
   `bash` prefix, so the executable bit an install relies on is the one the
   tests use, and `FB_TOOL=/path/to/binary` points every area at another
