@@ -81,7 +81,15 @@ check test -z "$(suite_changed_areas "$areas_repo" main)"
 areas_suite="$TMP/areas-suite"
 mkdir -p "$areas_suite/test"
 cp "$ROOT/spawn-freebuff-agent-test.sh" "$areas_suite/"
-cp "$ROOT/test/lib.sh" "$areas_suite/test/"
+# The fixture suites below are copies of this one, so they need the file an
+# area sources and the three it reads (#141); a missing one fails the fixture
+# before the check it was built for runs.
+copy_harness() {
+    cp "$ROOT/test/lib.sh" "$ROOT/test/harness.sh" "$ROOT/test/panes.sh" \
+        "$ROOT/test/fake-tools.sh" "$1/test/"
+}
+
+copy_harness "$areas_suite"
 printf 'check true\ncheck true\ncheck true\n' >"$areas_suite/test/passfixture.sh"
 printf 'check test 1 -eq 2\n' >"$areas_suite/test/failfixture.sh"
 # An area that starts the way a real one does, by sourcing the harness, so the
@@ -226,7 +234,7 @@ check test "$(printf '%s' "$buildsync_out" | sed -n 's/^ok \([0-9][0-9]*\) check
 stale_suite="$TMP/stale-suite"
 mkdir -p "$stale_suite/test"
 cp "$ROOT/spawn-freebuff-agent-test.sh" "$stale_suite/"
-cp "$ROOT/test/lib.sh" "$stale_suite/test/"
+copy_harness "$stale_suite"
 printf 'check true\n' >"$stale_suite/test/passfixture.sh"
 printf '%s\n' '#!/usr/bin/env bash' \
     'printf "build=stale artifact=spawn-freebuff-agent\\n"' \
