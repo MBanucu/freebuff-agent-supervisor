@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clean replay `./build.sh` and `./build.sh --check` report the artifact
   themselves, committing `chore: rebuild the artifact (#N)` when it changed, so
   the branch is pushable without a manual stash (#325).
+- The issue mirror also sets GitHub's own issue **Status**: a run that proved
+  its brief moves the issue to `In progress` and a done moves it to
+  `In review`, so the issue header and the repository board say what a
+  subagent is doing without reading the `status:*` label. A refusal, a stop or
+  a failure leaves the field alone, `--no-gh` skips it with the label, and the
+  preview API's error is swallowed like every other mirror write (#334).
 
 - A preflight timeout names the knob that fixes it: the probe gives a busy
   machine `FREEBUFF_PREFLIGHT_TIMEOUT=N` (default 5 seconds) instead of
