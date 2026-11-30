@@ -975,14 +975,15 @@ transition_tail_json() {
     if [ $# -ge 3 ]; then
         lines=${3-}
         cached=1
+    else
+        file=$(transition_ledger_file)
     fi
     printf '['
-    [ -f "$file" ] || {
+    if [ "$cached" = 0 ] && [ ! -f "$file" ]; then
         printf ']'
         return 0
-    }
+    fi
     if [ "$cached" = 0 ]; then
-        file=$(transition_ledger_file)
         lines=$(grep -F "\"name\":\"$name\"" "$file" 2>/dev/null |
             tail -n "$limit" || true)
     fi
