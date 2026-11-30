@@ -38,8 +38,13 @@ check bash -n "$TMP/root.bash"
 # ---- the registrations ------------------------------------------------------
 # `complete` matches the word literally, so the three spellings a user types
 # each need a line: the PATH name, `./`, and the absolute path $0 resolves to.
+# The script names the file that runs it, so a port that delegates gets the
+# artifact's path rather than its own (#354); when $TOOL is the artifact — the
+# ordinary run — the two are the same word.
+self_word=$TOOL
+[ "$TOOL" = "$ROOT/spawn-freebuff-agent" ] || self_word=$ROOT/spawn-freebuff-agent
 . "$TMP/completion.bash"
-for word in spawn-freebuff-agent ./spawn-freebuff-agent "$TOOL"; do
+for word in spawn-freebuff-agent ./spawn-freebuff-agent "$self_word"; do
     check contains "$(complete -p -- "$word" 2>&1)" \
         "_spawn_freebuff_agent_complete"
 done
@@ -249,7 +254,10 @@ check contains "$rows" 'flag|pool add|--slots:num'
 # Every user-facing command in the dispatch case is in the table, and every
 # command word in the table is one the dispatch answers: `record-writer` is
 # the internal pipe-pane writer, so it is the one word left out both ways.
-dispatch_commands=$(awk '/^case "\$cmd" in$/,/^esac$/' "$TOOL" |
+# The case block is the artifact's even when $TOOL is a port: the table this
+# script prints comes from there, and a port delegates the commands it has not
+# ported to the same block (#354).
+dispatch_commands=$(awk '/^case "\$cmd" in$/,/^esac$/' "$ROOT/spawn-freebuff-agent" |
     sed -n 's/^    \(.*\)) .*/\1/p' |
     tr '|' '\n' |
     grep -E '^[a-z][a-z0-9-]*$' |
