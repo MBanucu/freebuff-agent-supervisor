@@ -15,11 +15,17 @@ while [ ${#args[@]} -gt 0 ]; do
 done
 set -- "${args[@]}"
 
-# Help is about the tool, not about a checkout: answer it before the root
-# lookup, so `--help` works from any directory (and the suites can run from
-# anywhere, not only from inside the repo).
+# Help and completion are about the tool, not about a checkout: answer them
+# before the root lookup, so `--help` and `completion bash` work from any
+# directory (and the suites can run from anywhere, not only from inside the
+# repo).
 case "${1:-}" in
     -h|--help|help) usage; exit 0 ;;
+    completion)
+        shift
+        completion "$@"
+        exit 0
+        ;;
 esac
 
 if [ -z "$ROOT" ]; then
@@ -62,6 +68,7 @@ case "$cmd" in
     rebase) rebase "$@" ;;
     land) land "$@" ;;
     pool) pool "$@" ;;
+    completion) completion "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
     *) die "unknown command: $cmd (try --help)" ;;
