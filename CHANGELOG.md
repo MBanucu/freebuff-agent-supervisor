@@ -184,6 +184,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `land` names the branch the root checkout is on when its catch-up cannot
+  fast-forward, and the hint that follows carries the two commands that fix it.
+  A root on a local feature branch refuses `merge --ff-only` with a git fatal
+  that says nothing about the branch, so the refusal used to cost a `git
+  status` to read (#366).
+
+- The `hint=` line after a `land` refusal is printed again: `land_stop` used to
+  return 2 for a refusal, and the artifact runs under `set -e`, so the hint was
+  dead code and every failure named its reason without the sentence that fixes
+  it (#366).
+
 - `land` polls an empty `gh pr checks` answer instead of refusing on it: right
   after the push GitHub has not registered a run for the new head and answers
   nothing, which is pending rather than unreadable, so `--wait` applies and

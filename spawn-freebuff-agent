@@ -16646,14 +16646,14 @@ land_emit() {
 
 land_stop() {
     # land_stop RESULT REASON NAME BRANCH JSON -> record the verdict and print
-    # it. 0 for a merge, 2 for everything that stopped short, which is the same
-    # split finish and rebase use.
+    # it. It returns 0 even for a refusal: the artifact runs under `set -e`, so
+    # a 2 here would exit before the hint that follows the verdict, which is
+    # how every hint= line after a refusal used to be unreachable (#366). Each
+    # caller returns land's status itself.
     local result=$1 reason=$2 name=$3 branch=$4 json=$5
     LAND_RESULT=$result
     LAND_REASON=$reason
     land_emit "$json" "$name" "$branch"
-    [ "$result" = merged ] && return 0
-    return 2
 }
 
 land_pr_view() {
@@ -16887,8 +16887,14 @@ land() {
         ! out=$(git -C "$ROOT" merge --ff-only FETCH_HEAD 2>&1); then
         [ -z "$out" ] || printf '%s\n' "$out" >&2
         land_stop partial root "$name" "$branch" "$json"
-        [ "$json" = 1 ] ||
-            note "hint=the PR is merged; make $ROOT clean and fast-forward it by hand"
+        if [ "$json" != 1 ]; then
+            # The branch, then the two commands. A root checkout sitting on a
+            # local feature branch refuses the fast-forward for a reason the
+            # flat hint never named, and `git status` was the only way to see
+            # which branch it was (#366).
+            note "root_branch=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || printf '?')"
+            note "hint=the PR is merged; git -C $ROOT checkout $base && git -C $ROOT merge --ff-only origin/$base"
+        fi
         return 2
     fi
     if [ -f "$ROOT/build.sh" ]; then
