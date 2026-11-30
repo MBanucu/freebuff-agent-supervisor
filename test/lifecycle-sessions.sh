@@ -605,6 +605,19 @@ check contains "$(cat "$GH_LOG")" '--add-label status:stopped'
 check contains "$(cat "$GH_LOG")" '--remove-label status:working'
 # A stop is not a review: the status field is left where the launch put it.
 check test -z "$(grep -F -- 'status=In review' "$GH_LOG" || true)"
+# A dirty root checkout is named (#342): a run edits its worktree, and a
+# stray edit in the root is what makes the next `git pull --ff-only` abort
+# over a path nobody remembers touching. A clean root says nothing.
+printf 'root file\n' >"$REPO/rootfile.txt"
+git -C "$REPO" add rootfile.txt
+git -C "$REPO" commit -qm 'test: a root file'
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-gh)
+check test -z "$(printf '%s\n' "$out" | grep '^root=' || true)"
+printf 'stray\n' >>"$REPO/rootfile.txt"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-gh)
+check contains "$out" 'root=dirty paths=rootfile.txt'
+git -C "$REPO" checkout -- rootfile.txt
+
 # No issue, no sync: --no-gh leaves the state file out entirely.
 : >"$GH_LOG"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"

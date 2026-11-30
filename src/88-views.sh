@@ -249,6 +249,8 @@ status() {
     model_hours=${model#*$'\t'}
     if [ "$json" = 0 ]; then
         printf 'state=%s\n' "$state"
+        root=$(root_state)
+        [ "$root" = clean ] || printf 'root=%s\n' "$root"
         printf 'watcher=%s\n' "$watcher"
         [ -z "$wake_lock" ] || printf 'wake_lock=%s\n' "$wake_lock"
         [ -z "$model_name" ] ||

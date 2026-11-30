@@ -1096,6 +1096,10 @@ start() {
         note "session=$session"
         note "task=$wt/.task.md"
         note "result=$result"
+        root=$(root_state)
+        note "root=$root"
+        [ "$root" = clean ] ||
+            note "hint=a run edits its worktree (.worktrees/$name), not $ROOT"
         if [ "${#claims_paths[@]}" -gt 0 ]; then
             if [ -n "$(claims_bin)" ]; then
                 note "claims=check files=${#claims_paths[@]}"
