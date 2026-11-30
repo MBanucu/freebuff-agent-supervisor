@@ -36,7 +36,8 @@
 #     account_credentials_file, account_token, account_hours_div, account_read,
 #     account_price_slug, account_slug_same, account_price, account_model_values,
 #     account_pool_body, account_price_hours, account_daily_json, account_models,
-#     hours_over_budget, hours_remaining, hours_read, hour_iso, hour_epoch,
+#     hours_over_budget, hours_remaining, hours_read, hours_note, hour_iso,
+#     hour_epoch,
 #     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason,
 #     warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON:

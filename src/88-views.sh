@@ -1166,8 +1166,9 @@ sessions_hours_ledger() {
 
 sessions_hours() {
     # sessions_hours NAME PANE NOW -> HOURS_* for one row. A pane is a live
-    # observation and hours_read reads it (and records it, #108); every other
-    # row takes the table's ledger reading instead of a grep and a date.
+    # observation and hours_read reads it without recording anything (#232);
+    # every other row takes the table's ledger reading instead of a grep and
+    # a date.
     local name=${1-} pane=${2-} now=${3:-0}
     if [ -n "$pane" ]; then
         hours_read "fb-$name" "$pane"

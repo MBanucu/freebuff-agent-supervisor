@@ -617,8 +617,12 @@ account_models() {
 hours_read() {
     # hours_read SESSION PANE -> 0 when there is an hours reading to show, 1
     # when neither the pane nor the ledger has one. A fraction in the pane is
-    # the reading: it is appended to the ledger and HOURS_FRESH=1 marks it as
-    # current, so the caller does not have to print an age for it. Otherwise
+    # the reading and HOURS_FRESH=1 marks it as current, so the caller does
+    # not have to print an age for it. A read never writes (#232): `sessions`
+    # and `status` inspect every live row, and an inventory that mutated disk
+    # once per row was both a write on a read-only filesystem and a cost the
+    # table did not need. hours_note is the one writer, and only the launch
+    # path calls it. Otherwise
     # the ledger's last line is used with its age, which is what keeps a
     # stale value from being read as current. HOURS_VALUE/AGE/SOURCE carry
     # the result; AGE is 0 for a live read and empty when nothing was found.
@@ -649,6 +653,24 @@ hours_read() {
     fi
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
+    return 0
+}
+
+hours_note() {
+    # hours_note SESSION PANE -> 0 when the pane's own fraction was appended
+    # to the ledger, 1 when the pane draws none. The launch path is the one
+    # writer: an observation made while a session is being started is worth
+    # keeping for the rows a later inventory cannot read a pane for. A pane
+    # that draws no fraction records nothing, and the ledger's last line is
+    # never rewritten here. The append is best-effort: a read-only root makes
+    # it fail, which must not fail the launch (#232).
+    local session=${1-} pane=${2-} ts
+    hours_read "$session" "$pane" || return 1
+    [ "$HOURS_FRESH" = 1 ] || return 1
+    ts=$(date +%s)
+    printf 'ts=%s hours=%s source=%s session=%s\n' \
+        "$ts" "$HOURS_VALUE" "$HOURS_SOURCE" "$session" \
+        >>"$ROOT/$HOURS_LEDGER" 2>/dev/null || true
     return 0
 }
 
@@ -888,7 +910,7 @@ refusal_notes() {
     if refusal_is_hours "$refusal"; then
         note 'refused=hours'
         if [ -n "$session" ]; then
-            hours_read "$session" "$pane" || true
+            hours_note "$session" "$pane" || true
         fi
         [ -z "$HOURS_VALUE" ] || note "hours=$HOURS_VALUE"
         held=$(finished_live_names "$tmux")

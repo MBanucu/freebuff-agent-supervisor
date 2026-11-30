@@ -233,8 +233,9 @@ fake_clear
 
 # ---- the hours ledger (#108) ----
 
-# A live footer reading is current: status shows it without an age, appends
-# exactly one line to the ledger and names the source in JSON.
+# A live footer reading is current: status shows it without an age and names
+# the source in JSON. The read writes nothing (#232): an inventory that
+# appended once per live row mutated disk on a read.
 rm -f "$REPO/.supervisor-hours"
 fake_session test-999 "$HOURS_FOOTER_PANE"
 out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
@@ -243,12 +244,11 @@ check contains "$out" '"hours": {'
 check contains "$out" '"value": "3/4"'
 check contains "$out" '"age_seconds": 0'
 check contains "$out" '"source": "footer"'
-check test "$(grep -c . "$REPO/.supervisor-hours" || true)" = 1
-check contains "$(cat "$REPO/.supervisor-hours")" \
-    'hours=3/4 source=footer session=fb-test-999'
+check test ! -e "$REPO/.supervisor-hours"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=3/4'
 check test -z "$(printf '%s\n' "$out" | grep '^hours=.*age=' || true)"
+check test ! -e "$REPO/.supervisor-hours"
 
 # Without a live reading the ledger's last line is shown with its age, so
 # 47 minutes old can never read as the current number.
@@ -272,15 +272,15 @@ check contains "$out" '"source": null'
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=-'
 
-# sessions --json carries the same object per row, and the live read lands in
-# the ledger exactly once.
+# sessions --json carries the same object per row, and the inventory leaves
+# the ledger alone even though the row has a fresh pane reading.
 fake_session test-999 "$HOURS_FOOTER_PANE"
 out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
 check contains "$out" '"hours": {'
 check contains "$out" '"value": "3/4"'
 check contains "$out" '"source": "footer"'
-check test "$(grep -c . "$REPO/.supervisor-hours" || true)" = 1
+check test ! -e "$REPO/.supervisor-hours"
 
 rm -f "$REPO/.supervisor-hours"
 fake_clear
