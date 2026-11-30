@@ -679,6 +679,38 @@ check test "$rc" -ne 0
 check contains "$(cat "$TMP/dies.out")" 'others=fb-other'
 check contains "$(cat "$TMP/dies.out")" 'one interactive client per account'
 check contains "$(cat "$TMP/dies.out")" 'stop fb-other'
+
+# The client's own sentence is quoted (#349): the pane died with the client,
+# so start reads the stderr it redirected into the worktree. The second stub
+# is the dropped-mount shape, named as a cause rather than a slow client.
+cat >"$TMP/bin/freebuff-dies" <<'SH'
+#!/usr/bin/env bash
+# The preflight probes --version; the launch itself dies at once.
+case " $* " in *' --version '*) printf 'freebuff 0.0.0\n'; exit 0 ;; esac
+printf 'error: An unknown error occurred (Unexpected)\n' >&2
+exit 1
+SH
+cat >"$TMP/bin/freebuff-unreadable" <<'SH'
+#!/usr/bin/env bash
+case " $* " in *' --version '*) printf 'freebuff 0.0.0\n'; exit 0 ;; esac
+printf 'getcwd: cannot access parent directories: Transport endpoint is not connected\n' >&2
+exit 1
+SH
+chmod +x "$TMP/bin/freebuff-dies" "$TMP/bin/freebuff-unreadable"
+: >"$FAKE_DIR/exec_cmd"
+export FREEBUFF_BIN="$TMP/bin/freebuff-dies"
+if launch_brief test-client-err 1004 >"$TMP/client-err.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/client-err.out")" \
+    'client=error: An unknown error occurred (Unexpected)'
+check contains "$(cat "$TMP/client-err.out")" 'cause=client-error'
+export FREEBUFF_BIN="$TMP/bin/freebuff-unreadable"
+if launch_brief test-mount 1005 >"$TMP/mount.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/mount.out")" 'cause=worktree-unreadable'
+check contains "$(cat "$TMP/mount.out")" 'retry once it is back'
+export FREEBUFF_BIN="$TMP/bin/freebuff"
+rm -f "$FAKE_DIR/exec_cmd"
 : >"$FAKE_DIR/ready"
 fake_clear
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"

@@ -117,7 +117,8 @@ ensure_excludes() {
     # `.agent-result.<generation>` is the archived result a reuse leaves
     # behind (#128), so the pattern is excluded beside the current file.
     for entry in '.worktrees/' '.task.md' 'local.properties' "$RESULT_FILE" \
-        "$RESULT_FILE.*" '.supervisor.log' "$REFUSAL_FILE" "$GH_STATE_FILE" \
+        "$RESULT_FILE.*" '.supervisor.log' "$CLIENT_ERR_FILE" \
+        "$REFUSAL_FILE" "$GH_STATE_FILE" \
         "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
         "$STATE_LEDGER" "$MODEL_MEMORY" "$STATE_TRANSITIONS" \
         "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
