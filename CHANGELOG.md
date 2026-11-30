@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   area checks it against the dispatch case and the flags `--help` documents,
   and it answers before the git lookup like `--help` (#346).
 
+- Completion now offers the values, not just the flags (#347): the NAME a
+  command takes completes to worktree names and live session names, `pool
+  assign` to `slot-N`, `--base`/`--pr-base` to branches, tags and remotes,
+  `--branch` to local branches, `--area` to the areas under `test/`, and
+  `--source` to the four values `status` reads or the two `hours` and `models`
+  read. Everything comes from local reads at Tab time — the worktree
+  directory, one `tmux list-sessions`, one `git for-each-ref` in the
+  `--root` checkout — and a missing source is an empty list, never an error.
+
 - `land NAME [--wait SECONDS] [--base REF] [--json]` lands a green PR without
   the seven hand steps: stop a live session, rebase, push, wait for the
   checks, ready a draft, squash-merge with the `(#issue) (#PR)` subject,

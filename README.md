@@ -88,11 +88,18 @@ source <(./spawn-freebuff-agent completion bash)
 
 Tab at the command position lists every command and `--root`; after a command
 it lists that command's own flags, never another command's (and
-`add|assign|status` after `pool`); a value-taking flag offers its values
-(`--source pane|log|concord|auto`, `--format md|json|txt`, `--seal
-refuse|commit|stash`), and any other value — or a flag already used, unless
-the table marks it repeatable like `--allow-host` — falls back to file
-completion. A `--` ends the flags. Nothing is parsed out of `--help`, so the
+`add|assign|status` after `pool`), together with the NAME the command takes —
+worktree names and live session names for `status`, `send`, `finish`, `land`
+and the rest, `slot-N` for `pool assign`. A value-taking flag offers its values
+(`--source pane|log|concord|auto`, and `pane|account` for `hours` and `models`,
+`--format md|json|txt`, `--seal refuse|commit|stash`, the areas under `test/`
+for `--area`), `--base` and `--pr-base` list branches, tags and remotes while
+`--branch` lists local branches only, and any other value — or a flag already
+used, unless the table marks it repeatable like `--allow-host` — falls back to
+file completion. Everything is read locally, at Tab time: the worktree
+directory, one `tmux list-sessions`, one `git for-each-ref` run in the
+checkout `--root` names. A missing source is an empty list, never an error in
+the middle of a command line. A `--` ends the flags. Nothing is parsed out of `--help`, so the
 print needs no repository and no Freebuff install, and `--command PATH`
 registers one more word for a wrapper or a copy installed under another name.
 

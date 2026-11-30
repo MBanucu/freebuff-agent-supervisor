@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Area: `completion bash` (#346) — the printed script, the words it registers,
-# the candidates at each position, and the drift between the table and the two
-# surfaces it mirrors: the dispatch case and the flags `--help` documents.
+# Area: `completion bash` (#346, #347) — the printed script, the words it
+# registers, the candidates at each position, the local reads behind the
+# worktree, slot, ref and area kinds, and the drift between the table and the
+# two surfaces it mirrors: the dispatch case and the flags `--help` documents.
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -150,6 +151,92 @@ check contains "$out" '--allow-host'
 out=$(candidates ./spawn-freebuff-agent --root /tmp '')
 check contains "$out" 'start'
 check test -z "$(candidates ./spawn-freebuff-agent status -- | sort | uniq -d)"
+
+# ---- names, slots, refs, areas and per-command values (#347) ---------------
+# Phase 2 reads the checkout at Tab time: the worktrees, one tmux
+# list-sessions, one git for-each-ref and the test areas. The line carries
+# --root, so no test has to cd, and PATH swaps the tmux in.
+phase2="$TMP/phase2"
+mkdir -p "$phase2/.worktrees/issue-1" "$phase2/.worktrees/slot-1" \
+    "$phase2/.worktrees/slot-2" "$phase2/test"
+: >"$phase2/test/wait.sh"
+: >"$phase2/test/finish.sh"
+git -C "$phase2" init -q -b main
+git -C "$phase2" -c user.email=t@example.test -c user.name=t \
+    commit -q --allow-empty -m init
+git -C "$phase2" branch topic
+git -C "$phase2" tag v1
+
+# Two tmux stubs: one answers a live server, the other is the dead-socket
+# shape -- an error on stderr and a non-zero exit.
+mkdir -p "$TMP/tmux-live" "$TMP/tmux-dead"
+cat >"$TMP/tmux-live/tmux" <<'FAKE_TMUX_LIVE'
+#!/usr/bin/env bash
+case " $* " in
+    *" list-sessions "*) printf 'fb-t9-live\nother\n' ;;
+esac
+exit 0
+FAKE_TMUX_LIVE
+cat >"$TMP/tmux-dead/tmux" <<'FAKE_TMUX_DEAD'
+#!/usr/bin/env bash
+printf 'no server running on /tmp/tmux-0/default\n' >&2
+exit 1
+FAKE_TMUX_DEAD
+chmod +x "$TMP/tmux-live/tmux" "$TMP/tmux-dead/tmux"
+
+# `status <Tab>`: the worktrees and the live session names, without the `fb-`
+# prefix. The dead socket answers the same list without a word of error.
+out=$(PATH="$TMP/tmux-live:$PATH" candidates \
+    ./spawn-freebuff-agent --root "$phase2" status '')
+check contains "$out" 'issue-1'
+check contains "$out" 'slot-1'
+check contains "$out" 't9-live'
+out=$(PATH="$TMP/tmux-dead:$PATH" candidates \
+    ./spawn-freebuff-agent --root "$phase2" status '' 2>"$TMP/dead.err")
+check contains "$out" 'issue-1'
+check test ! -s "$TMP/dead.err"
+
+# `pool assign <Tab>` is slots only, and `--base`/`--branch` split tags from
+# heads: a ref may be a tag, a new branch may not.
+out=$(candidates ./spawn-freebuff-agent --root "$phase2" pool assign '')
+check contains "$out" 'slot-1'
+check contains "$out" 'slot-2'
+case "$out" in *issue-1*) rc=1 ;; *) rc=0 ;; esac
+check test "$rc" -eq 0
+out=$(candidates ./spawn-freebuff-agent --root "$phase2" start --base '')
+check contains "$out" 'topic'
+check contains "$out" 'v1'
+out=$(candidates ./spawn-freebuff-agent --root "$phase2" start --branch '')
+check contains "$out" 'topic'
+case "$out" in *v1*) rc=1 ;; *) rc=0 ;; esac
+check test "$rc" -eq 0
+
+# `--area` lists the suite's areas, and `--source` is per command: the four
+# sources status reads against the two hours reads.
+out=$(candidates ./spawn-freebuff-agent --root "$phase2" finish x --area '')
+check contains "$out" 'wait'
+check contains "$out" 'finish'
+out=$(candidates ./spawn-freebuff-agent status --source '')
+check contains "$out" 'log'
+check contains "$out" 'concord'
+out=$(candidates ./spawn-freebuff-agent hours --source '')
+check contains "$out" 'account'
+case "$out" in *concord*) rc=1 ;; *) rc=0 ;; esac
+check test "$rc" -eq 0
+out=$(candidates ./spawn-freebuff-agent models --source=)
+check contains "$out" 'account'
+case "$out" in *log*) rc=1 ;; *) rc=0 ;; esac
+check test "$rc" -eq 0
+
+# A path flag is still file completion, and outside a repo every read is
+# silence: no candidates, no stderr, and no gh call.
+: >"$phase2/brief.md"
+out=$(candidates ./spawn-freebuff-agent start --task-file "$phase2/")
+check contains "$out" 'brief.md'
+out=$(cd "$TMP/outside" && candidates "$TOOL" start --base '' 2>"$TMP/outside.err")
+check test -z "$out"
+check test ! -s "$TMP/outside.err"
+check test ! -s "$GH_LOG"
 
 # ---- the table and the surface it mirrors -----------------------------------
 # The table is data inside the printed script, so this reads what a user

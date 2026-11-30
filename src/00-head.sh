@@ -27,8 +27,9 @@
 #     completion_table, completion_self, completion_bash
 #     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
 #     _spawn_freebuff_agent_reply, _spawn_freebuff_agent_files
-#     _spawn_freebuff_agent_value_reply, _spawn_freebuff_agent_complete
-#     completion
+#     _spawn_freebuff_agent_root, _spawn_freebuff_agent_dynamic
+#     _spawn_freebuff_agent_positions, _spawn_freebuff_agent_value_reply
+#     _spawn_freebuff_agent_complete, completion
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes
