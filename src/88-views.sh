@@ -183,7 +183,8 @@ status() {
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
     local slot_flag=no task_name task_gen
     local wake_lock="" hours="" model model_name="" model_hours=""
-    local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local result_pr="" result_commit="" result_tests="" result_checks=""
+    local result_check_job="" prs="" pr_json=null
     local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
@@ -256,10 +257,20 @@ status() {
         result_pr=$(result_key "$wt/$RESULT_FILE" pr)
         result_commit=$(result_key "$wt/$RESULT_FILE" commit)
         result_tests=$(result_key "$wt/$RESULT_FILE" tests)
+        # The PR's check verdict (#320): a done run says whether CI agreed,
+        # and names the job that did not. No checks= line is every result
+        # written before this, and it prints nothing, exactly as it used to.
+        result_checks=$(result_checks "$wt")
+        if [ "$result_checks" = fail ]; then
+            result_check_job=$(result_key "$wt/$RESULT_FILE" checks_job)
+        fi
         if [ "$json" = 0 ]; then
             [ -z "$result_pr" ] || printf 'result_pr=%s\n' "$result_pr"
             [ -z "$result_commit" ] || printf 'result_commit=%s\n' "$result_commit"
             [ -z "$result_tests" ] || printf 'result_tests=%s\n' "$result_tests"
+            [ -z "$result_checks" ] || printf 'checks=%s\n' "$result_checks"
+            [ -z "$result_check_job" ] ||
+                printf 'checks_job=%s\n' "$result_check_job"
         fi
     fi
     # The session cast (#180) is found from the worktree whether the session
@@ -536,6 +547,8 @@ status() {
     printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
     printf '  "result_commit": %s,\n' "$(json_nullable_str "$result_commit")"
     printf '  "result_tests": %s,\n' "$(json_nullable_str "$result_tests")"
+    printf '  "checks": %s,\n' "$(json_nullable_str "$result_checks")"
+    printf '  "checks_job": %s,\n' "$(json_nullable_str "$result_check_job")"
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
@@ -779,6 +792,7 @@ sessions_table() {
     # `git status` a stalled row needs stays in phase 3, gated by the stop line
     # this pass found.
     local wt name line head gitdir value branch task generation
+    local check_value check_job_value
     local model price pid wake stop kind a b c d e
     local task_seen gen_seen started_seen ends_seen
     local started_epoch_seen ends_epoch_seen
@@ -788,6 +802,7 @@ sessions_table() {
     local sep=$'\x1f'
 
     declare -gA SESS_BRANCH=() SESS_RESULT=() SESS_REFUSAL=() SESS_STOP=()
+    declare -gA SESS_CHECKS=() SESS_CHECKS_JOB=()
     declare -gA SESS_TASK=() SESS_GEN=() SESS_WATCHER=() SESS_WAKE=()
     declare -gA SESS_MODEL=() SESS_MODEL_HOURS=()
     declare -gA SESS_HOUR_STARTED=() SESS_HOUR_ENDS=()
@@ -1068,13 +1083,25 @@ sessions_table() {
         SESS_BRANCH[$name]=${branch:-?}
 
         value=''
+        check_value=''
+        check_job_value=''
         if [ "$has_result" = 1 ]; then
+            # The state and the PR's check verdict (#320) in one read: the
+            # loop no longer stops at state= because the checks line sits
+            # after it. A value the tool does not know reads as no line.
             while IFS= read -r line || [ -n "$line" ]; do
                 case "$line" in
                     state=*)
                         value=${line#state=}
                         value=${value%$'\r'}
-                        break
+                        ;;
+                    checks=*)
+                        check_value=${line#checks=}
+                        check_value=${check_value%$'\r'}
+                        ;;
+                    checks_job=*)
+                        check_job_value=${line#checks_job=}
+                        check_job_value=${check_job_value%$'\r'}
                         ;;
                 esac
             done <"$wt/$RESULT_FILE"
@@ -1082,8 +1109,16 @@ sessions_table() {
                 done|blocked|failed) ;;
                 *) value=unknown ;;
             esac
+            case "$check_value" in
+                pass|fail|pending) ;;
+                *) check_value='' ;;
+            esac
+            # The job is named only for a failure, like status reads it.
+            [ "$check_value" = fail ] || check_job_value=''
         fi
         SESS_RESULT[$name]=$value
+        SESS_CHECKS[$name]=$check_value
+        SESS_CHECKS_JOB[$name]=$check_job_value
 
         value=''
         if [ "$has_refusal" = 1 ]; then
@@ -1272,6 +1307,7 @@ sessions() {
     local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
+    local check_state check_job
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row
@@ -1402,6 +1438,12 @@ sessions() {
         tr_phrase=''
         tr_json='[]'
         [ -d "$wt" ] && tree=yes
+        check_state=''
+        check_job=''
+        if [ "$tree" = yes ]; then
+            check_state=${SESS_CHECKS[$name]-}
+            check_job=${SESS_CHECKS_JOB[$name]-}
+        fi
 
         # Phase 1: files only. No git, gh or tmux, so a reader can paint these
         # rows before the slow reads finish. The table already read the branch
@@ -1431,9 +1473,11 @@ sessions() {
                 hours=-
             fi
             if [ "$json_lines" = 1 ]; then
-                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
+                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "checks": %s, "checks_job": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
                     "$(json_str "$name")" "$(json_str "$source")" \
                     "$(json_str "$worktree")" "$(json_nullable_str "$result")" \
+                    "$(json_nullable_str "$check_state")" \
+                    "$(json_nullable_str "$check_job")" \
                     "$([ "$slot_row" = yes ] && printf true || printf false)" \
                     "$(json_nullable_str "$task_row")" \
                     "$(json_nullable_num "$gen_row")" \
@@ -1492,10 +1536,18 @@ sessions() {
                 rule=$(evidence_field "$block" rule)
                 # A finished run whose TUI is still alive holds a vendor slot.
                 # The count is what a refused start points at; gc frees it.
-                if state_is_terminal "$state"; then
-                    finished=yes
-                    finished_count=$((finished_count + 1))
-                fi
+                # A done whose PR checks failed, or are still pending, is a
+                # row that needs a look, not a finished one: it is kept out
+                # of the finished set (#320). Pending is never pass.
+                case "$check_state" in
+                    fail|pending) ;;
+                    *)
+                        if state_is_terminal "$state"; then
+                            finished=yes
+                            finished_count=$((finished_count + 1))
+                        fi
+                        ;;
+                esac
                 # A finished run has no idle time, even while its TUI process
                 # is still alive: null in JSON, `-` in the table, no idle on
                 # the card.
@@ -1699,6 +1751,8 @@ sessions() {
             printf '    },\n'
             printf '    "worktree": %s,\n' "$(json_str "$worktree")"
             printf '    "result": %s,\n' "$(json_nullable_str "$result")"
+            printf '    "checks": %s,\n' "$(json_nullable_str "$check_state")"
+            printf '    "checks_job": %s,\n' "$(json_nullable_str "$check_job")"
             printf '    "branch": %s,\n' "$(json_nullable_str "$branch")"
             printf '    "pr": %s,\n' "$(json_nullable_str "$pr")"
             printf '    "hours": {\n'
@@ -1740,6 +1794,18 @@ sessions() {
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
             "$warm_count"
+        # A result whose check verdict is not pass is named beside the table:
+        # the result column keeps its width, and the line is what says the row
+        # needs a look rather than reading as a finished run (#320).
+        for name in "${names[@]}"; do
+            check_state=${SESS_CHECKS[$name]-}
+            case "$check_state" in
+                fail|pending) ;;
+                *) continue ;;
+            esac
+            printf 'checks=%s name=%s job=%s\n' "$check_state" "$name" \
+                "${SESS_CHECKS_JOB[$name]:--}"
+        done
         # The pool's rows carry their task beside the table, because the table
         # keeps its width: a slot is a live row whose task is not its name.
         for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do

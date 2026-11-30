@@ -437,6 +437,8 @@ state=done            # done, blocked or failed
 pr=<PR URL, or none>
 commit=<short sha, or none>
 tests=<one line: what you ran>
+checks=pass           # pass, fail or pending, read from gh pr checks
+checks_job=<name>     # the failing job, only when checks=fail
 ```
 
 The file is written in the worktree root, is covered by
@@ -447,6 +449,16 @@ draft PR plus an explanation is a valid outcome — but only `done` is success,
 so a wait contract cannot read failure as completion. A custom `--task-file`
 brief must include the same instruction, otherwise only the idle signal
 applies.
+
+The brief writes the result after it has read the PR's checks, so a `done`
+says whether CI agreed. `checks=pass` is the finish; `checks=fail` names the
+job that failed in `checks_job` and is a row that needs a look — `sessions`
+leaves it out of `finished=` and names it under the table, and `watch` exits
+`5` instead of `0`. `checks=pending` is never pass, because a job still queued
+or running has not answered, so the watch keeps polling. `status` prints
+`checks=` with `checks_job`, and `status --json` adds both fields. A result
+with no `checks=` line is every worktree from before this, and it prints
+neither field and keeps its old meaning.
 
 **The idle pane (fallback).** `watch` captures the visible pane, looks at the
 bottom lines, and treats the session as idle when the input prompt is visible,
@@ -611,7 +623,10 @@ appears or the session is gone.
 `state=working|released|idle|done|blocked|failed|refused|unknown|missing`, and
 exits `0` when the result file says `done` or the pane has been idle past the
 window, `1` on `--timeout`, `2` when the session is gone, `3` when the result
-file says `blocked` and `4` when it says `failed`. It never stops anything.
+file says `blocked`, `4` when it says `failed` and `5` when it says `done` but
+its `checks=fail`: a done CI disagrees with is a look, not a finish. A
+`checks=pending` result is not accepted as done, so the watch keeps polling
+until a job answers or `--timeout` stops it. It never stops anything.
 `released` is the client's released-session overlay, in two frames: the
 chooser (`This session was released. Choose a model…`) needs a model, and the
 re-admitting frame (`Your free session ended… Send a message`) takes one
@@ -629,8 +644,8 @@ carries `retries=N` in `.agent-result` so it is not read as a clean first
 attempt. A capacity queue gets the same policy once per run (`--queue-wait`),
 so a watcher changes the model instead of looping on the queue.
 `autostop` is `watch` followed by a stop and an evidence record; a
-`done`, `blocked` or `failed` result is stopped and the exit status is watch's
-(0, 3 or 4). `autostop --keep-warm` keeps that finished session until its paid
+`done`, `blocked` or `failed` result is stopped, and so is a `done` whose
+checks failed; the exit status is watch's (0, 3, 4 or 5). `autostop --keep-warm` keeps that finished session until its paid
 hour ends and then stops it, so the hold cannot outlive the hour it was kept
 for. `start --auto-stop` runs it detached, with `--keep-warm` when the launch
 had it.

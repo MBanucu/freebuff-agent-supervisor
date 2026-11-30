@@ -130,9 +130,9 @@ result_record_retries() {
 
 watch_run() {
     # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF [QUEUE_WAIT]]]
-    # -> 0 done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed. The result
-    # file's own state is the contract; a killed watcher's exit is not read as
-    # the run's outcome. RETRY_MAX above zero turns on the released-session
+    # -> 0 done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed, 5 a done
+    # whose PR checks failed. The result file's own state is the contract; a
+    # killed watcher's exit is not read as the run's outcome. RETRY_MAX above zero turns on the released-session
     # retry: one Enter per attempt, a bounded proof, and a named outcome in the
     # log. A capacity queue gets the same bounded policy as send, once per run:
     # it switches the model without a held message and never stops anything.
@@ -141,6 +141,7 @@ watch_run() {
     local queue_wait="${7:-$QUEUE_WAIT}"
     local tmux session start now state last_state="" pane hash last_hash=""
     local idle_since="" elapsed wt retries=0 retry_rc=0 cap=0
+    local check_state check_job checks_noted=0
     local queue_done=0 queue_rc=0
     is_num "$retry_max" || retry_max=0
     tmux=$(tmux_bin) || die "watch: tmux not found"
@@ -162,8 +163,28 @@ watch_run() {
             done)
                 [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
                 result_record_retries "$wt" "$retries"
-                note 'state=done'
-                return 0
+                # A done is the verdict this watch wanted only when the PR's
+                # checks did not fail (#320). A failing check gets its own
+                # exit, and `pending` is not pass: CI has not answered, so
+                # the loop keeps polling instead of calling the run over.
+                check_state=$(result_checks "$wt")
+                case "$check_state" in
+                    fail)
+                        check_job=$(result_key "$wt/$RESULT_FILE" checks_job)
+                        note "state=done checks=fail job=${check_job:--}"
+                        return 5
+                        ;;
+                    pending)
+                        if [ "$checks_noted" = 0 ]; then
+                            note 'state=done checks=pending'
+                            checks_noted=1
+                        fi
+                        ;;
+                    *)
+                        note 'state=done'
+                        return 0
+                        ;;
+                esac
                 ;;
             blocked)
                 [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")
@@ -330,10 +351,11 @@ autostop() {
     watch_run "$name" "$idle" "$poll" "$timeout" || rc=$?
     case "$rc" in
         # 0 is done or the idle window; 3 and 4 are the result file's blocked
-        # and failed. All three end the run, so the watcher still stops the
-        # session; the exit status keeps the outcome distinguishable. With
-        # --keep-warm the stop waits for the paid hour instead.
-        0|3|4)
+        # and failed; 5 is a done whose checks failed, where the run is over
+        # and the checks need a look. All of them end the run, so the watcher
+        # still stops the session; the exit status keeps the outcome
+        # distinguishable. With --keep-warm the stop waits for the paid hour.
+        0|3|4|5)
             if [ "$keep_warm" = 1 ]; then
                 warm_wait "$name" "$poll"
             else

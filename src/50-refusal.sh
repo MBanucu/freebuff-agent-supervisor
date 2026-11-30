@@ -19,6 +19,20 @@ result_state() {
     esac
 }
 
+result_checks() {
+    # result_checks WORKTREE -> pass|fail|pending, empty when the result has
+    # no usable checks= line. The line is the PR's check verdict (#320), read
+    # with `gh pr checks` after the PR was opened. A result written before
+    # that, or one whose value the tool does not know, reads as no line at
+    # all: a typo must not change what a finished run means.
+    local file="$1/$RESULT_FILE" value
+    [ -f "$file" ] || return 0
+    value=$(result_key "$file" checks)
+    case "$value" in
+        pass|fail|pending) printf '%s' "$value" ;;
+    esac
+}
+
 state_is_terminal() {
     # state_is_terminal STATE -> 0 when the run is over and the session can no
     # longer take a turn. Idle time is meaningless there: a done card reading

@@ -217,6 +217,7 @@ PY
     stream_fields=$(printf '%s\n' "$stream" | awk -F'"' '
         $4 == "row" {
             print "name"; print "source"; print "worktree"; print "result"
+            print "checks"; print "checks_job"
             print "slot"; print "task"; print "generation"
             print "hours.value"; print "hours.age_seconds"; print "hours.source"
             next

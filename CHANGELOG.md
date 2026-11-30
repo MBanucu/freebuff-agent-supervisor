@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `.agent-result` can carry the PR's check verdict: `checks=pass|fail|pending`,
+  written after `gh pr checks` rather than right after `gh pr create`, plus
+  `checks_job=<the failing job>` when one failed. `status` prints both and
+  `status --json` adds them; `sessions` names a row whose checks failed or are
+  still pending under the table and keeps it out of `finished=`; `watch` exits
+  `5` on a `done` whose checks failed instead of calling it finished, and does
+  not accept `checks=pending` as pass. A result with no `checks=` line behaves
+  exactly as it did (#320).
+
 - `status` dates a turn parked in the vendor's capacity queue: `queue_model`,
   `queue_position` and `queue_eta_s` come from the queue line, and
   `queue_since`/`queue_seen_s` from the transition ledger's queueing run, so

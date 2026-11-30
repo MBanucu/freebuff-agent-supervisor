@@ -573,6 +573,12 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   falls back to the pane naming the reason (log=<reason>,
                   concord=<reason>) so a missing or corrupt file never
                   becomes `unknown` by accident
+      The result file can also carry the PR's check verdict, written after
+      `gh pr checks NAME`: checks=pass, checks=fail with
+      checks_job=<the failing job>, or checks=pending while a job is still
+      queued or running. status prints them, and --json adds `checks` and
+      `checks_job`; a result with no checks= line prints neither and behaves
+      exactly as it did before.
       --window N  pane lines the classifier reads (default: 40)
 
   spawn-freebuff-agent claims [--base REF] [--task ID] [FILES...]
@@ -614,7 +620,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       count says its slot was deliberately kept.
       --json-lines streams the same read as one JSON object per line instead:
       a `row` per session with the fields a file read answers (name, source,
-      worktree, result, slot, task, generation, ledger hours), then a `patch`
+      worktree, result, checks, checks_job, slot, task, generation, ledger
+      hours), then a `patch`
       per slow field as it is read with its `phase` (2 or 3), then a `done`
       summary with the row count and the seconds. Each line is flushed as it
       is written, so a reader paints the rows before the slow reads finish.
@@ -625,6 +632,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json-lines. `branch` and `model` arrive as phase-2 patches until
       #230 and #231 make them file reads, because they are still one git call
       and one log grep per row.
+      A result whose check verdict is not pass is named beside the table
+      (`checks=fail name=<name> job=<job>`, or `checks=pending` with `job=-`),
+      counts as not finished and is left out of `finished=`; --json adds
+      `checks` and `checks_job` per row. A result with no checks= line is
+      unchanged.
 
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
@@ -943,7 +955,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Report working/released/idle/done/blocked/failed/refused/unknown/missing
       transitions. Exits 0 when the agent is done or the pane has been idle
       past the window, 1 when watching stopped, 2 when the session is gone,
-      3 when the agent reported blocked and 4 when it reported failed. A stop
+      3 when the agent reported blocked, 4 when it reported failed and 5 when
+      the result says done but its checks=fail, because a done CI disagrees
+      with is a look, not a finish. A checks=pending result is never pass, so
+      the watch keeps polling rather than calling the run over. A stop
       is not a failure: the last line names the state the pane was in and a
       `verdict=timeout` (--timeout expired) or `verdict=exhausted` (the
       released-retry budget was spent), so a retry that worked is never
@@ -971,7 +986,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                                       [--keep-warm]
       Watch, then stop fb-<name> and record the run evidence. This is what
       start --auto-stop runs detached. A done, blocked or failed result stops
-      the session; the exit status is watch's (0, 3 or 4).
+      the session, and so does a done with checks=fail (exit 5): the run is
+      over, the checks need a look. The exit status is watch's (0, 3, 4 or 5).
       --keep-warm leaves a finished session alive until its paid hour ends,
       then stops it. Without it the session is stopped as soon as the run is
       over. The hold starts even for a session launched without the flag.
@@ -1252,7 +1268,10 @@ Notes:
     battery; release it yourself with termux-wake-unlock. status and sessions
     report the value recorded at start, not a claim that it is still held.
   - Completion is either the agent's .agent-result file (stock brief) or an
-    idle pane after the window; the pane heuristic is tied to the TUI. An
+    idle pane after the window; the pane heuristic is tied to the TUI. The
+    stock brief's result also records the PR's check verdict
+    (checks=pass|fail|pending, plus checks_job when one failed), so a done
+    with a red check is a row that needs a look, not a finished run (#320). An
     idle stop that leaves uncommitted work and no result file is `stalled`,
     and resume is what finishes it in place.
   - `finish` merges the base ref it finds (origin/main, else main) and never
