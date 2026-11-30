@@ -88,6 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A read no longer writes the hours ledger: `sessions` and `status` show a
+  live pane's fraction without appending it, so an inventory leaves the
+  file's bytes and mtime alone and a read-only root cannot fail the JSON
+  read. The launch path is the one writer (`hours_note`), which keeps the
+  observation a later inventory can show with its age (#232).
 - The live view keeps a session's last frame instead of turning into a `409`
   when it ends: the route answers `200` with the frame it last rendered (or
   the `.agent-result` evidence when it never rendered one), a `session ended`
