@@ -192,9 +192,11 @@ check test "$rc" -eq 1
 check contains "$(cat "$TMP/send.out")" 'reason=model-choice-paid'
 check test ! -s "$FAKE_DIR/sent"
 
-# The hours and concurrent-session overlays take no key either: their Enter
-# opens the picker or takes over a sibling, and both are a human's decision.
-for name in hours-refused concurrent-refused; do
+# The concurrent-session overlay takes no key: its Enter takes over a sibling,
+# which is a human's decision and stops another session. The hours overlay is
+# not pressed either, but send leaves it for a zero-hour model and resends the
+# message (#259), which test/brief-refusals.sh proves.
+for name in concurrent-refused; do
     if send_fixture "$name" 'continue the task'; then rc=0; else rc=$?; fi
     check test "$rc" -eq 1
     check contains "$(cat "$TMP/send.out")" 'no keys were sent'
