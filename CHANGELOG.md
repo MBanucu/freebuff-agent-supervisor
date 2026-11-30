@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `wait NAME` wakes on a tmux channel instead of sleeping through its
+  `--interval` (#31): `stop`, `gc` and the autostop reap signal
+  `fb-done-NAME` after the kill, and a single-name wait blocks on it under
+  `timeout`, so a finished session returns a wait immediately while the
+  interval stays the bound. Several names keep polling (one channel cannot
+  say which finished), and a platform without `timeout` keeps the old sleep,
+  so the signal is an optimisation and the state read is still the answer.
+
 - `completion bash [--command PATH]` prints a self-contained bash completion
   script and registers the spellings bash matches literally —
   `spawn-freebuff-agent`, `./spawn-freebuff-agent` and the absolute path it
