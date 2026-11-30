@@ -607,7 +607,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       One table over every fb-* session and every worktree: live state, idle
       time, attached autostop watcher, whether a worktree exists, the result
       state, what that result claims (CHECK: `ok`, `no-commit`,
-      `commit-not-on-branch`, `commit-is-base` for a `done`, `-` otherwise),
+      `commit-not-on-branch`, `commit-is-base`, `no-own-commits` or
+      `commit-already-merged` for a `done`, `-` otherwise),
       the branch, the open PR, the model the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
       warm hold (`yes until=<hour.ends_at>` or `no`) and the last account

@@ -277,6 +277,22 @@ printf 'state=done\n' >"$WT/.agent-result"
 out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'result_check=no-commit'
 
+# Existing and on the branch is not the same as adding something (#360): a
+# commit whose patch the base already has, and a branch that never left the
+# base, both merge nothing even though the named commit resolves.
+git -C "$REPO" checkout -q main
+git -C "$REPO" cherry-pick "$(git -C "$WT" rev-parse HEAD)" >/dev/null
+printf 'state=done\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'result_check=commit-already-merged'
+check contains "$out" 'the PR would merge nothing'
+git -C "$WT" reset -q --hard main
+printf 'state=done\ncommit=%s\n' "$(git -C "$REPO" rev-parse --short HEAD~1)" \
+    >"$WT/.agent-result"
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'result_check=no-own-commits'
+check contains "$out" 'no commits of its own on top of'
+
 # A blocked result claims no finish, so there is nothing to check and `state`
 # is the only word: the check never changes it.
 printf 'state=blocked\n' >"$WT/.agent-result"

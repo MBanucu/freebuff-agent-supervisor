@@ -164,6 +164,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `done` result whose branch adds nothing to its base is no longer `ok`: a
+  replay of an already-merged commit reads `commit-already-merged` and a
+  branch still at the base reads `no-own-commits`, with a reason that says the
+  PR would merge nothing. One run reset its branch and amended an
+  already-merged commit while `status` still said `result_check=ok` (#360).
+
 - A launch whose client dies at once names the sessions that were already
   live: `others=fb-a` plus the hint that freebuff admits one interactive client
   per account, instead of only `disappeared before it reached raw input after
