@@ -1000,6 +1000,38 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   attempts for --retry-released (default: 2); needs
                   --retry-released
 
+      Its state follow is superseded by `wait`, which reports every named
+      session at once and never calls a resting pane finished. watch keeps
+      its idle window and its exit codes for existing callers, and stays the
+      command for --retry-released.
+
+  spawn-freebuff-agent wait NAME [NAME...] [--timeout N] [--interval N]
+                                [--any] [--all] [--json] [--quiet] [--verbose]
+      Block until the named sessions are over: their .agent-result says done,
+      blocked or failed, or the session is missing. A resting prompt with no
+      result file is an agent between turns, so idle is never a finish. Needs
+      no tty, no tmux client and no dependency; with no tmux server at all
+      every name is missing at once. Observation only: it creates, sends to
+      and stops nothing, and writes no evidence.
+      On exit it prints one line per session,
+      `name=... state=... elapsed=...s result=...`, where result is what
+      .agent-result says (done, blocked or failed, `-` when there is none); nothing is printed per poll
+      unless --verbose, so a wait in a log is the answer, not a heartbeat.
+      Exit: 0 every session done, 3 any blocked, 4 any failed, 5 any missing,
+      2 timeout, 1 usage or argument error. With --all the most severe
+      outcome wins (failed, then blocked, then missing); with --any the code
+      is the state that ended the wait.
+      --timeout N   bound the whole wait, not each session (default: 0, no
+                    bound)
+      --interval N  seconds between polls (default: 5)
+      --any         return on the first session that is over
+      --all         wait for every session (the default)
+      --json        one object with outcome, waited_seconds and a sessions
+                    array of the rows, each with waited_seconds and the
+                    outcome it ended on (null while it has not ended)
+      --quiet       print nothing when the wait ends successfully
+      --verbose     print each session's line on every poll
+
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
                                       [--keep-warm]
       Watch, then stop fb-<name> and record the run evidence. This is what

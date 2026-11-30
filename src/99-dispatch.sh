@@ -58,6 +58,7 @@ case "$cmd" in
     tail) tail_session "$@" ;;
     send) send "$@" ;;
     reuse) reuse "$@" ;;
+    wait) wait_for "$@" ;;
     watch) watch "$@" ;;
     autostop) autostop "$@" ;;
     notify) notify "$@" ;;

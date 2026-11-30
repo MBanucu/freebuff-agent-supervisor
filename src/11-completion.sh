@@ -45,6 +45,7 @@ cmd|tail
 cmd|send
 cmd|reuse
 cmd|watch
+cmd|wait
 cmd|autostop
 cmd|notify
 cmd|monitor
@@ -187,6 +188,13 @@ flag|watch|--timeout:num
 flag|watch|--queue-wait:num
 flag|watch|--retry-released
 flag|watch|--max-retries:num
+flag|wait|--timeout:num
+flag|wait|--interval:num
+flag|wait|--any
+flag|wait|--all
+flag|wait|--json
+flag|wait|--quiet
+flag|wait|--verbose
 flag|autostop|--idle-seconds:num
 flag|autostop|--poll:num
 flag|autostop|--timeout:num
