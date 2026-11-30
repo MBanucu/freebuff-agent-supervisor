@@ -463,6 +463,21 @@ if bash "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'needs --max-sessions'
 
+# A leftover branch is refused with its tip and its holder named (#299): the
+# three cases (merged, abandoned, still checked out) need three next steps, so
+# the refusal says which one this is.
+git -C "$REPO" branch test/leftover >/dev/null 2>&1 || true
+git -C "$REPO" worktree add "$TMP/holder" test/leftover >/dev/null 2>&1 || true
+if bash "$TOOL" --root "$REPO" start --issue 1000 --name test-left \
+    --branch test/leftover --title T --url U --no-start \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'branch already exists: test/leftover'
+check contains "$(cat "$TMP/start.out")" 'tip '
+check contains "$(cat "$TMP/start.out")" "checked out in $TMP/holder"
+check contains "$(cat "$TMP/start.out")" 'Nothing was created.'
+check test ! -e "$REPO/.worktrees/test-left"
+
 # a launch that never takes input is stopped; the worktree is kept
 if bash "$TOOL" --root "$REPO" start --issue 1001 --name test-dead \
     --branch test/dead --title T --url U >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi

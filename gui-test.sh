@@ -537,11 +537,16 @@ code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
     "$view_base/session/test-999?lines=100000" || true)
 check test "$code" = 200
 
-# Nothing running is a 409, not an empty pane presented as a live session.
+# Nothing running keeps the frame the last render read, with a banner and no
+# refresh tag: an ended session is not an empty view (#249).
 fake_clear
-code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+code=$(curl -sS --max-time 10 -o "$TMP/view-ended.html" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" "$view_base/session/test-999" || true)
-check test "$code" = 409
+check test "$code" = 200
+check contains "$(cat "$TMP/view-ended.html")" 'Enter a coding task or / for commands'
+check contains "$(cat "$TMP/view-ended.html")" \
+    'session ended: state=stopped; no result file'
+check test "$(grep -c 'http-equiv="refresh"' "$TMP/view-ended.html" || true)" = 0
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 check stop_server "$SERVER_PID" "$view_base"
 
@@ -934,13 +939,66 @@ code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/view400.headers" \
 check test "$code" = 400
 check_security_headers "$TMP/view400.headers"
 fake_clear
-code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/view409.headers" \
-    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+code=$(curl -sS --max-time 10 -o "$TMP/view-ended.html" \
+    -D "$TMP/view-ended.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" \
     "$paneview_base/session/test-999" || true)
-check test "$code" = 409
-check_security_headers "$TMP/view409.headers"
+check test "$code" = 200
+check contains "$(cat "$TMP/view-ended.html")" 'session ended:'
+check_security_headers "$TMP/view-ended.headers"
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 check stop_server "$SERVER_PID" "$paneview_base"
+
+# ---- a session that ends keeps its last frame, not an empty view (#249) ----
+# Alive on the first request and dead on the second: the frame the first
+# render read is the evidence, the second answer is a 200 with a banner, and
+# the refresh tag is dropped because a dead session never changes again.
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+start_server ended --session-refresh 2 || true
+ended_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/ended-live.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$ended_base/session/test-999" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/ended-live.html")" \
+    '<meta http-equiv="refresh" content="2">'
+fake_clear
+code=$(curl -sS --max-time 10 -o "$TMP/ended.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$ended_base/session/test-999" || true)
+check test "$code" = 200
+ended_page=$(cat "$TMP/ended.html")
+check contains "$ended_page" 'Enter a coding task or / for commands'
+check contains "$ended_page" 'session ended: state=stopped; no result file'
+check test "$(grep -c 'http-equiv="refresh"' "$TMP/ended.html" || true)" = 0
+check test "$(grep -cF '<form' "$TMP/ended.html" || true)" = 0
+check contains "$ended_page" '<a href="/">back to the dashboard</a>'
+check stop_server "$SERVER_PID" "$ended_base"
+
+# A server that never rendered the dead session has no frame to keep, so the
+# result file is the last text it can produce: 200, the banner names the state
+# and the write time, and Stop/Send are not offered for a run that is over.
+# A name with no worktree is still a 404.
+printf 'state=done\npr=https://example.test/pr/249\ncommit=abc1234\ntests=gui checks\n' \
+    >"$WT/.agent-result"
+fake_clear
+start_server result --session-refresh 2 || true
+result_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/result-view.html" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$result_base/session/test-999" || true)
+check test "$code" = 200
+result_page=$(cat "$TMP/result-view.html")
+check contains "$result_page" '<pre class="pane">state=done'
+check contains "$result_page" 'tests=gui checks'
+check contains "$result_page" 'session ended: state=done; result written '
+check test "$(grep -c 'http-equiv="refresh"' "$TMP/result-view.html" || true)" = 0
+check test "$(grep -cF 'action="/api/session/test-999/stop"' \
+    "$TMP/result-view.html" || true)" = 0
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$result_base/session/nope" || true)
+check test "$code" = 404
+check stop_server "$SERVER_PID" "$result_base"
+rm -f "$WT/.agent-result"
 
 # ---- --session-refresh 0 drops the tag and says so (#251) ----
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"

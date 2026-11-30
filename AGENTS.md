@@ -74,6 +74,8 @@ Run both suites before you commit:
 - `main` only takes pull requests. Work on a branch, push it, open a PR; never
   push to `main`.
 - Link the issue in the PR body and list what you actually ran.
+- No AI attribution: no `Generated with ...` line, no `Co-Authored-By` trailer,
+  no tool signature. The message is the change and its reason, nothing else.
 
 ## What not to delete
 

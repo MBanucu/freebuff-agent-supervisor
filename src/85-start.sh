@@ -1208,7 +1208,18 @@ start() {
         die "start: worktree already exists: $wt (try status $name)"
     fi
     if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
-        die "start: branch already exists: $branch"
+        # A leftover branch is a decision, not a dead end: a finished run that
+        # was never merged, an abandoned attempt and a worktree still checked
+        # out are three different next steps. Name the tip and the worktree
+        # that holds it, in one `worktree list` pass.
+        tip=$(git -C "$ROOT" rev-parse --short "$branch" 2>/dev/null || true)
+        holder=$(git -C "$ROOT" worktree list --porcelain 2>/dev/null |
+            awk -v want="refs/heads/$branch" '
+                /^worktree / { path = substr($0, 10); next }
+                $0 == "branch " want { print path; exit }')
+        detail="tip ${tip:-?}"
+        [ -z "$holder" ] || detail="$detail, checked out in $holder"
+        die "start: branch already exists: $branch ($detail); finish or merge it, or resume the session that holds it. Nothing was created."
     fi
     if ! git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
         die "start: base ref not found: $base"
