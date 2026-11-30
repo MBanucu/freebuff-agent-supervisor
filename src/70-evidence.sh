@@ -1006,43 +1006,56 @@ transition_observe() {
         "$evidence" '' '' "$((attempt + 1))" observe
 }
 
-transition_phrase() {
-    # transition_phrase STATE -> the dashboard's short phrase for that state,
-    # `released, 3 retries, since 17:31`, or nothing when the ledger's last
-    # state is not the one asked for. The clock is the ledger's UTC stamp, so
-    # the card needs no second pane read to say what happened. Entering a state
-    # for the first time is not a retry, so that run reads `released, since
-    # 17:31`: the count starts where the word does, at two.
-    local state=${1-} when
+transition_phrase_into() {
+    # transition_phrase_into VAR STATE -> VAR gets the dashboard's short phrase
+    # for that state, `released, 3 retries, since 17:31`, or nothing when the
+    # ledger's last state is not the one asked for. The clock is the ledger's
+    # UTC stamp, so the card needs no second pane read to say what happened.
+    # Entering a state for the first time is not a retry, so that run reads
+    # `released, since 17:31`: the count starts where the word does, at two.
+    # It writes into the caller's variable rather than through `$(...)`, so a
+    # row loop pays no fork per row (#229).
+    local __dest=${1:?} state=${2-} when
+    printf -v "$__dest" '%s' ''
     [ -n "$state" ] && [ "$TRANSITION_LAST" = "$state" ] || return 0
     [ -n "$TRANSITION_SINCE" ] || return 0
     when=${TRANSITION_SINCE:11:5}
     if is_num "$TRANSITION_ATTEMPTS" && [ "$TRANSITION_ATTEMPTS" -gt 1 ]; then
-        printf '%s, %s retries, since %s' \
+        printf -v "$__dest" '%s, %s retries, since %s' \
             "$state" "$TRANSITION_ATTEMPTS" "$when"
     else
-        printf '%s, since %s' "$state" "$when"
+        printf -v "$__dest" '%s, since %s' "$state" "$when"
     fi
 }
 
-transition_tail_json() {
-    # transition_tail_json NAME [LIMIT] [LINES] -> the last LIMIT ledger entries
-    # for a session as one JSON array, oldest first. It is the same line the
-    # writer appended, read back field by field, so a caller sees the
-    # transition, its evidence and the attempt without a JSON parser. LINES,
-    # when passed, is the already-read tail (`sessions` keeps it in its table);
-    # an empty one means the ledger has no entry for this name.
-    local name=${1-} limit=${2:-3} lines='' cached=0 file='' line first=1
-    local at from to evidence attempt action
-    if [ $# -ge 3 ]; then
-        lines=${3-}
+transition_phrase() {
+    # transition_phrase STATE -> the phrase
+    local out
+    transition_phrase_into out "${1-}"
+    printf '%s' "$out"
+}
+
+transition_tail_json_into() {
+    # transition_tail_json_into VAR NAME [LIMIT] [LINES] -> VAR gets the last
+    # LIMIT ledger entries for a session as one JSON array, oldest first. It is
+    # the same line the writer appended, read back field by field, so a caller
+    # sees the transition, its evidence and the attempt without a JSON parser.
+    # LINES, when passed, is the already-read tail (`sessions` keeps it in its
+    # table); an empty one means the ledger has no entry for this name. The
+    # fields are escaped into variables rather than through `$(json_str ...)`,
+    # so a row loop pays no fork per field (#229).
+    local __dest=${1:?} name=${2-} limit=${3:-3} lines='' cached=0 file='' line first=1
+    local at from to evidence attempt action json='' object=''
+    local at_json from_json to_json evidence_json action_json
+    if [ $# -ge 4 ]; then
+        lines=${4-}
         cached=1
     else
         file=$(transition_ledger_file)
     fi
-    printf '['
+    json='['
     if [ "$cached" = 0 ] && [ ! -f "$file" ]; then
-        printf ']'
+        printf -v "$__dest" '%s' '[]'
         return 0
     fi
     if [ "$cached" = 0 ]; then
@@ -1051,22 +1064,35 @@ transition_tail_json() {
     fi
     while IFS= read -r line; do
         [ -n "$line" ] || continue
-        at=$(monitor_field "$line" at)
-        from=$(monitor_field "$line" from)
-        to=$(monitor_field "$line" to)
-        evidence=$(monitor_field "$line" evidence)
-        attempt=$(monitor_field "$line" attempt)
-        action=$(monitor_field "$line" action)
+        monitor_field_into at "$line" at
+        monitor_field_into from "$line" from
+        monitor_field_into to "$line" to
+        monitor_field_into evidence "$line" evidence
+        monitor_field_into attempt "$line" attempt
+        monitor_field_into action "$line" action
         is_num "$attempt" || attempt=0
-        [ "$first" = 1 ] || printf ', '
+        [ "$first" = 1 ] || json+=', '
         first=0
-        printf '{"at": %s, "from": %s, "to": %s, "evidence": %s, "attempt": %s, "action": %s}' \
-            "$(json_nullable_str "$at")" "$(json_str "$from")" \
-            "$(json_str "$to")" "$(json_nullable_str "$evidence")" \
-            "$attempt" "$(json_str "$action")"
+        json_nullable_str_into at_json "$at"
+        json_str_into from_json "$from"
+        json_str_into to_json "$to"
+        json_nullable_str_into evidence_json "$evidence"
+        json_str_into action_json "$action"
+        printf -v object '{"at": %s, "from": %s, "to": %s, "evidence": %s, "attempt": %s, "action": %s}' \
+            "$at_json" "$from_json" "$to_json" "$evidence_json" \
+            "$attempt" "$action_json"
+        json+=$object
     done <<<"$lines"
-    printf ']'
+    printf -v "$__dest" '%s]' "$json"
 }
+
+transition_tail_json() {
+    # transition_tail_json NAME [LIMIT] [LINES] -> the JSON array
+    local out
+    transition_tail_json_into out "$@"
+    printf '%s' "$out"
+}
+
 
 session_activity() {
     # session_activity NAME -> epoch of last tmux activity; fails when unknown
