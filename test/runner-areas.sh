@@ -158,6 +158,33 @@ check test "$(printf '%s\n' "$areas_err" |
     grep -cE '^area=passfixture checks=3 seconds=[0-9]+$')" -eq 1
 check contains "$areas_err" 'suite=cli areas=1 checks=3 seconds='
 
+# ---- FB_TOOL runs the suite against another executable (#352) ----
+# Every area starts the artifact itself, so which executable that is became a
+# question a branch can answer: the harness reads it from FB_TOOL, and a
+# worker keeps it, so a port runs these same areas against its own binary
+# (#354) instead of growing a second suite.
+stub_tool="$TMP/stub-tool"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "tool=stub\n"' >"$stub_tool"
+chmod +x "$stub_tool"
+cat >"$areas_suite/test/toolfixture.sh" <<'TOOLFIX'
+out=$("$TOOL" --help 2>&1)
+check contains "$out" 'tool=stub'
+TOOLFIX
+if FB_TOOL="$stub_tool" run_areas_suite --no-wait --areas toolfixture; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$areas_out" 'ok 1 checks'
+check contains "$areas_err" 'areas=toolfixture source=areas'
+# The interpreter prefix is what FB_TOOL exists to remove: it ignored the
+# executable bit every install ships and would have to be repeated in a port's
+# copy of every area. One search keeps it out; the pattern is assembled from
+# pieces so this check does not match itself.
+interp=$(printf 'bash %s' '"$TOOL"')
+check test -z "$(grep -rlF -- "$interp" "$ROOT/test" "$ROOT/gui-test.sh" || true)"
+
 # A failing area still fails the runner: failed=0 is a promise of the area run,
 # not a summary that always says ok.
 if run_areas_suite --no-wait --areas failfixture; then rc=0; else rc=$?; fi

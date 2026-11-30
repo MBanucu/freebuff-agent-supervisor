@@ -39,7 +39,7 @@ JSON
 printf '{"messageCount": 1, "messagesMtimeMs": 2000}\n' >"$EXPORT_NEW/chat-meta.json"
 
 export_run() {
-    OUT=$(bash "$TOOL" --root "$REPO" export "$@" 2>"$TMP/export.err") && RC=0 || RC=$?
+    OUT=$("$TOOL" --root "$REPO" export "$@" 2>"$TMP/export.err") && RC=0 || RC=$?
     ERR=$(cat "$TMP/export.err")
 }
 
@@ -154,7 +154,7 @@ export_run not-a-session
 check test "$RC" -eq 4
 check contains "$ERR" '.worktrees/not-a-session'
 
-if OUT=$(FREEBUFF_CONFIG_DIR="$TMP/no-store" bash "$TOOL" --root "$REPO" export exp-1 2>"$TMP/export.err"); then
+if OUT=$(FREEBUFF_CONFIG_DIR="$TMP/no-store" "$TOOL" --root "$REPO" export exp-1 2>"$TMP/export.err"); then
     RC=0
 else
     RC=$?

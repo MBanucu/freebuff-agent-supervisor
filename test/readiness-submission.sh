@@ -18,7 +18,7 @@ fake_clear
 
 # The usage text is static: one launch answers both help checks in this area,
 # and a second launch would print the same block (#221).
-help=$(bash "$TOOL" --help 2>&1)
+help=$("$TOOL" --help 2>&1)
 
 # ---- readiness gate: a deadline, not a fixed 45 s (#46) ----
 
@@ -34,13 +34,13 @@ FAKE
 chmod +x "$TMP/bin/sleep"
 : >"$FAKE_DIR/fast_sleep"
 
-out=$(bash "$TOOL" --root "$REPO" start --issue 1012 --name test-ready-dry \
+out=$("$TOOL" --root "$REPO" start --issue 1012 --name test-ready-dry \
     --branch test/ready-dry --title T --url U \
     --ready-timeout 30 --ready-poll 0.25 --dry-run)
 check contains "$out" 'ready_timeout=30s ready_poll=0.25s'
 check contains "$help" '--ready-timeout N'
 check test ! -e "$REPO/.worktrees/test-ready-dry"
-if bash "$TOOL" --root "$REPO" start --issue 1012 --name test-ready-bad \
+if "$TOOL" --root "$REPO" start --issue 1012 --name test-ready-bad \
     --branch test/ready-bad --title T --url U --ready-poll 0 \
     --dry-run >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -55,7 +55,7 @@ printf '100\n' >"$FAKE_DIR/raw_after"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" start --issue 1013 --name test-slow \
+if "$TOOL" --root "$REPO" start --issue 1013 --name test-slow \
     --branch test/slow --title T --url U >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/start.out")" 'started=yes'
@@ -74,7 +74,7 @@ printf '100\n' >"$FAKE_DIR/ready_after"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 : >"$FAKE_DIR/killed"
-if bash "$TOOL" --root "$REPO" start --issue 1014 --name test-no-tty \
+if "$TOOL" --root "$REPO" start --issue 1014 --name test-no-tty \
     --branch test/no-tty --title T --url U \
     --ready-timeout 30 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -100,7 +100,7 @@ chmod +x "$TMP/fail-stty"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 : >"$FAKE_DIR/killed"
-if FREEBUFF_STTY="$TMP/fail-stty" bash "$TOOL" --root "$REPO" start \
+if FREEBUFF_STTY="$TMP/fail-stty" "$TOOL" --root "$REPO" start \
     --issue 1015 --name test-stty --branch test/stty --title T --url U \
     --ready-timeout 30 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -122,7 +122,7 @@ fake_clear
 # still prints the last pane lines and the elapsed seconds.
 printf '%s\n' "$BUSY_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/killed"
-if bash "$TOOL" --root "$REPO" start --issue 1016 --name test-hung \
+if "$TOOL" --root "$REPO" start --issue 1016 --name test-hung \
     --branch test/hung --title T --url U \
     --ready-timeout 5 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -152,7 +152,7 @@ printf '100000\n' >"$FAKE_DIR/raw_after"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" start --issue 1023 --name test-canonical \
+if "$TOOL" --root "$REPO" start --issue 1023 --name test-canonical \
     --branch test/canonical --title T --url U \
     --ready-timeout 5 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -179,7 +179,7 @@ fake_clear
 # waiting line, only the outcome.
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" start --issue 1017 --name test-warm \
+if "$TOOL" --root "$REPO" start --issue 1017 --name test-warm \
     --branch test/warm --title T --url U \
     --ready-timeout 30 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -196,7 +196,7 @@ check test -z "$(grep 'waiting-for-ready' "$WARM_WT/.supervisor.log" || true)"
 # as a booting client. A live session with no proven submission is booting, so
 # the launch pays a delay before tmux starts; the dry run names the bound.
 fake_session test-booting "$IDLE_PANE"
-out=$(bash "$TOOL" --root "$REPO" start --issue 1024 --name test-stagger-dry \
+out=$("$TOOL" --root "$REPO" start --issue 1024 --name test-stagger-dry \
     --branch test/stagger-dry --title T --url U --dry-run)
 check contains "$out" 'launch_jitter_max=4s booting=1'
 check test ! -e "$REPO/.worktrees/test-stagger-dry"
@@ -204,7 +204,7 @@ check test ! -e "$REPO/.worktrees/test-stagger-dry"
 # A session that already proved its submission is not booting, so it delays
 # nothing: only a cold client races this launch.
 fake_session test-warm "$IDLE_PANE"
-out=$(bash "$TOOL" --root "$REPO" start --issue 1025 --name test-quiet-dry \
+out=$("$TOOL" --root "$REPO" start --issue 1025 --name test-quiet-dry \
     --branch test/quiet-dry --title T --url U --dry-run)
 check test -z "$(printf '%s\n' "$out" | grep 'launch_jitter_max' || true)"
 
@@ -214,7 +214,7 @@ printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_session test-booting "$IDLE_PANE"
 : >"$FAKE_DIR/ready"
 : >"$FAKE_DIR/sent"
-if FREEBUFF_START_JITTER=1 bash "$TOOL" --root "$REPO" start --issue 1026 \
+if FREEBUFF_START_JITTER=1 "$TOOL" --root "$REPO" start --issue 1026 \
     --name test-stagger --branch test/stagger --title T --url U \
     --ready-timeout 30 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -232,7 +232,7 @@ fake_clear
 # the first poll, type nothing and stop the session.
 printf '%s\n' "$TRUST_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" start --issue 1020 --name test-trust \
+if "$TOOL" --root "$REPO" start --issue 1020 --name test-trust \
     --branch test/trust --title T --url U \
     --ready-timeout 30 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -258,17 +258,17 @@ check test -z "$(grep -F -- '--trust-agents' "$FAKE_DIR/launch" || true)"
 # command handed to tmux carries --trust-agents only when it was asked for.
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" start --issue 1021 --name test-trust-flag \
+if "$TOOL" --root "$REPO" start --issue 1021 --name test-trust-flag \
     --branch test/trust-flag --title T --url U --trust-agents \
     --ready-timeout 30 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/start.out")" 'started=yes'
 check contains "$(cat "$FAKE_DIR/launch")" '--trust-agents'
 
-out=$(bash "$TOOL" --root "$REPO" start --issue 1022 --name test-trust-dry \
+out=$("$TOOL" --root "$REPO" start --issue 1022 --name test-trust-dry \
     --branch test/trust-dry --title T --url U --dry-run)
 check contains "$out" 'trust_agents=no'
-out=$(bash "$TOOL" --root "$REPO" start --issue 1022 --name test-trust-dry \
+out=$("$TOOL" --root "$REPO" start --issue 1022 --name test-trust-dry \
     --branch test/trust-dry --title T --url U --trust-agents --dry-run)
 check contains "$out" 'trust_agents=yes'
 check contains "$help" '--trust-agents'
@@ -280,7 +280,7 @@ check contains "$help" '--trust-agents'
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" start --issue 1016 --name test-proof-ok \
+if "$TOOL" --root "$REPO" start --issue 1016 --name test-proof-ok \
     --branch test/proof-ok --title T --url U --ready-timeout 30 \
     --ready-poll 0.5 --submit-timeout 5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -299,7 +299,7 @@ printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 printf '%s\n' "$TITLE_ONLY_PANE" >"$FAKE_DIR/pane_after_send"
 fake_clear
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" start --issue 1017 --name test-proof-title \
+if "$TOOL" --root "$REPO" start --issue 1017 --name test-proof-title \
     --branch test/proof-title --title T --url U --ready-timeout 30 \
     --ready-poll 0.5 --submit-timeout 5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -316,7 +316,7 @@ printf '%s\n' "$SWALLOWED_PANE" >"$FAKE_DIR/pane_after_send"
 fake_clear
 : >"$FAKE_DIR/sent"
 : >"$FAKE_DIR/killed"
-if bash "$TOOL" --root "$REPO" start --issue 1018 --name test-proof-swallow \
+if "$TOOL" --root "$REPO" start --issue 1018 --name test-proof-swallow \
     --branch test/proof-swallow --title T --url U --ready-timeout 30 \
     --ready-poll 0.5 --submit-timeout 2 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
@@ -343,7 +343,7 @@ printf '%s\n' "$TYPED_PANE" >"$FAKE_DIR/pane_after_send"
 fake_clear
 : >"$FAKE_DIR/sent"
 : >"$FAKE_DIR/killed"
-if bash "$TOOL" --root "$REPO" start --issue 1019 --name test-proof-typed \
+if "$TOOL" --root "$REPO" start --issue 1019 --name test-proof-typed \
     --branch test/proof-typed --title T --url U --ready-timeout 30 \
     --ready-poll 0.5 --submit-timeout 2 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
@@ -357,17 +357,17 @@ check grep -qxF 'fb-test-proof-typed' "$FAKE_DIR/killed"
 # A raw pane stays raw, a tty stty cannot read is unknown (not canonical),
 # and a missing tty stays unknown. --json carries the same domain.
 fake_session test-warm "$IDLE_PANE"
-out=$(bash "$TOOL" --root "$REPO" status test-warm --no-gh)
+out=$("$TOOL" --root "$REPO" status test-warm --no-gh)
 check contains "$out" 'running=yes'
 check contains "$out" 'input=raw'
-out=$(FREEBUFF_STTY="$TMP/fail-stty" bash "$TOOL" --root "$REPO" status test-warm --no-gh)
+out=$(FREEBUFF_STTY="$TMP/fail-stty" "$TOOL" --root "$REPO" status test-warm --no-gh)
 check contains "$out" 'input=unknown'
 check test -z "$(grep 'input=canonical' <<<"$out" || true)"
-out=$(FREEBUFF_STTY="$TMP/fail-stty" bash "$TOOL" --root "$REPO" status test-warm --no-gh --json)
+out=$(FREEBUFF_STTY="$TMP/fail-stty" "$TOOL" --root "$REPO" status test-warm --no-gh --json)
 check json_ok "$out"
 check contains "$out" '"input": "unknown"'
 printf '100\n' >"$FAKE_DIR/ready_after"
-out=$(bash "$TOOL" --root "$REPO" status test-warm --no-gh)
+out=$("$TOOL" --root "$REPO" status test-warm --no-gh)
 check contains "$out" 'input=unknown'
 rm -f "$FAKE_DIR/ready_after"
 fake_clear
@@ -379,7 +379,7 @@ fake_clear
 # relaunches in that worktree on that branch, appends to the log it found, and
 # proves the prompt the same way a launch does.
 RESUME_WT="$REPO/.worktrees/test-resume"
-bash "$TOOL" --root "$REPO" start --issue 1101 --name test-resume \
+"$TOOL" --root "$REPO" start --issue 1101 --name test-resume \
     --branch test/resume --title T --url U --no-start >/dev/null
 printf 'work in progress\n' >"$RESUME_WT/wip.txt"
 printf 'old line\n' >>"$RESUME_WT/.supervisor.log"
@@ -387,10 +387,10 @@ printf '=== 2026-01-01T00:00:00Z stop name=test-resume reason=idle session=fb-te
     >>"$RESUME_WT/.supervisor.log"
 fake_clear
 # The tree the watcher left is stalled, and that is the state resume answers.
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-resume)
+out=$("$TOOL" --root "$REPO" status --no-gh test-resume)
 check contains "$out" 'state=stalled'
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
-if bash "$TOOL" --root "$REPO" resume test-resume --assume-hour --ready-timeout 30 \
+if "$TOOL" --root "$REPO" resume test-resume --assume-hour --ready-timeout 30 \
     --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/resume.out")" \
@@ -412,7 +412,7 @@ check test -f "$RESUME_WT/wip.txt"
 # A session that is already live is refused without a keystroke.
 fake_session test-resume "$IDLE_PANE"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" resume test-resume >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" resume test-resume >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/resume.out")" 'resume: fb-test-resume is running; use send'
 check test ! -s "$FAKE_DIR/sent"
@@ -420,10 +420,10 @@ fake_clear
 
 # A clean tree whose branch never left its base has nothing to resume: it is
 # not a stalled run, and replaying the brief would only be a second launch.
-bash "$TOOL" --root "$REPO" start --issue 1102 --name test-resume-clean \
+"$TOOL" --root "$REPO" start --issue 1102 --name test-resume-clean \
     --branch test/resume-clean --title T --url U --no-start >/dev/null
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" resume test-resume-clean >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" resume test-resume-clean >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/resume.out")" 'nothing to resume'
 check test ! -s "$FAKE_DIR/sent"
@@ -432,33 +432,33 @@ check test -z "$(cat "$FAKE_DIR/launch")"
 # A commit of its own is work even when the tree is clean, so that tree is
 # resumable: the refusal is about an empty tree, not about a tidy one.
 CWT="$REPO/.worktrees/test-resume-committed"
-bash "$TOOL" --root "$REPO" start --issue 1103 --name test-resume-committed \
+"$TOOL" --root "$REPO" start --issue 1103 --name test-resume-committed \
     --branch test/resume-committed --title T --url U --no-start >/dev/null
 printf 'committed work\n' >"$CWT/work.txt"
 git -C "$CWT" add work.txt
 git -C "$CWT" commit -qm 'test: committed work'
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" resume test-resume-committed --assume-hour \
+if "$TOOL" --root "$REPO" resume test-resume-committed --assume-hour \
     --ready-timeout 30 --ready-poll 0.5 --submit-timeout 5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/resume.out")" 'resumed=yes name=test-resume-committed'
 
 # No worktree is not a resume either: the error names the missing path.
-if bash "$TOOL" --root "$REPO" resume test-resume-nope >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" resume test-resume-nope >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/resume.out")" "resume: no worktree at $REPO/.worktrees/test-resume-nope"
 
 # A resume whose pane never becomes ready fails the way a launch does: the
 # reason is named, sent=no is printed, and the session is stopped.
 FWT="$REPO/.worktrees/test-resume-fail"
-bash "$TOOL" --root "$REPO" start --issue 1104 --name test-resume-fail \
+"$TOOL" --root "$REPO" start --issue 1104 --name test-resume-fail \
     --branch test/resume-fail --title T --url U --no-start >/dev/null
 printf 'unfinished\n' >"$FWT/wip.txt"
 printf '100\n' >"$FAKE_DIR/ready_after"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" resume test-resume-fail --assume-hour \
+if "$TOOL" --root "$REPO" resume test-resume-fail --assume-hour \
     --ready-timeout 5 --ready-poll 0.5 >"$TMP/resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/resume.out")" 'ready=no reason=no-tty'
@@ -469,9 +469,9 @@ rm -f "$FAKE_DIR/ready_after"
 
 # A resume that was proven submitted is no longer stalled: the log's last
 # lifecycle event is the resume, so the table must not claim the old stop.
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-resume)
+out=$("$TOOL" --root "$REPO" status --no-gh test-resume)
 check test -z "$(printf '%s\n' "$out" | grep '^state=stalled' || true)"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-resume" { print $2 }')" != stalled
 
 # ---- send --resume: a follow-up after the run ended (#204) ----
@@ -481,7 +481,7 @@ check test "$(printf '%s\n' "$out" | awk '$1 == "test-resume" { print $2 }')" !=
 # brief. The generation moves on and the old result is archived, so the
 # previous `done` cannot be read as this run's evidence.
 SRWT="$REPO/.worktrees/test-send-resume"
-bash "$TOOL" --root "$REPO" start --issue 1105 --name test-send-resume \
+"$TOOL" --root "$REPO" start --issue 1105 --name test-send-resume \
     --branch test/send-resume --title T --url U --no-start >/dev/null
 printf 'committed work\n' >"$SRWT/work.txt"
 git -C "$SRWT" add work.txt
@@ -489,7 +489,7 @@ git -C "$SRWT" commit -qm 'test: work before the follow-up'
 printf 'state=done\npr=https://example.test/pr/9\n' >"$SRWT/.agent-result"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+if "$TOOL" --root "$REPO" send test-send-resume --resume \
     'rebase the PR on main and fix conflicts' --assume-hour \
     >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -507,7 +507,7 @@ check test ! -f "$SRWT/.agent-result"
 # A live session is not resumed: the flag is for a stopped one, and the
 # refusal names which happened instead of launching a second client.
 fake_session test-send-resume "$IDLE_PANE"
-if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+if "$TOOL" --root "$REPO" send test-send-resume --resume \
     'try again' --assume-hour >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/send-resume.out")" 'resumed=no'
@@ -522,7 +522,7 @@ printf 'started_epoch=%s\nends_epoch=%s\n' 1000 2000 \
     >"$SRWT/.supervisor-hour"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
-if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+if "$TOOL" --root "$REPO" send test-send-resume --resume \
     'open the PR now' >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/send-resume.out")" 'expired'
@@ -532,7 +532,7 @@ check test ! -s "$FAKE_DIR/sent"
 
 # The same hour with --new-hour is a deliberate spend and resumes.
 fake_clear
-if bash "$TOOL" --root "$REPO" send test-send-resume --resume \
+if "$TOOL" --root "$REPO" send test-send-resume --resume \
     'open the PR now' --new-hour >"$TMP/send-resume.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/send-resume.out")" 'resumed=yes generation=3 sent=yes'

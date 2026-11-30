@@ -235,7 +235,7 @@ sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
 PY
 }
 
-bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+"$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
 WT="$REPO/.worktrees/test-999"
@@ -252,10 +252,11 @@ start_server() {
     : >"$out"
     : >"$err"
     # START_TOOL lets one block start a guarded copy of the tool, which is
-    # how the live view is proved never to run `sessions`.
+    # how the live view is proved never to run `sessions`. The copy is
+    # executable, so it is started the way the artifact is (#352).
     env FB_GUI_EXIT_WITH_PARENT=1 FB_GUI_PARENT_PID=$$ \
         "${SERVER_ENV[@]+"${SERVER_ENV[@]}"}" \
-        bash "${START_TOOL:-$TOOL}" --root "$REPO" gui --serve --port 0 \
+        "${START_TOOL:-$TOOL}" --root "$REPO" gui --serve --port 0 \
         --token "$TOKEN" "$@" >"$out" 2>"$err" &
     local pid=$!
     servers+=("$pid")
@@ -322,7 +323,7 @@ check contains "$(cat "$TMP/api.json")" '"name": "test-999"'
 check contains "$(cat "$TMP/api.json")" '"name": "ghost"'
 check contains "$(cat "$TMP/api.json")" '"worktree": "yes"'
 check contains "$(cat "$TMP/api.json")" '"worktree": "missing"'
-bash "$TOOL" --root "$REPO" sessions --json >"$TMP/cli.json"
+"$TOOL" --root "$REPO" sessions --json >"$TMP/cli.json"
 check same_inventory "$TMP/api.json" "$TMP/cli.json"
 
 # The pane preview is status --json: a tail, not a screenshot.
@@ -441,7 +442,7 @@ check contains "$(cat "$TMP/phase3.html")" '<dt>worktree</dt><dd>yes</dd>'
 # A snapshot of the same inventory is a file, not a route: its renderer never
 # emits a script and its meta policy never allows one, so the strict page is
 # still the default and `/live` is the only exception.
-if bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/fence.html" --no-gh \
+if "$TOOL" --root "$REPO" gui --snapshot "$TMP/fence.html" --no-gh \
     >"$TMP/fence.out" 2>&1; then fence_rc=0; else fence_rc=$?; fi
 check test "$fence_rc" = 0
 check test "$(grep -c '<script' "$TMP/fence.html" || true)" = 0
@@ -823,14 +824,14 @@ check contains "$refresh_page" '<a href="/">Refresh</a>'
 check stop_server "$SERVER_PID" "$refresh_base"
 
 # A too-short interval is a startup refusal, not a clamped value.
-if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+if "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
     --refresh 2 >"$TMP/refresh-bad.out" 2>&1; then bad_rc=0; else bad_rc=$?; fi
 check test "$bad_rc" = 2
 check contains "$(cat "$TMP/refresh-bad.out")" 'at least 5 seconds'
 
 # --session-refresh is the view's own interval: 0 is off, at least 1 s is
 # accepted, and a negative value is a startup refusal rather than a clamp.
-if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+if "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
     --session-refresh -1 >"$TMP/session-refresh-bad.out" 2>&1; then
     session_bad_rc=0
 else
@@ -985,7 +986,7 @@ watch_pidfile="$TMP/parentwatch.pid"
 : >"$watch_out"
 rm -f "$watch_pidfile"
 bash -c 'env FB_GUI_EXIT_WITH_PARENT=1 FB_GUI_PARENT_PID=$$ \
-    bash "$1" --root "$2" gui --serve \
+    "$1" --root "$2" gui --serve \
     --port 0 --token "$3" >"$4" 2>&1 & printf "%s\n" $! >"$5"' _ \
     "$TOOL" "$REPO" "$TOKEN" "$watch_out" "$watch_pidfile"
 watch_pid=''
@@ -1211,7 +1212,7 @@ check stop_server "$SERVER_PID" "$refresh0_base"
 
 # A fractional interval is refused at startup, not floored to 1 s: reloading
 # twice as often as asked is worse than saying no.
-if bash "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+if "$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
     --session-refresh 0.5 >"$TMP/session-refresh-half.out" 2>&1; then
     half_rc=0
 else

@@ -8,9 +8,9 @@
 # area (#221): the same block printed again is a launch, not a check. Only the
 # one outside a checkout further down launches again, because its cwd is what
 # it proves.
-help=$(bash "$TOOL" --help 2>&1)
+help=$("$TOOL" --help 2>&1)
 
-out=$(bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+out=$("$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --dry-run)
 
@@ -19,14 +19,14 @@ check contains "$out" "-x 180 -y 55"
 check contains "$out" "result=$REPO/.worktrees/test-999/.agent-result"
 check test ! -e "$REPO/.worktrees/test-999"
 
-out=$(bash "$TOOL" --root "$REPO" start --issue 997 --name test-dry \
+out=$("$TOOL" --root "$REPO" start --issue 997 --name test-dry \
     --branch test/dry --title 'Dry issue' --url 'https://example.test/997' \
     --auto-stop --dry-run)
 check contains "$out" 'autostop=yes idle_seconds=120 poll=5'
 check test ! -e "$REPO/.worktrees/test-dry"
 
 # start --prompt replaces the default brief; the flag must be accepted
-out=$(bash "$TOOL" --root "$REPO" start --issue 996 --name test-prompt \
+out=$("$TOOL" --root "$REPO" start --issue 996 --name test-prompt \
     --branch test/prompt --title 'Prompt issue' --url 'https://example.test/996' \
     --prompt 'custom brief' --dry-run)
 check contains "$out" 'session=fb-test-prompt'
@@ -36,7 +36,7 @@ check contains "$help" '--prompt TEXT'
 # ---- the preflight (#98) ----
 
 # A healthy run says so once per check, before the plan, and ends on ok.
-out=$(bash "$TOOL" --root "$REPO" start --issue 994 --name test-preflight \
+out=$("$TOOL" --root "$REPO" start --issue 994 --name test-preflight \
     --branch test/preflight --title T --url U --dry-run)
 check contains "$out" 'preflight=tmux ok'
 check contains "$out" 'preflight=freebuff ok'
@@ -60,7 +60,7 @@ termux_start() {
     # the tool needs, no tmux, PREFIX set and no tmux cache to fall back on.
     env -u FREEBUFF_TMUX PREFIX=/data/data/com.termux/files/usr \
         XDG_CACHE_HOME="$TMP/nocache" PATH="$TMP/termux-bin" \
-        FREEBUFF_BIN="$TMP/bin/freebuff" bash "$TOOL" --root "$REPO" "$@"
+        FREEBUFF_BIN="$TMP/bin/freebuff" "$TOOL" --root "$REPO" "$@"
 }
 out=$(termux_start start --issue 89 --name test-termux --branch test/termux \
     --title T --url U --dry-run 2>&1) || true
@@ -81,14 +81,14 @@ printf '#!/usr/bin/env bash\nexit 127\n' >"$TMP/bin/freebuff-127"
 printf '#!/usr/bin/env bash\nsleep 30\n' >"$TMP/bin/freebuff-hang"
 chmod +x "$TMP/bin/freebuff-127" "$TMP/bin/freebuff-hang"
 fake_clear
-out=$(FREEBUFF_BIN="$TMP/bin/freebuff-127" bash "$TOOL" --root "$REPO" start \
+out=$(FREEBUFF_BIN="$TMP/bin/freebuff-127" "$TOOL" --root "$REPO" start \
     --issue 98 --name test-broken --branch test/broken --title T --url U 2>&1) || true
 check contains "$out" 'preflight=freebuff error=exit_127'
 check contains "$out" 'exits 127'
 check test ! -e "$REPO/.worktrees/test-broken"
 check test -z "$(grep -F 'fb-test-broken' "$FAKE_DIR/session" 2>/dev/null || true)"
 out=$(FREEBUFF_PREFLIGHT_TIMEOUT=1 FREEBUFF_BIN="$TMP/bin/freebuff-hang" \
-    bash "$TOOL" --root "$REPO" start --issue 97 --name test-hang \
+    "$TOOL" --root "$REPO" start --issue 97 --name test-hang \
     --branch test/hang --title T --url U 2>&1) || true
 check contains "$out" 'preflight=freebuff error=timeout'
 # The timeout names the knob that fixes it: a busy machine slows the version
@@ -98,7 +98,7 @@ check test ! -e "$REPO/.worktrees/test-hang"
 
 # gh is optional: a miss is reported, not fatal, because the run can still be
 # named and labelled with --title/--url or --no-gh.
-out=$(GH_BIN="$TMP/no-gh" bash "$TOOL" --root "$REPO" start --issue 95 \
+out=$(GH_BIN="$TMP/no-gh" "$TOOL" --root "$REPO" start --issue 95 \
     --name test-nogh --branch test/nogh --title T --url U --dry-run)
 check contains "$out" 'preflight=gh missing=gh hint=install gh optional=yes'
 check contains "$out" 'preflight=ok'
@@ -106,17 +106,17 @@ check contains "$out" 'worktree='
 
 # --no-check and FREEBUFF_SKIP_PREFLIGHT=1 keep the old late lookup: no probe,
 # no preflight line, and a dry run still prints the plan.
-out=$(FREEBUFF_BIN="$TMP/bin/freebuff-127" bash "$TOOL" --root "$REPO" start \
+out=$(FREEBUFF_BIN="$TMP/bin/freebuff-127" "$TOOL" --root "$REPO" start \
     --issue 96 --name test-nocheck --branch test/nocheck --title T --url U \
     --dry-run --no-check)
 case "$out" in *preflight=*) check false ;; *) check true ;; esac
 check contains "$out" 'worktree='
 out=$(FREEBUFF_SKIP_PREFLIGHT=1 FREEBUFF_BIN="$TMP/bin/freebuff-127" \
-    bash "$TOOL" --root "$REPO" start --issue 96 --name test-nocheck \
+    "$TOOL" --root "$REPO" start --issue 96 --name test-nocheck \
     --branch test/nocheck --title T --url U --dry-run)
 case "$out" in *preflight=*) check false ;; *) check true ;; esac
 
-bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+"$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start --sdk-dir "$TMP/sdk" >/dev/null
 
@@ -134,12 +134,12 @@ check test -z "$(git -C "$WT" status --short)"
 
 # The branch point and the PR base are separate flags (#169): a tree cut from
 # a feature branch still tells the agent to open its PR against main.
-bash "$TOOL" --root "$REPO" start --issue 998 --name test-prbase \
+"$TOOL" --root "$REPO" start --issue 998 --name test-prbase \
     --branch test/prbase --base main --pr-base release/x --title T --url U \
     --no-start >/dev/null
 check contains "$(cat "$REPO/.worktrees/test-prbase/.task.md")" '(based on `main`)'
 check contains "$(grep -A1 'open a PR against' "$REPO/.worktrees/test-prbase/.task.md")" '`release/x`'
-out=$(bash "$TOOL" --root "$REPO" start --issue 998 --name test-prbase-dry \
+out=$("$TOOL" --root "$REPO" start --issue 998 --name test-prbase-dry \
     --branch test/prbase-dry --base main --pr-base release/x --title T --url U \
     --dry-run)
 check contains "$out" 'pr_base=release/x'
@@ -162,10 +162,10 @@ check grep -qxF '.concord/' "$REPO/.git/info/exclude"
 # It must not make the run read as dirty, while a real edit still does.
 mkdir -p "$WT/.concord"
 printf '{"tasks":[]}\n' >"$WT/.concord/WORK_STATE.json"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check contains "$out" '"dirty": false'
 printf 'x\n' >"$WT/untracked-edit.txt"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check contains "$out" '"dirty": true'
 rm -f "$WT/untracked-edit.txt"
 
@@ -178,7 +178,7 @@ printf 'autostop=pid:999999\n' >>"$WT/.supervisor.log"
 # zero sessions is an empty array, not an empty line
 fake_clear
 mkdir -p "$TMP/empty-json"
-out=$(bash "$TOOL" --root "$TMP/empty-json" sessions --json --no-gh)
+out=$("$TOOL" --root "$TMP/empty-json" sessions --json --no-gh)
 check test "$out" = '[]'
 check json_ok "$out"
 
@@ -187,7 +187,7 @@ fake_session test-999 "$IDLE_PANE"
 fake_add_session ghost
 printf 'state=blocked\npr=https://example.test/pr/17\ncommit=def5678\ntests=sessions --json\n' \
     >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
 check contains "$out" '"name": "test-999"'
 check contains "$out" '"name": "ghost"'
@@ -210,7 +210,7 @@ check contains "$out" '"watcher": "dead"'
 check test "$(printf '%s\n' "$out" | grep -c '"pr": null')" = 2
 
 # status --json round-trips the result file
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check json_ok "$out"
 check contains "$out" '"state": "blocked"'
 check contains "$out" '"result_state": "blocked"'
@@ -228,7 +228,7 @@ check contains "$out" '"pane": "'
 
 # quotes, backslashes, tabs, CR and other control bytes are escaped, never raw
 printf 'col1\tcol2\r\nquote " slash \\ esc \001 end\n' >"$FAKE_DIR/pane"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check json_ok "$out"
 check contains "$out" '\t'
 check contains "$out" '\r'
@@ -247,14 +247,14 @@ fake_clear
 # appended once per live row mutated disk on a read.
 rm -f "$REPO/.supervisor-hours"
 fake_session test-999 "$HOURS_FOOTER_PANE"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check json_ok "$out"
 check contains "$out" '"hours": {'
 check contains "$out" '"value": "3/4"'
 check contains "$out" '"age_seconds": 0'
 check contains "$out" '"source": "footer"'
 check test ! -e "$REPO/.supervisor-hours"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=3/4'
 check test -z "$(printf '%s\n' "$out" | grep '^hours=.*age=' || true)"
 check test ! -e "$REPO/.supervisor-hours"
@@ -264,9 +264,9 @@ check test ! -e "$REPO/.supervisor-hours"
 printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
     "$(($(date +%s) - 2820))" >"$REPO/.supervisor-hours"
 fake_clear
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=1/2 age=47m'
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check contains "$out" '"value": "1/2"'
 check contains "$out" '"source": "panel"'
 check test "$(printf '%s\n' "$out" | sed -n 's/.*"age_seconds": \([0-9][0-9]*\).*/\1/p')" -ge 2820
@@ -274,17 +274,17 @@ check test "$(printf '%s\n' "$out" | sed -n 's/.*"age_seconds": \([0-9][0-9]*\).
 
 # No history at all is `-` and nulls, not `unknown` dressed as a reading.
 rm -f "$REPO/.supervisor-hours"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check contains "$out" '"value": null'
 check test "$(printf '%s\n' "$out" | grep -c '"age_seconds": null')" = 1
 check contains "$out" '"source": null'
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=-'
 
 # sessions --json carries the same object per row, and the inventory leaves
 # the ledger alone even though the row has a fresh pane reading.
 fake_session test-999 "$HOURS_FOOTER_PANE"
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
 check contains "$out" '"hours": {'
 check contains "$out" '"value": "3/4"'
@@ -296,18 +296,18 @@ fake_clear
 
 # ---- remaining checks ----
 
-if bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+if "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --no-start >/dev/null 2>&1; then
     check false
 else
     check true
 fi
 
-out=$(bash "$TOOL" --root "$REPO" stop test-999)
+out=$("$TOOL" --root "$REPO" stop test-999)
 check contains "$out" 'stopped=no'
 
 printf '# Custom brief\n\nDo the thing.\n' >"$TMP/custom.md"
-bash "$TOOL" --root "$REPO" start --issue 998 --name test-custom \
+"$TOOL" --root "$REPO" start --issue 998 --name test-custom \
     --branch test/custom --task-file "$TMP/custom.md" --no-start >/dev/null
 check contains "$(cat "$REPO/.worktrees/test-custom/.task.md")" 'Do the thing.'
 # The next area counts worktrees, so leave the repo as this area found it.
@@ -320,7 +320,7 @@ check contains "$help" '--source pane|log|concord|auto'
 # The server's argparse choices are the CLI's own four --source values (#155),
 # so the API surface cannot accept a value the validator refuses, or the
 # reverse.
-source_error=$(bash "$TOOL" --root "$REPO" status --source bogus test-999 2>&1 || true)
+source_error=$("$TOOL" --root "$REPO" status --source bogus test-999 2>&1 || true)
 cli_list=$(printf '%s\n' "$source_error" | sed -n 's/.*must be //p')
 cli_list=${cli_list// or /, }
 cli_list=${cli_list// /}
@@ -328,5 +328,5 @@ server_list=$(sed -n 's/.*choices=(\([^)]*\)).*/\1/p' "$ROOT/gui/server.py" | tr
 check test -n "$cli_list"
 check test "$cli_list" = "$server_list"
 # help is about the tool, not a checkout: it answers outside a git repository
-out=$(CDPATH='' cd -- "$TMP" && bash "$TOOL" --help 2>&1)
+out=$(CDPATH='' cd -- "$TMP" && "$TOOL" --help 2>&1)
 check contains "$out" '--prompt TEXT'

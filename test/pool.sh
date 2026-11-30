@@ -32,14 +32,14 @@ ready_assign() {
 }
 
 assign() {
-    bash "$TOOL" --root "$REPO" pool assign slot-1 "$@" --no-gh \
+    "$TOOL" --root "$REPO" pool assign slot-1 "$@" --no-gh \
         --submit-timeout 5 --poll 0.5
 }
 
 # ---- the slot is created detached and assigned in place ---- #
 
 SPOOL="$REPO/.worktrees/slot-1"
-if bash "$TOOL" --root "$REPO" pool add --slots 1 >"$TMP/pool.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" pool add --slots 1 >"$TMP/pool.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/pool.out")" 'slot=slot-1'
 check contains "$(cat "$TMP/pool.out")" 'created=yes'
@@ -47,7 +47,7 @@ check contains "$(cat "$TMP/pool.out")" 'slots=1'
 check test -d "$SPOOL"
 check test "$(git -C "$SPOOL" rev-parse --abbrev-ref HEAD)" = HEAD
 
-if bash "$TOOL" --root "$REPO" pool add --slots 1 >"$TMP/pool.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" pool add --slots 1 >"$TMP/pool.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/pool.out")" 'created=no'
 
@@ -100,10 +100,10 @@ ends=$(sed -n 's/^ends_epoch=//p' "$SPOOL/.supervisor-hour")
 check test "$ends" -gt "$(date +%s)"
 
 WR2101="$REPO/.worktrees/issue-2101"
-out=$(bash "$TOOL" --root "$REPO" status slot-1 --no-gh)
+out=$("$TOOL" --root "$REPO" status slot-1 --no-gh)
 check contains "$out" 'slot=yes'
 check contains "$out" 'task=issue-2102 generation=1'
-out=$(bash "$TOOL" --root "$REPO" status issue-2101 --no-gh)
+out=$("$TOOL" --root "$REPO" status issue-2101 --no-gh)
 check contains "$out" 'slot=no'
 check contains "$out" 'task=issue-2101 generation=1'
 check contains "$out" 'state=done'
@@ -183,13 +183,13 @@ check test ! -e "$REPO/.worktrees/issue-2103"
 # ---- pool status is the slot view ---- #
 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
-out=$(bash "$TOOL" --root "$REPO" pool status)
+out=$("$TOOL" --root "$REPO" pool status)
 check contains "$out" 'SLOT'
 check test "$(printf '%s\n' "$out" | awk '$1 == "slot-1" { print $2 }')" = issue-2103
 check test "$(printf '%s\n' "$out" | awk '$1 == "slot-1" { print $4 }')" = 2
 check test "$(printf '%s\n' "$out" | awk '$1 == "slot-1" { print $5 }')" = idle
 check contains "$out" 'slots=1'
-out=$(bash "$TOOL" --root "$REPO" pool status --json)
+out=$("$TOOL" --root "$REPO" pool status --json)
 check json_ok "$out"
 check contains "$out" '"slot": "slot-1"'
 check contains "$out" '"task": "issue-2103"'
@@ -197,9 +197,9 @@ check contains "$out" '"generation": 2'
 
 # ---- sessions --json carries the slot, task and generation ---- #
 
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'slot=slot-1 task=issue-2103 generation=2 warm=no'
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
 check contains "$out" '"name": "slot-1"'
 check contains "$out" '"slot": true'
@@ -210,11 +210,11 @@ check contains "$out" '"task": "issue-2101"'
 
 # ---- stop keeps the slot and the next assign relaunches it ---- #
 
-if bash "$TOOL" --root "$REPO" stop slot-1 >"$TMP/pool.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop slot-1 >"$TMP/pool.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test -d "$SPOOL"
 check git -C "$REPO" show-ref --verify --quiet refs/heads/issue/2103
-out=$(bash "$TOOL" --root "$REPO" pool status)
+out=$("$TOOL" --root "$REPO" pool status)
 check contains "$out" 'stopped'
 
 ready_assign
@@ -240,7 +240,7 @@ check test -d "$REPO/.worktrees/issue-2104"
 
 # ---- the help names the pool verbs ---- #
 
-out=$(bash "$TOOL" --help 2>&1)
+out=$("$TOOL" --help 2>&1)
 check contains "$out" 'spawn-freebuff-agent pool add'
 check contains "$out" 'spawn-freebuff-agent pool assign'
 check contains "$out" 'spawn-freebuff-agent pool status'

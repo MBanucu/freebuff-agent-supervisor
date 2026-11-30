@@ -10,7 +10,7 @@
 
 # The usage text is static: one launch answers this area's help checks, and a
 # second launch would print the same block (#221).
-help=$(bash "$TOOL" --help 2>&1)
+help=$("$TOOL" --help 2>&1)
 
 PATH="$TMP/bin:$PATH"
 export PATH
@@ -90,13 +90,13 @@ brief_not_sent() {
 
 # ---- the flag itself ----
 
-out=$(bash "$TOOL" --root "$REPO" start --issue 1101 --name test-model-dry \
+out=$("$TOOL" --root "$REPO" start --issue 1101 --name test-model-dry \
     --branch test/model-dry --title T --url U --model fast --dry-run)
 check contains "$out" 'model=fast'
 check test ! -e "$REPO/.worktrees/test-model-dry"
 check contains "$help" '--model NAME'
 
-if bash "$TOOL" --root "$REPO" start --issue 1101 --name test-model-empty \
+if "$TOOL" --root "$REPO" start --issue 1101 --name test-model-empty \
     --branch test/model-empty --title T --url U --model '' --dry-run \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -105,7 +105,7 @@ check test ! -e "$REPO/.worktrees/test-model-empty"
 
 # --no-start launches no session, so there is nothing to switch; saying so
 # beats a worktree that looks as if a model were already chosen.
-out=$(bash "$TOOL" --root "$REPO" start --issue 1102 --name test-model-nostart \
+out=$("$TOOL" --root "$REPO" start --issue 1102 --name test-model-nostart \
     --branch test/model-nostart --title T --url U --model fast --no-start)
 check contains "$out" 'model=fast applied=no'
 check test -d "$REPO/.worktrees/test-model-nostart"
@@ -114,7 +114,7 @@ check test -d "$REPO/.worktrees/test-model-nostart"
 
 picker_on
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1103 --name test-model-fast \
+if "$TOOL" --root "$REPO" start --issue 1103 --name test-model-fast \
     --branch test/model-fast --title T --url U --model fast \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -137,7 +137,7 @@ printf '%s\n' "$MODEL_PROMO_PICKER_PANE" >"$FAKE_DIR/picker_pane"
 printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
 pane_hours "$FAKE_DIR/picker_pane" 5/21
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1118 --name test-model-promo \
+if "$TOOL" --root "$REPO" start --issue 1118 --name test-model-promo \
     --branch test/model-promo --title T --url U --model 'Solar Pro 4' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -154,7 +154,7 @@ picker_on
 # ---- a model the picker prices at two hours ----
 
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1104 --name test-model-two \
+if "$TOOL" --root "$REPO" start --issue 1104 --name test-model-two \
     --branch test/model-two --title T --url U --model 'DeepSeek V4.1 Flash' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -190,7 +190,7 @@ picker_on
 pane_hours "$FAKE_DIR/picker_pane" 1/21
 account_on 5 '{"fbc/deepseek-v4-flash":10,"deepseek/deepseek-v4-flash-free":0}'
 fresh
-if PATH="$account_path" bash "$TOOL" --root "$REPO" start --issue 1115 \
+if PATH="$account_path" "$TOOL" --root "$REPO" start --issue 1115 \
     --name test-model-hours --branch test/model-hours --title T --url U \
     --model 'DeepSeek V4.1 Flash' >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -207,7 +207,7 @@ check test -d "$REPO/.worktrees/test-model-hours"
 
 # A model that spends no hour budget passes the same budget.
 fresh
-if PATH="$account_path" bash "$TOOL" --root "$REPO" start --issue 1116 \
+if PATH="$account_path" "$TOOL" --root "$REPO" start --issue 1116 \
     --name test-model-hours-free --branch test/model-hours-free --title T --url U \
     --model fast >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -220,7 +220,7 @@ check test -z "$(printf '%s\n' "$out" | grep -F 'refused=hours' || true)"
 # the same budget and the same refusal come from the pane.
 account_off
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1117 \
+if "$TOOL" --root "$REPO" start --issue 1117 \
     --name test-model-hours-pane --branch test/model-hours-pane --title T --url U \
     --model 'DeepSeek V4.1 Flash' >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -235,7 +235,7 @@ check grep -qxF 'fb-test-model-hours-pane' "$FAKE_DIR/killed"
 
 picker_select 'GPT-6 Luna'
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1105 --name test-model-up \
+if "$TOOL" --root "$REPO" start --issue 1105 --name test-model-up \
     --branch test/model-up --title T --url U --model fast \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -246,7 +246,7 @@ check grep -q 'Up' "$FAKE_DIR/sent"
 
 picker_on
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1106 --name test-model-ambig \
+if "$TOOL" --root "$REPO" start --issue 1106 --name test-model-ambig \
     --branch test/model-ambig --title T --url U --model flash \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -261,7 +261,7 @@ check contains "$(cat "$REPO/.worktrees/test-model-ambig/.supervisor.log")" \
 check brief_not_sent
 
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1107 --name test-model-none \
+if "$TOOL" --root "$REPO" start --issue 1107 --name test-model-none \
     --branch test/model-none --title T --url U --model gpt-9 \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -275,7 +275,7 @@ check brief_not_sent
 
 picker_off
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1108 --name test-model-nopicker \
+if "$TOOL" --root "$REPO" start --issue 1108 --name test-model-nopicker \
     --branch test/model-nopicker --title T --url U --model fast \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -292,7 +292,7 @@ check brief_not_sent
 picker_on
 printf '%s\n' "$MODEL_PICKER_SCROLLED_PANE" >"$FAKE_DIR/picker_next_pane"
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1109 --name test-model-scroll \
+if "$TOOL" --root "$REPO" start --issue 1109 --name test-model-scroll \
     --branch test/model-scroll --title T --url U --model gpt-5.5 \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -308,7 +308,7 @@ picker_on
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/picker_open" "$FAKE_DIR/picker_next_pane"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
-if bash "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 out=$(cat "$TMP/models.out")
 check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
@@ -320,7 +320,7 @@ check grep -qxF 'fb-test-999' "$FAKE_DIR/session"
 check contains "$(cat "$FAKE_DIR/pane")" 'Enter a coding task'
 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
-if bash "$TOOL" --root "$REPO" models test-999 --json \
+if "$TOOL" --root "$REPO" models test-999 --json \
     >"$TMP/models.json" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$(cat "$TMP/models.json")"
@@ -331,7 +331,7 @@ check contains "$(cat "$TMP/models.json")" '"price": "2x · May use data for AI 
 # --free is the shortlist a launch picks from when hours are short: only the
 # entries whose price line carries no hour multiplier (#136).
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
-if bash "$TOOL" --root "$REPO" models test-999 --free >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" models test-999 --free >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 out=$(cat "$TMP/models.out")
 check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
@@ -342,13 +342,13 @@ check contains "$help" '--free'
 
 # A turn in flight, and a session with no picker to read, get no keys at all.
 fake_session test-999 "$BUSY_PANE"
-if bash "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/models.out")" 'is working'
 check test ! -s "$FAKE_DIR/sent"
 
 fake_clear
-if bash "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" models >"$TMP/models.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/models.out")" 'no live fb-* session'
 
@@ -372,7 +372,7 @@ account_up() {
 
 account_up
 fake_clear
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
@@ -387,13 +387,13 @@ check test "$(wc -l <"$FAKE_DIR/curl_args")" -eq 1
 check test ! -s "$FAKE_DIR/sent"
 
 # --free is the same shortlist as the pane source, counted after the filter.
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account --free); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$out" = $'model=DeepSeek V4.1 Flash Fast hours=free\nmodels=1 free=1 session=- source=account'
 
 # --json carries the source, the free count and each pool the account gave.
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
@@ -413,7 +413,7 @@ printf '%s\n' "$ACCOUNT_MODELS_LIVE" >"$FAKE_DIR/curl_body"
 printf '200\n' >"$FAKE_DIR/curl_http"
 printf '0\n' >"$FAKE_DIR/curl_status"
 : >"$FAKE_DIR/sent"
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'model=deepseek/deepseek-v4-flash hours=free'
@@ -424,7 +424,7 @@ check contains "$out" 'models=3 free=1 session=- source=account'
 check test "$(printf '%s\n' "$out" | grep -c '^model=' || true)" -eq 3
 # no pane and no session needed, so no key was sent
 check test ! -s "$FAKE_DIR/sent"
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
@@ -438,12 +438,12 @@ fake_session test-999 "$IDLE_PANE"
 : >"$FAKE_DIR/curl_body"
 printf '401\n' >"$FAKE_DIR/curl_http"
 printf '22\n' >"$FAKE_DIR/curl_status"
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check contains "$out" 'model=none session=- source=account status=unauthorized'
 check contains "$out" 'hint=log in again'
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check json_ok "$out"
@@ -458,7 +458,7 @@ printf '28\n' >"$FAKE_DIR/curl_status"
 picker_on
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
 fake_session test-999 "$IDLE_PANE"
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'account=request'
@@ -471,7 +471,7 @@ printf '{"default":{"email":"dev@example.invalid"}}\n' \
 : >"$FAKE_DIR/curl_args"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
 fake_session test-999 "$IDLE_PANE"
-if out=$(PATH="$TMP/account-bin:$PATH" bash "$TOOL" --root "$REPO" \
+if out=$(PATH="$TMP/account-bin:$PATH" "$TOOL" --root "$REPO" \
     models --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'account=unconfigured'
@@ -479,10 +479,10 @@ check contains "$out" 'models=3 session=fb-test-999'
 check test -z "$(cat "$FAKE_DIR/curl_args")"
 
 # --source account is a whole-account answer: a NAME is a pane argument.
-if out=$(bash "$TOOL" --root "$REPO" models test-999 --source account 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" models test-999 --source account 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'models: --source account needs no NAME'
-if out=$(bash "$TOOL" --root "$REPO" models --source bogus 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" models --source bogus 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'models: --source must be pane or account'
 check contains "$help" '--source pane|account'
@@ -503,7 +503,7 @@ picker_charged
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
 pane_corpus_fixture hours-refused >"$FAKE_DIR/pane_after_send"
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1119 --name test-model-cost \
+if "$TOOL" --root "$REPO" start --issue 1119 --name test-model-cost \
     --branch test/model-cost --title T --url U --model efficient \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -527,7 +527,7 @@ check test "$(grep -cF 'Read the file .task.md' "$FAKE_DIR/sent")" -eq 2
 picker_charged
 rm -f "$FAKE_DIR/pane_after_escape" "$FAKE_DIR/pane_after_send"
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1120 --name test-model-cost-next \
+if "$TOOL" --root "$REPO" start --issue 1120 --name test-model-cost-next \
     --branch test/model-cost-next --title T --url U \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -542,7 +542,7 @@ check test -z "$(printf '%s\n' "$out" | grep -F 'model=DeepSeek V4.1 Flash Effic
 picker_on
 printf '2\n' >"$FAKE_DIR/picker_skip"
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1121 --name test-model-skip \
+if "$TOOL" --root "$REPO" start --issue 1121 --name test-model-skip \
     --branch test/model-skip --title T --url U --model 'DeepSeek V4.1 Flash' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -560,7 +560,7 @@ rm -f "$FAKE_DIR/picker_skip"
 
 picker_on
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1122 --name test-model-paid \
+if "$TOOL" --root "$REPO" start --issue 1122 --name test-model-paid \
     --branch test/model-paid --title T --url U --model 'GPT-6 Luna' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -594,7 +594,7 @@ key_now() {
 picker_on
 seed_key m-keep
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1110 --name test-key-keep \
+if "$TOOL" --root "$REPO" start --issue 1110 --name test-key-keep \
     --branch test/key-keep --title T --url U --model fast \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -612,7 +612,7 @@ seed_key m-keep
 picker_on
 fresh
 printf '%s\n' "$SWALLOWED_PANE" >"$FAKE_DIR/pane_after_send"
-if bash "$TOOL" --root "$REPO" start --issue 1111 --name test-key-unsent \
+if "$TOOL" --root "$REPO" start --issue 1111 --name test-key-unsent \
     --branch test/key-unsent --title T --url U --model fast --submit-timeout 2 \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -627,7 +627,7 @@ rm -f "$FAKE_DIR/pane_after_send"
 printf '{\n  "mode": "DEFAULT",\n  "adsEnabled": true\n}\n' >"$SETTINGS"
 picker_on
 fresh
-if bash "$TOOL" --root "$REPO" start --issue 1112 --name test-key-none \
+if "$TOOL" --root "$REPO" start --issue 1112 --name test-key-none \
     --branch test/key-none --title T --url U --model fast \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -665,7 +665,7 @@ fake_lane "$TMP/fake-b"
 # machine; B is only waiting, so it does not need to pay for the polls.
 : >"$TMP/fake-b/fast_sleep"
 printf '6\n' >"$TMP/fake-a/send_hold"
-FAKE_TMUX_DIR="$TMP/fake-a" bash "$TOOL" --root "$REPO" start --issue 1113 \
+FAKE_TMUX_DIR="$TMP/fake-a" "$TOOL" --root "$REPO" start --issue 1113 \
     --name test-key-a --branch test/key-a --title T --url U --model fast \
     >"$TMP/a.out" 2>&1 &
 a_pid=$!
@@ -678,7 +678,7 @@ while [ "$i" -lt 600 ] && [ "$(key_now)" = m-keep ]; do
     i=$((i + 1))
 done
 check test "$(key_now)" != m-keep
-if FAKE_TMUX_DIR="$TMP/fake-b" bash "$TOOL" --root "$REPO" start --issue 1114 \
+if FAKE_TMUX_DIR="$TMP/fake-b" "$TOOL" --root "$REPO" start --issue 1114 \
     --name test-key-b --branch test/key-b --title T --url U \
     --model 'DeepSeek V4.1 Flash' >"$TMP/b.out" 2>&1; then rc=0; else rc=$?; fi
 check wait "$a_pid"

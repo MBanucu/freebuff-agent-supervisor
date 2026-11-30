@@ -35,7 +35,13 @@ trap 'rc=$?; printf "error: line %s exited %s\n" "${BASH_LINENO[0]}" "$rc" >&2' 
 
 TEST_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
 ROOT=$(dirname -- "$TEST_DIR")
-TOOL="$ROOT/spawn-freebuff-agent"
+# The executable every area runs, and the one thing a port has to supply: the
+# artifact is started directly, the way an install does, so the executable bit
+# it ships with is exercised instead of bypassed by an interpreter prefix.
+# FB_TOOL points the whole suite at another executable — a candidate binary or
+# a stub — so a port can reuse these areas instead of growing a second suite
+# (#352).
+TOOL=${FB_TOOL:-$ROOT/spawn-freebuff-agent}
 
 TMP=$(mktemp -d) || exit 1
 REPO="$TMP/repo"
@@ -927,7 +933,7 @@ launch_brief() {
     if [ "$(cat "$FAKE_DIR/pane" 2>/dev/null)" = "$TURN_PANE" ]; then
         printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
     fi
-    bash "$TOOL" --root "$REPO" start --issue "$2" --name "$1" \
+    "$TOOL" --root "$REPO" start --issue "$2" --name "$1" \
         --branch "test/$1" --title T --url U ${3+"${@:3}"}
 }
 

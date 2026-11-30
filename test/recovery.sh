@@ -16,7 +16,7 @@ mkdir -p "$WT"
 fixture_state() {
     # fixture_state NAME -> the state `status --source pane` reports for it
     fake_session test-999 "$(pane_corpus_fixture "$1")"
-    bash "$TOOL" --root "$REPO" status test-999 --source pane 2>&1 |
+    "$TOOL" --root "$REPO" status test-999 --source pane 2>&1 |
         sed -n 's/^session_state=//p' | head -n 1
 }
 
@@ -39,7 +39,7 @@ drive() {
     shift
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/escaped"
-    bash "$TOOL" --root "$REPO" watch test-999 --timeout 1 --poll 1 "$@" \
+    "$TOOL" --root "$REPO" watch test-999 --timeout 1 --poll 1 "$@" \
         >"$TMP/watch.out" 2>&1
 }
 
@@ -87,7 +87,7 @@ check contains "$(cat "$TMP/watch.out")" 'state=released'
 # status reads the same row for its reuse hint: the chooser is reuse=no, but
 # the re-admitting frame takes a /new after its Enter (#258).
 fake_session test-999 "$(pane_corpus_fixture released-retry)"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'session_state=released'
 check test -z "$(printf '%s\n' "$out" | grep -F 'reuse=no reason=released' || true)"
 
@@ -126,7 +126,7 @@ send_fixture() {
     fake_session test-999 "$(pane_corpus_fixture "$1")"
     : >"$FAKE_DIR/sent"
     : >"$FAKE_DIR/escaped"
-    bash "$TOOL" --root "$REPO" send test-999 "$2" --poll 0.1 \
+    "$TOOL" --root "$REPO" send test-999 "$2" --poll 0.1 \
         --submit-timeout 2 >"$TMP/send.out" 2>&1
 }
 
@@ -186,7 +186,7 @@ check test ! -s "$FAKE_DIR/sent"
 
 fake_session test-999 "$MODEL_PICKER_SCROLLED_PANE"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-999 'continue the task' \
+if "$TOOL" --root "$REPO" send test-999 'continue the task' \
     --poll 0.1 --submit-timeout 2 >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/send.out")" 'reason=model-choice-paid'

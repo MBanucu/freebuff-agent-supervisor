@@ -116,7 +116,7 @@ finish_dirty() {
 finish_run() {
     # finish_run ARGS... -> the tool's status in $rc, stdout in $out and
     # stderr in $finish_err.
-    if out=$(bash "$TOOL" --root "$finish_root" finish "$@" 2>"$finish_err"); then
+    if out=$("$TOOL" --root "$finish_root" finish "$@" 2>"$finish_err"); then
         rc=0
     else
         rc=$?
@@ -132,7 +132,7 @@ finish_remote_has() {
 rebase_run() {
     # rebase_run ARGS... -> the tool's status in $rc, stdout in $out and
     # stderr in $finish_err.
-    if out=$(bash "$TOOL" --root "$finish_root" rebase "$@" 2>"$finish_err"); then
+    if out=$("$TOOL" --root "$finish_root" rebase "$@" 2>"$finish_err"); then
         rc=0
     else
         rc=$?
@@ -212,7 +212,7 @@ check grep -q -- '--head feat/178-finish' "$GH_LOG"
 check grep -q 'Closes #178' "$GH_LOG"
 check grep -q 'ok 2 checks (0 failed)' "$GH_LOG"
 # The session reads finished afterwards: state=done and the PR from the file.
-out=$(bash "$TOOL" --root "$finish_root" status t178-finish --no-gh)
+out=$("$TOOL" --root "$finish_root" status t178-finish --no-gh)
 check contains "$out" 'state=done'
 check contains "$out" "result_pr=$FAKE_GH_PR_URL"
 check contains "$out" 'result_tests=test/sample.sh: ok 2 checks (0 failed)'
@@ -361,8 +361,8 @@ fake_clear
 
 # ---- argument handling ----
 
-check contains "$(bash "$TOOL" --help 2>&1)" 'finish NAME [--issue N]'
-if out=$(bash "$TOOL" --root "$finish_root" finish 2>&1); then rc=0; else rc=$?; fi
+check contains "$("$TOOL" --help 2>&1)" 'finish NAME [--issue N]'
+if out=$("$TOOL" --root "$finish_root" finish 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
 finish_run t178-finish --bogus
@@ -528,8 +528,8 @@ check contains "$out" '"rebase": "no"'
 check contains "$out" '"reason": "dirty"'
 check contains "$out" '"files": ["notes.txt"]'
 
-check contains "$(bash "$TOOL" --help 2>&1)" 'rebase NAME [--base REF]'
-if out=$(bash "$TOOL" --root "$finish_root" rebase 2>&1); then rc=0; else rc=$?; fi
+check contains "$("$TOOL" --help 2>&1)" 'rebase NAME [--base REF]'
+if out=$("$TOOL" --root "$finish_root" rebase 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
 rebase_run t178-finish --bogus
@@ -543,7 +543,7 @@ check contains "$(cat "$finish_err")" 'no worktree at'
 land_run() {
     # land_run ARGS... -> the tool's status in $rc, stdout in $out and stderr
     # in $finish_err.
-    if out=$(bash "$TOOL" --root "$finish_root" land "$@" 2>"$finish_err"); then
+    if out=$("$TOOL" --root "$finish_root" land "$@" 2>"$finish_err"); then
         rc=0
     else
         rc=$?
@@ -686,8 +686,8 @@ check contains "$out" '"stopped": "no"'
 check contains "$out" '"reason": null'
 check contains "$out" '"checks": 3'
 
-check contains "$(bash "$TOOL" --help 2>&1)" 'land NAME [--wait SECONDS]'
-if out=$(bash "$TOOL" --root "$finish_root" land 2>&1); then rc=0; else rc=$?; fi
+check contains "$("$TOOL" --help 2>&1)" 'land NAME [--wait SECONDS]'
+if out=$("$TOOL" --root "$finish_root" land 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
 land_run t178-finish --bogus

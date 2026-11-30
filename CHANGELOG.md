@@ -140,6 +140,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Both suites run the shipped artifact as an executable instead of through a
+  `bash` prefix, so the executable bit an install relies on is the one the
+  tests use, and `FB_TOOL=/path/to/binary` points every area at another
+  executable: a port runs these same areas against its own build instead of
+  growing a second suite (#352).
+
 - One transition table and one bounded actor now drive a lifecycle pane in
   `send`, `watch --retry-released` and `reuse`: an idle composer takes the
   message, the re-admitting released frame takes Enter then the message, and

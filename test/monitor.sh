@@ -17,7 +17,7 @@ mkdir -p "$MONWT"
 mon_once() {
     # mon_once ARGS... -> one `--once` scan on $LEDGER, status in $rc, report
     # in $out and stderr in $ERR.
-    if out=$(bash "$TOOL" --root "$REPO" monitor --once --ledger "$LEDGER" \
+    if out=$("$TOOL" --root "$REPO" monitor --once --ledger "$LEDGER" \
         "$@" 2>"$ERR"); then
         rc=0
     else
@@ -132,10 +132,10 @@ fake_session test-conc0 "$BUSY_PANE"
 for i in 1 2 3 4 5 6 7 8; do
     fake_add_session "test-conc$i"
 done
-bash "$TOOL" --root "$REPO" monitor --once --ledger "$LEDGER" \
+"$TOOL" --root "$REPO" monitor --once --ledger "$LEDGER" \
     >/dev/null 2>&1 &
 mon_a=$!
-bash "$TOOL" --root "$REPO" monitor --once --ledger "$LEDGER" \
+"$TOOL" --root "$REPO" monitor --once --ledger "$LEDGER" \
     >/dev/null 2>&1 &
 mon_b=$!
 if wait "$mon_a" "$mon_b"; then rc=0; else rc=$?; fi
@@ -421,7 +421,7 @@ rm -f "$REPO/.state-monitor-issues" "$REPO/.state-monitor-ignore"
 
 rm -f "$REPO/.state-monitor.jsonl"
 fake_session test-mon "$IDLE_PANE"
-if out=$(bash "$TOOL" --root "$REPO" monitor --once 2>"$ERR"); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" monitor --once 2>"$ERR"); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test -f "$REPO/.state-monitor.jsonl"
 check contains "$(cat "$REPO/.state-monitor.jsonl")" '"state":"idle"'
@@ -430,26 +430,26 @@ rm -f "$REPO/.state-monitor.jsonl"
 
 # ---- the flags are rejected before anything is written ----
 
-if out=$(bash "$TOOL" --root "$REPO" monitor --fail-on nope 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" monitor --fail-on nope 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--fail-on must be unknown'
-if out=$(bash "$TOOL" --root "$REPO" monitor --ledger-max-bytes 0 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" monitor --ledger-max-bytes 0 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--ledger-max-bytes must be greater than zero'
-if out=$(bash "$TOOL" --root "$REPO" monitor --max-issues x --once 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" monitor --max-issues x --once 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--max-issues must be a number'
-if out=$(bash "$TOOL" --root "$REPO" monitor --ignore-fp nope --once 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" monitor --ignore-fp nope --once 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--ignore-fp must be a hex fingerprint'
-if out=$(bash "$TOOL" --root "$REPO" monitor --interval 0 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" monitor --interval 0 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" '--interval must be a number greater than zero'
-if out=$(bash "$TOOL" --root "$REPO" monitor --ledger "$TMP/no-dir/l.jsonl" \
+if out=$("$TOOL" --root "$REPO" monitor --ledger "$TMP/no-dir/l.jsonl" \
     --once 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'ledger directory does not exist'
-check contains "$(bash "$TOOL" --help 2>&1)" 'monitor [--interval N]'
+check contains "$("$TOOL" --help 2>&1)" 'monitor [--interval N]'
 
 fake_clear
 rm -f "$LEDGER" "$LEDGER.1"

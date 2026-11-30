@@ -6,7 +6,7 @@
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
 # A settled worktree and no result file, so the pane is the only verdict.
-[ -d "$WT" ] || bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+[ -d "$WT" ] || "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
 rm -f "$WT/.agent-result" "$WT/.refusal"
@@ -15,24 +15,24 @@ fake_clear
 
 # ---- the state is named, not unknown/idle ----
 fake_session test-999 "$RELEASED_PANE"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'session_state=released'
 check contains "$out" 'reuse=no reason=released'
 check contains "$out" 'hint=watch test-999 --retry-released'
 
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check json_ok "$out"
 check contains "$out" '"session_state": "released"'
 check contains "$out" '"rule": "released-overlay"'
 check contains "$out" '"reason": "released"'
 
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" |
     awk '$1 == "test-999" { print $2 }')" = released
 
 # Without the flag the watcher names the state and types nothing.
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" watch test-999 --timeout 3 --poll 0 \
+if "$TOOL" --root "$REPO" watch test-999 --timeout 3 --poll 0 \
     >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/watch.out")" 'state=released'
@@ -43,7 +43,7 @@ check test ! -s "$FAKE_DIR/sent"
 # retry starts; the watcher proves the overlay is gone and reports retried=yes.
 : >"$FAKE_DIR/sent"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_send"
-if bash "$TOOL" --root "$REPO" watch test-999 --retry-released \
+if "$TOOL" --root "$REPO" watch test-999 --retry-released \
     --poll 0 --timeout 5 --idle-seconds 0 \
     >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -58,7 +58,7 @@ rm -f "$FAKE_DIR/pane_after_send"
 
 # A salvaged tree records the count in the result file the agent later writes.
 printf 'state=done\npr=none\n' >"$WT/.agent-result"
-if bash "$TOOL" --root "$REPO" watch test-999 --timeout 3 --poll 0 \
+if "$TOOL" --root "$REPO" watch test-999 --timeout 3 --poll 0 \
     >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$WT/.agent-result")" 'retries=1'
@@ -70,7 +70,7 @@ rm -f "$WT/.agent-result"
 fake_session test-999 "$RELEASED_PANE"
 : >"$FAKE_DIR/sent"
 mv "$FAKE_DIR/turn_pane" "$FAKE_DIR/turn_pane.off"
-if bash "$TOOL" --root "$REPO" watch test-999 --retry-released \
+if "$TOOL" --root "$REPO" watch test-999 --retry-released \
     --max-retries 1 --poll 0 --timeout 3 >"$TMP/watch.out" 2>&1; then
     rc=0
 else
@@ -91,7 +91,7 @@ check contains "$(cat "$TMP/watch.out")" 'state=released-retry attempts=1/1 verd
 for pane in REFUSED_PANE HOURS_PANE STRIKE_PANE; do
     fake_session test-999 "${!pane}"
     : >"$FAKE_DIR/sent"
-    if bash "$TOOL" --root "$REPO" watch test-999 --retry-released \
+    if "$TOOL" --root "$REPO" watch test-999 --retry-released \
         --max-retries 2 --poll 0 --timeout 3 >"$TMP/watch.out" 2>&1; then
         rc=0
     else
@@ -105,7 +105,7 @@ done
 # ---- send says why it refuses ----
 fake_session test-999 "$RELEASED_PANE"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-999 'continue' \
+if "$TOOL" --root "$REPO" send test-999 'continue' \
     >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" 'reason=released'
@@ -113,7 +113,7 @@ check contains "$(cat "$TMP/send.out")" '--retry-released'
 check test ! -s "$FAKE_DIR/sent"
 
 # --max-retries only means something with the retry switched on.
-if bash "$TOOL" --root "$REPO" watch test-999 --max-retries 1 \
+if "$TOOL" --root "$REPO" watch test-999 --max-retries 1 \
     >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/watch.out")" '--max-retries needs --retry-released'
