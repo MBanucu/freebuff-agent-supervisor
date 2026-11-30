@@ -480,6 +480,9 @@ session_state=done          # live: done, blocked, failed, idle, working, refuse
 | `blocked` | The agent stopped and needs a decision | `.agent-result` with `state=blocked` |
 | `failed` | The agent gave up | `.agent-result` with `state=failed` |
 | `refused` | The vendor declined the brief or no session slot is free | `.refusal`, the refusal vocabulary, or the concurrent-session overlay |
+| `queueing` | The turn is parked in the vendor's capacity queue | the queue line naming the model, position and ETA |
+| `released` | The vendor released the session; one Enter re-admits it | the released overlay |
+| `picker` | The model picker frame is open; it accepts navigation keys only | `↑↓ choose model · Tab reasoning · Enter select · Esc cancel` |
 | `unknown` | No rule matched the pane, or a file source has no usable verdict | pane twice with the same normalised window, `concord=unknown-status` |
 | `missing` | There is no live `fb-*` session | the tmux inventory |
 
