@@ -39,12 +39,14 @@ staggered too: while a live `fb-*` session has not proven its submission,
 `start` waits 0–2N seconds before `tmux new-session` — the bound
 `--max-sessions` gives a send, or `FREEBUFF_START_JITTER` — and records
 `launch_delay=Ns max=Ns booting=N`. A session that already submitted delays
-nothing. The concurrent-session and hours overlays are refusals instead:
-no keys are typed (their Enter takes over another live session or opens the
-model picker), `start` prints `refused=yes`, or `refused=hours` with `hours=N/M`
-when the panel shows the account's usage plus a `hint=` naming both ways out,
-and exits non-zero; the worktree is kept. An overlay that is already on screen
-is reported on the first poll, so it never spends `--submit-timeout`.
+nothing. The concurrent-session overlay is a refusal: no keys are typed (its
+Enter would take over another live session), `start` prints `refused=yes`, and
+it exits non-zero with the worktree kept. The hours overlay is recovered
+instead: its Escape only dismisses it, so `start` and `send` escape it, walk
+the model picker to a zero-hour entry, prove the footer, and type the held text
+there. A picker with no zero-hour entry prints `model=none` and stops. An
+overlay that is already on screen is reported on the first poll, so it never
+spends `--submit-timeout`.
 
 **The trust prompt is the other pre-TUI stop.** A worktree with `.agents/`
 (or an `mcp.json`) makes Freebuff print `Load and run these? [y/N]` in the

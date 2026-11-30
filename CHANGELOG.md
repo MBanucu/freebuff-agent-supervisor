@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A launch or send that meets the vendor's hours overlay no longer stops: it
+  dismisses the overlay, walks the model picker to a zero-hour entry, verifies
+  the footer, and types the held text there. Every arrow step is checked, a
+  `Paid plan` entry is never selected, and a model that refused an hour is
+  remembered as costing hours even when its picker line says free, so the next
+  choice avoids it. An empty account budget now chooses a zero-hour entry
+  instead of refusing the launch; a picker with none stops with `model=none`
+  (#259).
+
 - On the served dashboard a card's heading is a link to that session's live
   view, so a tile is a door and not just a label; a row with no worktree has
   nothing to open and keeps its plain heading, and a `gui --snapshot` file has

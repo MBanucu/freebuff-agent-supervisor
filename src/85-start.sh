@@ -845,6 +845,8 @@ start() {
     local -a claims_paths=()
     RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 queue_rc=0 pane refusal="" title_before trust_dir
+    local hours_empty=0 hours_recover=0 hours_rc=0 hours_from='' hours_polls=0 hours_i=0
+    local model_source=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -1116,6 +1118,8 @@ start() {
         if [ -n "$model_want" ]; then
             note "model=$model_want"
             note "model_key=$(model_settings_path)"
+        elif model_memory_free_any; then
+            note 'model=auto prefer=remembered-free'
         elif model_memory_any; then
             # The live launch prefers a clean zero-hour entry; the plan can only
             # name the preference, because the picker needs a session.
@@ -1148,20 +1152,18 @@ start() {
         fi
     fi
 
-    # The account's own usage is one GET away (#124), so a launch that would
-    # land on an empty budget is refused before it spends a worktree or a
-    # concurrent-session slot. Only a definitive zero refuses, and only when
-    # no --model was named: a chosen model's rate is only known after the
-    # switch, so that launch is gated below instead. An absent token, an
-    # absent curl or a server that does not answer is never a reason to block
-    # a launch; those keep the pane-side refusal below.
+    # The account's own usage is one GET away (#124), so an empty budget is
+    # known before a worktree is spent. That is not a refusal any more (#259):
+    # a zero-hour model still takes the brief, so the launch goes ahead and
+    # the model choice below is required instead of being a preference. An
+    # absent token, an absent curl or a server that does not answer is never a
+    # reason to block a launch; those keep the pane-side refusal below.
     if [ "$nostart" = 0 ] && [ -z "$model_want" ] && account_read &&
         [ "$ACCOUNT_REMAINING" = 0 ]; then
-        note 'refused=hours'
+        hours_empty=1
         note "hours=$ACCOUNT_HOURS"
         [ -z "$ACCOUNT_RESET" ] || note "reset=$ACCOUNT_RESET"
-        note "hint=wait for the daily hours to refill, or launch a model that costs no hours with --model"
-        die "start: the account has no hours left ($ACCOUNT_HOURS, reset ${ACCOUNT_RESET:--}); nothing was created"
+        note 'hours_empty=yes want=zero-hour'
     fi
 
     # Every session shares one account, so a launch is pointless while the
@@ -1341,19 +1343,55 @@ start() {
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
     if [ "$ready_rc" -eq 2 ]; then
-        # The overlay is a refusal, not a slow start. Its Enter key takes over
-        # another live session, so no keys are typed at all; the worktree and
-        # the sentence are kept so status reports refused until stop.
+        # The concurrent-session overlay is a refusal, not a slow start. Its
+        # Enter key takes over another live session, so no keys are typed at
+        # all; the worktree and the sentence are kept so status reports refused
+        # until stop. The hours overlay is different (#259): Escape only
+        # dismisses it, and the model choice below switches to a zero-hour
+        # model before the brief, so the launch can still proceed.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
-        refusal_record "$wt" "$refusal"
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
-        note "session=$session"
-        refusal_notes "$refusal" "$pane" "$tmux" "$session"
-        note "refusal=$refusal"
-        note 'sent=no'
-        die "start: Freebuff refused the launch before the brief was sent: $refusal (no keys typed; worktree kept at $wt)"
+        if refusal_is_hours "$refusal"; then
+            hours_from=$(model_refused_names "$pane" | head -n 1)
+            model_refusal_note "$pane" || true
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            hours_polls=$(ready_polls "$ready_timeout" "$ready_poll")
+            hours_i=0
+            while [ "$hours_i" -lt "$hours_polls" ]; do
+                pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+                if composer_cleared "$pane" &&
+                    composer_line "$pane" | grep -qF 'Enter a coding task'; then
+                    break
+                fi
+                hours_i=$((hours_i + 1))
+                sleep "$ready_poll"
+            done
+            if [ "$hours_i" -ge "$hours_polls" ]; then
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                note "session=$session"
+                note 'hours=left'
+                note 'model=none'
+                note 'reason=draft-dirty'
+                note 'sent=no'
+                die "start: the hours overlay in $session did not clear the composer after Escape; stopped it, worktree kept ($wt)."
+            fi
+            # Escape settled the composer, so readiness is satisfied: the
+            # overlay was the refusal, not a slow TUI. Without this reset the
+            # generic ready-failure branch below would kill the session the
+            # recovery just cleared (#259).
+            ready_rc=0
+            hours_recover=1
+            ready_note "$wt" "hours=left from=${hours_from:--} steps=esc elapsed=$(ready_elapsed "$((hours_i + 1))" "$ready_poll")s session=$session"
+        else
+            refusal_record "$wt" "$refusal"
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note "session=$session"
+            refusal_notes "$refusal" "$pane" "$tmux" "$session"
+            note "refusal=$refusal"
+            note 'sent=no'
+            die "start: Freebuff refused the launch before the brief was sent: $refusal (no keys typed; worktree kept at $wt)"
+        fi
     fi
     if [ "$ready_rc" -eq 3 ]; then
         # The trust gate is a user decision about repository-supplied code.
@@ -1426,20 +1464,53 @@ start() {
     # other switch. This is a preference, not a gate: a launch that cannot
     # make the switch goes ahead on the client's own model, because losing the
     # worktree over a preference would cost more than the queue it avoids.
-    if [ -z "$model_want" ] && [ "$nostart" = 0 ] && model_memory_any; then
+    # The set's free entry is preferred (#259), then a clean one (#269). An
+    # hours-empty budget or an hours overlay makes the choice required: there
+    # is nothing to send on the client's default model. Otherwise it stays a
+    # preference, because losing the worktree over a preference costs more
+    # than the queue it avoids.
+    if [ -z "$model_want" ] && [ "$nostart" = 0 ] &&
+        { model_memory_free_any || model_memory_any ||
+            [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; }; then
         if ! model_key_take "$wt"; then
             ready_note "$wt" "model=none reason=key-lock detail=$MODEL_KEY_ERROR session=$session"
+            if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                note "session=$session"
+                note 'model=none'
+                note 'sent=no'
+                die "start: no zero-hour model could be chosen because the client's model key is locked ($MODEL_KEY_ERROR); stopped it, worktree kept ($wt)."
+            fi
         else
             trap 'model_key_put_back "${wt-}"' EXIT
             if model_choose "$tmux" "$session" "$wt" ''; then
-                ready_note "$wt" "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE") queue=clean elapsed=${PICKER_ELAPSED}s session=$session"
+                model_source=picker
+                model_memory_free "$MODEL_RESOLVED" && model_source=remembered
+                ready_note "$wt" "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE") queue=clean source=$model_source elapsed=${PICKER_ELAPSED}s session=$session"
             elif [ "$MODEL_NO_TARGET" = 1 ]; then
-                # Every zero-hour entry is remembered as queued. Name that
-                # rather than pretending the launch has no model, and let the
-                # client's default take the brief as usual.
-                ready_note "$wt" "model=none queue=all-queued session=$session"
+                # Every zero-hour entry is remembered as queued or costing
+                # hours. Name that rather than pretending the launch has no
+                # model. A preference lets the client's default take the
+                # brief; an empty budget cannot.
+                ready_note "$wt" "model=none reason=no-zero-hour session=$session"
+                if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
+                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    note "session=$session"
+                    note 'model=none'
+                    note "model_error=$MODEL_ERROR"
+                    note 'sent=no'
+                    die "start: no zero-hour model is available (every free entry is remembered queueing or costing hours); stopped it, worktree kept ($wt)."
+                fi
             else
                 ready_note "$wt" "model=none reason=picker detail=$MODEL_ERROR session=$session"
+                if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
+                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    note "session=$session"
+                    note 'model=none'
+                    note "model_error=$MODEL_ERROR"
+                    note 'sent=no'
+                    die "start: no zero-hour model could be chosen ($MODEL_ERROR); stopped it, worktree kept ($wt)."
+                fi
             fi
         fi
     fi
@@ -1566,10 +1637,44 @@ start() {
     if [ "$submit_rc" -eq 2 ]; then
         # The vendor's anti-automation answer arrives as a finished turn, not
         # as chrome: the sentence is above the resting prompt and the session
-        # looks idle. Check the turn text before claiming the launch succeeded.
+        # looks idle. An hours refusal is recoverable (#259): the charged
+        # model is left for a zero-hour one and the same brief is sent again,
+        # proven before the launch calls itself started. Any other refusal is
+        # recorded and stopped as before.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
+        if refusal_is_hours "$refusal"; then
+            if model_key_ensure "$wt"; then
+                trap 'model_key_put_back "${wt-}"' EXIT
+                hours_rc=0
+                hours_leave "$tmux" "$session" "$name" "$sent" "$model_want" \
+                    "$submit_timeout" "$ready_poll" || hours_rc=$?
+                model_key_put_back "$wt"
+                case "$hours_rc" in
+                    0)
+                        submit_rc=0
+                        SUBMIT_PROOF=turn-began
+                        ;;
+                    2)
+                        submit_rc=0
+                        SUBMIT_PROOF=queued
+                        QUEUE_LEFT=0
+                        queue_rc=0
+                        queue_policy "$tmux" "$session" "$name" "$sent" \
+                            "$submit_timeout" "$ready_poll" "$queue_wait" || queue_rc=$?
+                        case "$queue_rc" in
+                            0) [ "$QUEUE_LEFT" = 0 ] || SUBMIT_PROOF=turn-began ;;
+                            *) SUBMIT_PROOF=queued ;;
+                        esac
+                        ;;
+                esac
+            else
+                note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+            fi
+        fi
+    fi
+    if [ "$submit_rc" -eq 2 ]; then
         refusal_record "$wt" "$refusal"
         # Reuse the #48 ledger: this exact text was refused, so it must never
         # be typed again, even after it would have aged out of the window.
@@ -1604,6 +1709,11 @@ start() {
     # Recorded only once the send is proven, so a launch that was swallowed
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # A proven turn on a model whose picker line said free is the observation
+    # the next launch prefers. The refusal path above recorded the negative
+    # observation; this is the positive one, and it never learns a priced model
+    # as free.
+    model_memory_success "$MODEL_RESOLVED" "$MODEL_PRICE" || true
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
     # The first proven submission opens the paid hour. Record the window it
     # bought next to the worktree, so a later reuse knows when /new stops being
