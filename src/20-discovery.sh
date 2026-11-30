@@ -36,6 +36,26 @@ tmux_bin() {
     return 1
 }
 
+root_state() {
+    # root_state [ROOT] -> `clean`, or `dirty paths=a,b` as one field.
+    # A launched agent works in .worktrees/NAME, but nothing stops it writing
+    # to the root checkout (#342): that leaves the next `git pull --ff-only`
+    # aborting over a path nobody remembers editing, and an edit under src/
+    # would ship in every later build. Read-only: the launch and `status`
+    # report it, nothing refuses on it, because a person may be rebasing the
+    # root checkout on purpose.
+    local root=${1:-$ROOT} paths
+    paths=$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null |
+        sed 's/^...//' | grep -v '^$' || true)
+    if [ -z "$paths" ]; then
+        printf 'clean'
+        return 0
+    fi
+    # One string, because every caller reads it through a subshell: a variable
+    # set in here would not survive the $( ).
+    printf 'dirty paths=%s' "$(printf '%s\n' "$paths" | tr '\n' ',' | sed 's/,$//')"
+}
+
 freebuff_bin() {
     if [ -n "${FREEBUFF_BIN:-}" ]; then
         printf '%s' "$FREEBUFF_BIN"

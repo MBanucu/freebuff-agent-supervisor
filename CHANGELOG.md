@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A dirty root checkout is reported instead of waited on: a launch prints
+  `root=clean` or `root=dirty paths=...` with a hint that a run edits its own
+  worktree, and `status` names the same field when it is dirty. A stray edit in
+  the root is what makes the next `git pull --ff-only` abort and what can ship
+  in a later build (#342).
+
 - `rebase NAME [--base REF] [--no-build] [--json]` replays a worktree's branch
   onto its base without a vendor session. The generated artifact is dropped
   when it is the only dirty path, since a rebuild is not work and a dirty copy

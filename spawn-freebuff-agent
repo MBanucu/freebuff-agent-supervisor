@@ -24,8 +24,8 @@
 #   argv and usage [src/10-argv.sh]
 #     usage, die, note, is_num, is_duration, valid_name, source_arg
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
-#     repo_slug, tmux_bin, freebuff_bin, stty_bin, tool_path, exclude_path
-#     ensure_excludes
+#     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
+#     exclude_path, ensure_excludes
 #   the preflight [src/30-preflight.sh]
 #     preflight_termux, preflight_pkg, preflight_hint, preflight_run
 #     preflight_die, preflight
@@ -1536,6 +1536,26 @@ tmux_bin() {
         fi
     fi
     return 1
+}
+
+root_state() {
+    # root_state [ROOT] -> `clean`, or `dirty paths=a,b` as one field.
+    # A launched agent works in .worktrees/NAME, but nothing stops it writing
+    # to the root checkout (#342): that leaves the next `git pull --ff-only`
+    # aborting over a path nobody remembers editing, and an edit under src/
+    # would ship in every later build. Read-only: the launch and `status`
+    # report it, nothing refuses on it, because a person may be rebasing the
+    # root checkout on purpose.
+    local root=${1:-$ROOT} paths
+    paths=$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null |
+        sed 's/^...//' | grep -v '^$' || true)
+    if [ -z "$paths" ]; then
+        printf 'clean'
+        return 0
+    fi
+    # One string, because every caller reads it through a subshell: a variable
+    # set in here would not survive the $( ).
+    printf 'dirty paths=%s' "$(printf '%s\n' "$paths" | tr '\n' ',' | sed 's/,$//')"
 }
 
 freebuff_bin() {
@@ -6655,6 +6675,10 @@ start() {
         note "session=$session"
         note "task=$wt/.task.md"
         note "result=$result"
+        root=$(root_state)
+        note "root=$root"
+        [ "$root" = clean ] ||
+            note "hint=a run edits its worktree (.worktrees/$name), not $ROOT"
         if [ "${#claims_paths[@]}" -gt 0 ]; then
             if [ -n "$(claims_bin)" ]; then
                 note "claims=check files=${#claims_paths[@]}"
@@ -7867,6 +7891,8 @@ status() {
     model_hours=${model#*$'\t'}
     if [ "$json" = 0 ]; then
         printf 'state=%s\n' "$state"
+        root=$(root_state)
+        [ "$root" = clean ] || printf 'root=%s\n' "$root"
         printf 'watcher=%s\n' "$watcher"
         [ -z "$wake_lock" ] || printf 'wake_lock=%s\n' "$wake_lock"
         [ -z "$model_name" ] ||
