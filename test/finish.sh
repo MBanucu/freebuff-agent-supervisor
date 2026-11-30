@@ -727,6 +727,29 @@ check contains "$out" 'land=no reason=conflict'
 check contains "$out" 'files=part.sh'
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
+# ---- land: a root checkout on another branch names it (#366) ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+# A local branch with its own commit, and main moving on past it: the root is
+# clean, so this is neither a dirty-tree nor a rebase refusal, and the two
+# histories diverge, which is what makes --ff-only refuse.
+git -C "$finish_root" checkout -q -b local-root
+printf 'local\n' >"$finish_root/local.txt"
+git -C "$finish_root" add local.txt
+git -C "$finish_root" commit -qm 'docs: local root work'
+git -C "$finish_root" checkout -q main
+rebase_main_moves_file gen.txt 'main again'
+git -C "$finish_root" checkout -q local-root
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=partial reason=root'
+check contains "$out" 'root_branch=local-root'
+check contains "$out" 'checkout main'
+check grep -q -- 'pr merge 7 .*--squash' "$GH_LOG"
+git -C "$finish_root" checkout -q main
+
 # ---- land --json and argument handling ----
 
 land_setup
