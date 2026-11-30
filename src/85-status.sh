@@ -1,0 +1,639 @@
+# ---- status ----
+# The status view: the launch helpers it reads and its own JSON emitter.
+launch_branch() {
+    # launch_branch WORKTREE -> the branch the launch recorded, or empty.
+    # `.supervisor-gh` is written by start when gh sync is on; `.task.md`
+    # always names the branch the worktree was created on. A worktree whose
+    # HEAD is detached cannot answer from git, so this is the record that keeps
+    # `HEAD` out of the inventory after a retry (#121).
+    local wt="$1" file branch=''
+    file="$wt/$GH_STATE_FILE"
+    if [ -f "$file" ]; then
+        branch=$(sed -n 's/^branch=//p' "$file" | head -n 1 || true)
+    fi
+    file="$wt/.task.md"
+    if [ -z "$branch" ] && [ -f "$file" ]; then
+        branch=$(sed -n 's/^Repo: .*Branch: `\([^`]*\)`.*$/\1/p' "$file" |
+            head -n 1 || true)
+    fi
+    printf '%s' "$branch"
+}
+
+launch_base() {
+    # launch_base WORKTREE -> the base ref .task.md records the worktree was
+    # cut from (`Branch: ... (based on `x`)`), empty when the brief was custom
+    # and names none. resume reads it to tell a tree that has work of its own
+    # from one that never left its base (#169).
+    local file="$1/.task.md" base=''
+    if [ -f "$file" ]; then
+        base=$(sed -n 's/^Repo: .*(based on `\([^`]*\)`).*$/\1/p' "$file" |
+            head -n 1 || true)
+    fi
+    printf '%s' "$base"
+}
+
+launch_pr_base() {
+    # launch_pr_base WORKTREE -> the PR base the brief names, so a rewrite of
+    # an existing .task.md (reuse after an issue change) keeps the split
+    # between the branch point and the PR base. Falls back to the branch point
+    # for a brief written before that split existed.
+    local file="$1/.task.md" base=''
+    if [ -f "$file" ]; then
+        base=$(awk '/open a PR against$/ { getline; print; exit }' "$file" 2>/dev/null |
+            sed -n 's/^`\([^`]*\)`.*$/\1/p' || true)
+    fi
+    [ -n "$base" ] || base=$(launch_base "$1")
+    printf '%s' "$base"
+}
+
+worktree_branch() {
+    # worktree_branch WORKTREE -> the branch to report. The worktree's HEAD
+    # wins; a detached HEAD (rev-parse answers `HEAD`) or an unreadable one
+    # falls back to the launch record, so a retry does not turn the column
+    # into `HEAD` while the branch is still the one the work belongs to.
+    #
+    # The answer is a file, not a process (#230): `.worktrees/<name>/.git`
+    # names the gitdir, whose HEAD is `ref: refs/heads/<branch>` while a branch
+    # is checked out. A git call per row cost 0.25s each across the table's
+    # worktrees, and the table asks once per row; reading the two files costs
+    # nothing. A detached HEAD leaves a raw sha in that file, which matches no
+    # `ref:` prefix and so falls through to git, exactly as before.
+    local branch='' gitdir='' head=''
+    if [ -d "${1-}" ]; then
+        if [ -f "$1/.git" ]; then
+            read -r gitdir <"$1/.git" 2>/dev/null || true
+            gitdir=${gitdir#gitdir: }
+        elif [ -d "$1/.git" ]; then
+            gitdir="$1/.git"
+        fi
+        if [ -n "$gitdir" ] && [ -f "$gitdir/HEAD" ]; then
+            read -r head <"$gitdir/HEAD" 2>/dev/null || true
+            case "$head" in
+                'ref: refs/heads/'*) branch=${head#'ref: refs/heads/'} ;;
+            esac
+        fi
+    fi
+    if [ -z "$branch" ]; then
+        branch=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    fi
+    case "$branch" in
+        ''|HEAD) branch=$(launch_branch "$1") ;;
+    esac
+    printf '%s' "${branch:-?}"
+}
+
+print_explanation() {
+    # print_explanation BLOCK -> the classifier's decision as `explain:` lines,
+    # including every marker that was checked and the pane it looked at.
+    local block="$1" line win='' in_pane=0 rule
+    while IFS= read -r line; do
+        case "$line" in
+            state=*) ;;
+            source=*) printf 'explain: source=%s\n' "${line#source=}" ;;
+            turn_state=*) printf 'explain: turn_state=%s\n' "${line#turn_state=}" ;;
+            turn_outcome=*)
+                [ -z "${line#turn_outcome=}" ] ||
+                    printf 'explain: turn_outcome=%s\n' "${line#turn_outcome=}"
+                ;;
+            turn_log=*) printf 'explain: turn_log=%s\n' "${line#turn_log=}" ;;
+
+            concord_status=*)
+                [ -z "${line#concord_status=}" ] ||
+                    printf 'explain: concord_status=%s\n' \
+                        "${line#concord_status=}"
+                ;;
+            concord_task=*)
+                [ -z "${line#concord_task=}" ] ||
+                    printf 'explain: concord_task=%s\n' \
+                        "${line#concord_task=}"
+                ;;
+            concord_reason=*)
+                case "${line#concord_reason=}" in
+                    ''|task) ;;
+                    *) printf 'explain: concord=%s\n' "${line#concord_reason=}" ;;
+                esac
+                ;;
+            queue_model=*)
+                [ -z "${line#queue_model=}" ] ||
+                    printf 'explain: queue_model=%s\n' "${line#queue_model=}"
+                ;;
+            queue_position=*)
+                [ -z "${line#queue_position=}" ] ||
+                    printf 'explain: queue_position=%s\n' "${line#queue_position=}"
+                ;;
+            queue_eta_s=*)
+                [ -z "${line#queue_eta_s=}" ] ||
+                    printf 'explain: queue_eta_s=%s\n' "${line#queue_eta_s=}"
+                ;;
+            loser=*) printf 'explain: loser=%s\n' "${line#loser=}" ;;
+            loser_state=*) printf 'explain: loser_state=%s\n' "${line#loser_state=}" ;;
+            rule=*)
+                rule=${line#rule=}
+                printf 'explain: rule=%s\n' "$rule"
+                [ "$rule" != no-rule-matched ] ||
+                    printf 'explain: no rule matched the window\n'
+                ;;
+            matched=*)
+                [ -z "${line#matched=}" ] ||
+                    printf 'explain: matched=%s\n' "${line#matched=}"
+                ;;
+            window_lines=*) win=${line#window_lines=} ;;
+            window_sha256=*)
+                [ -z "${line#window_sha256=}" ] ||
+                    printf 'explain: window=%s lines sha256=%s\n' \
+                        "$win" "${line#window_sha256=}"
+                ;;
+            stable_scans=*) printf 'explain: stable_scans=%s\n' "${line#stable_scans=}" ;;
+            check:*) printf 'explain: %s\n' "$line" ;;
+            pane_begin) in_pane=1; printf 'explain: pane:\n' ;;
+            pane_end) in_pane=0 ;;
+            *) [ "$in_pane" = 0 ] || printf '  | %s\n' "$line" ;;
+        esac
+    done <<<"$block"
+}
+
+status() {
+    # status NAME -> key=value lines by default, one JSON object with --json.
+    # Both views come from the same fields: the JSON is a serialization of the
+    # human output, not a second detection path. --explain adds the classifier's
+    # decision line by line, from the same evidence block as --json.
+    local name="" lines=25 no_gh=0 json=0 explain=0 window="$REFUSAL_WINDOW" source=pane
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --lines) lines=${2:-}; shift 2 ;;
+            --window) window=${2:-}; shift 2 ;;
+            --source) source=${2:-}; shift 2 ;;
+            --no-gh) no_gh=1; shift ;;
+            --json) json=1; shift ;;
+            --explain) explain=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "status: unsupported argument: $1" ;;
+            *) name=$1; shift ;;
+        esac
+    done
+    [ -n "$name" ] || die "status: NAME is required"
+    valid_name "$name" || die "status: invalid name"
+    case "$lines" in
+        ''|*[!0-9]*) die "status: --lines must be a number" ;;
+    esac
+    is_num "$window" || die "status: --window must be a number"
+    source_arg status "$source"
+
+    local wt="$ROOT/.worktrees/$name" branch session tmux running=0 tty mode=unknown stty out
+    local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
+    local slot_flag=no task_name task_gen
+    local wake_lock="" hours="" model model_name="" model_hours=""
+    local result_pr="" result_commit="" result_tests="" result_checks=""
+    local result_check_job="" prs="" pr_json=null
+    local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local check_val="" check_reason=""
+    local record_name="" record_duration="" record_bytes="" cast_total=""
+    local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
+    local ev_loser="" ev_loser_state=""
+    local turn_evidence="" tstate="" tout="" turn_log=""
+    local conc_block conc_status="" conc_task="" conc_reason=""
+    local qmodel='' qposition='' qeta='' qsince='' qseen='' qnow=''
+    local tr_phrase='' tr_json='[]'
+    [ -d "$wt" ] || die "status: no worktree at $wt"
+    branch=$(worktree_branch "$wt")
+    session="fb-$name"
+    tmux=$(tmux_bin 2>/dev/null || true)
+    slot_is "$name" && slot_flag=yes
+    task_name=$(slot_task_name "$wt")
+    task_gen=$(slot_task_generation "$wt")
+
+    # Both files can be read with or without a session. The human view shows
+    # their fields only when a source asks for them; --json always carries the
+    # keys, null when there is nothing to read.
+    if [ "$source" != pane ] || [ "$json" = 1 ]; then
+        turn_evidence=$(turn_log_evidence "$name")
+        tstate=$(evidence_field "$turn_evidence" turn_state)
+        tout=$(evidence_field "$turn_evidence" turn_outcome)
+        turn_log=$(evidence_field "$turn_evidence" turn_log)
+        if [ "$json" = 1 ] && [ "$turn_log" != yes ]; then
+            tstate=''
+            tout=''
+        fi
+        if [ "$source" != pane ]; then
+            # The classifier reads the export again; this copy is what the
+            # human view and the JSON fields report, including the reason for
+            # a fallback (missing, corrupt, no-task or unknown-status).
+            conc_block=$(concord_evidence "$name")
+            conc_status=$(evidence_field "$conc_block" concord_status)
+            conc_task=$(evidence_field "$conc_block" concord_task)
+            conc_reason=$(evidence_field "$conc_block" concord_reason)
+        fi
+    fi
+
+    if [ "$json" = 0 ]; then
+        printf 'name=%s\nbranch=%s\nworktree=%s\nsession=%s\n' \
+            "$name" "$branch" "$wt" "$session"
+        printf 'slot=%s\n' "$slot_flag"
+        [ -z "$task_name" ] ||
+            printf 'task=%s generation=%s\n' "$task_name" "$task_gen"
+    fi
+
+    state=$(result_state "$wt")
+    [ -n "$state" ] || state=unknown
+    # A tree the watcher stopped on idle, with no result and uncommitted work,
+    # is not done and not merely unknown: it is stalled and resumable (#169).
+    if [ "$state" = unknown ] && worktree_stalled "$wt"; then
+        state=stalled
+    fi
+    watcher=$(watcher_state "$wt")
+    wake_lock=$(wake_lock_state "$wt")
+    # The model is what start recorded at launch, the same evidence the wake
+    # lock is: a run that chose none has no line and prints no field (#136).
+    model=$(model_state "$wt")
+    model_name=${model%%$'\t'*}
+    model_hours=${model#*$'\t'}
+    if [ "$json" = 0 ]; then
+        printf 'state=%s\n' "$state"
+        root=$(root_state)
+        [ "$root" = clean ] || printf 'root=%s\n' "$root"
+        printf 'watcher=%s\n' "$watcher"
+        [ -z "$wake_lock" ] || printf 'wake_lock=%s\n' "$wake_lock"
+        [ -z "$model_name" ] ||
+            printf 'model=%s hours=%s\n' "$model_name" "$model_hours"
+    fi
+    if [ -f "$wt/$RESULT_FILE" ]; then
+        rstate=$state
+        result_pr=$(result_key "$wt/$RESULT_FILE" pr)
+        result_commit=$(result_key "$wt/$RESULT_FILE" commit)
+        result_tests=$(result_key "$wt/$RESULT_FILE" tests)
+        # The PR's check verdict (#320): a done run says whether CI agreed,
+        # and names the job that did not. No checks= line is every result
+        # written before this, and it prints nothing, exactly as it used to.
+        result_checks=$(result_checks "$wt")
+        if [ "$result_checks" = fail ]; then
+            result_check_job=$(result_key "$wt/$RESULT_FILE" checks_job)
+        fi
+        # A `done` is checked against the branch it claims (#310): the named
+        # commit must be one this branch holds and not the point it left its
+        # base. The check is additive and never changes `state`.
+        result_check "$wt"
+        check_val=$RESULT_CHECK
+        check_reason=$RESULT_CHECK_REASON
+        if [ "$json" = 0 ]; then
+            [ -z "$result_pr" ] || printf 'result_pr=%s\n' "$result_pr"
+            [ -z "$result_commit" ] || printf 'result_commit=%s\n' "$result_commit"
+            [ -z "$result_tests" ] || printf 'result_tests=%s\n' "$result_tests"
+            [ -z "$result_checks" ] || printf 'checks=%s\n' "$result_checks"
+            [ -z "$result_check_job" ] ||
+                printf 'checks_job=%s\n' "$result_check_job"
+            if [ -n "$check_val" ]; then
+                if [ -n "$check_reason" ]; then
+                    printf 'result_check=%s reason=%s\n' \
+                        "$check_val" "$check_reason"
+                else
+                    printf 'result_check=%s\n' "$check_val"
+                fi
+            fi
+        fi
+    fi
+    # The session cast (#180) is found from the worktree whether the session
+    # is live or long gone, so a reviewer can replay what the TUI drew.
+    record_state "$wt"
+    record_name=$RECORD_NAME
+    record_duration=$RECORD_DURATION
+    record_bytes=$RECORD_BYTES
+    # The disk report: every worktree's cast, not just this one, so a phone
+    # filling up is visible before a launch fails on space (#182).
+    cast_total=$(record_disk_bytes)
+    if [ "$json" = 0 ] && [ -n "$record_name" ]; then
+        printf 'record=%s duration=%s bytes=%s\n' \
+            "$record_name" "${record_duration:--}" "${record_bytes:--}"
+    fi
+
+    if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        running=1
+        tty=$("$tmux" display-message -p -t "$session" '#{pane_tty}' 2>/dev/null || true)
+        # raw/canonical are known only when stty can read the tty. A missing
+        # tty, a missing stty or a tty stty cannot open stays unknown instead
+        # of claiming canonical input the tool never observed.
+        if [ -n "$tty" ]; then
+            stty=$(stty_bin 2>/dev/null || true)
+            if [ -n "$stty" ] && out=$("$stty" -a -F "$tty" 2>/dev/null); then
+                if printf '%s' "$out" | grep -q -- '-icanon'; then
+                    mode=raw
+                else
+                    mode=canonical
+                fi
+            fi
+        fi
+        evidence=$(classify_state "$name" "$window" "$source")
+        sstate=$(evidence_field "$evidence" state)
+        # Only a session that can still be idle has an idle time. The result
+        # file outranks every source, so `state` is the terminal answer even
+        # while the TUI process stays alive; `session_state` carries the same
+        # verdict on a branch that reports blocked and failed distinctly (#32).
+        if ! state_is_terminal "$state" && ! state_is_terminal "$sstate"; then
+            idle=$(idle_seconds "$name" || true)
+        fi
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$lines" 2>/dev/null || true)
+        # A parked turn says what it is waiting for and for how long (#266).
+        # The model, the position and the ETA come from the queue line; the
+        # age comes from the transition ledger's queueing run, because the
+        # pane redraws the position but never says when the wait began. This
+        # read happens before transition_observe, so the first sighting starts
+        # the clock at zero rather than leaving the age empty.
+        if [ "$sstate" = queueing ]; then
+            qmodel=$(evidence_field "$evidence" queue_model)
+            qposition=$(evidence_field "$evidence" queue_position)
+            qeta=$(evidence_field "$evidence" queue_eta_s)
+            transition_summary "$name"
+            qnow=$(date +%s)
+            if [ "$TRANSITION_LAST" = queueing ] &&
+                is_num "$TRANSITION_SINCE_TS" &&
+                [ "$TRANSITION_SINCE_TS" -gt 0 ]; then
+                qsince=$TRANSITION_SINCE
+                qseen=$((qnow - TRANSITION_SINCE_TS))
+            else
+                qsince=$(hour_iso "$qnow" 2>/dev/null || true)
+                qseen=0
+            fi
+            [ "$qseen" -ge 0 ] || qseen=0
+        fi
+        if [ "$json" = 0 ]; then
+            printf 'running=yes\ninput=%s\n' "$mode"
+            printf 'session_state=%s\n' "$sstate"
+            # The rule that claimed the pane is the evidence for the word, and
+            # `--explain` prints every check behind it (#257). Printed only
+            # when the pane produced the answer: a result file or a recorded
+            # refusal has no rule.
+            if [ "$source" = pane ]; then
+                local ev_rule_plain
+                ev_rule_plain=$(evidence_field "$evidence" rule)
+                [ -z "$ev_rule_plain" ] ||
+                    printf 'evidence=%s\n' "$ev_rule_plain"
+            fi
+            # A parked turn says what it is waiting for and how long it has
+            # been parked, so the queue is readable without --explain (#267,
+            # #266).
+            if [ "$sstate" = queueing ]; then
+                [ -z "$qmodel" ] || printf 'queue_model=%s\n' "$qmodel"
+                [ -z "$qposition" ] ||
+                    printf 'queue_position=%s\n' "$qposition"
+                [ -z "$qeta" ] || printf 'queue_eta_s=%s\n' "$qeta"
+                [ -z "$qsince" ] || printf 'queue_since=%s\n' "$qsince"
+                printf 'queue_seen_s=%s\n' "$qseen"
+            fi
+            if [ "$source" != pane ]; then
+                [ -z "$tstate" ] && [ -z "$tout" ] ||
+                    printf 'turn_state=%s\nturn_outcome=%s\n' "$tstate" "$tout"
+                [ -z "$conc_status" ] || printf 'concord_status=%s\n' "$conc_status"
+                [ -z "$conc_task" ] || printf 'concord_task=%s\n' "$conc_task"
+                [ "$conc_reason" = task ] ||
+                    printf 'concord=%s\n' "${conc_reason:-unknown}"
+            fi
+            [ "$explain" = 0 ] || print_explanation "$evidence"
+            [ -z "$idle" ] || printf 'idle_seconds=%s\n' "$idle"
+        fi
+    else
+        local sentence
+        if [ "$source" != pane ]; then
+            # Both files outlive the TUI, so a stopped session can still
+            # name its last turn and the task it was running; auto falls back
+            # to `missing` when neither has anything to say.
+            evidence=$(classify_state "$name" "$window" "$source")
+            sstate=$(evidence_field "$evidence" state)
+        else
+            sstate=missing
+            sentence=$(refusal_recorded "$wt")
+            # A recorded refusal outlives the session: start stops a refused
+            # launch, but status must keep saying refused until stop clears it.
+            if [ -n "$sentence" ]; then
+                sstate=refused
+                printf -v evidence 'state=%s\nsource=refusal\nrule=recorded-refusal\nmatched=%s\nwindow_lines=0\nwindow_sha256=\nstable_scans=0\ncheck: session (fb-%s): no\ncheck: recorded-refusal (%s): yes\npane_begin\npane_end\n' \
+                    "$sstate" "$sentence" "$name" "$REFUSAL_FILE"
+            else
+                printf -v evidence 'state=missing\nsource=pane\nrule=no-session\nmatched=\nwindow_lines=0\nwindow_sha256=\nstable_scans=0\ncheck: session (fb-%s): no\npane_begin\npane_end\n' \
+                    "$name"
+            fi
+        fi
+        if [ "$json" = 0 ]; then
+            printf 'running=no\nsession_state=%s\n' "$sstate"
+            if [ "$source" != pane ]; then
+                [ -z "$tstate" ] && [ -z "$tout" ] ||
+                    printf 'turn_state=%s\nturn_outcome=%s\n' "$tstate" "$tout"
+                [ -z "$conc_status" ] || printf 'concord_status=%s\n' "$conc_status"
+                [ -z "$conc_task" ] || printf 'concord_task=%s\n' "$conc_task"
+                [ "$conc_reason" = task ] ||
+                    printf 'concord=%s\n' "${conc_reason:-unknown}"
+            fi
+            [ "$explain" = 0 ] || print_explanation "$evidence"
+        fi
+    fi
+
+    # One ledger line per transition (#261). Only a live verdict is recorded:
+    # a stopped row's `missing` is not a transition of the session, and letting
+    # it overwrite `released` would erase the reason the session ended. The
+    # phrase is read back from the same ledger, never from a second pane read.
+    if [ "$running" = 1 ]; then
+        transition_observe "$name" "$session" "$sstate" \
+            "$(evidence_field "$evidence" rule)"
+    fi
+    transition_summary "$name"
+    tr_phrase=$(transition_phrase "$sstate")
+
+    # The paid hour behind `reuse` (#129): the account's admittedAt/expiresAt
+    # for a live session when the server answers, otherwise the window start
+    # recorded at the first proven submission. account_read is bounded by its
+    # own timeout and answers `unconfigured` without a token, so it can never
+    # hang a status or make one fail.
+    if [ "$running" = 1 ] && account_read; then
+        hour_window "$name" 1
+    else
+        hour_window "$name" 0
+    fi
+
+    # The hours reading is the live pane when it carries one, otherwise the
+    # ledger's last line with its age. A live read is what this run observed;
+    # a cached one is never printed without that age (#108).
+    if hours_read "$session" "$pane"; then
+        if [ "$HOURS_FRESH" = 1 ]; then
+            hours="hours=$HOURS_VALUE"
+        else
+            hours="hours=$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
+        fi
+    else
+        hours='hours=-'
+    fi
+    if [ "$json" = 0 ]; then
+        printf '%s\n' "$hours"
+        case "$HOUR_STATE" in
+            active)
+                printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_REMAINING" "$HOUR_SOURCE"
+                ;;
+            expired)
+                printf 'hour=expired ends_at=%s source=%s\n' \
+                    "$HOUR_ENDS_AT" "$HOUR_SOURCE"
+                ;;
+            *) printf 'hour=unknown\n' ;;
+        esac
+        if [ "$HOUR_DISAGREE" = 1 ]; then
+            printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
+                "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
+        fi
+        if [ "$running" = 1 ] && [ "$sstate" = released ] &&
+            [ "$(evidence_field "$evidence" rule)" != released-retry ]; then
+            # The released chooser cannot take a new message however much of
+            # the paid hour is left: its model slot is gone, and the next step
+            # is the retry, not a /new (#177). The re-admitting frame is a
+            # different row: reuse presses its Enter and then sends the /new
+            # brief (#258).
+            printf 'reuse=no reason=released hint=watch %s --retry-released\n' \
+                "$name"
+        else
+            case "$HOUR_STATE" in
+                active) printf 'reuse=yes remaining=%ss\n' "$HOUR_REMAINING" ;;
+                expired) printf 'reuse=no reason=expired\n' ;;
+                *) printf 'reuse=unknown reason=no-record\n' ;;
+            esac
+        fi
+    fi
+
+    last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
+    if [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]; then
+        dirty=yes
+    else
+        dirty=no
+    fi
+    if [ "$json" = 0 ]; then
+        printf 'commit=%s\n' "$last_commit"
+        printf 'dirty=%s\n' "$dirty"
+    fi
+
+    if [ "$no_gh" = 0 ]; then
+        local slug
+        slug=$(repo_slug || true)
+        if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --head "$branch" --state open \
+                --json number,url,title \
+                --jq '.[] | "pr=#\(.number) \(.url) \(.title)"' 2>/dev/null || true)
+            if [ -n "$prs" ]; then
+                if [ "$json" = 0 ]; then
+                    printf '%s\n' "$prs"
+                else
+                    pr_json=$(pr_json_array "$prs")
+                fi
+            else
+                if [ "$json" = 0 ]; then
+                    printf 'pr=none\n'
+                else
+                    pr_json='[]'
+                fi
+            fi
+        fi
+    fi
+
+    if [ "$json" = 0 ]; then
+        # --explain already dumped the classified window, so the tail is not
+        # repeated; without it the human view is unchanged.
+        [ "$explain" = 1 ] || [ -z "$pane" ] || printf '%s\n' "$pane"
+        return 0
+    fi
+
+    # The evidence object is additive: `rule` names the decision, `matched`
+    # the line behind it, and the hash names the window, so an unknown pane can
+    # be compared across scans. `unknown` remains the `state` placeholder for
+    # "no result file" as before; the pane classifier's unknown is
+    # `session_state`.
+    ev_source=$(evidence_field "$evidence" source)
+    ev_rule=$(evidence_field "$evidence" rule)
+    ev_matched=$(evidence_field "$evidence" matched)
+    ev_loser=$(evidence_field "$evidence" loser)
+    ev_loser_state=$(evidence_field "$evidence" loser_state)
+    ev_lines=$(evidence_field "$evidence" window_lines)
+    ev_sha=$(evidence_field "$evidence" window_sha256)
+    ev_scans=$(evidence_field "$evidence" stable_scans)
+
+    # `state` mirrors the human `state=` line, including its `unknown`
+    # placeholder; `result_state` is null when there is no result file at all,
+    # so a consumer can tell "nothing written yet" from "unusable state".
+    printf '{\n'
+    printf '  "name": %s,\n' "$(json_str "$name")"
+    printf '  "branch": %s,\n' "$(json_str "$branch")"
+    printf '  "worktree": %s,\n' "$(json_str "$wt")"
+    printf '  "session": %s,\n' "$(json_str "$session")"
+    printf '  "slot": %s,\n' "$([ "$slot_flag" = yes ] && printf true || printf false)"
+    printf '  "task": %s,\n' "$(json_nullable_str "$task_name")"
+    printf '  "generation": %s,\n' "$task_gen"
+    printf '  "state": %s,\n' "$(json_str "$state")"
+    printf '  "result_state": %s,\n' "$(json_nullable_str "$rstate")"
+    printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
+    printf '  "result_commit": %s,\n' "$(json_nullable_str "$result_commit")"
+    printf '  "result_tests": %s,\n' "$(json_nullable_str "$result_tests")"
+    printf '  "checks": %s,\n' "$(json_nullable_str "$result_checks")"
+    printf '  "checks_job": %s,\n' "$(json_nullable_str "$result_check_job")"
+    printf '  "result_check": %s,\n' "$(json_nullable_str "$check_val")"
+    printf '  "result_check_reason": %s,\n' "$(json_nullable_str "$check_reason")"
+    printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
+    printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
+    printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
+    printf '  "cast_total_bytes": %s,\n' "$(json_nullable_num "$cast_total")"
+    printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
+    printf '  "input": %s,\n' "$(json_str "$mode")"
+    printf '  "session_state": %s,\n' "$(json_str "$sstate")"
+    printf '  "turn_state": %s,\n' "$(json_nullable_str "$tstate")"
+    printf '  "turn_outcome": %s,\n' "$(json_nullable_str "$tout")"
+    printf '  "concord_status": %s,\n' "$(json_nullable_str "$conc_status")"
+    printf '  "concord_task": %s,\n' "$(json_nullable_str "$conc_task")"
+    printf '  "concord_reason": %s,\n' "$(json_nullable_str "$conc_reason")"
+    printf '  "idle_seconds": %s,\n' "$(json_nullable_num "$idle")"
+    printf '  "watcher": %s,\n' "$(json_nullable_str "$watcher")"
+    printf '  "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
+    printf '  "model": {\n'
+    printf '    "name": %s,\n' "$(json_nullable_str "$model_name")"
+    printf '    "hours": %s\n' "$(json_nullable_str "$model_hours")"
+    printf '  },\n'
+    printf '  "hours": {\n'
+    printf '    "value": %s,\n' "$(json_nullable_str "$HOURS_VALUE")"
+    printf '    "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
+    printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
+    printf '  },\n'
+    printf '  "hour": %s,\n' "$(hour_window_json)"
+    if [ "$running" = 1 ] && [ "$sstate" = released ] &&
+        [ "${ev_rule:-}" != released-retry ]; then
+        printf '  "reuse": {"verdict": "no", "reason": "released", "remaining_seconds": null},\n'
+    else
+        printf '  "reuse": %s,\n' "$(hour_reuse_json)"
+    fi
+    printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
+    printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
+    printf '  "pr": %s,\n' "$pr_json"
+    printf '  "evidence": {\n'
+    printf '    "source": %s,\n' "$(json_nullable_str "$ev_source")"
+    printf '    "rule": %s,\n' "$(json_nullable_str "$ev_rule")"
+    printf '    "matched": %s,\n' "$(json_nullable_str "$ev_matched")"
+    printf '    "loser": %s,\n' "$(json_nullable_str "$ev_loser")"
+    printf '    "loser_state": %s,\n' "$(json_nullable_str "$ev_loser_state")"
+    printf '    "window_lines": %s,\n' "$(json_nullable_num "$ev_lines")"
+    printf '    "window_sha256": %s,\n' "$(json_nullable_str "$ev_sha")"
+    printf '    "stable_scans": %s\n' "$(json_nullable_num "$ev_scans")"
+    printf '  },\n'
+    # The queue's own evidence (#266), null unless the pane is queued: the
+    # five fields a parked turn is known by, with the age the ledger gives it.
+    if [ "$sstate" = queueing ]; then
+        printf '  "queue": {"model": %s, "position": %s, "eta_s": %s, "since": %s, "seen_s": %s},\n' \
+            "$(json_nullable_str "$qmodel")" \
+            "$(json_nullable_str "$qposition")" \
+            "$(json_nullable_num "$qeta")" \
+            "$(json_nullable_str "$qsince")" "$(json_nullable_num "$qseen")"
+    else
+        printf '  "queue": null,\n'
+    fi
+    # The transition ledger's view of the same session (#261), additive: the
+    # last state it recorded, when that run began, how many times it entered
+    # it, the last three entries and the dashboard's one-line phrase. All are
+    # null/[] for a session the ledger has never seen.
+    tr_json=$(transition_tail_json "$name" 3)
+    printf '  "since": %s,\n' "$(json_nullable_str "$TRANSITION_SINCE")"
+    printf '  "attempts": %s,\n' "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+    printf '  "transitions": %s,\n' "$tr_json"
+    printf '  "phrase": %s,\n' "$(json_nullable_str "$tr_phrase")"
+    printf '  "pane": %s\n' "$(json_nullable_str "$pane")"
+    printf '}\n'
+}
+

@@ -265,7 +265,6 @@ suite_area_src() {
     # one per line, or `pair` when every area reads it. A part the table does
     # not name is `pair`, so a new part is never silently left unchecked.
     case ${1#src/} in
-        00-head.sh) printf 'pair\n' ;;
         10-argv.sh) printf 'cli-json\n' ;;
         11-completion.sh) printf 'completion\n' ;;
         20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
@@ -278,11 +277,19 @@ suite_area_src() {
         78-picker.sh) printf 'model-choice\n' ;;
         79-model-key.sh) printf 'model-choice\n' ;;
         80-mirror.sh) printf 'snapshot-gui\n' ;;
-        85-start.sh) printf 'lifecycle-sessions readiness-submission record model-choice replay\n' ;;
-        88-views.sh) printf 'cli-json state-evidence lifecycle-sessions hours model-choice replay\n' ;;
-        90-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery\n' ;;
+        81-cast.sh) printf 'record replay\n' ;;
+        82-claims.sh) printf 'lifecycle-sessions readiness-submission\n' ;;
+        83-start.sh) printf 'lifecycle-sessions readiness-submission model-choice\n' ;;
+        84-resume.sh) printf 'lifecycle-sessions\n' ;;
+        85-status.sh) printf 'cli-json state-evidence lifecycle-sessions model-choice replay\n' ;;
+        86-list.sh) printf 'cli-json state-evidence lifecycle-sessions\n' ;;
+        87-sessions.sh) printf 'state-evidence lifecycle-sessions hours\n' ;;
+        88-hours.sh) printf 'hours model-choice\n' ;;
+        89-models.sh) printf 'model-choice hours\n' ;;
+        91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
-        94-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;
+        93-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;
+        94-lifecycle.sh) printf 'reuse lifecycle-sessions send-model queue tail released recovery\n' ;;
         95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
         99-dispatch.sh) printf 'cli-json\n' ;;

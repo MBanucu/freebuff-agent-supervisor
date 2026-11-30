@@ -172,6 +172,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `src/85-start.sh`, `src/88-views.sh` and `src/94-send.sh` are split into
+  topic parts — the session cast, claims, start and resume; status, list,
+  sessions, hours and models; the input commands and the lifecycle actor — so
+  changing one command reads one part instead of a 2,500-line file. A pure
+  move: no function body changed, the regenerated map and table name the new
+  parts, and `--changed` maps each of them to the areas that tested the old
+  part (#353).
+
 - The runtime and distribution decision is recorded in
   [`docs/runtime.md`](docs/runtime.md): one Go multicall binary, read paths
   first, with the bash artifact kept as the oracle and the shipped tool until

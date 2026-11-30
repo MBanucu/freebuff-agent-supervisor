@@ -28,7 +28,7 @@ the repository root), then as `spawn-freebuff-agent` on `PATH`.
 
 ## What is ported
 
-- **`export --format json`** — the `python3` renderer in `src/89-export.sh` with
+- **`export --format json`** — the `python3` renderer in `src/90-export.sh` with
   no Python: the same normalised messages (`role`, `variant`, `timestamp`,
   `content`, `blocks`, `raw` for an unknown variant), the same `--all` wrapper,
   the same exit codes (3/4/5/6), the same `state=partial` retry, the same

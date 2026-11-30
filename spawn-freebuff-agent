@@ -90,7 +90,7 @@
 #     model_key_ensure, model_key_take, model_key_put_back, brief_jitter_max
 #   the issue mirror [src/80-mirror.sh]
 #     gh_state_color, gh_state_status, gh_state
-#   the session cast [src/85-start.sh]
+#   the session cast [src/81-cast.sh]
 #     asciinema_bin, record_ns_now, record_time, asciinema_v2
 #     record_mode_resolve, record_geometry, record_header, record_write_state
 #     record_state, record_log, record_detach, record_annotate_result
@@ -98,25 +98,32 @@
 #     record_writer_pid_set, record_writer_pid_clear, record_writer_stop
 #     record_writer, record_cast_read, record_cast_text, record_disk_bytes
 #     record_mtime
-#   claims [src/85-start.sh]
+#   claims [src/82-claims.sh]
 #     claims_bin, claims_paths_parse, claims_claimant, claims_check
 #     claims_task_note, claims_changed_files, claims
-#   start [src/85-start.sh]
+#   start [src/83-start.sh]
 #     start
-#   resume [src/85-start.sh]
+#   resume [src/84-resume.sh]
 #     worktree_has_own_commits, resume
-#   status, list and sessions [src/88-views.sh]
+#   status [src/85-status.sh]
 #     launch_branch, launch_base, launch_pr_base, worktree_branch
-#     print_explanation, status, list_agents, watcher_state, live_sessions
-#     live_session_count, booting_session_count, finished_live
-#     finished_live_names, phase_set, refs_load, ref_sha, ref_resolve
-#     sessions_done_checks, sessions_table, sessions_hours_ledger
-#     sessions_hours, sessions_hour_window, sessions, hours, models
-#   export [src/89-export.sh]
+#     print_explanation, status
+#   list [src/86-list.sh]
+#     list_agents
+#   sessions [src/87-sessions.sh]
+#     watcher_state, live_sessions, live_session_count, booting_session_count
+#     finished_live, finished_live_names, phase_set, refs_load, ref_sha
+#     ref_resolve, sessions_done_checks, sessions_table, sessions_hours_ledger
+#     sessions_hours, sessions_hour_window, sessions
+#   hours [src/88-hours.sh]
+#     hours
+#   models [src/89-models.sh]
+#     models
+#   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
 #     chat_meta_mtime, chat_latest, chat_message_count, export_fail
 #     export_raw, export_chat
-#   watch, autostop, notify, reap and gc [src/90-watch.sh]
+#   watch, autostop, notify, reap and gc [src/91-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
 #     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field_into
 #     monitor_field, monitor_history, monitor_record, monitor_print
@@ -128,10 +135,10 @@
 #     monitor
 #   the GUI [src/92-gui.sh]
 #     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
-#   attach, tail, send and stop [src/94-send.sh]
+#   attach, tail, send and stop [src/93-send.sh]
 #     attach, tail_session, worktree_issue, queue_leave, hours_leave
 #     queue_policy
-#   the lifecycle actor (#258) [src/94-send.sh]
+#   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
 #     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
 #   replay: the cast index and its seek [src/95-replay.sh]
@@ -8957,8 +8964,8 @@ resume() {
     gh_state "$wt" working "🤖 **subagent resumed** — session \`$session\` continues branch \`$branch\` in \`.worktrees/$name\`; \`spawn-freebuff-agent status $name\` is the local view."
 }
 
-# ---- status, list and sessions ----
-# The three read views and the inventory helpers they share.
+# ---- status ----
+# The status view: the launch helpers it reads and its own JSON emitter.
 launch_branch() {
     # launch_branch WORKTREE -> the branch the launch recorded, or empty.
     # `.supervisor-gh` is written by start when gh sync is on; `.task.md`
@@ -9596,6 +9603,8 @@ status() {
     printf '}\n'
 }
 
+# ---- list ----
+# The inventory: worktrees, their branches and their live sessions.
 list_agents() {
     local wt name branch session tmux running state idle activity now idle_secs
     local orphans="" orphan
@@ -9648,6 +9657,9 @@ list_agents() {
     [ -z "$orphans" ] || note "orphans=$orphans (no worktree; see sessions)"
 }
 
+# ---- sessions ----
+# The session inventory: watcher state, live and finished sessions, refs and
+# the table status, sessions, hours and the GUI read.
 watcher_state() {
     # watcher_state WORKTREE -> pid:N when the recorded autostop is alive,
     # dead when it was recorded but has gone, - when no watcher ever started
@@ -11154,6 +11166,8 @@ sessions() {
         done
     fi
 }
+# ---- hours ----
+# The remaining hour budget of one session or the account.
 hours() {
     # hours [NAME] [--source pane|account] [--json] -> the remaining hour
     # budget. The default source is a live pane and stays the default until
@@ -11266,6 +11280,8 @@ hours() {
     exit 2
 }
 
+# ---- models ----
+# The models the client offers, free or paid.
 models() {
     # models [NAME] [--free] [--json] [--source pane|account] -> the models the
     # client offers. The pane source is the default: the client has no catalog

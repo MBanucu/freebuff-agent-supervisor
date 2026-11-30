@@ -35,12 +35,20 @@ PARTS=(
     78-picker.sh
     79-model-key.sh
     80-mirror.sh
-    85-start.sh
-    88-views.sh
-    89-export.sh
-    90-watch.sh
+    81-cast.sh
+    82-claims.sh
+    83-start.sh
+    84-resume.sh
+    85-status.sh
+    86-list.sh
+    87-sessions.sh
+    88-hours.sh
+    89-models.sh
+    90-export.sh
+    91-watch.sh
     92-gui.sh
-    94-send.sh
+    93-send.sh
+    94-lifecycle.sh
     95-replay.sh
     96-finish.sh
     97-pool.sh

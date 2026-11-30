@@ -77,12 +77,20 @@ shebang, the map and the constants and has no banner of its own).
 | `78-picker.sh` | the model picker |
 | `79-model-key.sh` | the client's global model key |
 | `80-mirror.sh` | the issue mirror |
-| `85-start.sh` | the session cast; claims; start; resume |
-| `88-views.sh` | status, list and sessions |
-| `89-export.sh` | export |
-| `90-watch.sh` | watch, autostop, notify, reap and gc |
+| `81-cast.sh` | the session cast |
+| `82-claims.sh` | claims |
+| `83-start.sh` | start |
+| `84-resume.sh` | resume |
+| `85-status.sh` | status |
+| `86-list.sh` | list |
+| `87-sessions.sh` | sessions |
+| `88-hours.sh` | hours |
+| `89-models.sh` | models |
+| `90-export.sh` | export |
+| `91-watch.sh` | watch, autostop, notify, reap and gc |
 | `92-gui.sh` | the GUI |
-| `94-send.sh` | attach, tail, send and stop; the lifecycle actor (#258) |
+| `93-send.sh` | attach, tail, send and stop |
+| `94-lifecycle.sh` | the lifecycle actor (#258) |
 | `95-replay.sh` | replay: the cast index and its seek |
 | `96-finish.sh` | finish; rebase; land |
 | `97-pool.sh` | the slot pool |
@@ -108,8 +116,8 @@ The tool is one shipped file built from `src/`, so a subcommand touches four
 places:
 
 1. **The function.** Add `cmdname() { ... }` beside the related functions in
-   the part that owns the area (`src/85-start.sh`, `src/88-views.sh`,
-   `src/89-export.sh`, `src/94-send.sh`, ...), then run `./build.sh`. The
+   the part that owns the area (`src/83-start.sh`, `src/85-status.sh`,
+   `src/90-export.sh`, `src/93-send.sh`, ...), then run `./build.sh`. The
    function map is generated from the banners, so the new function appears in
    it with no second edit; parse flags with the same `while [ $# -gt 0 ]` /
    `case` shape as its neighbours, reject unknown flags with `die`, and keep
@@ -274,11 +282,19 @@ change this table too. A part the table does not name is `pair`.
 | `78-picker.sh` | `model-choice` |
 | `79-model-key.sh` | `model-choice` |
 | `80-mirror.sh` | `snapshot-gui` |
-| `85-start.sh` | `lifecycle-sessions readiness-submission record model-choice replay` |
-| `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice replay` |
-| `90-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery` |
+| `81-cast.sh` | `record replay` |
+| `82-claims.sh` | `lifecycle-sessions readiness-submission` |
+| `83-start.sh` | `lifecycle-sessions readiness-submission model-choice` |
+| `84-resume.sh` | `lifecycle-sessions` |
+| `85-status.sh` | `cli-json state-evidence lifecycle-sessions model-choice replay` |
+| `86-list.sh` | `cli-json state-evidence lifecycle-sessions` |
+| `87-sessions.sh` | `state-evidence lifecycle-sessions hours` |
+| `88-hours.sh` | `hours model-choice` |
+| `89-models.sh` | `model-choice hours` |
+| `91-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
-| `94-send.sh` | `reuse lifecycle-sessions send-model queue tail recovery` |
+| `93-send.sh` | `reuse lifecycle-sessions send-model queue tail recovery` |
+| `94-lifecycle.sh` | `reuse lifecycle-sessions send-model queue tail released recovery` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |
