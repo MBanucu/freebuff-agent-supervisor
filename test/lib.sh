@@ -248,7 +248,7 @@ suite_lock_release() {
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released tail brief-refusals readiness-submission wait-actions hours
     model-choice monitor reuse record replay export finish pool suite-lock
-    runner-areas send-model queue recovery completion)
+    runner-areas send-model queue recovery wait completion)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -286,7 +286,7 @@ suite_area_src() {
         87-sessions.sh) printf 'state-evidence lifecycle-sessions hours\n' ;;
         88-hours.sh) printf 'hours model-choice\n' ;;
         89-models.sh) printf 'model-choice hours\n' ;;
-        91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery\n' ;;
+        91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery wait\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
         93-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;
         94-lifecycle.sh) printf 'reuse lifecycle-sessions send-model queue tail released recovery\n' ;;

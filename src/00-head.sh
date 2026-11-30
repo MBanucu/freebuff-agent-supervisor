@@ -125,14 +125,14 @@
 #     export_raw, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
-#     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field_into
-#     monitor_field, monitor_history, monitor_record, monitor_print
-#     monitor_append, monitor_first_seen, monitor_window, monitor_evidence
-#     redact_escape, redact_text, redact_window, state_issue_note
-#     state_issue_ledger, state_issue_known, state_issue_record
-#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps
-#     state_issue_version, state_issue_body, state_issue_file, monitor_scan
-#     monitor
+#     probe_state, wait_terminal, wait_code, wait_worst, wait_for, autostop
+#     warm_wait, notify, warm_evict_one, gc, monitor_field_into, monitor_field
+#     monitor_history, monitor_record, monitor_print, monitor_append
+#     monitor_first_seen, monitor_window, monitor_evidence, redact_escape
+#     redact_text, redact_window, state_issue_note, state_issue_ledger
+#     state_issue_known, state_issue_record, state_issue_ignored
+#     state_issue_ignore_add, state_issue_known_fps, state_issue_version
+#     state_issue_body, state_issue_file, monitor_scan, monitor
 #   the GUI [src/92-gui.sh]
 #     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
 #   attach, tail, send and stop [src/93-send.sh]

@@ -711,6 +711,19 @@ hour ends and then stops it, so the hold cannot outlive the hour it was kept
 for. `start --auto-stop` runs it detached, with `--keep-warm` when the launch
 had it.
 
+`wait` is the blocking form without a watcher: `wait NAME [NAME...]` returns
+when every named session is over (`--any` returns on the first), with `done` as
+0, `blocked` 3, `failed` 4, a session that is gone 5, a `--timeout` 2 and a
+usage error 1, and it prints one `name=... state=... elapsed=...s result=...`
+line per session at the end (`--json` for an object, `--quiet` for nothing on
+success). A resting pane with no `.agent-result` is an agent between turns,
+never a finish. It creates, sends to and stops nothing, needs no tty or tmux
+client, and never calls a released pane done, so it is safe in a script:
+
+```bash
+spawn-freebuff-agent wait t355-runtime --timeout 600 || echo "not done: $?"
+```
+
 `claims` is the CI or pre-push form of the same guard: it maps the changed
 files (the diff against `--base`, default `origin/main` then `main`, plus the
 index, worktree and untracked files) to `concord check`, or checks the FILES

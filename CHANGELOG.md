@@ -172,6 +172,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `wait NAME [NAME...]` blocks until the named sessions are over instead of
+  guessing from a pane: `done` is 0, `blocked` 3, `failed` 4, a session that is
+  gone 5, a `--timeout` 2 and a usage error 1, with `--any` returning on the
+  first and `--all` (the default) reporting the worst of them. A resting prompt
+  with no `.agent-result` is an agent between turns, so it is never a finish.
+  It creates, sends to and stops nothing, needs no tty or tmux client, and
+  prints one `name=… state=… elapsed=…s result=…` line per session at the end
+  (`--json` for the object, `--verbose` for a line per poll, `--quiet` for
+  nothing on success). `watch` keeps its idle window and exit codes and says in
+  its help that `wait` supersedes its state follow (#28).
+
 - `src/85-start.sh`, `src/88-views.sh` and `src/94-send.sh` are split into
   topic parts — the session cast, claims, start and resume; status, list,
   sessions, hours and models; the input commands and the lifecycle actor — so

@@ -329,6 +329,210 @@ watch() {
         "$RELEASED_RETRY_BACKOFF" "$queue_wait"
 }
 
+probe_state() {
+    # probe_state NAME -> PROBE_STATE and PROBE_RESULT. The state is the one
+    # `status` reports (session_state), so a wait can never disagree with it;
+    # the result is what `.agent-result` says, empty when the session wrote
+    # none. One read per name per poll, the same pane read status makes.
+    local name=$1 wt
+    wt="$ROOT/.worktrees/$name"
+    PROBE_STATE=$(session_state "$name")
+    PROBE_RESULT=$(result_state "$wt")
+}
+
+wait_terminal() {
+    # wait_terminal STATE -> 0 when a wait may end on it. That is
+    # state_is_terminal's set (done, blocked, failed) plus `missing`: a session
+    # that is gone can never finish, so waiting on it would only spend the
+    # timeout. `idle` is deliberately absent. A resting prompt with no
+    # .agent-result is an agent between turns, and calling that finished is
+    # the bug this tool exists to fix (#28).
+    state_is_terminal "${1:-}" || [ "${1:-}" = missing ]
+}
+
+wait_code() {
+    # wait_code OUTCOME -> the exit status the wait contract names: 0 done,
+    # 3 blocked, 4 failed, 5 missing and 2 timeout. A wait that ends without
+    # a terminal state ended on the clock, so anything else is that code.
+    case "${1:-}" in
+        done) return 0 ;;
+        blocked) return 3 ;;
+        failed) return 4 ;;
+        missing) return 5 ;;
+        *) return 2 ;;
+    esac
+}
+
+wait_worst() {
+    # wait_worst STATE... -> the one word an --all wait reports. A definite
+    # failure outranks a run waiting on input, which outranks a session that
+    # is gone; only an all-done set is `done`. The order is the contract, not
+    # the order the sessions were named in, so a mixed set cannot report the
+    # last one it happened to look at.
+    local state blocked=0 missing=0
+    for state in "$@"; do
+        case "$state" in
+            failed) printf 'failed'; return 0 ;;
+            blocked) blocked=1 ;;
+            missing) missing=1 ;;
+        esac
+    done
+    if [ "$blocked" = 1 ]; then
+        printf 'blocked'
+    elif [ "$missing" = 1 ]; then
+        printf 'missing'
+    else
+        printf 'done'
+    fi
+}
+
+wait_for() {
+    # wait_for NAME [NAME...] [--timeout N] [--interval N] [--any] [--all]
+    #           [--json] [--quiet] [--verbose] -> block until the named
+    # sessions are over. --all is the default: every session must be terminal.
+    # --any returns on the first, and the exit status is the state that ended
+    # the wait. --timeout bounds the whole wait, not each session (0, the
+    # default, waits without a bound).
+    #
+    # Observation only, on purpose: it creates, sends to and stops nothing,
+    # needs no tty and no tmux client, and writes no evidence. A pane is read
+    # through probe_state, the same single read watch_run polls with; the two
+    # loops differ only where their contracts do (watch's idle window and
+    # released-session retry are not part of a wait), and `watch` keeps its own
+    # exit codes for existing callers.
+    local timeout=0 interval=5 any=0 json=0 quiet=0 verbose=0
+    local n i name start now elapsed remaining pending ended=-1 timed_out=0
+    local outcome rc=0
+    local names=() states=() results=() outcomes=() waited=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --timeout) timeout=${2:-}; shift 2 ;;
+            --interval) interval=${2:-}; shift 2 ;;
+            --any) any=1; shift ;;
+            --all) any=0; shift ;;
+            --json) json=1; shift ;;
+            --quiet) quiet=1; shift ;;
+            --verbose) verbose=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "wait: unsupported argument: $1" ;;
+            *) names+=("$1"); shift ;;
+        esac
+    done
+    [ ${#names[@]} -gt 0 ] || die "wait: at least one NAME is required"
+    for name in "${names[@]}"; do
+        valid_name "$name" || die "wait: invalid name: $name"
+    done
+    is_num "$timeout" || die "wait: --timeout must be a number"
+    is_num "$interval" || die "wait: --interval must be a number"
+
+    n=${#names[@]}
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        states[$i]=''
+        results[$i]=''
+        outcomes[$i]=''
+        waited[$i]=''
+        i=$((i + 1))
+    done
+
+    start=$(date +%s)
+    while :; do
+        now=$(date +%s)
+        pending=0
+        i=0
+        while [ "$i" -lt "$n" ]; do
+            probe_state "${names[$i]}"
+            states[$i]=$PROBE_STATE
+            results[$i]=$PROBE_RESULT
+            if [ -z "${outcomes[$i]}" ] && wait_terminal "$PROBE_STATE"; then
+                outcomes[$i]=$PROBE_STATE
+                waited[$i]=$((now - start))
+            fi
+            # A session that is already over keeps the moment it ended; only
+            # one that has not is still being waited on.
+            [ -n "${outcomes[$i]}" ] || pending=$((pending + 1))
+            i=$((i + 1))
+        done
+        if [ "$verbose" = 1 ] && [ "$json" = 0 ]; then
+            i=0
+            while [ "$i" -lt "$n" ]; do
+                note "name=${names[$i]} state=${states[$i]} elapsed=$((now - start))s result=${results[$i]:--}"
+                i=$((i + 1))
+            done
+        fi
+        if [ "$any" = 1 ]; then
+            i=0
+            while [ "$i" -lt "$n" ]; do
+                if [ -n "${outcomes[$i]}" ]; then
+                    ended=$i
+                    break
+                fi
+                i=$((i + 1))
+            done
+            [ "$ended" -lt 0 ] || break
+        elif [ "$pending" -eq 0 ]; then
+            break
+        fi
+        if [ "$timeout" -gt 0 ]; then
+            elapsed=$((now - start))
+            if [ "$elapsed" -ge "$timeout" ]; then
+                timed_out=1
+                break
+            fi
+            # The last sleep ends on the deadline rather than after it, so a
+            # timeout shorter than --interval still returns on time.
+            remaining=$((timeout - elapsed))
+            [ "$remaining" -ge "$interval" ] || interval=$remaining
+        fi
+        [ "$interval" -le 0 ] || sleep "$interval"
+    done
+    elapsed=$(( $(date +%s) - start ))
+
+    if [ "$timed_out" = 1 ]; then
+        outcome=timeout
+    elif [ "$any" = 1 ]; then
+        outcome=${outcomes[$ended]}
+    else
+        outcome=$(wait_worst ${outcomes[@]+"${outcomes[@]}"})
+    fi
+    wait_code "$outcome" || rc=$?
+
+    # One report at the end, never one per poll (only --verbose does that): a
+    # wait in a log is the answer, not a heartbeat.
+    if [ "$quiet" = 0 ] || [ "$rc" -ne 0 ]; then
+        if [ "$json" = 1 ]; then
+            printf '{\n'
+            printf '  "outcome": %s,\n' "$(json_str "$outcome")"
+            printf '  "waited_seconds": %s,\n' "$elapsed"
+            printf '  "sessions": ['
+            i=0
+            while [ "$i" -lt "$n" ]; do
+                [ "$i" -eq 0 ] || printf ','
+                printf '\n    {"name": %s, "state": %s, "result": %s' \
+                    "$(json_str "${names[$i]}")" \
+                    "$(json_str "${states[$i]}")" \
+                    "$(json_nullable_str "${results[$i]}")"
+                printf ', "worktree": %s' \
+                    "$([ -d "$ROOT/.worktrees/${names[$i]}" ] && printf '"yes"' || printf '"missing"')"
+                printf ', "waited_seconds": %s, "outcome": %s}' \
+                    "${waited[$i]:-$elapsed}" \
+                    "$(json_nullable_str "${outcomes[$i]}")"
+                i=$((i + 1))
+            done
+            printf '\n  ]\n}\n'
+        else
+            i=0
+            while [ "$i" -lt "$n" ]; do
+                note "name=${names[$i]} state=${states[$i]} elapsed=${waited[$i]:-$elapsed}s result=${results[$i]:--}"
+                i=$((i + 1))
+            done
+        fi
+    fi
+    return "$rc"
+}
+
+
+
 autostop() {
     local name="" idle=120 poll=5 timeout=0 keep_warm=0 rc=0
     while [ $# -gt 0 ]; do

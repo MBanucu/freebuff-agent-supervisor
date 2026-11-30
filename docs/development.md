@@ -31,6 +31,7 @@ starts a real agent.
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
+| `test/wait.sh` | Area: `wait` — blocking on one or many sessions, the exit code each state deserves (0/3/4/5/2/1), `--any`, the timeout and the JSON rows (#28). |
 | `test/hours.sh` | Area: the remaining hour budget, read from a live pane or the account API, and the paid-hour window behind `reuse`. |
 | `test/model-choice.sh` | Area: the `/model` picker — `start --model`, its scroll search, `models` (pane or account source), and the client's global model key it writes. |
 | `test/queue.sh` | Area: the bounded capacity-queue policy (#269) — the ETA short-circuit, the ledger's two-switch budget and its exhausted verdict, the zero-keys rules, `watch`'s own queue line over the `queueing` fixture (#270), and the launch's clean-model preference. |
