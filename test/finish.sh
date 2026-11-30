@@ -52,6 +52,10 @@ if [ "${1:-}" = --check ]; then
     printf 'build=stale\n' >&2
     exit 1
 fi
+# A region the build owns, like src/00-head.sh's map block (#139): a rebuild
+# rewrites it, so a branch rebased over a conflict there has it dirty while
+# the artifact looks right.
+cat "$here/part.sh" >"$here/gen.txt"
 cat "$here/part.sh" >"$here/spawn-freebuff-agent"
 printf 'build=ok out=%s\n' "$here/spawn-freebuff-agent"
 SH
@@ -60,6 +64,7 @@ SH
     # rebase fixture exercises the real path and not a stand-in.
     printf 'v1\n' >"$finish_root/part.sh"
     printf 'v1\n' >"$finish_root/spawn-freebuff-agent"
+    printf 'v1\n' >"$finish_root/gen.txt"
     # A minimal harness and two areas, so finish runs the same
     # `. test/lib.sh && . test/<area>.sh` shape the delivered tool runs while
     # the fixture stays free of any recursion into this suite.
@@ -74,7 +79,7 @@ check() {
 SH
     printf 'check true\ncheck test 1 -eq 1\n' >"$finish_root/test/sample.sh"
     printf 'check false\n' >"$finish_root/test/flaky.sh"
-    git -C "$finish_root" add build.sh part.sh spawn-freebuff-agent test
+    git -C "$finish_root" add build.sh part.sh spawn-freebuff-agent gen.txt test
     git -C "$finish_root" commit -qm 'test: fixture'
     git -C "$finish_root" update-ref refs/remotes/origin/main refs/heads/main
     git -C "$finish_root" push -q origin main
@@ -442,6 +447,11 @@ check test "$(git -C "$finish_wt" log -1 --pretty=%s)" = \
     'chore: rebuild the artifact (#178)'
 check test "$(cat "$finish_wt/part.sh")" = 'resolved'
 check cmp -s "$finish_wt/spawn-freebuff-agent" "$finish_wt/part.sh"
+# The region the build rewrote rides in the commit with the artifact instead
+# of being left dirty for the next CI --check to call stale (#339).
+check contains "$(git -C "$finish_wt" show --name-only --pretty=format: HEAD)" 'gen.txt'
+check contains "$(git -C "$finish_wt" show --name-only --pretty=format: HEAD)" 'spawn-freebuff-agent'
+check cmp -s "$finish_wt/gen.txt" "$finish_wt/part.sh"
 check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
 
 # ---- rebase: a dirty path that is not the artifact is named, not overwritten ----
