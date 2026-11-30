@@ -218,9 +218,9 @@ change this table too. A part the table does not name is `pair`.
 | `80-mirror.sh` | `snapshot-gui` |
 | `85-start.sh` | `lifecycle-sessions readiness-submission record model-choice replay` |
 | `88-views.sh` | `cli-json state-evidence lifecycle-sessions hours model-choice replay` |
-| `90-watch.sh` | `released monitor state-evidence lifecycle-sessions` |
+| `90-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
-| `94-send.sh` | `reuse lifecycle-sessions send-model queue tail` |
+| `94-send.sh` | `reuse lifecycle-sessions send-model queue tail recovery` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |

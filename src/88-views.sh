@@ -447,10 +447,13 @@ status() {
             printf 'hour_disagree=yes local_started_at=%s local_ends_at=%s\n' \
                 "${HOUR_LOCAL_STARTED_AT:--}" "${HOUR_LOCAL_ENDS_AT:--}"
         fi
-        if [ "$running" = 1 ] && [ "$sstate" = released ]; then
-            # A released pane cannot take a new message however much of the
-            # paid hour is left: the session's model slot is gone, and the
-            # next step is the retry, not a /new (#177).
+        if [ "$running" = 1 ] && [ "$sstate" = released ] &&
+            [ "$(evidence_field "$evidence" rule)" != released-retry ]; then
+            # The released chooser cannot take a new message however much of
+            # the paid hour is left: its model slot is gone, and the next step
+            # is the retry, not a /new (#177). The re-admitting frame is a
+            # different row: reuse presses its Enter and then sends the /new
+            # brief (#258).
             printf 'reuse=no reason=released hint=watch %s --retry-released\n' \
                 "$name"
         else
@@ -558,7 +561,8 @@ status() {
     printf '    "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
     printf '  },\n'
     printf '  "hour": %s,\n' "$(hour_window_json)"
-    if [ "$running" = 1 ] && [ "$sstate" = released ]; then
+    if [ "$running" = 1 ] && [ "$sstate" = released ] &&
+        [ "${ev_rule:-}" != released-retry ]; then
         printf '  "reuse": {"verdict": "no", "reason": "released", "remaining_seconds": null},\n'
     else
         printf '  "reuse": %s,\n' "$(hour_reuse_json)"

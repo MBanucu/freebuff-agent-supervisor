@@ -258,6 +258,12 @@ turn_began() {
     # is in flight, so it is proof that the input was submitted.
     local chrome
     chrome=$(printf '%s\n' "$1" | tail -n 12)
+    # A released frame can draw the composer too, but its Enter belongs to the
+    # recovery, not to a turn already in flight (#258). Do not let the
+    # mid-turn composer sentence hide that.
+    if printf '%s\n' "$chrome" | grep -qiE "$RELEASED_OVERLAY_RE"; then
+        return 1
+    fi
     if printf '%s\n' "$chrome" | grep -qiE "$BUSY_RE"; then
         return 0
     fi

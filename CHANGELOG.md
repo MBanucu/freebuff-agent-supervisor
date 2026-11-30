@@ -88,6 +88,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- One transition table and one bounded actor now drive a lifecycle pane in
+  `send`, `watch --retry-released` and `reuse`: an idle composer takes the
+  message, the re-admitting released frame takes Enter then the message, and
+  the released chooser, picker, hours/concurrent refusal, queue and working
+  turn take no key that would spend hours or take over a session. `send` and
+  `reuse` now recover the re-admitting frame themselves instead of refusing
+  it, and `watch` reports the state it reached with
+  `state=released-retry attempts=N/M verdict=exhausted` on a spent budget
+  (#258).
 - The brief a subagent is given sends it to CI for the full pair: run the areas
   the change touches (`--changed`, the selection a pull request's CI re-runs),
   commit, push, open the PR and read its checks, instead of spending the
