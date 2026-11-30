@@ -605,6 +605,27 @@ check contains "$(cat "$TMP/start.out")" "checked out in $TMP/holder"
 check contains "$(cat "$TMP/start.out")" 'Nothing was created.'
 check test ! -e "$REPO/.worktrees/test-left"
 
+# A name that already has a worktree is refused before the plan, on --dry-run
+# too, and the refusal names the branch that worktree is really on (#375):
+# the plan used to print `branch=<requested>` and exit 0, while a real start
+# died on stderr, so a dispatch looked like it had worked on a branch it
+# never touched.
+git -C "$REPO" worktree add "$REPO/.worktrees/reuse-holder" -b test/reused \
+    >/dev/null 2>&1 || true
+if "$TOOL" --root "$REPO" start --issue 1003 --name reuse-holder \
+    --branch test/other --title T --url U --dry-run \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'worktree already exists'
+check contains "$(cat "$TMP/start.out")" 'on branch test/reused'
+check contains "$(cat "$TMP/start.out")" 'not the requested test/other'
+check contains "$(cat "$TMP/start.out")" 'Nothing was created.'
+check test -z "$(grep '^session=' "$TMP/start.out" || true)"
+check test -z "$(grep '^branch=' "$TMP/start.out" || true)"
+git -C "$REPO" worktree remove --force "$REPO/.worktrees/reuse-holder" \
+    >/dev/null 2>&1 || true
+git -C "$REPO" branch -D test/reused >/dev/null 2>&1 || true
+
 # a launch that never takes input is stopped; the worktree is kept
 if "$TOOL" --root "$REPO" start --issue 1001 --name test-dead \
     --branch test/dead --title T --url U >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
