@@ -1098,6 +1098,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                     and change nothing
       --json        emit one JSON object instead of the key=value line
 
+  spawn-freebuff-agent rebase NAME [--base REF] [--no-build] [--json]
+      Replay a worktree's branch onto its base, without a vendor session: the
+      base is `origin/REF` when it resolves (else REF), defaulting to the one
+      the brief names, else main. The generated artifact is dropped when it
+      is the only dirty path, because a rebuild is not work and `git rebase`
+      refuses over it; what is left dirty is named with
+      `reason=dirty files=...`. A replay that conflicts stops with
+      `rebase=no reason=conflict files=...` and is left in place: resolve the
+      files, git add them, and run it again to continue. After a clean replay
+      it runs `./build.sh` and `./build.sh --check`, commits a changed
+      artifact as `chore: rebuild the artifact (#N)`, and prints
+      `rebase=ok name=... branch=... base=... commit=... build=ok`.
+      --base REF    the ref to replay onto (default: the brief's base, main)
+      --no-build    skip the rebuild and its --check
+      --json        emit one JSON object instead of the key=value line
+
   spawn-freebuff-agent pool add [--slots N] [--base REF] [--issue N]
                                 [--name SLOT] [--dry-run] [--json]
       Create N long-lived slot worktrees at .worktrees/slot-1..N, detached at

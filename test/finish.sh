@@ -2,8 +2,10 @@
 # Area: finish (#178) — a dead worktree finished into a PR without a new
 # vendor session: the commit and its subject, the merge and its conflict, the
 # rebuild, the area gate, push and `gh pr create`, the refusals, --dry-run and
-# --json. Every fixture is a repo and a bare remote of its own, so no session,
-# no vendor slot and no network is involved.
+# --json. Also `rebase` (#325), the replay onto the base that drops the built
+# artifact and continues a stopped rebase without blaming a conflict. Every
+# fixture is a repo and a bare remote of its own, so no session, no vendor slot
+# and no network is involved.
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -43,19 +45,21 @@ finish_setup() {
 set -euo pipefail
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if [ "${1:-}" = --check ]; then
-    if cmp -s "$here/artifact" "$here/part.sh"; then
+    if cmp -s "$here/spawn-freebuff-agent" "$here/part.sh"; then
         printf 'build=ok\n'
         exit 0
     fi
     printf 'build=stale\n' >&2
     exit 1
 fi
-cat "$here/part.sh" >"$here/artifact"
-printf 'build=ok out=%s\n' "$here/artifact"
+cat "$here/part.sh" >"$here/spawn-freebuff-agent"
+printf 'build=ok out=%s\n' "$here/spawn-freebuff-agent"
 SH
     chmod +x "$finish_root/build.sh"
+    # The artifact keeps the name the delivered tool knows (#325), so the
+    # rebase fixture exercises the real path and not a stand-in.
     printf 'v1\n' >"$finish_root/part.sh"
-    printf 'v1\n' >"$finish_root/artifact"
+    printf 'v1\n' >"$finish_root/spawn-freebuff-agent"
     # A minimal harness and two areas, so finish runs the same
     # `. test/lib.sh && . test/<area>.sh` shape the delivered tool runs while
     # the fixture stays free of any recursion into this suite.
@@ -70,7 +74,7 @@ check() {
 SH
     printf 'check true\ncheck test 1 -eq 1\n' >"$finish_root/test/sample.sh"
     printf 'check false\n' >"$finish_root/test/flaky.sh"
-    git -C "$finish_root" add build.sh part.sh artifact test
+    git -C "$finish_root" add build.sh part.sh spawn-freebuff-agent test
     git -C "$finish_root" commit -qm 'test: fixture'
     git -C "$finish_root" update-ref refs/remotes/origin/main refs/heads/main
     git -C "$finish_root" push -q origin main
@@ -118,6 +122,47 @@ finish_remote_has() {
     # finish_remote_has -> 0 when the bare remote has the branch.
     git --git-dir="$finish_remote" rev-parse --verify --quiet \
         refs/heads/feat/178-finish >/dev/null 2>&1
+}
+
+rebase_run() {
+    # rebase_run ARGS... -> the tool's status in $rc, stdout in $out and
+    # stderr in $finish_err.
+    if out=$(bash "$TOOL" --root "$finish_root" rebase "$@" 2>"$finish_err"); then
+        rc=0
+    else
+        rc=$?
+    fi
+}
+
+rebase_branch_commit() {
+    # rebase_branch_commit MESSAGE FILE -> one commit on the worktree branch,
+    # so the replay has something of its own to put onto main.
+    printf 'branch work\n' >"$finish_wt/$2"
+    git -C "$finish_wt" add "$2"
+    git -C "$finish_wt" commit -qm "$1"
+}
+
+rebase_main_moves_file() {
+    # rebase_main_moves_file FILE CONTENT -> one commit on main, pushed, that
+    # changes FILE, so replaying the branch's own change to it conflicts.
+    printf '%s\n' "$2" >"$finish_root/$1"
+    git -C "$finish_root" add "$1"
+    git -C "$finish_root" commit -qm "docs: main changes $1"
+    git -C "$finish_root" update-ref refs/remotes/origin/main refs/heads/main
+    git -C "$finish_root" push -q origin main
+}
+
+rebase_in_progress() {
+    # rebase_in_progress -> 0 while the worktree has a stopped rebase.
+    local path
+    path=$(git -C "$finish_wt" rev-parse --git-path rebase-merge 2>/dev/null || true)
+    [ -n "$path" ] && [ -e "$path" ]
+}
+
+rebase_idle() {
+    # rebase_idle -> 0 when no rebase is left stopped in the worktree. A
+    # function, because `test ! cmd` tests a string and always fails.
+    ! rebase_in_progress
 }
 
 # ---- a dirty worktree, no result file: commit, merge, rebuild, check, PR ----
@@ -321,5 +366,164 @@ finish_run t178-finish --area ../evil
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" '--area may only contain'
 finish_run no-such-worktree --area sample
+check test "$rc" -eq 1
+check contains "$(cat "$finish_err")" 'no worktree at'
+
+# ---- rebase: only the built artifact is dirty, so it is dropped and rebuilt ----
+
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+# A rebuild the branch never committed is the one dirty path, which is the
+# tree `git rebase` refuses: the issue's blocker, before any conflict exists.
+printf 'a local rebuild\n' >"$finish_wt/spawn-freebuff-agent"
+rebase_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'rebase=ok'
+check contains "$out" 'artifact=discarded'
+check contains "$out" 'build=ok'
+check contains "$out" 'base=main'
+check test ! -s "$finish_err"
+# The replay landed on main, the artifact is what src/ builds, and nothing is
+# left dirty: no stash to pop before a push.
+check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+check test "$(git -C "$finish_wt" rev-parse HEAD^)" = \
+    "$(git -C "$finish_root" rev-parse refs/heads/main)"
+check test -z "$(git -C "$finish_wt" status --porcelain)"
+check cmp -s "$finish_wt/spawn-freebuff-agent" "$finish_wt/part.sh"
+
+# ---- rebase: a real conflict stops, names the file, and continues later ----
+
+finish_setup
+printf 'branch side\n' >"$finish_wt/part.sh"
+git -C "$finish_wt" add part.sh
+git -C "$finish_wt" commit -qm 'fix: branch changes the source'
+rebase_main_moves_file part.sh 'main side'
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no'
+check contains "$out" 'reason=conflict'
+check contains "$out" 'files=part.sh'
+check test -n "$(git -C "$finish_wt" diff --name-only --diff-filter=U)"
+check contains "$(cat "$finish_wt/part.sh")" '<<<<<<<'
+check rebase_in_progress
+# A second call before the conflict is resolved says so again instead of
+# guessing or restarting the replay.
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'reason=conflict'
+check contains "$out" 'files=part.sh'
+# The issue's exact state: the conflict is resolved and staged, and the only
+# thing left in the worktree is the rebuilt artifact, dirty and unstaged.
+# A bare `git rebase --continue` refuses that tree and blames merge conflicts.
+printf 'resolved\n' >"$finish_wt/part.sh"
+git -C "$finish_wt" add part.sh
+check test -z "$(git -C "$finish_wt" diff --name-only --diff-filter=U)"
+# The staged resolution is not in the way; a dirty path that is not the
+# artifact still is, and is still named.
+printf 'wip\n' >"$finish_wt/notes.txt"
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no reason=dirty'
+check contains "$out" 'files=notes.txt'
+rm -f "$finish_wt/notes.txt"
+cat "$finish_wt/part.sh" >"$finish_wt/spawn-freebuff-agent"
+check contains "$(git -C "$finish_wt" status --porcelain)" 'spawn-freebuff-agent'
+rebase_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'rebase=ok'
+check contains "$out" 'build=ok'
+# The rebuilt artifact is a commit, so the branch is pushable as it stands and
+# CI's artifact check reads it back.
+check contains "$out" 'artifact=committed'
+check rebase_idle
+check test -z "$(git -C "$finish_wt" status --porcelain)"
+check test "$(git -C "$finish_wt" log -1 --pretty=%s)" = \
+    'chore: rebuild the artifact (#178)'
+check test "$(cat "$finish_wt/part.sh")" = 'resolved'
+check cmp -s "$finish_wt/spawn-freebuff-agent" "$finish_wt/part.sh"
+check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+
+# ---- rebase: a dirty path that is not the artifact is named, not overwritten ----
+
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'uncommitted\n' >"$finish_wt/notes.txt"
+head_before=$(git -C "$finish_wt" rev-parse HEAD)
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no'
+check contains "$out" 'reason=dirty'
+check contains "$out" 'files=notes.txt'
+check test "$(cat "$finish_wt/notes.txt")" = 'uncommitted'
+check test "$(git -C "$finish_wt" rev-parse HEAD)" = "$head_before"
+check rebase_idle
+
+# ---- rebase: --no-build leaves the artifact to ./build.sh --check ----
+
+finish_setup
+# The source changed in a commit that forgot the rebuild, so the artifact is
+# stale while the tree is clean.
+printf 'v2\n' >"$finish_wt/part.sh"
+git -C "$finish_wt" add part.sh
+git -C "$finish_wt" commit -qm 'fix: branch changes the source'
+rebase_run t178-finish --no-build
+check test "$rc" -eq 0
+check contains "$out" 'rebase=ok'
+check contains "$out" 'build=skipped'
+if out=$(cd "$finish_wt" && bash ./build.sh --check 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'build=stale'
+
+# ---- rebase: refusals, --base and --json ----
+
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+fake_session t178-finish "$IDLE_PANE"
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no reason=live'
+check contains "$out" 'session=fb-t178-finish'
+fake_clear
+
+finish_setup
+rebase_run t178-finish --base no-such-base
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no reason=no-base'
+
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'a local rebuild\n' >"$finish_wt/spawn-freebuff-agent"
+rebase_run t178-finish --json
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"rebase": "ok"'
+check contains "$out" '"name": "t178-finish"'
+check contains "$out" '"branch": "feat/178-finish"'
+check contains "$out" '"base": "main"'
+check contains "$out" '"build": "ok"'
+check contains "$out" '"artifact": "discarded"'
+check contains "$out" '"reason": null'
+check contains "$out" '"files": []'
+
+# A refusal is the same object with the reason named; the hint stays off
+# stdout, or the object would not parse.
+printf 'uncommitted\n' >"$finish_wt/notes.txt"
+rebase_run t178-finish --json
+check test "$rc" -eq 2
+check json_ok "$out"
+check contains "$out" '"rebase": "no"'
+check contains "$out" '"reason": "dirty"'
+check contains "$out" '"files": ["notes.txt"]'
+
+check contains "$(bash "$TOOL" --help 2>&1)" 'rebase NAME [--base REF]'
+if out=$(bash "$TOOL" --root "$finish_root" rebase 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'NAME is required'
+rebase_run t178-finish --bogus
+check test "$rc" -eq 1
+rebase_run no-such-worktree
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" 'no worktree at'

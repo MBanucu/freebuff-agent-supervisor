@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `rebase NAME [--base REF] [--no-build] [--json]` replays a worktree's branch
+  onto its base without a vendor session. The generated artifact is dropped
+  when it is the only dirty path, since a rebuild is not work and a dirty copy
+  is what makes `git rebase --continue` refuse a tree whose conflicts are
+  already resolved and blame merge conflicts; anything else dirty is named in
+  `reason=dirty files=...`. A conflict stops with `rebase=no
+  reason=conflict files=...` and is continued by running it again, and after a
+  clean replay `./build.sh` and `./build.sh --check` report the artifact
+  themselves, committing `chore: rebuild the artifact (#N)` when it changed, so
+  the branch is pushable without a manual stash (#325).
+
 - A preflight timeout names the knob that fixes it: the probe gives a busy
   machine `FREEBUFF_PREFLIGHT_TIMEOUT=N` (default 5 seconds) instead of
   pointing at `FREEBUFF_BIN`, which cannot help when the client is fine and
