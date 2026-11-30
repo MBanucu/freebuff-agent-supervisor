@@ -1847,7 +1847,7 @@ models() {
     # read, and names a rejected token rather than an unknown list.
     local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
     local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
-    local count=0 free_n=0 queued_n=0 first=1 note_account=''
+    local count=0 free_n=0 queued_n=0 costs_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -1872,11 +1872,24 @@ models() {
         if account_models; then
             rows=$ACCOUNT_MODELS
             if [ "$free_only" = 1 ]; then
-                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+                # A model remembered costing hours is not free, even when the
+                # account's catalog still says it is: the refusal is the
+                # vendor's answer and the observation #259 keeps.
+                rows=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$h" = free ] || continue
+                    model_memory_costs "$n" && continue
+                    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+                        "$n" "$h" "$pr" "$recent" "$limit" "$reset"
+                done || true)
             fi
             count=$(printf '%s\n' "$rows" | grep -c . || true)
-            free_n=$(printf '%s\n' "$rows" |
-                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                [ "$h" = free ] || continue
+                model_memory_costs "$n" && continue
+                printf '.\n'
+            done | grep -c . || true)
             if [ "$json" = 1 ]; then
                 printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
                     "$count" "$free_n"
@@ -1884,9 +1897,17 @@ models() {
                     [ -n "$n" ] || continue
                     [ "$first" = 1 ] || printf ',\n'
                     first=0
-                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                    local cost_state=''
+                    if model_memory_costs "$n"; then
+                        cost_state=costs
+                        costs_n=$((costs_n + 1))
+                    elif model_memory_free "$n"; then
+                        cost_state=free
+                    fi
+                    printf '    {"name": %s, "hours": %s, "price": %s, "cost": %s, "daily": %s}' \
                         "$(json_str "$n")" "$(json_str "$h")" \
                         "$(json_nullable_str "$pr")" \
+                        "$(json_nullable_str "$cost_state")" \
                         "$(account_daily_json "$recent" "$limit" "$reset")"
                 done <<<"$rows"
                 printf '\n  ]\n}\n'
@@ -1894,9 +1915,15 @@ models() {
             fi
             while IFS=$'\t' read -r n h _; do
                 [ -n "$n" ] || continue
-                printf 'model=%s hours=%s\n' "$n" "$h"
+                local suffix=''
+                if model_memory_costs "$n"; then
+                    suffix=' cost=costs'
+                    costs_n=$((costs_n + 1))
+                fi
+                printf 'model=%s hours=%s%s\n' "$n" "$h" "$suffix"
             done <<<"$rows"
-            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            printf 'models=%s free=%s session=- source=account\n' \
+                "$count" "$free_n"
             return 0
         fi
         if [ "$ACCOUNT_STATE" = unauthorized ]; then
@@ -1984,6 +2011,7 @@ models() {
         rows=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$(model_hours_cost "$pr")" = free ] || continue
+            model_memory_costs "$n" && continue
             printf '%s\t%s\n' "$n" "$pr"
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
@@ -1991,6 +2019,7 @@ models() {
     free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         [ "$(model_hours_cost "$pr")" = free ] || continue
+        model_memory_costs "$n" && continue
         printf '.\n'
     done | grep -c . || true)
     if [ "$json" = 1 ]; then
@@ -2003,16 +2032,24 @@ models() {
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
             first=0
-            local queue_state=clean
+            local queue_state=clean cost_state=''
             if model_memory_queued "$n"; then
                 queue_state=queued
                 queued_n=$((queued_n + 1))
             fi
-            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s}' \
+            if model_memory_costs "$n"; then
+                cost_state=costs
+                costs_n=$((costs_n + 1))
+            elif model_memory_free "$n"; then
+                cost_state=free
+            fi
+            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s, "cost": %s}' \
                 "$(json_str "$n")" "$(json_str "$(model_hours_cost "$pr")")" \
-                "$(json_str "$pr")" "$(json_str "$queue_state")"
+                "$(json_str "$pr")" "$(json_str "$queue_state")" \
+                "$(json_nullable_str "$cost_state")"
         done <<<"$rows"
-        printf '\n  ],\n  "queued": %s\n}\n' "$queued_n"
+        printf '\n  ],\n  "queued": %s,\n  "costs": %s\n}\n' \
+            "$queued_n" "$costs_n"
         return 0
     fi
     [ -z "$note_account" ] || note "account=$note_account"
@@ -2024,6 +2061,10 @@ models() {
         if model_memory_queued "$n"; then
             suffix=' queue=queued'
             queued_n=$((queued_n + 1))
+        fi
+        if model_memory_costs "$n"; then
+            suffix+=' cost=costs'
+            costs_n=$((costs_n + 1))
         fi
         printf 'model=%s hours=%s%s\n' "$n" "$(model_hours_cost "$pr")" "$suffix"
     done <<<"$rows"

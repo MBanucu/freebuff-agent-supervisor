@@ -60,12 +60,17 @@
 #     refuse_sent_brief, task_generation, set_task_generation, archive_result,
 #     compose_brief, compose_resume_brief, brief_jitter_max
 #   the model picker and the key it writes:
-#     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
-#     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
-#     model_state, model_footer, model_resolve,
-#     picker_wait, model_choose, model_settings_path, model_lock_dir,
-#     model_key_value, model_key_snapshot, model_key_write, model_key_drop,
-#     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
+#     model_norm, model_memory_file, model_memory_note, model_memory_field,
+#     model_memory_queued, model_memory_any, model_memory_costs,
+#     model_memory_free, model_memory_free_any, model_memory_success,
+#     model_refused_names, model_refusal_note, picker_frame, picker_entries,
+#     picker_names, picker_selected, picker_price, model_hours_cost,
+#     model_cost_hours, model_fit_names, model_state, model_footer,
+#     model_resolve, model_search, picker_wait, model_queue_target,
+#     model_choose, model_settings_path, model_lock_dir, model_key_value,
+#     model_key_snapshot, model_key_write, model_key_drop, model_lock_acquire,
+#     model_lock_release, model_key_take, model_key_ensure, model_key_put_back,
+#     hours_leave
 #   the issue mirror:
 #     gh_state_color, gh_state
 #   the session cast:
@@ -4436,12 +4441,23 @@ model_memory_file() {
 model_memory_note() {
     # model_memory_note QUEUE COST NAME -> append one observation for today.
     # A name with a tab or a newline cannot be represented in the fixed
-    # columns, so it is not recorded rather than corrupting the file.
+    # columns, so it is not recorded rather than corrupting the file. An
+    # unobserved column (`-`) keeps the model's last value, so noting that a
+    # model queued does not erase that it cost hours, and a successful turn
+    # does not erase that it was seen queueing.
     local queue=${1:--} cost=${2:--} name=${3-} file tmp day
     [ -n "$name" ] || return 1
     case "$name" in
         *$'\t'*|*$'\n'*) return 1 ;;
     esac
+    if [ "$queue" = - ]; then
+        queue=$(model_memory_field "$name" 3)
+        queue=${queue:--}
+    fi
+    if [ "$cost" = - ]; then
+        cost=$(model_memory_field "$name" 4)
+        cost=${cost:--}
+    fi
     file=$(model_memory_file)
     day=$(transition_day)
     mkdir -p "$(dirname -- "$file")" 2>/dev/null || true
@@ -4484,6 +4500,92 @@ model_memory_any() {
     [ "$(awk -F'\t' -v day="$(transition_day)" \
         '$1 == day && $3 == "queued" { n++ } END { print n + 0 }' \
         "$file" 2>/dev/null || printf 0)" -gt 0 ]
+}
+
+model_memory_costs() {
+    # model_memory_costs NAME -> 0 when today's set saw NAME cost hours, either
+    # because its picker price was not free or because a turn was refused with
+    # `Not enough hours for NAME`. A model the picker lists free but the vendor
+    # charges is therefore costs-hours here, which is why the set is read from
+    # the account's answers and not from the picker alone (#259). One cost
+    # observation is enough for the day: a later free-looking success on the
+    # same model must not bury the refusal that proved it charged.
+    local file
+    file=$(model_memory_file)
+    [ -f "$file" ] || return 1
+    awk -F'\t' -v day="$(transition_day)" -v name="${1-}" '
+        $1 == day && $2 == name && $4 == "costs" { found = 1 }
+        END { exit(found ? 0 : 1) }' "$file" 2>/dev/null
+}
+
+model_memory_free() {
+    # model_memory_free NAME -> 0 when today's set saw NAME take a turn and the
+    # picker's own price line for it said free. A queued-only entry is not
+    # remembered free: the observation is the successful turn. A cost
+    # observation wins over a later free one, so a zero-hour turn cannot
+    # rehabilitate a model the account refused today.
+    model_memory_costs "${1-}" && return 1
+    [ "$(model_memory_field "${1-}" 4)" = free ]
+}
+
+model_memory_free_any() {
+    # model_memory_free_any -> 0 when the set remembers at least one model
+    # taking a zero-hour turn today, which is the launch's reason to prefer it.
+    # A model that also has a cost observation is not free for this purpose.
+    local file
+    file=$(model_memory_file)
+    [ -f "$file" ] || return 1
+    awk -F'\t' -v day="$(transition_day)" '
+        $1 == day {
+            if ($4 == "costs") costs[$2] = 1
+            if ($4 == "free") free[$2] = 1
+        }
+        END {
+            for (name in free) if (!(name in costs)) exit 0
+            exit 1
+        }' "$file" 2>/dev/null
+}
+
+model_memory_success() {
+    # model_memory_success NAME PRICE -> remember a turn that began as free.
+    # PRICE is the picker's line for NAME; a model the picker already prices
+    # above free is not learned as free, so the set only ever grows from an
+    # observed zero-hour turn. A second free turn adds nothing, so the day's
+    # file keeps one free line per model instead of one per send.
+    local name=${1-} cost
+    [ -n "$name" ] || return 1
+    cost=$(model_hours_cost "${2-}")
+    [ "$cost" = free ] || return 1
+    model_memory_free "$name" && return 0
+    model_memory_note - free "$name"
+}
+
+model_refused_names() {
+    # model_refused_names PANE -> the model names an hours refusal on the pane
+    # names, one per line. The vendor writes `Not enough hours for NAME:` or
+    # `... for NAME. You can switch ...`; the name itself may carry a dot
+    # (`V4.1`), so only the sentence's own terminator ends it.
+    printf '%s\n' "${1-}" | awk '
+        /Not enough hours for / {
+            sub(/^.*Not enough hours for /, "")
+            sub(/:.*$/, "")
+            sub(/\. You can switch.*$/, "")
+            sub(/\.?[[:space:]]*$/, "")
+            if ($0 != "") print
+            exit
+        }'
+}
+
+model_refusal_note() {
+    # model_refusal_note PANE -> remember every model the hours refusal names
+    # as costing hours today. This is the observation the picker cannot give:
+    # the entry may still say free, and the refusal is the account's answer.
+    local pane=${1-} name found=1
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        model_memory_note - costs "$name" && found=0
+    done <<<"$(model_refused_names "$pane")"
+    return "$found"
 }
 
 picker_frame() {
@@ -4761,13 +4863,17 @@ picker_wait() {
 
 model_queue_target() {
     # model_queue_target PANE EXCLUDE -> 0 with MODEL_RESOLVED and MODEL_PRICE
-    # naming the first entry that spends no hours, is not EXCLUDE, and is not
-    # remembered queueing today; 1 when the frame draws no such entry. Only
-    # the picker's own zero-hour entries qualify: Paid and daily caps are not
-    # hours, so they are never chosen behind the user's back.
-    local pane=${1-} exclude=${2-} sel name price
+    # naming a zero-hour entry that is not EXCLUDE. A model remembered taking
+    # a free turn today is preferred; one remembered costing hours is skipped
+    # even if its picker line still says free, and one remembered queueing is
+    # skipped as before (#259/#269). Without a remembered free entry the first
+    # clean free entry is chosen. Only the picker's own zero-hour entries
+    # qualify: Paid and daily caps are not hours, so they are never chosen
+    # behind the user's back.
+    local pane=${1-} exclude=${2-} sel name price remembered=''
     MODEL_RESOLVED=''
     MODEL_PRICE=''
+    local -a clean_names=() clean_prices=()
     while IFS=$'\t' read -r sel name price; do
         [ -n "$name" ] || continue
         [ "$(model_hours_cost "$price")" = free ] || continue
@@ -4775,12 +4881,23 @@ model_queue_target() {
             [ "$(model_norm "$name")" = "$(model_norm "$exclude")" ]; then
             continue
         fi
+        model_memory_costs "$name" && continue
         model_memory_queued "$name" && continue
-        MODEL_RESOLVED=$name
-        MODEL_PRICE=$price
-        return 0
+        if [ -z "$remembered" ] && model_memory_free "$name"; then
+            remembered=$name
+            MODEL_RESOLVED=$name
+            MODEL_PRICE=$price
+        fi
+        clean_names+=("$name")
+        clean_prices+=("$price")
     done <<<"$(picker_entries "$pane")"
-    return 1
+    if [ -n "$remembered" ]; then
+        return 0
+    fi
+    [ "${#clean_names[@]}" -gt 0 ] || return 1
+    MODEL_RESOLVED=${clean_names[0]}
+    MODEL_PRICE=${clean_prices[0]}
+    return 0
 }
 
 model_choose() {
@@ -4795,7 +4912,8 @@ model_choose() {
     # marker sits on the wanted name.
     local tmux=$1 session=$2 wt=$3 want=$4 exclude=${5-}
     local frame='' selected target names cur tgt key dir='' step=0 footer
-    local moved polls i norm_target
+    local moved polls i norm_target price expected verify
+    local -a entry_names=()
     MODEL_NO_TARGET=0
     "$tmux" send-keys -t "$session" -l '/model' 2>/dev/null || true
     sleep "$MODEL_PICKER_POLL"
@@ -4812,8 +4930,8 @@ model_choose() {
         model_frame_get "$tmux" "$session"
         if ! model_queue_target "$MODEL_FRAME" "$exclude"; then
             MODEL_NO_TARGET=1
-            MODEL_ERROR='no zero-hour model outside the queued set'
-            ready_note "$wt" "model=no want=auto reason=all-queued session=$session"
+            MODEL_ERROR='no zero-hour model outside the observed set'
+            ready_note "$wt" "model=no want=auto reason=no-zero-hour session=$session"
             "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
             return 1
         fi
@@ -4828,9 +4946,33 @@ model_choose() {
     fi
     target=$MODEL_RESOLVED
     frame=$MODEL_FRAME
+    if [ -n "$exclude" ] &&
+        [ "$(model_norm "$target")" = "$(model_norm "$exclude")" ]; then
+        # --model resolved to the model that just refused. Selecting it again
+        # would spend the same hour twice, so fall back to the walk's own
+        # zero-hour target and refuse the recovery when the list has none.
+        if ! model_queue_target "$frame" "$exclude"; then
+            MODEL_NO_TARGET=1
+            MODEL_ERROR='no zero-hour model outside the observed set'
+            ready_note "$wt" "model=no want=$want reason=no-zero-hour session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
+        fi
+        target=$MODEL_RESOLVED
+    fi
     while :; do
         selected=$(picker_selected "$frame")
         [ "$(model_norm "$selected")" != "$(model_norm "$target")" ] || break
+        if [ -z "$selected" ]; then
+            # No `›` means the frame does not say which entry has the focus;
+            # an arrow key from an unknown position could land on any model,
+            # and the price guard would only see it after the move. Stop here
+            # instead of guessing (#259).
+            MODEL_ERROR="the picker frame has no selected entry, so '$target' cannot be walked to"
+            ready_note "$wt" "model=no want=$want reason=no-selection steps=$step session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
+        fi
         if [ "$step" -ge "$MODEL_PICKER_STEPS" ]; then
             MODEL_ERROR="the picker never moved the selection to '$target' (it stayed on '${selected:-none}' after $MODEL_PICKER_STEPS keys)"
             ready_note "$wt" "model=no want=$want reason=selection-stuck steps=$step session=$session"
@@ -4838,6 +4980,7 @@ model_choose() {
             return 1
         fi
         names=$(picker_names "$frame")
+        mapfile -t entry_names <<<"$names"
         cur=$(printf '%s\n' "$names" | grep -nxF -- "${selected:-}" |
             head -n 1 | cut -d: -f1 || true)
         tgt=$(printf '%s\n' "$names" | grep -nxF -- "$target" |
@@ -4850,6 +4993,24 @@ model_choose() {
             fi
         fi
         key=$dir
+        # Every step is verified against the frame it moved: the arrow must
+        # land on the entry that was next to the old marker, or the marker
+        # must not have moved. A picker that skips an entry, wraps, or redraws
+        # a different order is stopped rather than allowed to spend a turn on
+        # a model nobody chose (#259).
+        expected=''
+        verify=1
+        if is_num "$cur"; then
+            if [ "$key" = Up ]; then
+                if [ "$cur" -gt 1 ]; then
+                    expected=${entry_names[$((cur - 2))]}
+                fi
+            else
+                expected=${entry_names[$cur]}
+            fi
+        else
+            verify=0
+        fi
         "$tmux" send-keys -t "$session" "$key" 2>/dev/null || true
         step=$((step + 1))
         sleep "$MODEL_PICKER_POLL"
@@ -4862,8 +5023,22 @@ model_choose() {
                 Up) dir=Down ;;
                 *) dir=Up ;;
             esac
+        elif [ "$verify" = 1 ] && [ "$moved" != "$expected" ]; then
+            MODEL_ERROR="the picker moved to '${moved:-nothing}' on $key, not '${expected:-the edge}'"
+            ready_note "$wt" "model=no want=$want reason=selection-moved from=$selected to=${moved:-none} key=$key steps=$step session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
         fi
     done
+    # Paid is never a zero-hour model, even when --model named it: the guard
+    # is the entry's own price line, so a stale name cannot select it.
+    price=$(picker_price "$frame" "$target")
+    if [ "$(model_hours_cost "$price")" = paid ]; then
+        MODEL_ERROR="refusing to select '$target': the picker marks it Paid plan"
+        ready_note "$wt" "model=no want=$want reason=paid-plan session=$session"
+        "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+        return 1
+    fi
     "$tmux" send-keys -t "$session" C-m 2>/dev/null || true
     # The Enter is not proof: the footer is. Read it back until it names the
     # chosen model and the picker frame is gone, bounded like every other wait.
@@ -5046,6 +5221,16 @@ model_lock_release() {
     rm -rf -- "$(model_lock_dir)" 2>/dev/null || true
     MODEL_LOCK_HELD=0
     return 0
+}
+
+model_key_ensure() {
+    # model_key_ensure WORKTREE -> 0 with the lock held and the key snapshotted,
+    # taking them only when this process does not already hold them. A launch
+    # that chose a model holds the lock across its send; a plain `send` or a
+    # launch that took the client's default does not, and an hours recovery
+    # must not switch the model without the same guard.
+    [ "$MODEL_LOCK_HELD" = 1 ] && return 0
+    model_key_take "${1-}"
 }
 
 model_key_take() {
@@ -6006,6 +6191,8 @@ start() {
     local -a claims_paths=()
     RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 queue_rc=0 pane refusal="" title_before trust_dir
+    local hours_empty=0 hours_recover=0 hours_rc=0 hours_from='' hours_polls=0 hours_i=0
+    local model_source=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -6278,6 +6465,8 @@ start() {
         if [ -n "$model_want" ]; then
             note "model=$model_want"
             note "model_key=$(model_settings_path)"
+        elif model_memory_free_any; then
+            note 'model=auto prefer=remembered-free'
         elif model_memory_any; then
             # The live launch prefers a clean zero-hour entry; the plan can only
             # name the preference, because the picker needs a session.
@@ -6310,20 +6499,18 @@ start() {
         fi
     fi
 
-    # The account's own usage is one GET away (#124), so a launch that would
-    # land on an empty budget is refused before it spends a worktree or a
-    # concurrent-session slot. Only a definitive zero refuses, and only when
-    # no --model was named: a chosen model's rate is only known after the
-    # switch, so that launch is gated below instead. An absent token, an
-    # absent curl or a server that does not answer is never a reason to block
-    # a launch; those keep the pane-side refusal below.
+    # The account's own usage is one GET away (#124), so an empty budget is
+    # known before a worktree is spent. That is not a refusal any more (#259):
+    # a zero-hour model still takes the brief, so the launch goes ahead and
+    # the model choice below is required instead of being a preference. An
+    # absent token, an absent curl or a server that does not answer is never a
+    # reason to block a launch; those keep the pane-side refusal below.
     if [ "$nostart" = 0 ] && [ -z "$model_want" ] && account_read &&
         [ "$ACCOUNT_REMAINING" = 0 ]; then
-        note 'refused=hours'
+        hours_empty=1
         note "hours=$ACCOUNT_HOURS"
         [ -z "$ACCOUNT_RESET" ] || note "reset=$ACCOUNT_RESET"
-        note "hint=wait for the daily hours to refill, or launch a model that costs no hours with --model"
-        die "start: the account has no hours left ($ACCOUNT_HOURS, reset ${ACCOUNT_RESET:--}); nothing was created"
+        note 'hours_empty=yes want=zero-hour'
     fi
 
     # Every session shares one account, so a launch is pointless while the
@@ -6458,7 +6645,6 @@ start() {
     # the variable reaches Freebuff itself.
     if [ "$no_local_suite" = 1 ]; then
         printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
-        note 'suite_policy=ci-only'
         ready_note "$wt" 'suite_policy=ci-only'
     fi
     # Stagger the launch itself, not only the send: a second client that
@@ -6511,9 +6697,12 @@ start() {
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
     if [ "$ready_rc" -eq 2 ]; then
-        # The overlay is a refusal, not a slow start. Its Enter key takes over
-        # another live session, so no keys are typed at all; the worktree and
-        # the sentence are kept so status reports refused until stop.
+        # The concurrent-session overlay is a refusal, not a slow start. Its
+        # Enter key takes over another live session, so no keys are typed at
+        # all; the worktree and the sentence are kept so status reports refused
+        # until stop. The hours overlay is different (#259): Escape only
+        # dismisses it, and the model choice below switches to a zero-hour
+        # model before the brief, so the launch can still proceed.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
         # One concurrent session per model (#304). The vendor's "in use
         # elsewhere" overlay is narrower than the account-wide limit and it is
@@ -6532,13 +6721,46 @@ start() {
         fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
-        refusal_record "$wt" "$refusal"
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
-        note "session=$session"
-        refusal_notes "$refusal" "$pane" "$tmux" "$session"
-        note "refusal=$refusal"
-        note 'sent=no'
-        die "start: Freebuff refused the launch before the brief was sent: $refusal (no keys typed; worktree kept at $wt)"
+        if refusal_is_hours "$refusal"; then
+            hours_from=$(model_refused_names "$pane" | head -n 1)
+            model_refusal_note "$pane" || true
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            hours_polls=$(ready_polls "$ready_timeout" "$ready_poll")
+            hours_i=0
+            while [ "$hours_i" -lt "$hours_polls" ]; do
+                pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+                if composer_cleared "$pane" &&
+                    composer_line "$pane" | grep -qF 'Enter a coding task'; then
+                    break
+                fi
+                hours_i=$((hours_i + 1))
+                sleep "$ready_poll"
+            done
+            if [ "$hours_i" -ge "$hours_polls" ]; then
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                note "session=$session"
+                note 'hours=left'
+                note 'model=none'
+                note 'reason=draft-dirty'
+                note 'sent=no'
+                die "start: the hours overlay in $session did not clear the composer after Escape; stopped it, worktree kept ($wt)."
+            fi
+            # Escape settled the composer, so readiness is satisfied: the
+            # overlay was the refusal, not a slow TUI. Without this reset the
+            # generic ready-failure branch below would kill the session the
+            # recovery just cleared (#259).
+            ready_rc=0
+            hours_recover=1
+            ready_note "$wt" "hours=left from=${hours_from:--} steps=esc elapsed=$(ready_elapsed "$((hours_i + 1))" "$ready_poll")s session=$session"
+        else
+            refusal_record "$wt" "$refusal"
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note "session=$session"
+            refusal_notes "$refusal" "$pane" "$tmux" "$session"
+            note "refusal=$refusal"
+            note 'sent=no'
+            die "start: Freebuff refused the launch before the brief was sent: $refusal (no keys typed; worktree kept at $wt)"
+        fi
     fi
     if [ "$ready_rc" -eq 3 ]; then
         # The trust gate is a user decision about repository-supplied code.
@@ -6611,20 +6833,53 @@ start() {
     # other switch. This is a preference, not a gate: a launch that cannot
     # make the switch goes ahead on the client's own model, because losing the
     # worktree over a preference would cost more than the queue it avoids.
-    if [ -z "$model_want" ] && [ "$nostart" = 0 ] && model_memory_any; then
+    # The set's free entry is preferred (#259), then a clean one (#269). An
+    # hours-empty budget or an hours overlay makes the choice required: there
+    # is nothing to send on the client's default model. Otherwise it stays a
+    # preference, because losing the worktree over a preference costs more
+    # than the queue it avoids.
+    if [ -z "$model_want" ] && [ "$nostart" = 0 ] &&
+        { model_memory_free_any || model_memory_any ||
+            [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; }; then
         if ! model_key_take "$wt"; then
             ready_note "$wt" "model=none reason=key-lock detail=$MODEL_KEY_ERROR session=$session"
+            if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
+                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                note "session=$session"
+                note 'model=none'
+                note 'sent=no'
+                die "start: no zero-hour model could be chosen because the client's model key is locked ($MODEL_KEY_ERROR); stopped it, worktree kept ($wt)."
+            fi
         else
             trap 'model_key_put_back "${wt-}"' EXIT
             if model_choose "$tmux" "$session" "$wt" ''; then
-                ready_note "$wt" "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE") queue=clean elapsed=${PICKER_ELAPSED}s session=$session"
+                model_source=picker
+                model_memory_free "$MODEL_RESOLVED" && model_source=remembered
+                ready_note "$wt" "model=$MODEL_RESOLVED price=$(model_hours_cost "$MODEL_PRICE") queue=clean source=$model_source elapsed=${PICKER_ELAPSED}s session=$session"
             elif [ "$MODEL_NO_TARGET" = 1 ]; then
-                # Every zero-hour entry is remembered as queued. Name that
-                # rather than pretending the launch has no model, and let the
-                # client's default take the brief as usual.
-                ready_note "$wt" "model=none queue=all-queued session=$session"
+                # Every zero-hour entry is remembered as queued or costing
+                # hours. Name that rather than pretending the launch has no
+                # model. A preference lets the client's default take the
+                # brief; an empty budget cannot.
+                ready_note "$wt" "model=none reason=no-zero-hour session=$session"
+                if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
+                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    note "session=$session"
+                    note 'model=none'
+                    note "model_error=$MODEL_ERROR"
+                    note 'sent=no'
+                    die "start: no zero-hour model is available (every free entry is remembered queueing or costing hours); stopped it, worktree kept ($wt)."
+                fi
             else
                 ready_note "$wt" "model=none reason=picker detail=$MODEL_ERROR session=$session"
+                if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
+                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    note "session=$session"
+                    note 'model=none'
+                    note "model_error=$MODEL_ERROR"
+                    note 'sent=no'
+                    die "start: no zero-hour model could be chosen ($MODEL_ERROR); stopped it, worktree kept ($wt)."
+                fi
             fi
         fi
     fi
@@ -6751,10 +7006,44 @@ start() {
     if [ "$submit_rc" -eq 2 ]; then
         # The vendor's anti-automation answer arrives as a finished turn, not
         # as chrome: the sentence is above the resting prompt and the session
-        # looks idle. Check the turn text before claiming the launch succeeded.
+        # looks idle. An hours refusal is recoverable (#259): the charged
+        # model is left for a zero-hour one and the same brief is sent again,
+        # proven before the launch calls itself started. Any other refusal is
+        # recorded and stopped as before.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
+        if refusal_is_hours "$refusal"; then
+            if model_key_ensure "$wt"; then
+                trap 'model_key_put_back "${wt-}"' EXIT
+                hours_rc=0
+                hours_leave "$tmux" "$session" "$name" "$sent" "$model_want" \
+                    "$submit_timeout" "$ready_poll" || hours_rc=$?
+                model_key_put_back "$wt"
+                case "$hours_rc" in
+                    0)
+                        submit_rc=0
+                        SUBMIT_PROOF=turn-began
+                        ;;
+                    2)
+                        submit_rc=0
+                        SUBMIT_PROOF=queued
+                        QUEUE_LEFT=0
+                        queue_rc=0
+                        queue_policy "$tmux" "$session" "$name" "$sent" \
+                            "$submit_timeout" "$ready_poll" "$queue_wait" || queue_rc=$?
+                        case "$queue_rc" in
+                            0) [ "$QUEUE_LEFT" = 0 ] || SUBMIT_PROOF=turn-began ;;
+                            *) SUBMIT_PROOF=queued ;;
+                        esac
+                        ;;
+                esac
+            else
+                note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+            fi
+        fi
+    fi
+    if [ "$submit_rc" -eq 2 ]; then
         refusal_record "$wt" "$refusal"
         # Reuse the #48 ledger: this exact text was refused, so it must never
         # be typed again, even after it would have aged out of the window.
@@ -6789,6 +7078,11 @@ start() {
     # Recorded only once the send is proven, so a launch that was swallowed
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # A proven turn on a model whose picker line said free is the observation
+    # the next launch prefers. The refusal path above recorded the negative
+    # observation; this is the positive one, and it never learns a priced model
+    # as free.
+    model_memory_success "$MODEL_RESOLVED" "$MODEL_PRICE" || true
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
     # The first proven submission opens the paid hour. Record the window it
     # bought next to the worktree, so a later reuse knows when /new stops being
@@ -8957,7 +9251,7 @@ models() {
     # read, and names a rejected token rather than an unknown list.
     local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
     local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
-    local count=0 free_n=0 queued_n=0 first=1 note_account=''
+    local count=0 free_n=0 queued_n=0 costs_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -8982,11 +9276,24 @@ models() {
         if account_models; then
             rows=$ACCOUNT_MODELS
             if [ "$free_only" = 1 ]; then
-                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+                # A model remembered costing hours is not free, even when the
+                # account's catalog still says it is: the refusal is the
+                # vendor's answer and the observation #259 keeps.
+                rows=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$h" = free ] || continue
+                    model_memory_costs "$n" && continue
+                    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+                        "$n" "$h" "$pr" "$recent" "$limit" "$reset"
+                done || true)
             fi
             count=$(printf '%s\n' "$rows" | grep -c . || true)
-            free_n=$(printf '%s\n' "$rows" |
-                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                [ "$h" = free ] || continue
+                model_memory_costs "$n" && continue
+                printf '.\n'
+            done | grep -c . || true)
             if [ "$json" = 1 ]; then
                 printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
                     "$count" "$free_n"
@@ -8994,9 +9301,17 @@ models() {
                     [ -n "$n" ] || continue
                     [ "$first" = 1 ] || printf ',\n'
                     first=0
-                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                    local cost_state=''
+                    if model_memory_costs "$n"; then
+                        cost_state=costs
+                        costs_n=$((costs_n + 1))
+                    elif model_memory_free "$n"; then
+                        cost_state=free
+                    fi
+                    printf '    {"name": %s, "hours": %s, "price": %s, "cost": %s, "daily": %s}' \
                         "$(json_str "$n")" "$(json_str "$h")" \
                         "$(json_nullable_str "$pr")" \
+                        "$(json_nullable_str "$cost_state")" \
                         "$(account_daily_json "$recent" "$limit" "$reset")"
                 done <<<"$rows"
                 printf '\n  ]\n}\n'
@@ -9004,9 +9319,15 @@ models() {
             fi
             while IFS=$'\t' read -r n h _; do
                 [ -n "$n" ] || continue
-                printf 'model=%s hours=%s\n' "$n" "$h"
+                local suffix=''
+                if model_memory_costs "$n"; then
+                    suffix=' cost=costs'
+                    costs_n=$((costs_n + 1))
+                fi
+                printf 'model=%s hours=%s%s\n' "$n" "$h" "$suffix"
             done <<<"$rows"
-            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            printf 'models=%s free=%s session=- source=account\n' \
+                "$count" "$free_n"
             return 0
         fi
         if [ "$ACCOUNT_STATE" = unauthorized ]; then
@@ -9094,6 +9415,7 @@ models() {
         rows=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$(model_hours_cost "$pr")" = free ] || continue
+            model_memory_costs "$n" && continue
             printf '%s\t%s\n' "$n" "$pr"
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
@@ -9101,6 +9423,7 @@ models() {
     free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         [ "$(model_hours_cost "$pr")" = free ] || continue
+        model_memory_costs "$n" && continue
         printf '.\n'
     done | grep -c . || true)
     if [ "$json" = 1 ]; then
@@ -9113,16 +9436,24 @@ models() {
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
             first=0
-            local queue_state=clean
+            local queue_state=clean cost_state=''
             if model_memory_queued "$n"; then
                 queue_state=queued
                 queued_n=$((queued_n + 1))
             fi
-            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s}' \
+            if model_memory_costs "$n"; then
+                cost_state=costs
+                costs_n=$((costs_n + 1))
+            elif model_memory_free "$n"; then
+                cost_state=free
+            fi
+            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s, "cost": %s}' \
                 "$(json_str "$n")" "$(json_str "$(model_hours_cost "$pr")")" \
-                "$(json_str "$pr")" "$(json_str "$queue_state")"
+                "$(json_str "$pr")" "$(json_str "$queue_state")" \
+                "$(json_nullable_str "$cost_state")"
         done <<<"$rows"
-        printf '\n  ],\n  "queued": %s\n}\n' "$queued_n"
+        printf '\n  ],\n  "queued": %s,\n  "costs": %s\n}\n' \
+            "$queued_n" "$costs_n"
         return 0
     fi
     [ -z "$note_account" ] || note "account=$note_account"
@@ -9134,6 +9465,10 @@ models() {
         if model_memory_queued "$n"; then
             suffix=' queue=queued'
             queued_n=$((queued_n + 1))
+        fi
+        if model_memory_costs "$n"; then
+            suffix+=' cost=costs'
+            costs_n=$((costs_n + 1))
         fi
         printf 'model=%s hours=%s%s\n' "$n" "$(model_hours_cost "$pr")" "$suffix"
     done <<<"$rows"
@@ -11704,7 +12039,83 @@ queue_leave() {
         note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=queued elapsed=${SUBMIT_ELAPSED}s"
         return 2
     fi
+    model_memory_success "$MODEL_RESOLVED" "$MODEL_PRICE" || true
     note "queue=left session=$session from=$from to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=turn-began elapsed=${SUBMIT_ELAPSED}s"
+    return 0
+}
+
+hours_leave() {
+    # hours_leave TMUX SESSION NAME HELD [WANT] TIMEOUT POLL ->
+    # 0 when HELD began a turn on another model, 1 when the transition stopped,
+    # 2 when HELD was accepted but queued. An hours refusal means the model
+    # already chosen spends hours: Escape clears the overlay, the picker walk
+    # chooses a zero-hour entry (never the refused one, never a Paid plan),
+    # and HELD is typed again. The refused name is remembered as costing hours
+    # first, so a picker that still calls it free cannot choose it again. This
+    # is the observed cost set of #259, kept beside the picker in
+    # .supervisor-models rather than in a second cache.
+    local tmux=$1 session=$2 name=$3 held=$4 want=${5-} timeout=$6 poll=$7
+    local wt="$ROOT/.worktrees/$name" pane from='' steps='esc' polls i=0
+    local title_before rc=0 proof attempt
+    pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+    from=$(model_refused_names "$pane" | head -n 1)
+    [ -n "$from" ] || from=$(model_footer "$pane")
+    model_refusal_note "$pane" || true
+    if [ -n "$want" ] &&
+        [ "$(model_norm "$want")" = "$(model_norm "$from")" ]; then
+        # --model named the model that just refused, so there is no point
+        # trying it again: fall back to the walk's own zero-hour target.
+        want=''
+    fi
+    "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+    # Escape dismisses the overlay and returns to the draft. Typing /model
+    # before the composer reads `Enter a coding task` would append to whatever
+    # is still in it, so the recovery waits for the clear line first.
+    polls=$(ready_polls "$READY_TIMEOUT" "$poll")
+    while [ "$i" -lt "$polls" ]; do
+        pane=$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)
+        if composer_cleared "$pane" &&
+            composer_line "$pane" | grep -qF 'Enter a coding task'; then
+            break
+        fi
+        i=$((i + 1))
+        sleep "$poll"
+    done
+    if [ "$i" -ge "$polls" ]; then
+        note "hours=left session=$session from=${from:--} model=none steps=esc switched=no sent=no reason=draft-dirty"
+        return 1
+    fi
+    if ! model_choose "$tmux" "$session" "$wt" "$want" "$from"; then
+        note "hours=left session=$session from=${from:--} model=none steps=esc switched=no sent=no reason=no-target detail=$MODEL_ERROR"
+        return 1
+    fi
+    steps='esc,model,walk,select'
+    attempt=$(( $(transition_count "$name" model-switch) + 1 ))
+    transition_append "$name" "$session" hours model-switch hours-refusal \
+        "$from" '-' "$attempt" switch
+    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$held"
+    sleep 0.2
+    "$tmux" send-keys -t "$session" C-m
+    await_submission "$tmux" "$session" "$title_before" "$timeout" "$poll" || rc=$?
+    proof=$SUBMIT_PROOF
+    steps=$steps',resend'
+    case "$rc" in
+        1)
+            note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=no-turn elapsed=${SUBMIT_ELAPSED}s"
+            return 1
+            ;;
+        2)
+            note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=no reason=refused elapsed=${SUBMIT_ELAPSED}s"
+            return 1
+            ;;
+    esac
+    if [ "$proof" != turn-began ]; then
+        note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=queued elapsed=${SUBMIT_ELAPSED}s"
+        return 2
+    fi
+    model_memory_success "$MODEL_RESOLVED" "$MODEL_PRICE" || true
+    note "hours=left session=$session from=${from:--} to=$MODEL_RESOLVED steps=$steps switched=yes sent=yes proof=turn-began elapsed=${SUBMIT_ELAPSED}s"
     return 0
 }
 
@@ -11906,12 +12317,29 @@ send() {
         record_finish "$ROOT/.worktrees/$name"
         die "send: session $session is not running"
     }
-    # The overlay's Enter takes over and stops another live session, and the
-    # hours overlay's Enter opens the model picker. Never type into either: a
-    # follow-up is not worth killing a sibling agent or losing the text.
+    # The overlay's Enter takes over and stops another live session; never
+    # type into that one. The hours overlay's Enter opens the picker instead,
+    # and #259 recovers it: an hours-empty model is left for a zero-hour one
+    # and the text is typed onto that model. Nothing is ever typed into the
+    # overlay itself.
     pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
-    if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
-        die "send: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
+    if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE"; then
+        die "send: $session is on the concurrent-session overlay; no keys were sent (Enter would take over another session; stop it first)"
+    fi
+    if printf '%s\n' "$pane" | grep -qiE "$HOURS_OVERLAY_RE"; then
+        local hours_wt="$ROOT/.worktrees/$name" hours_rc=0
+        if ! model_key_ensure "$hours_wt"; then
+            note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+            die "send: $session is on the hours overlay and the model key could not be guarded ($MODEL_KEY_ERROR); no keys were sent"
+        fi
+        hours_leave "$tmux" "$session" "$name" "$text" "$model_want" \
+            "$submit_timeout" "$poll" || hours_rc=$?
+        model_key_put_back "$hours_wt"
+        if [ "$hours_rc" = 2 ]; then
+            queue_policy "$tmux" "$session" "$name" "$text" \
+                "$submit_timeout" "$poll" "$queue_wait" || hours_rc=$?
+        fi
+        return "$hours_rc"
     fi
     # A released session draws no composer: Enter retries with the model
     # picker's choice and starts a new session, so the text would be lost.
@@ -11949,6 +12377,34 @@ send() {
 
     await_submission "$tmux" "$session" "$title_before" \
         "$submit_timeout" "$poll" || submit_rc=$?
+    if [ "$submit_rc" -eq 2 ]; then
+        # The turn was refused after it was typed. An hours refusal is not the
+        # end of the message: leave the charged model for a zero-hour one and
+        # send the same text again, proving the second turn before reporting
+        # it. The switch is guarded like every other picker write. If any step
+        # fails, the refusal below is reported unchanged.
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        if refusal_is_hours "$(refusal_sentence "$pane")"; then
+            local hours_wt="$ROOT/.worktrees/$name" hours_rc=0
+            if model_key_ensure "$hours_wt"; then
+                hours_leave "$tmux" "$session" "$name" "$text" "$model_want" \
+                    "$submit_timeout" "$poll" || hours_rc=$?
+                model_key_put_back "$hours_wt"
+                case "$hours_rc" in
+                    0)
+                        submit_rc=0
+                        queued=0
+                        ;;
+                    2)
+                        submit_rc=0
+                        queued=1
+                        ;;
+                esac
+            else
+                note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+            fi
+        fi
+    fi
     sent=no
     sent_json=false
     proof=$SUBMIT_PROOF

@@ -60,12 +60,17 @@
 #     refuse_sent_brief, task_generation, set_task_generation, archive_result,
 #     compose_brief, compose_resume_brief, brief_jitter_max
 #   the model picker and the key it writes:
-#     model_norm, picker_frame, picker_entries, picker_names, picker_selected,
-#     picker_price, model_hours_cost, model_cost_hours, model_fit_names,
-#     model_state, model_footer, model_resolve,
-#     picker_wait, model_choose, model_settings_path, model_lock_dir,
-#     model_key_value, model_key_snapshot, model_key_write, model_key_drop,
-#     model_lock_acquire, model_lock_release, model_key_take, model_key_put_back
+#     model_norm, model_memory_file, model_memory_note, model_memory_field,
+#     model_memory_queued, model_memory_any, model_memory_costs,
+#     model_memory_free, model_memory_free_any, model_memory_success,
+#     model_refused_names, model_refusal_note, picker_frame, picker_entries,
+#     picker_names, picker_selected, picker_price, model_hours_cost,
+#     model_cost_hours, model_fit_names, model_state, model_footer,
+#     model_resolve, model_search, picker_wait, model_queue_target,
+#     model_choose, model_settings_path, model_lock_dir, model_key_value,
+#     model_key_snapshot, model_key_write, model_key_drop, model_lock_acquire,
+#     model_lock_release, model_key_take, model_key_ensure, model_key_put_back,
+#     hours_leave
 #   the issue mirror:
 #     gh_state_color, gh_state
 #   the session cast:

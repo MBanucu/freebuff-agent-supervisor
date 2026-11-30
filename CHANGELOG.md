@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A launch or send that meets the vendor's hours overlay no longer stops: it
+  dismisses the overlay, walks the model picker to a zero-hour entry, verifies
+  the footer, and types the held text there. Every arrow step is checked, a
+  `Paid plan` entry is never selected, and a model that refused an hour is
+  remembered as costing hours even when its picker line says free, so the next
+  choice avoids it. An empty account budget now chooses a zero-hour entry
+  instead of refusing the launch; a picker with none stops with `model=none`
+  (#259).
+
 - `gui --snapshot --progressive` renders the card skeleton the phased page
   patches: every phase-2/3 value is an empty cell carrying
   `data-field="NAME:FIELD"` on a `data-name="NAME"` article, and the read is

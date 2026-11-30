@@ -226,21 +226,32 @@ check test "$out" = $'account=unconfigured\nhours=unknown'
 check test -z "$(cat "$FAKE_DIR/curl_args")"
 rmdir "$FREEBUFF_CONFIG_DIR/credentials.json"
 
-# ---- start refuses an hours-empty launch before it spends a slot ----
+# ---- an hours-empty launch leaves for a zero-hour model (#259) ----
+# The account has nothing left, but the picker still lists a free promotional
+# entry. The launch chooses it before the brief, names the choice, and sends;
+# it does not spend a worktree only to stop on the overlay.
 printf '{"default":{"authToken":"tok-abc"}}\n' \
     >"$FREEBUFF_CONFIG_DIR/credentials.json"
 printf '%s\n' '{"freebucks":{"daily":{"limit":105,"spent":105,"remaining":0,"resetAt":"2026-11-28T23:00:00.000Z"}}}' \
     >"$FAKE_DIR/curl_body"
 fake_clear
+: >"$FAKE_DIR/ready"
+printf '%s\n' "$MODEL_PROMO_PICKER_PANE" >"$FAKE_DIR/picker_pane"
+printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
+rm -f "$REPO/.supervisor-models"
 if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" start --issue 1240 \
     --name test-empty --branch test/empty --title T --url U 2>&1); then rc=0; else rc=$?; fi
-check test "$rc" -eq 1
-check contains "$out" 'refused=hours'
+check test "$rc" -eq 0
 check contains "$out" 'hours=0/21'
 check contains "$out" 'reset=2026-11-28T23:00:00Z'
-check contains "$out" 'nothing was created'
-check test ! -e "$REPO/.worktrees/test-empty"
-check test -z "$(cat "$FAKE_DIR/launch")"
+check contains "$out" 'hours_empty=yes want=zero-hour'
+check contains "$out" 'model=Solar Pro 4 price=free'
+check contains "$out" 'started=yes'
+check test -d "$REPO/.worktrees/test-empty"
+check test -s "$FAKE_DIR/launch"
+check test ! -e "$REPO/.worktrees/test-empty/.refusal"
+rm -f "$REPO/.supervisor-models" "$FAKE_DIR/picker_pane" \
+    "$FAKE_DIR/pane_after_model"
 
 # --no-start launches nothing, so an empty account must not refuse it.
 if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" start --issue 1241 \
