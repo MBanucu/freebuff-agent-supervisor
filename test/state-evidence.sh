@@ -26,6 +26,39 @@ check contains "$out" 'result_commit=abc1234'
 check contains "$out" 'result_tests=ok 12 checks'
 check test -z "$(git -C "$WT" status --short)"
 
+# ---- the result's check verdict (#320) ----
+
+# no checks= line (every earlier result) keeps its old meaning
+printf 'state=done\npr=https://example.test/pr/1\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check test "$(printf '%s\n' "$out" | grep -c '^checks' || true)" = 0
+out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+check contains "$out" '"checks": null'
+check contains "$out" '"checks_job": null'
+
+# a failing check prints the job that failed, in both views
+printf 'state=done\npr=https://example.test/pr/1\nchecks=fail\nchecks_job=deviceless\n' \
+    >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'state=done'
+check contains "$out" 'checks=fail'
+check contains "$out" 'checks_job=deviceless'
+out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+check json_ok "$out"
+check contains "$out" '"checks": "fail"'
+check contains "$out" '"checks_job": "deviceless"'
+
+# pass is the verdict a finished run wants and names no job
+printf 'state=done\nchecks=pass\nchecks_job=deviceless\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'checks=pass'
+check test "$(printf '%s\n' "$out" | grep -c '^checks_job=' || true)" = 0
+
+# a value the tool does not know is not a verdict: it reads as no line
+printf 'state=done\nchecks=maybe\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check test "$(printf '%s\n' "$out" | grep -c '^checks' || true)" = 0
+
 printf 'state=bogus\n' >"$WT/.agent-result"
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'state=unknown'
@@ -364,6 +397,55 @@ if bash "$TOOL" --root "$REPO" watch test-999 --timeout 5 --poll 1 \
     >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/watch.out")" 'state=done'
+
+# watch: a done whose checks failed is a look, not the verdict it wanted
+printf 'state=done\npr=none\nchecks=fail\nchecks_job=deviceless\n' \
+    >"$WT/.agent-result"
+if bash "$TOOL" --root "$REPO" watch test-999 --timeout 5 --poll 1 \
+    >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 5
+check contains "$(cat "$TMP/watch.out")" \
+    'state=done checks=fail job=deviceless'
+
+# a passing verdict is the done the watch wanted
+printf 'state=done\npr=none\nchecks=pass\n' >"$WT/.agent-result"
+if bash "$TOOL" --root "$REPO" watch test-999 --timeout 5 --poll 1 \
+    >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/watch.out")" 'state=done'
+
+# pending is never pass: the watch keeps polling and the timeout stops it
+printf 'state=done\npr=none\nchecks=pending\n' >"$WT/.agent-result"
+if bash "$TOOL" --root "$REPO" watch test-999 --timeout 2 --poll 1 \
+    >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/watch.out")" 'state=done checks=pending'
+check contains "$(cat "$TMP/watch.out")" 'verdict=timeout'
+
+# sessions: a done whose checks did not pass is not a finished row (#320)
+fake_session test-999 "$IDLE_PANE"
+printf 'state=done\npr=none\nchecks=fail\nchecks_job=deviceless\n' \
+    >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'finished=0'
+check contains "$out" 'checks=fail name=test-999 job=deviceless'
+out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+check json_ok "$out"
+check contains "$out" '"checks": "fail"'
+check contains "$out" '"checks_job": "deviceless"'
+check test "$(printf '%s\n' "$out" | grep -c '"finished": true' || true)" = 0
+
+# pending is not pass either, and names no job
+printf 'state=done\npr=none\nchecks=pending\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'finished=0'
+check contains "$out" 'checks=pending name=test-999 job=-'
+
+# pass is finished again, and nothing is named
+printf 'state=done\npr=none\nchecks=pass\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'finished=1'
+check test "$(printf '%s\n' "$out" | grep -c '^checks' || true)" = 0
 rm -f "$WT/.agent-result"
 
 # watch: missing session
