@@ -172,6 +172,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `test/lib.sh` is split into `test/harness.sh` (the temp repo, the check
+  helpers, the suite lock and the diff-to-area tables), `test/fake-tools.sh`
+  (the fake gh, curl, concord, tmux, stty, freebuff and clock) and
+  `test/panes.sh` (the captured panes), with `test/lib.sh` sourcing the three
+  in that order. Every area still sources one file, and `--changed` treats the
+  three as shared code so a fixture edit runs both suites (#141).
+
 - CI runs the completion area's shell checks instead of skipping them: the
   `deviceless` job installs `zsh` and `fish` and fails when the area prints a
   `skip` line, so an emitter that stopped parsing merges red (#372).
