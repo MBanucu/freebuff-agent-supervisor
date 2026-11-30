@@ -633,7 +633,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          when every one of them is remembered it prints
                          `model=none queue=all-queued` and launches on the
                          client's own model anyway.
-      --no-gh            do not label or comment on the issue
+      --no-gh            do not label, comment on, or set the status of
+                         the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
@@ -5501,6 +5502,26 @@ gh_state_color() {
     esac
 }
 
+gh_state_status() {
+    # gh_state_status ISSUE SLUG STATE -> set the issue's own Status, the field
+    # the issue header and the repository board read (#334): a subagent working
+    # the issue puts it in `In progress`, and a done puts it in `In review`
+    # because the PR is what needs a person next. Every other state leaves the
+    # status alone: a refusal, a stop or a failure has no status to say, and
+    # the next launch moves it back. Issue statuses are a GitHub preview
+    # (2026-11-23), so the update is swallowed like the rest of the mirror: a
+    # repository without the preview, or a token that may not set it, must not
+    # cost a run.
+    local issue=$1 slug=$2 state=$3 status=''
+    case "$state" in
+        working) status='In progress' ;;
+        done) status='In review' ;;
+        *) return 0 ;;
+    esac
+    "${GH_BIN:-gh}" api -X PATCH "repos/$slug/issues/$issue" \
+        -f "status=$status" >/dev/null 2>&1 || true
+}
+
 gh_state() {
     # gh_state WORKTREE STATE [SUMMARY] -> move the issue's status:* label to
     # STATE and, when SUMMARY is given, leave it as a comment. The session is
@@ -5530,6 +5551,7 @@ gh_state() {
     done
     "${GH_BIN:-gh}" issue edit "$issue" -R "$slug" ${args[@]+"${args[@]}"} \
         --add-label "$lab" >/dev/null 2>&1 || true
+    gh_state_status "$issue" "$slug" "$state"
     [ -z "$summary" ] || "${GH_BIN:-gh}" issue comment "$issue" -R "$slug" \
         --body "$summary" >/dev/null 2>&1 || true
     return 0

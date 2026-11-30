@@ -594,11 +594,17 @@ check contains "$(cat "$REPO/.worktrees/test-gh/.supervisor-gh")" 'slug=owner/re
 check contains "$(cat "$GH_LOG")" 'issue edit 1001'
 check contains "$(cat "$GH_LOG")" '--add-label status:working'
 check contains "$(cat "$GH_LOG")" 'issue comment 1001'
+# The issue's own Status field moves with the label (#334): that field is what
+# the issue header and the repository board read.
+check contains "$(cat "$GH_LOG")" 'api -X PATCH repos/owner/repo/issues/1001'
+check contains "$(cat "$GH_LOG")" 'status=In progress'
 # One status label at a time: the previous label is removed in the same edit.
 printf 'status:working' >"$FAKE_GH_LABELS"
 bash "$TOOL" --root "$REPO" stop test-gh >/dev/null 2>&1 || true
 check contains "$(cat "$GH_LOG")" '--add-label status:stopped'
 check contains "$(cat "$GH_LOG")" '--remove-label status:working'
+# A stop is not a review: the status field is left where the launch put it.
+check test -z "$(grep -F -- 'status=In review' "$GH_LOG" || true)"
 # No issue, no sync: --no-gh leaves the state file out entirely.
 : >"$GH_LOG"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
@@ -902,6 +908,20 @@ check test "$rc" -eq 0
 check contains "$(cat "$GH_LOG")" '--add-label status:stalled'
 check test -z "$(grep -F -- '--add-label status:done' "$GH_LOG" || true)"
 check contains "$(cat "$STALL_WT/.supervisor.log")" 'reason=idle'
+
+# A done moves the issue to In review: the PR is what needs a person next,
+# and the status field is where the issue header says so (#334).
+rm -f "$STALL_WT/wip.txt"
+printf 'state=done\npr=https://example.test/pr/9\n' >"$STALL_WT/.agent-result"
+: >"$GH_LOG"
+fake_session test-stalled "$IDLE_PANE"
+if bash "$TOOL" --root "$REPO" autostop test-stalled --idle-seconds 0 --poll 0 \
+    --timeout 10 >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$GH_LOG")" '--add-label status:done'
+check contains "$(cat "$GH_LOG")" 'api -X PATCH repos/owner/repo/issues/1201'
+check contains "$(cat "$GH_LOG")" 'status=In review'
+rm -f "$STALL_WT/.agent-result"
 
 # leave the fixture as it was found
 if [ -n "$RESULT_SAVED" ]; then

@@ -418,6 +418,14 @@ the same label, so an issue carries exactly one state:
 | `status:failed` | the same paths, when the result says failed |
 | `status:stopped` | `stop`, or any other reason the session ended early |
 
+The same transitions also set the issue's own **Status** field, the one the
+issue header and the repository board read: a working run says `In progress`
+and a done says `In review`, because the pull request is what needs a person
+next. Every other state leaves the field alone — a refusal, a stop or a
+failure has no status to say, and the next launch moves it back. Issue
+statuses are a GitHub preview, so a repository without them answers an error
+that is swallowed like the rest of the mirror.
+
 The labels are created on demand. The sync is a mirror, never the authority:
 every `gh` failure is swallowed, so a flaky API cannot cost a vendor slot or a
 worktree, and the run's own result file still decides the outcome. `--no-gh` on

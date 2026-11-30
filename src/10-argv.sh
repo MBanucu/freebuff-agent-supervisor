@@ -492,7 +492,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          when every one of them is remembered it prints
                          `model=none queue=all-queued` and launches on the
                          client's own model anyway.
-      --no-gh            do not label or comment on the issue
+      --no-gh            do not label, comment on, or set the status of
+                         the issue
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)

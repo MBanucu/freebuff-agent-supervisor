@@ -380,6 +380,10 @@ case " ${1:-} ${2:-} " in
     ' issue create ')
         printf 'https://example.test/issues/1\n'
         ;;
+    ' api -X '*)
+        # The issue status update is an `api -X PATCH` call (#334); like the
+        # mutations above it answers nothing and is asserted through GH_LOG.
+        ;;
     ' issue edit '|' issue comment '|' label create ')
         # Mutations answer nothing. A test asserts the argv it logged, not the
         # output it invented.
