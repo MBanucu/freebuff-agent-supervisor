@@ -76,7 +76,7 @@
 #     model_key_write, model_key_drop, model_lock_acquire, model_lock_release
 #     model_key_ensure, model_key_take, model_key_put_back, brief_jitter_max
 #   the issue mirror [src/80-mirror.sh]
-#     gh_state_color, gh_state
+#     gh_state_color, gh_state_status, gh_state
 #   the session cast [src/85-start.sh]
 #     asciinema_bin, record_ns_now, record_time, asciinema_v2
 #     record_mode_resolve, record_geometry, record_header, record_write_state
