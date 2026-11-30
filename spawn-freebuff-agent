@@ -85,7 +85,9 @@
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
 #     worktree_branch, status, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
-#     finished_live, finished_live_names, phase_set, sessions, hours, models
+#     finished_live, finished_live_names, phase_set, sessions_table,
+#     sessions_hours_ledger, sessions_hours, sessions_hour_window, sessions,
+#     hours, models
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, warm_wait, notify, warm_evict_one, gc
 #   the state monitor:
@@ -3766,18 +3768,28 @@ transition_phrase() {
 }
 
 transition_tail_json() {
-    # transition_tail_json NAME [LIMIT] -> the last LIMIT ledger entries for a
-    # session as one JSON array, oldest first. It is the same line the writer
-    # appended, read back field by field, so a caller sees the transition, its
-    # evidence and the attempt without a JSON parser.
-    local name=${1-} limit=${2:-3} file line first=1
+    # transition_tail_json NAME [LIMIT] [LINES] -> the last LIMIT ledger entries
+    # for a session as one JSON array, oldest first. It is the same line the
+    # writer appended, read back field by field, so a caller sees the
+    # transition, its evidence and the attempt without a JSON parser. LINES,
+    # when passed, is the already-read tail (`sessions` keeps it in its table);
+    # an empty one means the ledger has no entry for this name.
+    local name=${1-} limit=${2:-3} lines='' cached=0 file='' line first=1
     local at from to evidence attempt action
-    file=$(transition_ledger_file)
+    if [ $# -ge 3 ]; then
+        lines=${3-}
+        cached=1
+    fi
     printf '['
     [ -f "$file" ] || {
         printf ']'
         return 0
     }
+    if [ "$cached" = 0 ]; then
+        file=$(transition_ledger_file)
+        lines=$(grep -F "\"name\":\"$name\"" "$file" 2>/dev/null |
+            tail -n "$limit" || true)
+    fi
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         at=$(monitor_field "$line" at)
@@ -3793,8 +3805,7 @@ transition_tail_json() {
             "$(json_nullable_str "$at")" "$(json_str "$from")" \
             "$(json_str "$to")" "$(json_nullable_str "$evidence")" \
             "$attempt" "$(json_str "$action")"
-    done <<<"$(grep -F "\"name\":\"$name\"" "$file" 2>/dev/null |
-        tail -n "$limit" || true)"
+    done <<<"$lines"
     printf ']'
 }
 
@@ -7671,6 +7682,499 @@ phase_set() {
     printf '%s' "$out"
 }
 
+sessions_table() {
+    # sessions_table -> fill the per-row table from one pass over the files a
+    # row reports. `sessions` asks one question per column, and a helper per
+    # answer is a process per answer; on a hundred worktrees that is the whole
+    # cost of the command (#233). The pass reads the worktree's gitdir HEAD
+    # (#230), the result, refusal, slot record, task brief, hour record, log
+    # and the shared ledgers once, and the row loop then reads these arrays.
+    #
+    # The pass calls no git and no tmux, so a phase-1 or phase-2 read keeps its
+    # promise (#240). A detached or missing gitdir still answers from the
+    # launch record, exactly as worktree_branch falls back to it, and the one
+    # `git status` a stalled row needs stays in phase 3, gated by the stop line
+    # this pass found.
+    local wt name line head gitdir value branch task generation
+    local model price pid wake stop kind a b c d e
+    local task_seen gen_seen started_seen ends_seen
+    local started_epoch_seen ends_epoch_seen
+    local gh_branch gh_issue task_branch task_issue task_gen root_branch
+    local has_gh has_task has_result has_refusal has_slot has_hour has_git
+    local logs=()
+    local sep=$'\x1f'
+
+    declare -gA SESS_BRANCH=() SESS_RESULT=() SESS_REFUSAL=() SESS_STOP=()
+    declare -gA SESS_TASK=() SESS_GEN=() SESS_WATCHER=() SESS_WAKE=()
+    declare -gA SESS_MODEL=() SESS_MODEL_HOURS=()
+    declare -gA SESS_HOUR_STARTED=() SESS_HOUR_ENDS=()
+    declare -gA SESS_HOUR_START_EPOCH=() SESS_HOUR_ENDS_EPOCH=()
+    declare -gA SESS_TRANS_LAST=() SESS_TRANS_SINCE=()
+    declare -gA SESS_TRANS_ATTEMPTS=() SESS_TRANS_EVIDENCE=()
+    declare -gA SESS_TRANS_LINES=()
+    SESS_HOURS_TS=''
+    SESS_HOURS_VALUE=''
+    SESS_HOURS_SOURCE=''
+
+    # One awk over every log (#231's shape): the last value of each field
+    # wins, which is what the four `tail -n 1` helpers do, and a missing log
+    # leaves the fields empty, which is what they return.
+    for wt in "$ROOT"/.worktrees/*/.supervisor.log; do
+        if [ -f "$wt" ]; then
+            logs+=("$wt")
+        fi
+    done
+    if [ ${#logs[@]} -gt 0 ]; then
+        while IFS=$'\x1f' read -r name model price pid wake stop; do
+            [ -n "$name" ] || continue
+            SESS_MODEL[$name]=$model
+            SESS_MODEL_HOURS[$name]=$price
+            SESS_WATCHER[$name]=$pid
+            SESS_WAKE[$name]=$wake
+            SESS_STOP[$name]=$stop
+        done < <(awk -v sep="$sep" '
+            function lastpos(s, pat,    at, pos) {
+                pos = 0
+                while ((at = index(substr(s, pos + 1), pat)) > 0)
+                    pos += at
+                return pos
+            }
+            FNR == 1 {
+                n = split(FILENAME, part, "/")
+                name = part[n - 1]
+                seen[name] = 1
+            }
+            {
+                m = lastpos($0, " model=")
+                if (m > 0) {
+                    rest = substr($0, m + 7)
+                    p = lastpos(rest, " price=")
+                    if (p > 1) {
+                        rest = substr(rest, p + 7)
+                        if (match(rest, /^[^ ]+/)) {
+                            model[name] = substr($0, m + 7, p - 1)
+                            price[name] = substr(rest, 1, RLENGTH)
+                        }
+                    }
+                }
+                m = lastpos($0, "autostop=pid:")
+                if (m > 0) {
+                    rest = substr($0, m + 13)
+                    match(rest, /^[0-9]*/)
+                    pid[name] = substr(rest, 1, RLENGTH)
+                }
+                m = lastpos($0, "wake_lock=")
+                if (m > 0) {
+                    rest = substr($0, m + 10)
+                    match(rest, /^[a-z]*/)
+                    wake[name] = substr(rest, 1, RLENGTH)
+                }
+                if ($0 ~ /^=== .* stop .* reason=/ || $0 ~ /resume=yes/)
+                    stop[name] = $0
+            }
+            END {
+                for (name in seen)
+                    printf "%s%s%s%s%s%s%s%s%s%s%s\n", name, sep, \
+                        model[name], sep, price[name], sep, pid[name], sep, \
+                        wake[name], sep, stop[name]
+            }
+        ' "${logs[@]}")
+    fi
+
+    # One awk over the transition ledger: the summary the row loop used to run
+    # per row, plus the last three raw lines so the tail needs no grep per row.
+    if [ -f "$ROOT/$STATE_TRANSITIONS" ]; then
+        while IFS=$'\x1f' read -r kind a b c d e; do
+            case "$kind" in
+                T)
+                    if [ -n "${SESS_TRANS_LINES[$a]-}" ]; then
+                        SESS_TRANS_LINES[$a]+=$'\n'
+                    fi
+                    SESS_TRANS_LINES[$a]+=$b
+                    ;;
+                S)
+                    SESS_TRANS_LAST[$a]=$b
+                    SESS_TRANS_SINCE[$a]=$c
+                    SESS_TRANS_ATTEMPTS[$a]=$d
+                    SESS_TRANS_EVIDENCE[$a]=$e
+                    ;;
+            esac
+        done < <(awk -v sep="$sep" '
+            function str(line, key,    pat, at, v, q) {
+                pat = "\"" key "\":\""
+                at = index(line, pat)
+                if (!at) return ""
+                v = substr(line, at + length(pat))
+                q = index(v, "\"")
+                if (q) v = substr(v, 1, q - 1)
+                return v
+            }
+            {
+                name = str($0, "name")
+                if (name == "") next
+                if (tn[name] < 3) {
+                    tail[name, tn[name] + 1] = $0
+                    tn[name]++
+                } else {
+                    tail[name, 1] = tail[name, 2]
+                    tail[name, 2] = tail[name, 3]
+                    tail[name, 3] = $0
+                }
+                to = str($0, "to")
+                if (to == "" || to == "model-switch") next
+                n[name]++
+                state[name, n[name]] = to
+                at[name, n[name]] = str($0, "at")
+                ev[name, n[name]] = str($0, "evidence")
+            }
+            END {
+                for (name in tn)
+                    for (i = 1; i <= tn[name]; i++)
+                        printf "T%s%s%s%s\n", sep, name, sep, tail[name, i]
+                for (name in n) {
+                    last = state[name, n[name]]
+                    since = at[name, n[name]]
+                    for (i = n[name] - 1; i >= 1; i--) {
+                        if (state[name, i] != last) break
+                        since = at[name, i]
+                    }
+                    count = 0
+                    for (i = 1; i <= n[name]; i++)
+                        if (state[name, i] == last) count++
+                    printf "S%s%s%s%s%s%s%s%d%s%s\n", sep, name, sep, last, \
+                        sep, since, sep, count, sep, ev[name, n[name]]
+                }
+            }
+        ' "$ROOT/$STATE_TRANSITIONS")
+    fi
+
+    # The hours ledger is read once for every row that has no pane; its last
+    # valid line is the reading, aged against the command's one clock.
+    if [ -f "$ROOT/$HOURS_LEDGER" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ $line =~ ^ts=([0-9]+)\ hours=([^ ]*)\ source=([^ ]*) ]]; then
+                SESS_HOURS_TS=${BASH_REMATCH[1]}
+                SESS_HOURS_VALUE=${BASH_REMATCH[2]}
+                SESS_HOURS_SOURCE=${BASH_REMATCH[3]}
+            fi
+        done <"$ROOT/$HOURS_LEDGER"
+    fi
+
+    # A directory under .worktrees with no .git is not a worktree: git's
+    # rev-parse walks up to this repo and answers its branch, which is what
+    # worktree_branch's git fallback does. Read it once, not per row.
+    root_branch=''
+    if [ -d "$ROOT/.git" ] && [ -f "$ROOT/.git/HEAD" ]; then
+        read -r head <"$ROOT/.git/HEAD" 2>/dev/null || true
+        case "$head" in
+            'ref: refs/heads/'*) root_branch=${head#'ref: refs/heads/'} ;;
+        esac
+    fi
+
+    for wt in "$ROOT"/.worktrees/*; do
+        if [ ! -d "$wt" ]; then
+            continue
+        fi
+        name=${wt##*/}
+
+        # Which of the row's files exist, from one directory read. A missing
+        # path is a slow lookup on this FUSE mount while an existing one is
+        # cached, and most rows have no refusal, slot record or hour record,
+        # so probing them one by one costs seconds (#233).
+        has_gh=0
+        has_task=0
+        has_result=0
+        has_refusal=0
+        has_slot=0
+        has_hour=0
+        for value in "$wt"/.*; do
+            case "${value##*/}" in
+                .supervisor-gh) has_gh=1 ;;
+                .task.md) has_task=1 ;;
+                .agent-result) has_result=1 ;;
+                .refusal) has_refusal=1 ;;
+                .supervisor-slot) has_slot=1 ;;
+                .supervisor-hour) has_hour=1 ;;
+            esac
+        done
+
+        # Each file is opened once. On this tree the worktree files live on a
+        # FUSE mount where an open costs about as much as a whole small read,
+        # so a second pass over .task.md is seconds per table (#233).
+        branch=''
+        gitdir=''
+        has_git=0
+        if [ -f "$wt/.git" ]; then
+            has_git=1
+            read -r gitdir <"$wt/.git" 2>/dev/null || true
+            gitdir=${gitdir#gitdir: }
+        elif [ -d "$wt/.git" ]; then
+            has_git=1
+            gitdir="$wt/.git"
+        fi
+        if [ -n "$gitdir" ] && [ -f "$gitdir/HEAD" ]; then
+            read -r head <"$gitdir/HEAD" 2>/dev/null || true
+            case "$head" in
+                'ref: refs/heads/'*) branch=${head#'ref: refs/heads/'} ;;
+            esac
+        fi
+
+        gh_branch=''
+        gh_issue=''
+        if [ "$has_gh" = 1 ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    branch=*)
+                        [ -n "$gh_branch" ] || gh_branch=${line#branch=}
+                        ;;
+                    issue=*)
+                        [ -n "$gh_issue" ] || gh_issue=${line#issue=}
+                        ;;
+                esac
+            done <"$wt/$GH_STATE_FILE"
+        fi
+
+        # The brief's branch, issue and last generation in one pass; slot and
+        # gh answers still win for the task, as slot_task_name reads them.
+        task_branch=''
+        task_issue=''
+        task_gen=''
+        if [ "$has_task" = 1 ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    'Repo: '*)
+                        if [ -z "$task_branch" ] &&
+                            [[ $line == *'Branch: `'* ]]; then
+                            line=${line#*'Branch: `'}
+                            task_branch=${line%%'`'*}
+                        fi
+                        ;;
+                    '# Task: issue #'*)
+                        if [ -z "$task_issue" ]; then
+                            # The header carries the title after the number:
+                            # `# Task: issue #17 — gui 1/5: ...`.
+                            line=${line#'# Task: issue #'}
+                            line=${line%%[!0-9]*}
+                            [ -z "$line" ] || task_issue=$line
+                        fi
+                        ;;
+                    generation=*)
+                        line=${line#generation=}
+                        case "$line" in
+                            ''|*[!0-9]*) ;;
+                            *)
+                                if [ "$line" -ge 1 ]; then
+                                    task_gen=$line
+                                fi
+                                ;;
+                        esac
+                        ;;
+                esac
+            done <"$wt/.task.md"
+        fi
+
+        if [ -z "$branch" ] && [ "$has_git" = 0 ]; then
+            branch=$root_branch
+        fi
+        if [ -z "$branch" ]; then
+            branch=$gh_branch
+        fi
+        if [ -z "$branch" ]; then
+            branch=$task_branch
+        fi
+        SESS_BRANCH[$name]=${branch:-?}
+
+        value=''
+        if [ "$has_result" = 1 ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    state=*)
+                        value=${line#state=}
+                        value=${value%$'\r'}
+                        break
+                        ;;
+                esac
+            done <"$wt/$RESULT_FILE"
+            case "$value" in
+                done|blocked|failed) ;;
+                *) value=unknown ;;
+            esac
+        fi
+        SESS_RESULT[$name]=$value
+
+        value=''
+        if [ "$has_refusal" = 1 ]; then
+            IFS= read -r value <"$wt/$REFUSAL_FILE" || true
+            value=${value//$'\r'/}
+        fi
+        SESS_REFUSAL[$name]=$value
+
+        # The slot record answers the task and its generation; a slot that was
+        # never assigned falls back to the issue, then to the branch, which
+        # slot_task_name reads in the same order.
+        task=''
+        generation=''
+        task_seen=0
+        gen_seen=0
+        if [ "$has_slot" = 1 ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    task=*)
+                        if [ "$task_seen" = 0 ]; then
+                            task=${line#task=}
+                            task_seen=1
+                        fi
+                        ;;
+                    generation=*)
+                        if [ "$gen_seen" = 0 ]; then
+                            generation=${line#generation=}
+                            gen_seen=1
+                        fi
+                        ;;
+                esac
+            done <"$wt/$SLOT_RECORD"
+        fi
+        if [ -z "$task" ]; then
+            value=$gh_issue
+            if [ -z "$value" ]; then
+                value=$task_issue
+            fi
+            if [ -n "$value" ]; then
+                task="issue-$value"
+            fi
+        fi
+        SESS_TASK[$name]=$task
+        if [ -z "$generation" ]; then
+            generation=1
+            if [ -n "$task_gen" ]; then
+                generation=$task_gen
+            fi
+        fi
+        SESS_GEN[$name]=$generation
+
+        # The hour record's four fields, first line per key like hour_window's
+        # sed; a missing or malformed record leaves them empty and the row
+        # reports an unknown window.
+        a=''
+        b=''
+        c=''
+        d=''
+        started_seen=0
+        ends_seen=0
+        started_epoch_seen=0
+        ends_epoch_seen=0
+        if [ "$has_hour" = 1 ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    started_at=*)
+                        if [ "$started_seen" = 0 ]; then
+                            a=${line#started_at=}
+                            started_seen=1
+                        fi
+                        ;;
+                    ends_at=*)
+                        if [ "$ends_seen" = 0 ]; then
+                            b=${line#ends_at=}
+                            ends_seen=1
+                        fi
+                        ;;
+                    started_epoch=*)
+                        if [ "$started_epoch_seen" = 0 ]; then
+                            c=${line#started_epoch=}
+                            started_epoch_seen=1
+                        fi
+                        ;;
+                    ends_epoch=*)
+                        if [ "$ends_epoch_seen" = 0 ]; then
+                            d=${line#ends_epoch=}
+                            ends_epoch_seen=1
+                        fi
+                        ;;
+                esac
+            done <"$wt/$HOUR_FILE"
+        fi
+        SESS_HOUR_STARTED[$name]=$a
+        SESS_HOUR_ENDS[$name]=$b
+        SESS_HOUR_START_EPOCH[$name]=$c
+        SESS_HOUR_ENDS_EPOCH[$name]=$d
+    done
+}
+
+sessions_hours_ledger() {
+    # sessions_hours_ledger NOW -> HOURS_* from the table's single read of the
+    # hours ledger, aged against the one clock the command started with. 1
+    # when the ledger has no usable reading, which is hours_read's empty
+    # answer for the same file.
+    local now=${1:-0}
+    HOURS_VALUE=''
+    HOURS_AGE=''
+    HOURS_SOURCE=''
+    HOURS_FRESH=0
+    [ -n "$SESS_HOURS_VALUE" ] || return 1
+    is_num "$SESS_HOURS_TS" || return 1
+    HOURS_VALUE=$SESS_HOURS_VALUE
+    HOURS_SOURCE=$SESS_HOURS_SOURCE
+    HOURS_AGE=$((now - SESS_HOURS_TS))
+    [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
+    return 0
+}
+
+sessions_hours() {
+    # sessions_hours NAME PANE NOW -> HOURS_* for one row. A pane is a live
+    # observation and hours_read reads it (and records it, #108); every other
+    # row takes the table's ledger reading instead of a grep and a date.
+    local name=${1-} pane=${2-} now=${3:-0}
+    if [ -n "$pane" ]; then
+        hours_read "fb-$name" "$pane"
+    else
+        sessions_hours_ledger "$now"
+    fi
+}
+
+sessions_hour_window() {
+    # sessions_hour_window NAME NOW -> HOUR_* from the table's hour record, the
+    # local-only path of hour_window without a date and four seds per row. The
+    # account's window is still hour_window's when a live row has one, because
+    # only it can compare the server's stamp with the record.
+    local name=${1-} now=${2:-0}
+    local started ends start_epoch ends_epoch local_ends=''
+    HOUR_STARTED_AT=''
+    HOUR_ENDS_AT=''
+    HOUR_REMAINING=''
+    HOUR_STATE=unknown
+    HOUR_SOURCE=''
+    HOUR_LOCAL_STARTED_AT=''
+    HOUR_LOCAL_ENDS_AT=''
+    HOUR_DISAGREE=0
+    started=${SESS_HOUR_STARTED[$name]-}
+    ends=${SESS_HOUR_ENDS[$name]-}
+    start_epoch=${SESS_HOUR_START_EPOCH[$name]-}
+    ends_epoch=${SESS_HOUR_ENDS_EPOCH[$name]-}
+    is_num "$start_epoch" || start_epoch=$(hour_epoch "$started" || true)
+    is_num "$ends_epoch" || ends_epoch=$(hour_epoch "$ends" || true)
+    if is_num "$ends_epoch"; then
+        local_ends=$ends_epoch
+        [ -n "$started" ] ||
+            started=$(hour_iso "${start_epoch:-$((ends_epoch - HOUR_SECONDS))}" || true)
+        [ -n "$ends" ] || ends=$(hour_iso "$ends_epoch" || true)
+        HOUR_LOCAL_STARTED_AT=$started
+        HOUR_LOCAL_ENDS_AT=$ends
+    fi
+    if is_num "$local_ends"; then
+        HOUR_SOURCE=local
+        HOUR_STARTED_AT=$started
+        HOUR_ENDS_AT=$ends
+        if [ "$ends_epoch" -gt "$now" ]; then
+            HOUR_STATE=active
+            HOUR_REMAINING=$((ends_epoch - now))
+        else
+            HOUR_STATE=expired
+            HOUR_REMAINING=0
+        fi
+    fi
+    return 0
+}
+
 sessions() {
     # sessions [--json | --json-lines] [--phases 1,2,3] [--no-gh] [--source S]
     # -> one table over every fb-* session and every worktree, so a session
@@ -7681,13 +8185,14 @@ sessions() {
     # field as it is read, then a `done` summary. printf flushes, so a reader
     # paints the rows before the slow reads finish (#240).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
-    local name wt tree worktree running state idle activity now idle_secs
+    local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
-    local pane hours model model_name model_hours model_show rule block tr_phrase tr_json
+    local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row
     local names=() x first=1 started
+    local -A live_set=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -7725,15 +8230,18 @@ sessions() {
     # A session with no worktree is only visible through tmux, so the name
     # list is phase 2's when phase 2 runs and the worktrees alone otherwise.
     if [ "$p2" = 1 ]; then
+        # One tmux call answers every row's `running`: a has-session client per
+        # row is a fork per row, which is most of phase 2 on a hundred rows.
         while IFS= read -r name; do
             [ -n "$name" ] || continue
             names+=("$name")
+            live_set[$name]=1
         done <<<"$(live_sessions | sed 's/^fb-//')"
     fi
 
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
-        name=$(basename "$wt")
+        name=${wt##*/}
         for x in ${names[@]+"${names[@]}"}; do
             [ "$x" = "$name" ] && continue 2
         done
@@ -7752,6 +8260,10 @@ sessions() {
         return 0
     fi
     mapfile -t names < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
+
+    # One pass for the per-row files, before any row is printed: the row loop
+    # then reads the table instead of calling a helper per field (#233).
+    sessions_table
 
     # One gh call for every branch, instead of one per row: phase 3, and the
     # only place this command asks the network for the PR column.
@@ -7791,6 +8303,7 @@ sessions() {
         task_row=''
         task_p1=''
         gen_row=''
+        stop_row=${SESS_STOP[$name]-}
         tree=no
         worktree=missing
         branch=-
@@ -7807,24 +8320,24 @@ sessions() {
         [ -d "$wt" ] && tree=yes
 
         # Phase 1: files only. No git, gh or tmux, so a reader can paint these
-        # rows before the slow reads finish. branch is absent here because a
-        # phase-1 read must not touch git — it arrives as a phase-2 patch, and
-        # so does model, which still needs a log grep per row (#231).
+        # rows before the slow reads finish. The table already read the branch
+        # without git, but it is still a phase-2 patch: phase 1's row shape is
+        # the file-only one, and model stays phase 2 with it (#231).
         if [ "$p1" = 1 ]; then
             if [ "$tree" = yes ]; then
                 worktree=yes
                 trees=$((trees + 1))
                 slot_is "$name" && slot_row=yes
-                # The slot record and .task.md answer without git; a task that
-                # needs the branch is left to phase 2.
-                task_row=$(slot_task_name "$wt" '')
-                gen_row=$(slot_task_generation "$wt")
-                result=$(result_state "$wt")
+                # The slot record and .task.md were read once for every row;
+                # a task that needs the branch is still left to phase 2.
+                task_row=${SESS_TASK[$name]-}
+                gen_row=${SESS_GEN[$name]-}
+                result=${SESS_RESULT[$name]-}
                 [ -n "$result" ] || result=-
             fi
             task_p1=$task_row
             # The ledger reading; a live pane upgrades it in phase 2.
-            if hours_read "fb-$name" ""; then
+            if sessions_hours "$name" '' "$now"; then
                 if [ "$HOURS_FRESH" = 1 ]; then
                     hours=$HOURS_VALUE
                 else
@@ -7846,29 +8359,39 @@ sessions() {
             fi
         fi
 
-        # Phase 2: the local runtime. tmux for a live row, plus the per-row
-        # branch and model reads that stay slow calls until #230 and #231.
+        # Phase 2: the local runtime. tmux for a live row; the branch, watcher,
+        # wake lock and model come from the table's one pass (#230, #231).
         if [ "$p2" = 1 ]; then
             if [ "$tree" = yes ]; then
-                branch=$(worktree_branch "$wt")
+                branch=${SESS_BRANCH[$name]:-?}
                 # The branch is what phase 1 could not use for the task.
                 if [ -z "$task_row" ]; then
-                    task_row=$(slot_task_name "$wt" "$branch")
+                    case "$branch" in
+                        ''|'?'|HEAD) ;;
+                        *) task_row=${branch//\//-} ;;
+                    esac
                 fi
                 # The model start recorded, with its cost class, so a mixed
                 # pool can be read straight from the table (#136).
-                watcher=$(watcher_state "$wt")
-                wake_lock=$(wake_lock_state "$wt")
-                model=$(model_state "$wt")
-                model_name=${model%%$'\t'*}
-                model_hours=${model#*$'\t'}
+                watcher=-
+                pid=${SESS_WATCHER[$name]-}
+                if [ -n "$pid" ]; then
+                    if kill -0 "$pid" 2>/dev/null; then
+                        watcher="pid:$pid"
+                    else
+                        watcher=dead
+                    fi
+                fi
+                wake_lock=${SESS_WAKE[$name]-}
+                model_name=${SESS_MODEL[$name]-}
+                model_hours=${SESS_MODEL_HOURS[$name]-}
                 [ -z "$model_name" ] || model_show="$model_name ($model_hours)"
             else
                 branch=-
                 result=-
                 watcher=-
             fi
-            if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+            if [ -n "${live_set[$name]-}" ]; then
                 running=yes
                 live=$((live + 1))
                 # The hold is the marker plus a live session: the marker alone
@@ -7905,13 +8428,13 @@ sessions() {
                 # ledger and says how old that reading is (#108).
                 pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
             elif [ "$tree" = yes ]; then
-                state=$(result_state "$wt")
+                state=${SESS_RESULT[$name]-}
                 [ -n "$state" ] || state=stopped
-                [ -z "$(refusal_recorded "$wt")" ] || state=refused
+                [ -z "${SESS_REFUSAL[$name]-}" ] || state=refused
             else
                 state=-
             fi
-            if hours_read "fb-$name" "$pane"; then
+            if sessions_hours "$name" "$pane" "$now"; then
                 if [ "$HOURS_FRESH" = 1 ]; then
                     hours=$HOURS_VALUE
                 else
@@ -7966,9 +8489,21 @@ sessions() {
             # back. --json-lines patches them like every other phase-2 field,
             # because its phases have to merge into the --json row.
             if [ "$json" = 1 ] || [ "$json_lines" = 1 ]; then
-                transition_summary "$name"
+                # A live row just observed may have appended a transition, so
+                # it reads the ledger back; every other row takes the table's
+                # one pass, tail lines included.
+                if [ "$running" = yes ]; then
+                    transition_summary "$name"
+                    tr_json=$(transition_tail_json "$name" 3)
+                else
+                    TRANSITION_LAST=${SESS_TRANS_LAST[$name]-}
+                    TRANSITION_SINCE=${SESS_TRANS_SINCE[$name]-}
+                    TRANSITION_ATTEMPTS=${SESS_TRANS_ATTEMPTS[$name]-}
+                    TRANSITION_EVIDENCE=${SESS_TRANS_EVIDENCE[$name]-}
+                    tr_json=$(transition_tail_json "$name" 3 \
+                        "${SESS_TRANS_LINES[$name]-}")
+                fi
                 tr_phrase=$(transition_phrase "$state")
-                tr_json=$(transition_tail_json "$name" 3)
             fi
             if [ "$json_lines" = 1 ]; then
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "since", "value": %s}\n' \
@@ -8002,23 +8537,33 @@ sessions() {
                 fi
             fi
             if [ "$p2" = 0 ] && [ "$tree" = yes ]; then
-                branch=$(worktree_branch "$wt")
+                branch=${SESS_BRANCH[$name]:-?}
             fi
+            # worktree_stalled's stop line is in the table, so only a row it
+            # names as an idle stop with no result pays the one confirm -
+            # there is no finish a dirty tree could be hiding. A stopped row
+            # with a clean tree still reads `stopped`.
             if [ "$p2" = 1 ] && [ "$running" = no ] && [ "$state" = stopped ] &&
-                worktree_stalled "$wt"; then
-                state=stalled
-                if [ "$json_lines" = 1 ]; then
-                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
-                        "$(json_str "$name")" "$(json_nullable_str "$state")"
-                fi
+                [ -z "${SESS_RESULT[$name]-}" ]; then
+                case "$stop_row" in
+                    *reason=idle*)
+                        if [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]; then
+                            state=stalled
+                            if [ "$json_lines" = 1 ]; then
+                                printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
+                                    "$(json_str "$name")" "$(json_nullable_str "$state")"
+                            fi
+                        fi
+                        ;;
+                esac
             fi
             # The paid-hour window: the account's row for a live session when
             # the table could read one, otherwise the record start wrote. A
             # stopped row never borrows the live session's account answer.
-            if [ "$running" = yes ]; then
-                hour_window "$name" "$acct"
+            if [ "$running" = yes ] && [ "$acct" = 1 ]; then
+                hour_window "$name" 1
             else
-                hour_window "$name" 0
+                sessions_hour_window "$name" "$now"
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 pr=$(printf '%s\n' "$prs" |
@@ -8115,9 +8660,17 @@ sessions() {
         # keeps its width: a slot is a live row whose task is not its name.
         for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do
             [ -d "$wt" ] || continue
+            name=${wt##*/}
+            task_row=${SESS_TASK[$name]-}
+            if [ -z "$task_row" ]; then
+                branch=${SESS_BRANCH[$name]:-?}
+                case "$branch" in
+                    ''|'?'|HEAD) ;;
+                    *) task_row=${branch//\//-} ;;
+                esac
+            fi
             printf 'slot=%s task=%s generation=%s warm=%s\n' \
-                "$(basename "$wt")" "$(slot_task_name "$wt")" \
-                "$(slot_task_generation "$wt")" \
+                "$name" "$task_row" "${SESS_GEN[$name]:-1}" \
                 "$(warm_marked "$wt" && printf yes || printf no)"
         done
     fi
