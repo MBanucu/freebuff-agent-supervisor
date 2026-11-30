@@ -21,10 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dismisses the overlay, walks the model picker to a zero-hour entry, verifies
   the footer, and types the held text there. Every arrow step is checked, a
   `Paid plan` entry is never selected, and a model that refused an hour is
-  remembered as costing hours even when its picker line says free, so the next
+  remembered as costing hours even when its picker line says free, so   the next
   choice avoids it. An empty account budget now chooses a zero-hour entry
   instead of refusing the launch; a picker with none stops with `model=none`
   (#259).
+- The served dashboard has a progressive page: `GET /live` paints every card
+  from `sessions --json-lines --phases 1` through `gui --snapshot
+  --progressive`, and `GET /api/live` streams the phase-2/3 patches as
+  `application/x-ndjson`, one flushed line per field, so `GET /live.js` (from
+  `gui/live.js`) can fill each `data-field` cell in place. `/live` is the only
+  route that carries a script and a `script-src 'self'` policy, `/` and every
+  other route keep the strict policy, and both reads are bounded by
+  `RENDER_TIMEOUT`, whose overrun ends the stream with an error line instead
+  of a hang (#242).
 - `gui --snapshot --progressive` renders the card skeleton the phased page
   patches: every phase-2/3 value is an empty cell carrying
   `data-field="NAME:FIELD"` on a `data-name="NAME"` article, and the read is
