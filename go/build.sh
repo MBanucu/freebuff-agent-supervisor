@@ -33,7 +33,10 @@ done
 
 cd "$here"
 start=$(date +%s%N 2>/dev/null || date +%s)
-CGO_ENABLED=0 ${goos:+GOOS=$goos} ${goarch:+GOARCH=$goarch} \
+# The names go in the environment of the one command, not as a word built by
+# an expansion: `CGO_ENABLED=0 ${goos:+GOOS=$goos}` expands to an argument, and
+# the shell then tries to run a program called GOOS=linux.
+CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
     go build -trimpath -buildvcs=false -o "$out" .
 end=$(date +%s%N 2>/dev/null || date +%s)
 case "$start$end" in
