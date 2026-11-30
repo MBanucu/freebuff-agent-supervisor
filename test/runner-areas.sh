@@ -261,6 +261,31 @@ check test "$rc" -eq 1
 check contains "$areas_err" 'FAIL failfixture.sh:'
 check contains "$areas_err" '1/4 checks failed'
 
+# ---- serial: the same one process per area (#200) ----
+# A plain run is a pool of one, so the default path gives each area the same
+# isolation `--jobs` does: two areas never share the temp tree they are given.
+if run_areas_suite --no-wait --areas tmpone,tmptwo; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_out" 'ok 2 checks'
+check test -s "$TMP/jobs-tmp.one"
+check test -s "$TMP/jobs-tmp.two"
+check test "$(cat "$TMP/jobs-tmp.one")" != "$(cat "$TMP/jobs-tmp.two")"
+
+# The concrete failure from #200: an area that makes a worktree, then an area
+# that counts worktrees. Against one shared repo the count was 2 and the second
+# area failed; each area's own repo makes it 1, which is what the count means.
+cat >"$areas_suite/test/wtone.sh" <<'WTONE'
+git -C "$REPO" worktree add -q -b fixture-wt "$REPO/.worktrees/fixture-wt" main
+check true
+WTONE
+cat >"$areas_suite/test/wttwo.sh" <<'WTTWO'
+check test "$(git -C "$REPO" worktree list --porcelain | grep -c '^worktree ')" \
+    -eq 1
+WTTWO
+if run_areas_suite --no-wait --areas wtone,wttwo; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$areas_out" 'ok 2 checks'
+
 # --changed end to end: a working-tree edit in the scratch tree selects its
 # area, runs it and says so.
 git -C "$areas_suite" init -q

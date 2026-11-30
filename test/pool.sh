@@ -136,12 +136,10 @@ check test "$(git -C "$WR2102" rev-parse --abbrev-ref HEAD)" = issue/2102
 
 # After two assignments the pool is one live slot plus two review worktrees:
 # the main worktree, the slot and the two review worktrees, and nothing per
-# assignment beyond them. The count is over this area's own paths, because
-# every area shares lib.sh's temp repo and the earlier ones leave worktrees
-# behind: an unfiltered count only holds when this file runs alone.
-trees=$(git -C "$REPO" worktree list --porcelain |
-    grep -c -e "^worktree $REPO\$" -e '/\.worktrees/slot-1$' \
-        -e '/\.worktrees/issue-2101$' -e '/\.worktrees/issue-2102$')
+# assignment beyond them. Each area runs in a process of its own with its own
+# temp repo (#200), so an unfiltered count is the whole truth: no earlier
+# area's worktree is in it, and a fourth entry can only be a real leak here.
+trees=$(git -C "$REPO" worktree list --porcelain | grep -c '^worktree ')
 check test "$trees" -eq 4
 for branch in issue/2101 issue/2102 issue/2103; do
     check git -C "$REPO" show-ref --verify --quiet "refs/heads/$branch"

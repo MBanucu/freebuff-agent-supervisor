@@ -10,8 +10,10 @@
 # --areas runs only the named files through this runner, and --changed derives
 # the list from the diff plus the working tree. Both print `areas=... source=...`
 # first, so a log says what it actually ran (#183). The whole pair is still the
-# commit gate: --areas is for iterating. `--jobs N` runs N areas at once, each
-# in a process of its own (#222).
+# commit gate: --areas is for iterating. Every area runs in a process of its
+# own, serial included, so each one gets its own temp repo and no listing can
+# see what another area left behind (#200); `--jobs N` runs N of them at once
+# (#222).
 #
 # Each area also prints `area=<name> checks=N seconds=S` on stderr as it
 # finishes, and the run ends with `suite=cli areas=N checks=N seconds=S`, so a
@@ -112,6 +114,15 @@ if [ "$jobs" -lt 1 ]; then
     area_die "$0: --jobs must be at least 1"
 fi
 
+# A worker is the process run_areas starts for one area (#200). Its parent has
+# already printed the selection header and prints the run's one suite total, so
+# a worker keeps only the lines that belong to its own area. Read once into a
+# local and clear it before any area runs: an area that starts this runner
+# itself (runner-areas does, to prove the selection) has to announce its own
+# run instead of inheriting a parent's worker mode.
+worker=${FB_SUITE_WORKER:-}
+unset FB_SUITE_WORKER
+
 # ---- the suite runs the artifact, so the artifact has to be current ----
 # Every area calls `$TOOL`, the built `spawn-freebuff-agent`, and nothing in a
 # run compared it with `src/`: an edited part that was never built made the
@@ -172,26 +183,28 @@ elif [ -n "$changed" ]; then
     fi
 fi
 
-case $chosen in
-    pair)
-        printf 'areas=all source=pair (shared code has no single area)\n' >&2
-        ;;
-    changed)
-        if [ -z "$picked" ]; then
-            printf 'areas=none source=changed (no area reads the changed files)\n' >&2
-        else
-            printf 'areas=%s source=changed\n' "$(IFS=,; printf '%s' "${selected[*]}")" >&2
-        fi
-        ;;
-    areas)
-        printf 'areas=%s source=areas\n' "$areas_arg" >&2
-        ;;
-esac
+if [ -z "$worker" ]; then
+    case $chosen in
+        pair)
+            printf 'areas=all source=pair (shared code has no single area)\n' >&2
+            ;;
+        changed)
+            if [ -z "$picked" ]; then
+                printf 'areas=none source=changed (no area reads the changed files)\n' >&2
+            else
+                printf 'areas=%s source=changed\n' "$(IFS=,; printf '%s' "${selected[*]}")" >&2
+            fi
+            ;;
+        areas)
+            printf 'areas=%s source=areas\n' "$areas_arg" >&2
+            ;;
+    esac
+fi
 
 # One suite at a time: four worktrees sharing this phone is what made the
 # wait-actions curl time out and look like a broken diff (#160).
 suite_lock_acquire 'cli suite' "${no_wait:-wait}"
-suite_header 'cli suite'
+[ -n "$worker" ] || suite_header 'cli suite'
 
 # ---- what each area cost (#218) ----
 # A five-minute suite that printed only `ok 2306 checks` read as one number:
@@ -215,14 +228,16 @@ run_area() {
     area_count=$((area_count + 1))
 }
 
-# ---- N areas at once (#222) ----
+# ---- one process per area (#200, #222) ----
 # The twenty areas are independent: each sources test/lib.sh, gets its own
 # $TMP, fake tmux and gh stub, and needs nothing the previous one left behind.
-# They ran in one process only because the runner sources them in order.
-# `--jobs N` runs each area as its own `bash "$0" --no-wait --areas <area>`, so
-# an area gets exactly the process — and the temp repo — a contributor's
-# area-only run gets. That also makes the fixture leak of #200 structurally
-# impossible: there is no next area in the same process to leak into.
+# They ran in one process only because the runner sources them in order, which
+# made one area's leftover worktree, cast or result visible to the next one
+# (#200). Every run now starts each area as `bash "$0" --no-wait --areas
+# <area>`, serial included, so an area gets exactly the process — and the temp
+# repo — a contributor's area-only run gets. `--jobs N` is the same path with N
+# of those workers at a time. There is no next area in the same process to leak
+# into, so an unfiltered listing means what it says.
 suite_area_hint() {
     # suite_area_hint NAME -> the seconds that area took on the maintainer's
     # phone, read off #218's `area=` lines. It only picks a start order for
@@ -252,24 +267,34 @@ suite_area_hint() {
     esac
 }
 
-run_pool() {
-    # run_pool NAME... -> run each named area in its own process, at most
-    # $jobs at a time and the longest first, then print each one's stderr in
-    # the order given and add its counts to $total / $failed. A pid list and
-    # `kill -0` is enough here and works on the older bash a contributor may
-    # have, where `wait -n` does not.
+run_areas() {
+    # run_areas NAME... -> run each named area in a process of its own, at most
+    # $jobs at a time, then print each one's stderr in the order given and add
+    # its counts to $total / $failed. A pid list and `kill -0` is enough here
+    # and works on the older bash a contributor may have, where `wait -n` does
+    # not. A worker never gets here with a list to fork: it sources its one area
+    # in its own process, so this recursion is one level deep.
     local -a order=("$@") queue=() pids=() rcs=()
-    local work cursor=0 printed=0 running=0 progressed idx rc area line n hint
+    local work cursor=0 printed=0 running=0 progressed idx rc area line n hint i
+    [ "${#order[@]}" -gt 0 ] || return 0
     work=$(mktemp -d "${TMPDIR:-/tmp}/fb-areas.XXXXXX") || exit 1
-    {
-        local i
+    if [ "$jobs" -gt 1 ]; then
+        # The longest first is a start order for parallelism, never a check. A
+        # serial run keeps the declared order, which is the order lib.sh's
+        # SUITE_AREAS comment and the docs describe.
+        {
+            for i in "${!order[@]}"; do
+                printf '%s %s\n' "$(suite_area_hint "${order[$i]}")" "$i"
+            done
+        } | sort -k1,1nr -k2,2n >"$work/queue"
+        while read -r hint idx; do
+            queue+=("$idx")
+        done <"$work/queue"
+    else
         for i in "${!order[@]}"; do
-            printf '%s %s\n' "$(suite_area_hint "${order[$i]}")" "$i"
+            queue+=("$i")
         done
-    } | sort -k1,1nr -k2,2n >"$work/queue"
-    while read -r hint idx; do
-        queue+=("$idx")
-    done <"$work/queue"
+    fi
 
     while [ "$printed" -lt "${#order[@]}" ]; do
         while [ "$running" -lt "$jobs" ] && [ "$cursor" -lt "${#queue[@]}" ]; do
@@ -278,8 +303,15 @@ run_pool() {
             # A lock directory of its own: the parent already holds the suite
             # lock, and a child that queued on it would report "another suite
             # is running" about its own parent on every one of twenty lines.
-            FB_SUITE_LOCK_DIR="$work/lock-$idx" FB_ARTIFACT_CHECKED=1 \
-                bash "$self" --no-wait --areas "${order[$idx]}" \
+            # FB_SUITE_WORKER keeps the child from announcing a run of its own
+            # and from forking again; it clears the variable before its area
+            # runs, so a suite the area starts itself still announces itself.
+            # --local-ok goes to the worker when this run had it: the CI-only
+            # gate reads the flag, not the export, in front of lib.sh (#311).
+            FB_SUITE_WORKER=1 FB_SUITE_LOCK_DIR="$work/lock-$idx" \
+                FB_ARTIFACT_CHECKED=1 \
+                bash "$self" --no-wait ${local_ok:+--local-ok} \
+                --areas "${order[$idx]}" \
                 >"$work/$idx.out" 2>"$work/$idx.err" &
             pids[$idx]=$!
             running=$((running + 1))
@@ -347,20 +379,27 @@ case $chosen in
     *) run_list=("${SUITE_AREAS[@]}") ;;
 esac
 
-if [ "$jobs" -gt 1 ] && [ "${#run_list[@]}" -gt 1 ]; then
-    printf 'jobs=%d areas=%d\n' "$jobs" "${#run_list[@]}" >&2
-    run_pool "${run_list[@]}"
-    area_count=${#run_list[@]}
-else
+if [ -n "$worker" ]; then
+    # One area, sourced here in the worker's own process: the fork happens in
+    # the parent and never here.
     for area in "${run_list[@]}"; do
         run_area "$area"
     done
+else
+    if [ "$jobs" -gt 1 ] && [ "${#run_list[@]}" -gt 1 ]; then
+        printf 'jobs=%d areas=%d\n' "$jobs" "${#run_list[@]}" >&2
+    fi
+    run_areas "${run_list[@]}"
 fi
+area_count=${#run_list[@]}
 
 # `$SECONDS` runs from the shell's first line, so the suite total includes the
-# wait for another suite's lock: that is what this run cost.
-printf 'suite=cli areas=%d checks=%d seconds=%d\n' \
-    "$area_count" "$total" "$SECONDS" >&2
+# wait for another suite's lock: that is what this run cost. A worker's own
+# total is one area of the parent's run, so the parent prints the only one.
+if [ -z "$worker" ]; then
+    printf 'suite=cli areas=%d checks=%d seconds=%d\n' \
+        "$area_count" "$total" "$SECONDS" >&2
+fi
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d checks failed\n' "$failed" "$total" >&2

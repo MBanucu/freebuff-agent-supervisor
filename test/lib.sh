@@ -4,7 +4,9 @@
 #
 # A temporary git repo stands in for the project; a fake tmux, a fake stty
 # and a stub freebuff stand in for sessions, so no Freebuff, account slot,
-# gh, network or phone is needed.
+# gh, network or phone is needed. The tree is one per area run: the runner
+# starts every area in a process of its own, so a listing cannot see a
+# worktree or a cast another area left behind (#200).
 
 # shellcheck shell=bash
 [ -n "${FB_TEST_LIB-}" ] && return 0
@@ -234,8 +236,9 @@ suite_lock_release() {
 # docs/development.md mirrors it in prose. `pair` means the change touches code
 # every area reads, so no single area can check it.
 # The order below is the serial run's order and the order a --jobs run prints
-# in, but no area may depend on another having run first: --areas and --jobs
-# run one area on its own, each with its own $TMP (#222).
+# in, but no area may depend on another having run first: every run starts
+# each area in a process of its own, each with its own $TMP and temp repo, and
+# --areas runs one area on its own the same way (#200, #222).
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released tail brief-refusals readiness-submission wait-actions hours
     model-choice monitor reuse record replay export finish pool suite-lock
