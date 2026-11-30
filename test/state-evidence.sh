@@ -148,6 +148,39 @@ check contains "$out" 'explain: queue_position=453'
 check contains "$out" 'explain: queue_eta_s=300'
 check contains "$out" 'explain: check: queue pattern='
 
+# ---- the queue's age is evidence, not a second pane format (#266) ----
+# The queue line says how many places are left but never when the wait began.
+# A live read records the sighting in the transition ledger, so `status` can
+# date the queue from that run: `queue_since` is the first sighting and
+# `queue_seen_s` its age, while the classifier itself stays read-only.
+ledger="$REPO/.supervisor-transitions.jsonl"
+: >"$ledger"
+now=$(date +%s)
+printf '{"ts":%s,"at":"%s","name":"test-999","session":"fb-test-999","from":"working","to":"queueing","evidence":"capacity-queue","model":"","position":"","attempt":1,"action":"observe"}\n' \
+    "$((now - 150))" "$(date -u -d "@$((now - 150))" '+%Y-%m-%dT%H:%M:%SZ')" \
+    >>"$ledger"
+fake_session test-999 "$(pane_corpus_fixture queueing)"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'queue_since='
+seen=$(printf '%s\n' "$out" | sed -n 's/^queue_seen_s=//p')
+check test -n "$seen"
+check test "${seen:-0}" -ge 140
+# `--json` carries the same five fields as one object, so a script does not
+# parse the human lines for the age it could read from the ledger anyway.
+out=$(bash "$TOOL" --root "$REPO" status --no-gh --json test-999)
+printf '%s\n' "$out" >"$TMP/queue-status.json"
+check json_ok "$out"
+check grep -qF '"queue": {' "$TMP/queue-status.json"
+check grep -qF '"model": "Beam 1.0"' "$TMP/queue-status.json"
+check grep -qF '"position": "453"' "$TMP/queue-status.json"
+check grep -qF '"eta_s": 300' "$TMP/queue-status.json"
+check grep -qE '"seen_s": [1-9][0-9]+' "$TMP/queue-status.json"
+# A queue the ledger has not seen yet starts its clock at this read instead of
+# reporting an age it cannot know.
+: >"$ledger"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'queue_seen_s=0'
+
 # A queue line left in scrollback after the model changed is not this turn: the
 # footer names the model the chat is on, so the mismatch keeps `working` and
 # emits no queue fields.

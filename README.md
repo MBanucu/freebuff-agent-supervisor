@@ -218,6 +218,15 @@ both start from zero. After the second the actor prints
 nothing more, and leaves the parked message where it is: the session stays
 alive, because stopping it would lose the brief.
 
+A queued session carries the queue as its evidence rather than only the word:
+`status` prints `queue_model`, `queue_position` and `queue_eta_s` from the
+vendor's line, then `queue_since` and `queue_seen_s` from the transition
+ledger's queueing run — when the queue was first seen and how long the pane
+has shown it. The age is what tells a parked turn from a slow one: the
+position moves, so waiting longer is not progress, while `queue_seen_s` keeps
+climbing. `status --json` carries all five as one `queue` object (`null` when
+the pane is not queued).
+
 Before it creates anything, `start` checks the environment and prints one
 `preflight=<command>` line per check: `tmux`, `freebuff`, `stty` and `git`, plus
 `gh` when the run mirrors the issue. A missing command names the line that
@@ -496,7 +505,7 @@ session_state=done          # live: done, blocked, failed, idle, working, refuse
 | `blocked` | The agent stopped and needs a decision | `.agent-result` with `state=blocked` |
 | `failed` | The agent gave up | `.agent-result` with `state=failed` |
 | `refused` | The vendor declined the brief or no session slot is free | `.refusal`, the refusal vocabulary, or the concurrent-session overlay |
-| `queueing` | The turn is parked in the vendor's capacity queue | the queue line naming the model, position and ETA |
+| `queueing` | The turn is parked in the vendor's capacity queue | the queue line naming the model, position and ETA, plus the ledger's `queue_since`/`queue_seen_s` |
 | `released` | The vendor released the session; one Enter re-admits it | the released overlay |
 | `picker` | The model picker frame is open; it accepts navigation keys only | `↑↓ choose model · Tab reasoning · Enter select · Esc cancel` |
 | `unknown` | No rule matched the pane, or a file source has no usable verdict | pane twice with the same normalised window, `concord=unknown-status` |

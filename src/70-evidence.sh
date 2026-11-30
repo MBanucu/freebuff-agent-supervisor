@@ -889,10 +889,13 @@ transition_count() {
 }
 
 # Set by transition_summary: what the ledger says the session's last state was,
-# when that run began, how many times it entered that state, and the evidence
-# behind the last entry. Empty when the session has no state transition yet.
+# when that run began (its ISO stamp and the same moment as an epoch, so a
+# caller can date the age of the run without parsing the stamp), how many
+# times it entered that state, and the evidence behind the last entry. Empty
+# when the session has no state transition yet.
 TRANSITION_LAST=''
 TRANSITION_SINCE=''
+TRANSITION_SINCE_TS=''
 TRANSITION_ATTEMPTS=''
 TRANSITION_EVIDENCE=''
 
@@ -905,6 +908,7 @@ transition_summary() {
     local name=${1-} file out
     TRANSITION_LAST=''
     TRANSITION_SINCE=''
+    TRANSITION_SINCE_TS=''
     TRANSITION_ATTEMPTS=''
     TRANSITION_EVIDENCE=''
     file=$(transition_ledger_file)
@@ -919,6 +923,14 @@ transition_summary() {
             if (q) v = substr(v, 1, q - 1)
             return v
         }
+        function num(line, key,    pat, at, v) {
+            pat = "\"" key "\":"
+            at = index(line, pat)
+            if (!at) return 0
+            v = substr(line, at + length(pat))
+            if (!match(v, /^[0-9]+/)) return 0
+            return substr(v, 1, RLENGTH) + 0
+        }
         {
             if (str($0, "name") != name) next
             to = str($0, "to")
@@ -926,24 +938,28 @@ transition_summary() {
             n++
             state[n] = to
             at[n] = str($0, "at")
+            ts[n] = num($0, "ts")
             evidence[n] = str($0, "evidence")
         }
         END {
             if (n == 0) exit
             last = state[n]
             since = at[n]
+            since_ts = ts[n]
             for (i = n - 1; i >= 1; i--) {
                 if (state[i] != last) break
                 since = at[i]
+                since_ts = ts[i]
             }
             count = 0
             for (i = 1; i <= n; i++) if (state[i] == last) count++
-            printf "last=%s\nsince=%s\nattempts=%d\nevidence=%s\n", \
-                last, since, count, evidence[n]
+            printf "last=%s\nsince=%s\nsince_ts=%d\nattempts=%d\nevidence=%s\n", \
+                last, since, since_ts, count, evidence[n]
         }
     ' "$file" 2>/dev/null || true)
     TRANSITION_LAST=$(printf '%s\n' "$out" | sed -n 's/^last=//p')
     TRANSITION_SINCE=$(printf '%s\n' "$out" | sed -n 's/^since=//p')
+    TRANSITION_SINCE_TS=$(printf '%s\n' "$out" | sed -n 's/^since_ts=//p')
     TRANSITION_ATTEMPTS=$(printf '%s\n' "$out" | sed -n 's/^attempts=//p')
     TRANSITION_EVIDENCE=$(printf '%s\n' "$out" | sed -n 's/^evidence=//p')
 }

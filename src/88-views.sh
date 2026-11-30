@@ -189,6 +189,7 @@ status() {
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
     local conc_block conc_status="" conc_task="" conc_reason=""
+    local qmodel='' qposition='' qeta='' qsince='' qseen='' qnow=''
     local tr_phrase='' tr_json='[]'
     [ -d "$wt" ] || die "status: no worktree at $wt"
     branch=$(worktree_branch "$wt")
@@ -301,6 +302,29 @@ status() {
             idle=$(idle_seconds "$name" || true)
         fi
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$lines" 2>/dev/null || true)
+        # A parked turn says what it is waiting for and for how long (#266).
+        # The model, the position and the ETA come from the queue line; the
+        # age comes from the transition ledger's queueing run, because the
+        # pane redraws the position but never says when the wait began. This
+        # read happens before transition_observe, so the first sighting starts
+        # the clock at zero rather than leaving the age empty.
+        if [ "$sstate" = queueing ]; then
+            qmodel=$(evidence_field "$evidence" queue_model)
+            qposition=$(evidence_field "$evidence" queue_position)
+            qeta=$(evidence_field "$evidence" queue_eta_s)
+            transition_summary "$name"
+            qnow=$(date +%s)
+            if [ "$TRANSITION_LAST" = queueing ] &&
+                is_num "$TRANSITION_SINCE_TS" &&
+                [ "$TRANSITION_SINCE_TS" -gt 0 ]; then
+                qsince=$TRANSITION_SINCE
+                qseen=$((qnow - TRANSITION_SINCE_TS))
+            else
+                qsince=$(hour_iso "$qnow" 2>/dev/null || true)
+                qseen=0
+            fi
+            [ "$qseen" -ge 0 ] || qseen=0
+        fi
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
@@ -314,17 +338,16 @@ status() {
                 [ -z "$ev_rule_plain" ] ||
                     printf 'evidence=%s\n' "$ev_rule_plain"
             fi
-            # A parked turn says what it is waiting for, so the queue is
-            # readable without --explain (#267).
+            # A parked turn says what it is waiting for and how long it has
+            # been parked, so the queue is readable without --explain (#267,
+            # #266).
             if [ "$sstate" = queueing ]; then
-                local qmodel qposition qeta
-                qmodel=$(evidence_field "$evidence" queue_model)
-                qposition=$(evidence_field "$evidence" queue_position)
-                qeta=$(evidence_field "$evidence" queue_eta_s)
                 [ -z "$qmodel" ] || printf 'queue_model=%s\n' "$qmodel"
                 [ -z "$qposition" ] ||
                     printf 'queue_position=%s\n' "$qposition"
                 [ -z "$qeta" ] || printf 'queue_eta_s=%s\n' "$qeta"
+                [ -z "$qsince" ] || printf 'queue_since=%s\n' "$qsince"
+                printf 'queue_seen_s=%s\n' "$qseen"
             fi
             if [ "$source" != pane ]; then
                 [ -z "$tstate" ] && [ -z "$tout" ] ||
@@ -553,6 +576,17 @@ status() {
     printf '    "window_sha256": %s,\n' "$(json_nullable_str "$ev_sha")"
     printf '    "stable_scans": %s\n' "$(json_nullable_num "$ev_scans")"
     printf '  },\n'
+    # The queue's own evidence (#266), null unless the pane is queued: the
+    # five fields a parked turn is known by, with the age the ledger gives it.
+    if [ "$sstate" = queueing ]; then
+        printf '  "queue": {"model": %s, "position": %s, "eta_s": %s, "since": %s, "seen_s": %s},\n' \
+            "$(json_nullable_str "$qmodel")" \
+            "$(json_nullable_str "$qposition")" \
+            "$(json_nullable_num "$qeta")" \
+            "$(json_nullable_str "$qsince")" "$(json_nullable_num "$qseen")"
+    else
+        printf '  "queue": null,\n'
+    fi
     # The transition ledger's view of the same session (#261), additive: the
     # last state it recorded, when that run began, how many times it entered
     # it, the last three entries and the dashboard's one-line phrase. All are
