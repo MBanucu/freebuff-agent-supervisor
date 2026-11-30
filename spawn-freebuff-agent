@@ -7122,8 +7122,15 @@ start() {
                 die "start: tmux reported no pane tty for $session after ${READY_ELAPSED}s (tmux display-message -p '#{pane_tty}'); stopped it, worktree kept ($wt)."
                 ;;
             no-session)
-                ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session"
-                die "start: session $session disappeared before it reached raw input after ${READY_ELAPSED}s; stopped it, worktree kept ($wt)."
+                # A client that dies at once is not a slow one (#349): every
+                # launch shares one account and its admission lock, so another
+                # live session is the usual cause and is named here instead of
+                # left for the operator to find with tmux.
+                others=$("$tmux" list-sessions -F '#{session_name}' 2>/dev/null |
+                    grep '^fb-' | grep -vx "$session" | tr '\n' ',' |
+                    sed 's/,$//' || true)
+                ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}"
+                die "start: session $session disappeared before it reached raw input after ${READY_ELAPSED}s${others:+ while $others was running: freebuff admits one interactive client per account, so stop $others first (stop ${others%%,*}) or retry}; stopped it, worktree kept ($wt)."
                 ;;
             canonical-drawn)
                 # The pane is drawn and its tty never went raw: a brief typed

@@ -150,6 +150,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A launch whose client dies at once names the sessions that were already
+  live: `others=fb-a` plus the hint that freebuff admits one interactive client
+  per account, instead of only `disappeared before it reached raw input after
+  0.0s` (#349).
+
 - `rebase` commits the regions `./build.sh` rewrites along with the artifact,
   so a branch rebased over a conflict in the generated map block no longer
   passes `--check` locally and then fails CI with `stale=map` (#339).
