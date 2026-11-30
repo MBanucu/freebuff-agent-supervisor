@@ -1297,7 +1297,6 @@ start() {
     # the variable reaches Freebuff itself.
     if [ "$no_local_suite" = 1 ]; then
         printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
-        note 'suite_policy=ci-only'
         ready_note "$wt" 'suite_policy=ci-only'
     fi
     # Stagger the launch itself, not only the send: a second client that
