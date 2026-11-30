@@ -173,7 +173,13 @@ the account's daily figure, and the `N/M hours remaining` the picker draws when
 the account cannot be read. A model that spends none of the hour budget always
 passes, and an unknown budget never blocks a launch. A name the frame does not
 draw is searched for by scrolling the list before it is called missing, so an
-entry below the fold is reachable. An ambiguous or unknown name fails the launch after the
+entry below the fold is reachable. The walk reads the `›` marker back after
+every arrow key and stops without pressing Enter if the marker lands anywhere
+but the next entry, and it never selects an entry the picker marks `Paid plan`.
+If the vendor still answers with its hours overlay after the brief was typed,
+the launch dismisses it, leaves the refused model for a zero-hour entry, and
+types the same brief again; the refusal is remembered as that model costing
+hours even when its picker line says free. An ambiguous or unknown name fails the launch after the
 session starts but before the brief is sent — the session is stopped, the
 worktree kept and nothing retyped. The switch writes `freebuffModelKey` in the
 client's one `settings.json`, so `start` snapshots the value it found, switches
@@ -183,14 +189,20 @@ launches may therefore overlap safely, and `model_key=before`, `model_key=set`
 and `model_key=restored` (or `model_key=restore-failed`) in `.supervisor.log`
 record what happened. A config whose key cannot be read is not switched at all.
 
-Without `--model`, a launch prefers a model the tool has not seen queueing
-today: when `.supervisor-models` remembers one or more queued models, `start`
-opens the picker, picks the first entry that spends no hours and is not in that
-set, and prints `model=<name> price=free queue=clean`. If every zero-hour entry
-is remembered it prints `model=none queue=all-queued` and launches on the
-client's own model rather than failing, because the preference is not worth the
-worktree. The set is one day-scoped file shared with the observed-cost set (the
-same columns carry both), so its midnight reset is also its expiry.
+Without `--model`, a launch prefers a zero-hour model the tool has seen take a
+free turn and skips every entry it has seen queueing or costing hours today:
+`start` opens the picker, walks to that entry, and prints `model=<name>
+price=free queue=clean source=remembered` (or `source=picker` for a clean entry
+it has not seen yet). A model listed free whose turn was refused with `Not
+enough hours` is remembered as costing hours, so the next choice avoids it even
+while its picker line still says free. When the account budget is empty or an
+hours overlay is already on screen the choice is required, and a picker with no
+zero-hour entry prints `model=none`, `model_error=no zero-hour model`, stops
+the session and keeps the worktree. Otherwise the preference is not worth the
+worktree: if every zero-hour entry is remembered, the launch goes ahead on the
+client's own model. The set is one day-scoped file shared with the queue
+observation (the same columns carry both), so its midnight reset is also its
+expiry.
 
 A capacity queue (the `is busy — you're #N in the queue` line) is not a turn,
 so `start`, `send`, `reuse` and `watch` apply one bounded policy to it. The
@@ -220,13 +232,17 @@ can still be named with `--title`/`--url` or `--no-gh`. A healthy run prints
 keeps the old late lookup for a caller that knows its environment.
 
 It then asks the account API for the remaining hours (the reader behind `hours
---source account`) and refuses an empty budget before any worktree or session
-slot is spent: `refused=hours`, `hours=N/M`, `reset=<time>` and a hint, with
-nothing created. Only a definitive zero refuses — a missing token, a missing
-`curl` or a server that does not answer never blocks a launch — and `--model`
-skips that check, because a chosen model's rate is only known once the picker
-has named it: that launch is gated after the switch instead (see `--model`
-above), on the model's own price and the same remaining hours.
+--source account`). An empty budget no longer refuses the launch before
+anything is created: the picker still lists promotional zero-hour entries, so
+the launch records `hours=N/M`, `reset=<time>` and `hours_empty=yes
+want=zero-hour`, chooses one of those entries before the brief (see the
+`--model` walk above), and prints `model=<name> price=free`. Only a definitive
+zero takes this path — a missing token, a missing `curl` or a server that does
+not answer never changes the launch — and a picker with no zero-hour entry
+stops it with `model=none`. `--model` skips the empty-budget choice, because a
+chosen model's rate is only known once the picker has named it: that launch is
+gated after the switch instead, on the model's own price and the same remaining
+hours.
 
 `--wake-lock` (or `FREEBUFF_WAKE_LOCK=1`) asks Termux for a partial wake lock
 with `termux-wake-lock`, once, after the preflight and before `tmux new-session`.
@@ -811,10 +827,12 @@ a warm session is still finished. Freebuff counts live TUIs against its
 concurrent-session limit, not runs, so a `done` session still holds a slot
 until `gc` stops it. A `start` refused by that overlay names them
 (`holding_slot=a,b`) and prints the command that frees them, instead of leaving
-the next step to guesswork. The hours overlay is refused the same way, as
-`refused=hours` with `hours=N/M` when the panel shows the account's usage and
-a `hint=` naming both ways out: free finished sessions with `gc`, or wait for
-the daily refill. Neither overlay is waited out as a submit timeout.
+the next step to guesswork. The hours overlay is recoverable instead: `start`
+dismisses it, walks to a zero-hour entry, proves the switch in the footer and
+sends the brief there, and `send` does the same with the follow-up. A pane
+whose picker has no zero-hour entry is the only hours refusal left, and it
+prints `model=none` with `model_error=no zero-hour model`. Neither overlay is
+waited out as a submit timeout.
 
 `send NAME TEXT` types a follow-up into the live session and presses Enter.
 `send NAME -- TEXT` passes text that starts with a dash; `--file PATH` and

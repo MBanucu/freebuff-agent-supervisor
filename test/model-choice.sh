@@ -16,6 +16,9 @@ export FREEBUFF_BIN="$TMP/bin/freebuff"
 # no token; only the account checks below write one back, and only for the
 # commands that run with the fake curl on PATH.
 rm -f "$FREEBUFF_CONFIG_DIR/credentials.json"
+# The observed-cost set is shared through $REPO; another area's leak would
+# make an automatic launch pick a different model here.
+rm -f "$REPO/.supervisor-models"
 rm -f "$FAKE_DIR/ready_after" "$FAKE_DIR/raw_after" "$FAKE_DIR/pane_after_send" \
     "$FAKE_DIR/fast_sleep" "$FAKE_DIR/picker_open" "$FAKE_DIR/picker_pane" \
     "$FAKE_DIR/pane_after_model" "$FAKE_DIR/last_text"
@@ -55,12 +58,13 @@ picker_off() {
 
 picker_select() {
     # picker_select NAME: draw the picker with the `›` marker on NAME, so a
-    # check can make the walk start anywhere in the list.
+    # check can make the walk start anywhere in the list. The row's closing
+    # border is also `│`, so the name is cut from the opening border only.
     printf '%s\n' "$MODEL_PICKER_PANE" | awk -v want="$1" '
         /│/ && /•/ {
             name = $0
-            sub(/^.*│ *›? */, "", name)
-            sub(/ *•.*$/, "", name)
+            sub(/^[^│]*│[[:space:]]*(›[[:space:]]*)?/, "", name)
+            sub(/[[:space:]]*•.*$/, "", name)
             gsub(/^ +| +$/, "", name)
             sub(/│ › /, "│   ")
             if (name == want) sub(/│   /, "│ › ")
@@ -480,6 +484,90 @@ check contains "$out" 'models: --source must be pane or account'
 check contains "$(bash "$TOOL" --help 2>&1)" '--source pane|account'
 rm -f "$FREEBUFF_CONFIG_DIR/credentials.json" "$FAKE_DIR/curl_body" \
     "$FAKE_DIR/curl_http" "$FAKE_DIR/curl_status"
+
+# ---- an observed cost outranks the picker's own free line (#259) ----
+
+picker_charged() {
+    # picker_charged: the frame lists `DeepSeek V4.1 Flash Efficient` as a free
+    # promotional entry, though the account refused an hour on it.
+    printf '%s\n' "$MODEL_CHARGED_PICKER_PANE" >"$FAKE_DIR/picker_pane"
+    printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
+    pane_hours "$FAKE_DIR/picker_pane" 5/21
+}
+
+picker_charged
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
+pane_corpus_fixture hours-refused >"$FAKE_DIR/pane_after_send"
+fresh
+if bash "$TOOL" --root "$REPO" start --issue 1119 --name test-model-cost \
+    --branch test/model-cost --title T --url U --model efficient \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+out=$(cat "$TMP/start.out")
+check contains "$out" 'hours=left'
+check contains "$out" 'from=DeepSeek V4.1 Flash Efficient'
+check contains "$out" 'to=Solar Pro 4'
+check contains "$out" 'switched=yes sent=yes proof=turn-began'
+check contains "$out" 'started=yes'
+check test ! -e "$REPO/.worktrees/test-model-cost/.refusal"
+check test "$(awk -F'\t' '$2 == "DeepSeek V4.1 Flash Efficient" && $4 == "costs" { n++ } END { print n + 0 }' "$REPO/.supervisor-models")" -eq 1
+check test "$(awk -F'\t' '$2 == "Solar Pro 4" && $4 == "free" { n++ } END { print n + 0 }' "$REPO/.supervisor-models")" -eq 1
+check contains "$(cat "$REPO/.supervisor-transitions.jsonl")" '"evidence":"hours-refusal"'
+check contains "$(cat "$REPO/.supervisor-transitions.jsonl")" '"model":"DeepSeek V4.1 Flash Efficient"'
+# The refused brief was typed again on the new model, not abandoned.
+check test "$(grep -cF 'Read the file .task.md' "$FAKE_DIR/sent")" -eq 2
+
+# The next launch prefers the model that proved free and skips the one the
+# refusal taught the set to distrust, even though its picker line still says
+# free.
+picker_charged
+rm -f "$FAKE_DIR/pane_after_escape" "$FAKE_DIR/pane_after_send"
+fresh
+if bash "$TOOL" --root "$REPO" start --issue 1120 --name test-model-cost-next \
+    --branch test/model-cost-next --title T --url U \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+out=$(cat "$TMP/start.out")
+check contains "$out" 'model=Solar Pro 4 price=free'
+check contains "$out" 'source=remembered'
+check contains "$out" 'started=yes'
+check test -z "$(printf '%s\n' "$out" | grep -F 'model=DeepSeek V4.1 Flash Efficient' || true)"
+
+# ---- every walk step is verified, so an overshoot selects nothing ----
+
+picker_on
+printf '2\n' >"$FAKE_DIR/picker_skip"
+fresh
+if bash "$TOOL" --root "$REPO" start --issue 1121 --name test-model-skip \
+    --branch test/model-skip --title T --url U --model 'DeepSeek V4.1 Flash' \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+out=$(cat "$TMP/start.out")
+check contains "$out" 'selection-moved'
+check contains "$out" "moved to 'GPT-6 Luna'"
+check contains "$(cat "$REPO/.worktrees/test-model-skip/.supervisor.log")" \
+    'reason=selection-moved'
+# One Enter opened /model; no second Enter selected the overshot entry.
+check test "$(grep -cF 'C-m' "$FAKE_DIR/sent")" -eq 1
+check brief_not_sent
+rm -f "$FAKE_DIR/picker_skip"
+
+# ---- a Paid plan is never selected, even when --model names it ----
+
+picker_on
+fresh
+if bash "$TOOL" --root "$REPO" start --issue 1122 --name test-model-paid \
+    --branch test/model-paid --title T --url U --model 'GPT-6 Luna' \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+out=$(cat "$TMP/start.out")
+check contains "$out" 'Paid plan'
+check contains "$out" 'could not choose model'
+check contains "$(cat "$REPO/.worktrees/test-model-paid/.supervisor.log")" \
+    'reason=paid-plan'
+check test "$(grep -cF 'C-m' "$FAKE_DIR/sent")" -eq 1
+check brief_not_sent
+rm -f "$REPO/.supervisor-models"
 
 # ---- the client's model key: switched under a lock, then put back (#134) ----
 
