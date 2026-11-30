@@ -122,7 +122,7 @@
 #   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
 #     chat_meta_mtime, chat_latest, chat_message_count, export_fail
-#     export_raw, export_chat
+#     export_raw, export_from_record, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
 #     probe_state, wait_terminal, wait_code, wait_worst, wake_channel
@@ -865,7 +865,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
                                 [--format md|json|txt] [--out FILE] [--raw]
-                                [--tool-output-lines N]
+                                [--tool-output-lines N] [--from-record [--strip]]
       Read a session's conversation from the client's local chat store, which
       is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
       TUI, no network and no gh. NAME is the worktree/session name, and the
@@ -885,12 +885,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                         0600 because a transcript can carry secrets
       --raw             copy chat-messages.json untouched instead of
                         rendering it; needs no python3
+      --from-record     read the recording `start --record` piped from the
+                        pane instead of the chat store, so a session whose
+                        store was pruned, renamed or never written still
+                        exports. ANSI escapes are removed and no python3 is
+                        needed; the raw cast is never rewritten
+      --strip           with --from-record, collapse TUI redraws: a carriage
+                        return replaces the line it overwrote and a repeated
+                        frame prints once, so a spinner settles on its last
+                        frame. Without it every frame keeps its own line
       --tool-output-lines N
                         tool output lines to keep in md and txt (default 40)
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
-      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      and a final chats=N line. Exit 3 when the session has no chat (or has
+      no recording with --from-record), 4 when
       NAME is not one of this repository's worktrees, 5 when the store or
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief
@@ -1735,6 +1745,8 @@ flag|export|--all
 flag|export|--format:format
 flag|export|--out:file
 flag|export|--raw
+flag|export|--from-record
+flag|export|--strip
 flag|export|--tool-output-lines:num
 flag|recordings|--json
 flag|recordings|--stale
@@ -11669,8 +11681,50 @@ export_raw() {
     fi
 }
 
+export_from_record() {
+    # export_from_record NAME STRIP OUT -> render the cast `start --record`
+    # piped from the pane (#36). The vendor's store is authoritative but it
+    # belongs to the vendor: it can be pruned, renamed or absent on another
+    # Freebuff build, while the bytes we recorded ourselves are ours. The raw
+    # cast is never rewritten, so stripping is a rendering concern, not a
+    # storage one; WITHOUT strip every redraw frame keeps its own line, and
+    # with it a carriage return replaces its line and a repeated frame prints
+    # once. The marker a --record-max-bytes cap writes comes through as the
+    # transcript's `# truncated at N bytes` line.
+    local name=${1-} strip=${2:-0} out=${3-} wt file text bytes lines end=0
+    wt="$ROOT/.worktrees/$name"
+    file=$(record_cast_file "$wt" 2>/dev/null || true)
+    [ -n "$file" ] ||
+        export_fail 3 "export: no recording for $name at $wt/$RECORD_FILE (start it with --record)"
+    # The whole cast is the range, so the upper bound is the last event's own
+    # time: a zero would cut every event but the first, and the bound is a
+    # decimal, which is not what is_num counts.
+    record_cast_meta "$file" || true
+    end=${CAST_END:-0}
+    text=$(record_cast_transcript "$file" 0 "$end" "$strip")
+    if [ -z "$text" ]; then
+        export_fail 3 "export: the recording for $name holds no output yet"
+    fi
+    bytes=$(printf '%s\n' "$text" | wc -c | tr -d ' ' || true)
+    is_num "$bytes" || bytes=0
+    lines=$(printf '%s\n' "$text" | wc -l | tr -d ' ' || true)
+    is_num "$lines" || lines=0
+    if [ -n "$out" ]; then
+        (umask 077 && printf '%s\n' "$text" >"$out") ||
+            die "export: cannot write $out"
+        chmod 600 "$out" 2>/dev/null || true
+    else
+        printf '%s\n' "$text" || die 'export: cannot write the transcript'
+    fi
+    printf 'path=%s lines=%s bytes=%s cast=%s name=%s strip=%s\n' \
+        "${out:-stdout}" "$lines" "$bytes" "$(basename -- "$file")" "$name" \
+        "$([ "$strip" = 1 ] && printf yes || printf no)" >&2
+    return 0
+}
+
 export_chat() {
     local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
+    local from_record=0 strip=0
     local tool_lines=40 projects chats d n attempt rc=0 partial=''
     local -a chat_names=() py_args=()
     while [ $# -gt 0 ]; do
@@ -11694,6 +11748,8 @@ export_chat() {
                 shift 2
                 ;;
             --raw) raw=1; shift ;;
+            --from-record) from_record=1; shift ;;
+            --strip) strip=1; shift ;;
             --tool-output-lines)
                 [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
                 tool_lines=$2
@@ -11728,9 +11784,24 @@ export_chat() {
     if [ "$raw" = 1 ] && [ "$all" = 1 ]; then
         die 'export: --raw cannot be combined with --all'
     fi
+    if [ "$strip" = 1 ] && [ "$from_record" = 0 ]; then
+        die 'export: --strip needs --from-record'
+    fi
+    if [ "$from_record" = 1 ] &&
+        { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
+            [ "$raw" = 1 ] || [ "$format_set" = 1 ]; }; then
+        die 'export: --from-record cannot be combined with --chat, --latest, --all, --raw or --format'
+    fi
 
     chat_known "$name" ||
         export_fail 4 "export: unknown session: $name (no worktree at $ROOT/.worktrees/$name)"
+
+    # The recording is read before the store is looked for, so a machine with
+    # no vendor store at all still exports a recorded session.
+    if [ "$from_record" = 1 ]; then
+        export_from_record "$name" "$strip" "$out"
+        return 0
+    fi
 
     projects=$(chat_store_dir)
     [ -d "$projects" ] ||
@@ -15833,15 +15904,19 @@ record_seek_event() {
 }
 
 record_cast_transcript() {
-    # record_cast_transcript FILE LO HI -> a stripped transcript of the cast
-    # events in [LO,HI]. The asciicast strings are decoded here, ANSI
-    # sequences are dropped, a carriage return redraws the current line and
-    # repeated lines collapse, so a spinner settles on its last frame. Marker
-    # events print as `# text`. No python3 and no jq. This is the replay
-    # reader; record_cast_text stays the excerpt reader status and the index
-    # use.
-    local file=${1-} lo=${2:-0} hi=${3:-0}
-    record_cast_read "$file" 2>/dev/null | awk -v lo="$lo" -v hi="$hi" '
+    # record_cast_transcript FILE LO HI [STRIP] -> a stripped transcript of the
+    # cast events in [LO,HI]. The asciicast strings are decoded here and ANSI
+    # sequences are dropped. With STRIP (the default, and what replay prints)
+    # a carriage return redraws the current line and repeated lines collapse,
+    # so a spinner settles on its last frame; without it every redraw stays on
+    # a line of its own, which is what `export --from-record` shows when the
+    # caller did not ask for the redraw artifacts to be collapsed (#36).
+    # Marker events print as `# text`. No python3 and no jq. This is the
+    # replay reader; record_cast_text stays the excerpt reader status and the
+    # index use.
+    local file=${1-} lo=${2:-0} hi=${3:-0} strip=${4:-1}
+    record_cast_read "$file" 2>/dev/null |
+        awk -v lo="$lo" -v hi="$hi" -v strip="$strip" '
         function hex(h,   i, n, d) {
             n = 0
             h = tolower(h)
@@ -15855,7 +15930,7 @@ record_cast_transcript() {
         function emit(line) {
             sub(/[ \t]+$/, "", line)
             if (line == "") return
-            if (line == prev) return
+            if (strip + 0 && line == prev) return
             print line
             prev = line
         }
@@ -15882,7 +15957,15 @@ record_cast_transcript() {
             }
             if (esc == 5) { esc = 0; return }
             if (c == "\033") { esc = 1; return }
-            if (c == "\r") { buf = ""; return }
+            # A redraw replaces its line only when it is asked to be collapsed;
+            # otherwise the frame the terminal drew stays readable on its own
+            # line instead of vanishing into the next one.
+            if (c == "\r") {
+                if (strip + 0) buf = ""
+                else emit(buf)
+                buf = ""
+                return
+            }
             if (c == "\n") { emit(buf); buf = ""; return }
             if (c == "\b") { buf = substr(buf, 1, length(buf) - 1); return }
             if (c == "\t") { buf = buf "\t"; return }
