@@ -15,116 +15,127 @@
 # and never touches the main worktree.
 #
 # Map. The file is one unit (Install says copy it and `chmod +x`), so this is
-# the index instead of a split: one `# ---- <area> ----` banner per area, in
-# file order, naming the functions it owns. No line numbers: they rot.
+# the index instead of a split: one block per `# ---- <area> ----` banner, in
+# file order, naming the part in src/ that owns it and the functions defined
+# under it at column 0. `scripts/map.sh` derives it and ./build.sh rewrites it
+# between the markers below: do not hand-edit them. No line numbers: they rot.
 #
-#   argv and usage:
-#     usage, die, note, is_num, is_duration, valid_name
-#   tmux, freebuff, stty and git discovery:
-#     repo_slug, tmux_bin, freebuff_bin, stty_bin, tool_path, exclude_path,
+# map:begin
+#   argv and usage [src/10-argv.sh]
+#     usage, die, note, is_num, is_duration, valid_name, source_arg
+#   tmux, freebuff and git discovery [src/20-discovery.sh]
+#     repo_slug, tmux_bin, freebuff_bin, stty_bin, tool_path, exclude_path
 #     ensure_excludes
-#   the preflight:
-#     preflight_termux, preflight_pkg, preflight_hint, preflight_run,
+#   the preflight [src/30-preflight.sh]
+#     preflight_termux, preflight_pkg, preflight_hint, preflight_run
 #     preflight_die, preflight
-#   the wake lock:
+#   the wake lock [src/40-wakelock.sh]
 #     wake_lock_state, wake_lock_acquire
-#   state files and refusals:
-#     result_key, result_state, result_check, state_is_terminal,
-#     worktree_stalled,
-#     refusal_recorded,
-#     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
-#     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,
-#     account_credentials_file, account_token, account_hours_div, account_read,
-#     account_price_slug, account_slug_same, account_price, account_model_values,
-#     account_pool_body, account_price_hours, account_daily_json, account_models,
-#     hours_over_budget, hours_remaining, hours_read, hours_note, hour_iso,
-#     hour_epoch,
-#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason,
+#   state files and refusals [src/50-refusal.sh]
+#     result_key, result_state, result_checks, result_check, state_is_terminal
+#     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
+#     clear_refusal, refusal_is_hours, hours_quota, hours_panel, hours_footer
+#     hours_source, hours_age_label, account_credentials_file, account_token
+#     account_hours_div, account_price_slug, account_slug_same, account_price
+#     account_read, hours_over_budget, hours_remaining, account_model_values
+#     account_pool_body, account_price_hours, account_daily_json
+#     account_models, hours_read, hours_note, hour_iso, hour_epoch
+#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
 #     warm_record, warm_marked, warm_clear, refusal_notes
-#   escaping and JSON:
-#     json_str, json_nullable_str, json_nullable_num, html_escape,
-#     json_unescape, json_scalar, state_class, action_form, send_form,
+#   escaping and JSON [src/60-json.sh]
+#     json_str, json_nullable_str, json_nullable_num, html_escape
+#     json_unescape, json_scalar, state_class, action_form, send_form
 #     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
-#   state classification and evidence:
-#     sha256_hex, normalise_window, first_match, evidence_field,
-#     classify_chrome, freebuff_config_dir, turn_log_path, turn_log_read,
-#     turn_log_evidence, turn_log_cursor, turn_log_poll, concord_file,
-#     concord_validate, concord_task_record, concord_map_state,
-#     concord_evidence, emit_evidence, classify_state, session_state,
-#     session_activity, idle_seconds
-#   the brief:
-#     write_task, ready_polls, ready_elapsed, ready_note, ready_pane_dump,
-#     wait_ready,
-#     composer_line, chat_title, composer_cleared, turn_began,
-#     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen,
-#     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused,
-#     refuse_sent_brief, task_generation, set_task_generation, archive_result,
-#     compose_brief, compose_resume_brief, brief_jitter_max
-#   the model picker and the key it writes:
-#     model_norm, model_memory_file, model_memory_note, model_memory_field,
-#     model_memory_queued, model_memory_any, model_memory_costs,
-#     model_memory_free, model_memory_free_any, model_memory_success,
-#     model_refused_names, model_refusal_note, picker_frame, picker_entries,
-#     picker_names, picker_selected, picker_price, model_hours_cost,
-#     model_cost_hours, model_fit_names, model_state, model_footer,
-#     model_resolve, model_search, picker_wait, model_queue_target,
-#     model_choose, model_settings_path, model_lock_dir, model_key_value,
-#     model_key_snapshot, model_key_write, model_key_drop, model_lock_acquire,
-#     model_lock_release, model_key_take, model_key_ensure, model_key_put_back,
-#     hours_leave
-#   the issue mirror:
+#   state classification and evidence [src/70-evidence.sh]
+#     sha256_hex, normalise_window, first_match, refusal_verdict
+#     evidence_field, queue_names_agree, classify_chrome, freebuff_config_dir
+#     turn_log_path, turn_log_read, turn_log_evidence, turn_log_cursor
+#     turn_log_poll, concord_file, concord_validate, concord_task_record
+#     concord_map_state, concord_evidence, emit_evidence, classify_state
+#     session_state, transition_ledger_file, transition_day, transition_append
+#     transition_count, transition_summary, transition_observe
+#     transition_phrase, transition_tail_json, session_activity, idle_seconds
+#   the brief [src/75-brief.sh]
+#     write_task, ready_polls, ready_elapsed, ready_note, ready_pane_dump
+#     wait_ready, composer_line, chat_title, composer_cleared, turn_began
+#     await_submission, brief_hash, brief_ledger_file, brief_ledger_seen
+#     brief_ledger_trim, brief_ledger_record, brief_ledger_mark_refused
+#     refuse_sent_brief, task_generation, set_task_generation, archive_result
+#     compose_brief, compose_resume_brief
+#   the model picker [src/78-picker.sh]
+#     model_norm, model_memory_file, model_memory_note, model_memory_field
+#     model_memory_queued, model_memory_any, model_memory_costs
+#     model_memory_free, model_memory_free_any, model_memory_success
+#     model_refused_names, model_refusal_note, picker_frame, picker_entries
+#     picker_names, picker_selected, picker_price, model_hours_cost
+#     model_cost_hours, model_fit_names, model_state, model_footer
+#     model_resolve, model_frame_get, model_search, picker_wait
+#     model_queue_target, model_choose
+#   the client's global model key [src/79-model-key.sh]
+#     model_settings_path, model_lock_dir, model_key_value, model_key_snapshot
+#     model_key_write, model_key_drop, model_lock_acquire, model_lock_release
+#     model_key_ensure, model_key_take, model_key_put_back, brief_jitter_max
+#   the issue mirror [src/80-mirror.sh]
 #     gh_state_color, gh_state
-#   the session cast:
-#     asciinema_bin, record_ns_now, record_time, record_mode_resolve,
-#     record_geometry, record_header, record_write_state, record_state,
-#     record_log, record_detach, record_annotate_result, record_finish,
-#     record_marker, record_writer, record_cast_read, record_cast_text,
-#     record_disk_bytes, record_mtime
-#   claims and the launch:
-#     claims_bin, claims_paths_parse, claims_claimant, claims_check,
-#     claims_task_note, claims_changed_files, claims, start, resume,
-#     worktree_has_own_commits
-#   the cast index and replay:
-#     record_cast_file, record_cast_meta, record_event_stamp,
-#     record_event_matches, record_seek_event, record_cast_transcript,
-#     record_cast_clip, is_offset, recordings_rows, recordings, replay
-#   status, list, sessions, hours and models:
-#     print_explanation, launch_branch, launch_base, launch_pr_base,
-#     worktree_branch, status, list_agents,
-#     watcher_state, live_sessions, live_session_count, booting_session_count,
-#     finished_live, finished_live_names, phase_set, sessions_table,
-#     sessions_hours_ledger, sessions_hours, sessions_hour_window, sessions,
-#     hours, models
-#   watch, autostop, notify, reap and gc:
-#     reap, watch_run, watch, autostop, warm_wait, notify, warm_evict_one, gc
-#   the state monitor:
-#     monitor_field, monitor_history, monitor_first_seen, monitor_record,
-#     monitor_print, monitor_append, monitor_window, monitor_evidence,
-#     monitor_scan, monitor, redact_escape, redact_text, redact_window,
-#     state_issue_note,
-#     state_issue_ledger, state_issue_known, state_issue_record,
-#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps,
-#     state_issue_version, state_issue_body, state_issue_file
-#   exporting a conversation:
-#     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known,
-#     chat_meta_mtime, chat_latest, chat_message_count, export_fail,
+#   the session cast [src/85-start.sh]
+#     asciinema_bin, record_ns_now, record_time, asciinema_v2
+#     record_mode_resolve, record_geometry, record_header, record_write_state
+#     record_state, record_log, record_detach, record_annotate_result
+#     record_cast_lines, record_finish, record_marker, record_writer_args
+#     record_writer_pid_set, record_writer_pid_clear, record_writer_stop
+#     record_writer, record_cast_read, record_cast_text, record_disk_bytes
+#     record_mtime
+#   claims [src/85-start.sh]
+#     claims_bin, claims_paths_parse, claims_claimant, claims_check
+#     claims_task_note, claims_changed_files, claims
+#   start [src/85-start.sh]
+#     start
+#   resume [src/85-start.sh]
+#     worktree_has_own_commits, resume
+#   status, list and sessions [src/88-views.sh]
+#     launch_branch, launch_base, launch_pr_base, worktree_branch
+#     print_explanation, status, list_agents, watcher_state, live_sessions
+#     live_session_count, booting_session_count, finished_live
+#     finished_live_names, phase_set, sessions_table, sessions_hours_ledger
+#     sessions_hours, sessions_hour_window, sessions, hours, models
+#   export [src/89-export.sh]
+#     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
+#     chat_meta_mtime, chat_latest, chat_message_count, export_fail
 #     export_raw, export_chat
-#   the GUI:
-#     snapshot_html, gui
-#   attach, tail, send, reuse and stop:
-#     attach, tail_session, send, worktree_issue, reuse, stop
-#   finishing a dead worktree:
-#     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
+#   watch, autostop, notify, reap and gc [src/90-watch.sh]
+#     reap, retries_from_log, result_record_retries, watch_run, watch
+#     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field
+#     monitor_history, monitor_record, monitor_print, monitor_append
+#     monitor_first_seen, monitor_window, monitor_evidence, redact_escape
+#     redact_text, redact_window, state_issue_note, state_issue_ledger
+#     state_issue_known, state_issue_record, state_issue_ignored
+#     state_issue_ignore_add, state_issue_known_fps, state_issue_version
+#     state_issue_body, state_issue_file, monitor_scan, monitor
+#   the GUI [src/92-gui.sh]
+#     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
+#   attach, tail, send and stop [src/94-send.sh]
+#     attach, tail_session, worktree_issue, queue_leave, hours_leave
+#     queue_policy
+#   the lifecycle actor (#258) [src/94-send.sh]
+#     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
+#     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
+#   replay: the cast index and its seek [src/95-replay.sh]
+#     record_cast_file, record_cast_meta, record_event_stamp
+#     record_event_matches, record_seek_event, record_cast_transcript
+#     record_cast_clip, is_offset, recordings_rows, recordings, replay
+#   finish [src/96-finish.sh]
+#     finish_reset, finish_task_title, finish_base_name, finish_base_ref
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
-#   updating a branch onto its base:
-#     rebase_reset, rebase_dirty_paths, rebase_unmerged, rebase_running,
-#     rebase_artifact_path, rebase_clear_artifact, rebase_issue, rebase_emit,
-#     rebase
-#   the slot pool:
-#     slot_record_path, slot_is, slot_field, slot_task_name,
-#     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner,
+#   rebase [src/96-finish.sh]
+#     rebase_reset, rebase_dirty_paths, rebase_worktree_paths, rebase_unmerged
+#     rebase_running, rebase_artifact_path, rebase_clear_artifact
+#     rebase_issue, rebase_emit, rebase
+#   the slot pool [src/97-pool.sh]
+#     slot_record_path, slot_is, slot_field, slot_task_name
+#     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner
 #     slot_review_name, pool_launch, pool_assign, pool_add, pool_status, pool
-#   the dispatch:
-#     no functions: the --root peel, --help and the case over $cmd
+#   the dispatch [src/99-dispatch.sh]
+#     no functions
+# map:end
 set -euo pipefail
 

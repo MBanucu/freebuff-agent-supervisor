@@ -7,8 +7,13 @@
 # below, into that one shipped file byte for byte. The artifact keeps its
 # one-file contract, and a change touches one small area.
 #
-#   ./build.sh              rewrite spawn-freebuff-agent
-#   ./build.sh --check      fail when the artifact is not what src/ builds
+# Two regions are generated rather than written (#139): the map block in
+# src/00-head.sh and the part table in docs/development.md. scripts/map.sh
+# derives both from the `# ---- <area> ----` banners, this script splices them
+# between their markers, and --check fails when either is stale.
+#
+#   ./build.sh              rewrite the generated regions and the artifact
+#   ./build.sh --check      fail when any of them is not what src/ builds
 #   ./build.sh --edited REF fail when the artifact changed but no part did
 #   ./build.sh --out FILE   write the build elsewhere (review, tests)
 #
@@ -53,7 +58,7 @@ usage() {
     cat <<'USAGE'
 Build the one shipped file from src/.
 
-  ./build.sh              rewrite spawn-freebuff-agent
+  ./build.sh              rewrite the generated regions and the artifact
   ./build.sh --check      compare it with src/ and fail on a difference
   ./build.sh --edited REF fail when the artifact changed against REF but no
                           src/ part did, naming the part the edit belongs in
@@ -139,29 +144,100 @@ if [ "$mode" = edited ]; then
     exit 1
 fi
 
-tmp=$(mktemp) || die 'mktemp failed'
-trap 'rm -f "$tmp"' EXIT
+# ---- the generated regions (#139) ----
+# The map and the part table are derived, not maintained: one pass over the
+# banners names every part, so a new function or a new area needs no second
+# edit. Only the lines between the markers are the generator's.
+head_part="$here/src/00-head.sh"
+docs_file="$here/docs/development.md"
+map_script="$here/scripts/map.sh"
+[ -f "$map_script" ] || die 'missing scripts/map.sh (the map generator)'
+[ -f "$head_part" ] || die 'missing src/00-head.sh'
+[ -f "$docs_file" ] || die 'missing docs/development.md'
 
+tmp=$(mktemp) || die 'mktemp failed'
+head_built=$(mktemp) || die 'mktemp failed'
+docs_built=$(mktemp) || die 'mktemp failed'
+map_block=$(mktemp) || die 'mktemp failed'
+docs_block=$(mktemp) || die 'mktemp failed'
+trap 'rm -f "$tmp" "$head_built" "$docs_built" "$map_block" "$docs_block"' EXIT
+
+bash "$map_script" --block "${PARTS[@]}" >"$map_block" ||
+    die 'scripts/map.sh could not derive the function map'
+bash "$map_script" --docs "${PARTS[@]}" >"$docs_block" ||
+    die 'scripts/map.sh could not derive the part table'
+
+splice() {
+    # splice BEGIN END BLOCK FILE OUT -> FILE with the marked region replaced
+    # by BLOCK. Both markers must be there: without them the region this build
+    # owns is not the one in the file, and appending would drop the index.
+    local begin=$1 end=$2 block=$3 file=$4 target=$5
+    grep -qxF -- "$begin" "$file" || die "no $begin marker in ${file#"$here"/}"
+    grep -qxF -- "$end" "$file" || die "no $end marker in ${file#"$here"/}"
+    awk -v begin="$begin" -v end="$end" -v block="$block" '
+        $0 == begin {
+            while ((getline line < block) > 0) print line
+            close(block)
+            skip = 1
+            next
+        }
+        skip && $0 == end { skip = 0; next }
+        skip { next }
+        { print }
+    ' "$file" >"$target"
+}
+
+splice '# map:begin' '# map:end' "$map_block" "$head_part" "$head_built"
+splice '<!-- map:begin -->' '<!-- map:end -->' "$docs_block" "$docs_file" "$docs_built"
+
+# The build always uses the generated head, so --check and --out judge the map
+# a build would produce even when the source file has not been rewritten yet.
 for part in "${PARTS[@]}"; do
     [ -f "$here/src/$part" ] || die "missing part: src/$part (add it to PARTS in this file)"
-    cat "$here/src/$part" >>"$tmp"
+    if [ "$part" = 00-head.sh ]; then
+        cat "$head_built" >>"$tmp"
+    else
+        cat "$here/src/$part" >>"$tmp"
+    fi
 done
 
 # The artifact has to stay runnable, and the shebang is the first byte of it:
-# a build that reordered a part ahead of it would ship a file that cannot run.
+# a build that reordered a part ahead of the shebang would ship a file that
+# cannot run.
 [ "$(head -n 1 "$tmp")" = '#!/usr/bin/env bash' ] ||
     die 'the first part must start with the shebang'
 bash -n "$tmp" || die 'the concatenated parts do not parse'
 
 if [ "$mode" = check ]; then
-    if cmp -s "$tmp" "$artifact"; then
+    # A stale region is reported on its own: a hand-built artifact could match
+    # the stale source, and the next build would rewrite the source, so the
+    # regions are judged apart from the artifact.
+    stale=''
+    cmp -s "$head_built" "$head_part" || stale+='stale=map file=src/00-head.sh\n'
+    cmp -s "$docs_built" "$docs_file" || stale+='stale=docs file=docs/development.md\n'
+    cmp -s "$tmp" "$artifact" || stale+='stale=artifact file=spawn-freebuff-agent\n'
+    if [ -z "$stale" ]; then
         printf 'build=ok artifact=%s parts=%s\n' "$(basename "$artifact")" "${#PARTS[@]}"
         exit 0
     fi
     printf 'build=stale artifact=%s\n' "$(basename "$artifact")" >&2
-    diff -u "$artifact" "$tmp" | head -40 >&2 || true
+    printf '%b' "$stale" >&2
+    cmp -s "$tmp" "$artifact" || diff -u "$artifact" "$tmp" | head -40 >&2 || true
     printf 'run ./build.sh and commit the result\n' >&2
     exit 1
+fi
+
+if [ "$mode" = build ]; then
+    # Rewrite the two sources before the artifact, so a tree that ran this has
+    # no stale region left behind for the next --check to report.
+    if ! cmp -s "$head_built" "$head_part"; then
+        cat "$head_built" >"$head_part"
+        printf 'map=updated file=src/00-head.sh\n' >&2
+    fi
+    if ! cmp -s "$docs_built" "$docs_file"; then
+        cat "$docs_built" >"$docs_file"
+        printf 'map=updated file=docs/development.md\n' >&2
+    fi
 fi
 
 cat "$tmp" >"$out"

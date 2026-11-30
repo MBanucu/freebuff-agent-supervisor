@@ -48,6 +48,17 @@ check test "$(suite_changed_areas "$areas_repo" main | tr '\n' ' ')" = \
     'snapshot-gui wait-actions '
 git -C "$areas_repo" checkout -q main
 
+# The generated map's two sources are the build's business (#139): a change to
+# the generator or to the docs table it writes selects build-sync, not nothing.
+mkdir -p "$areas_repo/scripts"
+printf '#!/usr/bin/env bash\n' >"$areas_repo/scripts/map.sh"
+check test "$(suite_changed_areas "$areas_repo" main)" = build-sync
+rm -f "$areas_repo/scripts/map.sh"
+mkdir -p "$areas_repo/docs"
+printf '# Development\n' >"$areas_repo/docs/development.md"
+check test "$(suite_changed_areas "$areas_repo" main)" = build-sync
+rm -f "$areas_repo/docs/development.md"
+
 # Shared code has no single area: 00-head.sh, the harness and the gui suite
 # all select the pair.
 mkdir -p "$areas_repo/src"
@@ -58,8 +69,8 @@ printf '# harness\n' >"$areas_repo/test/lib.sh"
 check test "$(suite_changed_areas "$areas_repo" main)" = pair
 rm -f "$areas_repo/test/lib.sh"
 
-# A docs-only change names no area; the runner prints areas=none instead of
-# inventing one.
+# A docs-only change names no area (docs/development.md is the generated
+# exception above); the runner prints areas=none instead of inventing one.
 printf 'more\n' >>"$areas_repo/README.md"
 check test -z "$(suite_changed_areas "$areas_repo" main)"
 

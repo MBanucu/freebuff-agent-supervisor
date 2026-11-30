@@ -13,8 +13,9 @@ starts a real agent.
 | Path | What lives there |
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
-| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them: `00-head.sh` (shebang, the function map, constants), `10-argv.sh`, `20-discovery.sh`, `30-preflight.sh`, `40-wakelock.sh`, `50-refusal.sh`, `60-json.sh`, `70-evidence.sh`, `75-brief.sh`, `78-picker.sh`, `79-model-key.sh`, `80-mirror.sh`, `85-start.sh`, `88-views.sh`, `89-export.sh`, `90-watch.sh`, `92-gui.sh`, `94-send.sh`, `95-replay.sh`, `96-finish.sh`, `97-pool.sh`, `99-dispatch.sh`. |
-| `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
+| `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them; the generated table below names every part and the areas it owns. |
+| `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
+| `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then starts each area file in a process of its own, in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218, #200). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). Before the first area it runs `./build.sh --check`, because every area calls the built artifact: an edit that was never built would otherwise test the old code and print `ok N checks` (#283). |
 | `test/lib.sh` | The shared harness: a temporary git repo per area process, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
@@ -49,6 +50,41 @@ starts a real agent.
 | `README.md` | The user-facing reference: install, usage, behaviour, threat model, contributing. |
 | `CHANGELOG.md` | The user-facing changelog, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 1.1.0 format: `## [Unreleased]` first, then one `## [x.y.z] - ISO date` per release, entries grouped by Added/Changed/Fixed. Curated for a reader, never copied from the commit log. Not shipped in the artifact. |
 
+`build.sh` concatenates those parts in the order it lists them, and each part
+opens its areas with a `# ---- <area> ----` banner. The banners are the one
+authority for the function map at the top of the artifact and for the table
+below: `scripts/map.sh` derives both from them, `./build.sh` rewrites them
+between the markers, and `--check` fails when either is stale. Add an area by
+writing its banner, never by editing this table (`00-head.sh` carries the
+shebang, the map and the constants and has no banner of its own).
+
+<!-- map:begin -->
+| Part | Areas |
+| --- | --- |
+| `00-head.sh` | — |
+| `10-argv.sh` | argv and usage |
+| `20-discovery.sh` | tmux, freebuff and git discovery |
+| `30-preflight.sh` | the preflight |
+| `40-wakelock.sh` | the wake lock |
+| `50-refusal.sh` | state files and refusals |
+| `60-json.sh` | escaping and JSON |
+| `70-evidence.sh` | state classification and evidence |
+| `75-brief.sh` | the brief |
+| `78-picker.sh` | the model picker |
+| `79-model-key.sh` | the client's global model key |
+| `80-mirror.sh` | the issue mirror |
+| `85-start.sh` | the session cast; claims; start; resume |
+| `88-views.sh` | status, list and sessions |
+| `89-export.sh` | export |
+| `90-watch.sh` | watch, autostop, notify, reap and gc |
+| `92-gui.sh` | the GUI |
+| `94-send.sh` | attach, tail, send and stop; the lifecycle actor (#258) |
+| `95-replay.sh` | replay: the cast index and its seek |
+| `96-finish.sh` | finish; rebase |
+| `97-pool.sh` | the slot pool |
+| `99-dispatch.sh` | the dispatch |
+<!-- map:end -->
+
 `.worktrees/`, `.supervisor-briefs.jsonl` and `.supervisor-hours` are runtime
 state, explained at the end of this file. All three are ignored; none is
 committed.
@@ -60,7 +96,9 @@ places:
 
 1. **The function.** Add `cmdname() { ... }` beside the related functions in
    the part that owns the area (`src/85-start.sh`, `src/88-views.sh`,
-   `src/89-export.sh`, `src/94-send.sh`, ...), then run `./build.sh`. Parse flags with the same `while [ $# -gt 0 ]` /
+   `src/89-export.sh`, `src/94-send.sh`, ...), then run `./build.sh`. The
+   function map is generated from the banners, so the new function appears in
+   it with no second edit; parse flags with the same `while [ $# -gt 0 ]` /
    `case` shape as its neighbours, reject unknown flags with `die`, and keep
    the output plain `key=value` lines. `--json`, when present, is additive and
    must not change the human output.
@@ -229,7 +267,7 @@ change this table too. A part the table does not name is `pair`.
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |
-| `build.sh`, the artifact | `build-sync` |
+| `build.sh`, `scripts/map.sh`, `docs/development.md`, the artifact | `build-sync` |
 | `test/<area>.sh` | that area |
 
 A quick syntax check that needs nothing installed:
