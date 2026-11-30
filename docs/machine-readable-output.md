@@ -132,7 +132,8 @@ the exit status is non-zero when `sent` is false.
 `hours` object, the `hour` and `reuse` objects, the `result_*` keys from
 `.agent-result`, `record`, `duration` and `bytes` from the session cast, the
 pane tail as a `pane` string, the classifier's decision as the `evidence`
-object documented below, and the same ledger fields `sessions` carries:
+object documented below, the queue as the `queue` object, and the same ledger
+fields `sessions` carries:
 `since`, `attempts`, `transitions` and `phrase`. A live `status` appends to
 the ledger when `session_state` changed, so repeated calls do not grow it.
 
@@ -178,9 +179,10 @@ has `hours` and `source` null but keeps `session` and `age`.
 ```
 
 `session_state` is one of `done`, `blocked`, `failed`, `refused`, `working`,
-`released`, `idle`, `unknown` or `missing`; `released` is the client's
-released-session overlay (`This session was released` / `Enter: retry`), which
-is distinct from the hours and concurrent-session refusals.
+`queueing`, `released`, `picker`, `idle`, `unknown` or `missing`; `queueing`
+is the vendor's capacity queue, `released` the client's released-session
+overlay (`This session was released` / `Enter: retry`), which is distinct from
+the hours and concurrent-session refusals, and `picker` an open model picker.
 
 `--source pane|log|concord|auto` selects where `session_state` comes from. The
 Concord fields are additive: `concord_status` is the raw status the agent
@@ -217,8 +219,9 @@ check), `log` (the turn log), `concord` (a Concord task), `result-file` or
 when there is no disagreement or only one source.
 
 `rule` is one of `recorded-refusal`, `result-file`, `refusal-prose`,
-`busy-marker`, `resting-prompt`, `protected-window`, `no-rule-matched`,
-`unstable-window`, `no-session`; for the turn log `turn-started`,
+`capacity-queue`, `busy-marker`, `released-overlay`, `picker`,
+`resting-prompt`, `protected-window`, `no-rule-matched`, `unstable-window`,
+`no-session`; for the turn log `turn-started`,
 `turn-finished`, `turn-failed`, `no-turn-events` (a log with no complete pair)
 and `no-turn-log` (no chat directory or no `log.jsonl`); and for the Concord
 source `concord-task`, `concord-missing`, `concord-corrupt`, `concord-no-task`
@@ -227,6 +230,15 @@ Concord task's status line, cut to 200 characters. `unstable-window` keeps the
 old safe `working` answer for a pane that changed between the two scans without
 matching a rule; it is rechecked on the next poll rather than reported as
 `unknown`.
+
+The `queue` object is `null` unless the pane is queued, and carries the five
+fields a parked turn is known by: `model` (the name the queue line is waiting
+for), `position` (the `#N` place), `eta_s` (the `about Ns` estimate, a number
+or `null`) and `since`/`seen_s` — when the transition ledger first recorded
+the queueing run, and how many seconds ago that was. The first read of a queue
+starts the clock, so `seen_s` is `0` there and grows on the next read; the
+human view prints the same five as `queue_model=`, `queue_position=`,
+`queue_eta_s=`, `queue_since=` and `queue_seen_s=` (#266).
 
 The Concord map is exactly the status the agent reported: `active`,
 `assigned` and `handoff_offered` are `working`; `blocked` is `blocked`;
