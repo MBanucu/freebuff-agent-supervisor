@@ -443,12 +443,16 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         >/dev/null 2>&1; then still_listening=yes; else still_listening=no; fi
     check test "$still_listening" = no
 
-    # without python3 the command explains itself and the CLI is untouched
+    # without python3 the command explains itself and the CLI is untouched.
+    # The tool is started directly, as an install does, so a port that is a
+    # binary is exercised the same way (#354); bash stays on the stripped PATH
+    # because the artifact's shebang needs it, and a port that delegates needs
+    # it for the same reason. The check is about python3, not the interpreter.
     nopy="$TMP/nopy"
-    bash_bin=$(command -v bash)
     mkdir -p "$nopy"
     ln -sf "$(command -v git)" "$nopy/git"
-    if PATH="$nopy" "$bash_bin" "$TOOL" --root "$REPO" gui --serve \
+    ln -sf "$(command -v bash)" "$nopy/bash"
+    if PATH="$nopy" "$TOOL" --root "$REPO" gui --serve \
         >"$TMP/gui.nopy" 2>&1; then nopy_rc=0; else nopy_rc=$?; fi
     check test "$nopy_rc" -ne 0
     check contains "$(cat "$TMP/gui.nopy")" 'needs python3'

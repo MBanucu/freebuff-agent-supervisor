@@ -45,6 +45,7 @@ starts a real agent.
 | `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It shells out to the CLI, which stays the single source of state. |
+| `go/` | The #354 spike, **not shipped**: a throwaway `fbgo` that implements `export --format json` and `recordings --json` and execs the artifact for every other command, plus `parity-smoke.sh` and `.github/workflows/go.yml`, which runs the deviceless suite against it through `FB_TOOL`. Nothing in the artifact or the install reads this tree. |
 | `docs/freebuff-integration.md` | Research roadmap for MCP, hooks and completion notifications. Nothing in it is implemented. |
 | `.github/workflows/deviceless.yml` | CI job `deviceless`: stubs `freebuff` on `PATH`, runs `./spawn-freebuff-agent-test.sh`. |
 | `.github/workflows/gui.yml` | CI job `gui`: same stub, runs `./gui-test.sh`. |

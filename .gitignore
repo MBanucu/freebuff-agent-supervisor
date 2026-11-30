@@ -14,3 +14,7 @@ session.cast.gz
 # come and go on their own, nothing reads them, and a `git add -A` in the
 # main checkout used to sweep them into a commit (#306).
 .fuse_hidden*
+# The #354 spike's build outputs. `go/build.sh` writes them for a measurement
+# and they are never shipped or committed; the sources under go/ are.
+go/fbgo
+go/fbgo-*
