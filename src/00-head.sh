@@ -29,7 +29,8 @@
 #   the wake lock:
 #     wake_lock_state, wake_lock_acquire
 #   state files and refusals:
-#     result_key, result_state, state_is_terminal, worktree_stalled,
+#     result_key, result_state, result_check, state_is_terminal,
+#     worktree_stalled,
 #     refusal_recorded,
 #     refusal_sentence, refusal_record, clear_refusal, refusal_is_hours,
 #     hours_quota, hours_panel, hours_footer, hours_source, hours_age_label,

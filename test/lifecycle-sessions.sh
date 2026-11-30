@@ -121,7 +121,7 @@ check contains "$out" 'RESULT'
 check contains "$out" 'BRANCH'
 check test "$(printf '%s\n' "$out" | grep -c '^test-999')" = 1
 check test "$(printf '%s\n' "$out" | grep -c '^ghost')" = 1
-# columns: NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH
+# columns: NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH
 check test "$(printf '%s\n' "$out" | awk '$1 == "ghost" { print $5 }')" = missing
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $5 }')" = yes
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $4 }')" = "pid:$$"
@@ -155,7 +155,7 @@ out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'MODEL'
 check contains "$out" 'DeepSeek V4.1 Flash Fast (free)'
 # a row with no recorded model says so, and WAKE/WARM/HOURS stay the last three
-check test "$(printf '%s\n' "$out" | awk '$1 == "ghost" { print $8 }')" = -
+check test "$(printf '%s\n' "$out" | awk '$1 == "ghost" { print $9 }')" = -
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-2) }')" = -
 out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
@@ -173,6 +173,66 @@ check contains "$out" '"name": "DeepSeek V4.1 Flash Fast",'
 # the failed line adds no second model= row: the choice is still the one
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 check test "$(printf '%s\n' "$out" | grep -c '^model=')" = 1
+
+# ---- the result check (#310) ----
+# A done names a commit, and the tool can prove it against the worktree the
+# result sits in instead of trusting the prose: the branch point it left main
+# is the fabricated case, a commit another branch owns is not this branch's,
+# and a commit this branch made is a done a reviewer can start from.
+base_sha=$(git -C "$WT" merge-base HEAD main || true)
+base_sha=${base_sha:0:7}
+printf 'state=done\ncommit=%s\n' "$base_sha" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-is-base
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'state=done'
+check contains "$out" 'result_check=commit-is-base'
+check contains "$out" 'reason=commit '"$base_sha"' is the branch point with main'
+
+printf 'own work\n' >"$WT/own.txt"
+git -C "$WT" add own.txt
+git -C "$WT" commit -qm 'test: own work'
+own_sha=$(git -C "$WT" rev-parse --short HEAD)
+printf 'state=done\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = ok
+out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+check contains "$out" '"result_check": "ok"'
+check contains "$out" '"result_check_reason": null'
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+# an ok is the whole line: no reason= suffix, and reason= elsewhere in the
+# status (a reuse source, a refuted claim) is not this line's
+check test "$(printf '%s\n' "$out" | grep -c '^result_check=ok$')" = 1
+
+# A commit another branch owns resolves in the repo but not in this branch's
+# history, so the result names work the reviewer will never find here.
+git -C "$REPO" checkout -q -b other main
+printf 'other work\n' >"$REPO/other.txt"
+git -C "$REPO" add other.txt
+git -C "$REPO" commit -qm 'test: other work'
+other_sha=$(git -C "$REPO" rev-parse --short HEAD)
+git -C "$REPO" checkout -q main
+printf 'state=done\ncommit=%s\n' "$other_sha" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-not-on-branch
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'state=done'
+check contains "$out" 'result_check=commit-not-on-branch'
+out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+check contains "$out" '"result_check": "commit-not-on-branch"'
+check contains "$out" '"result_check_reason": "commit '"$other_sha"' is not an ancestor of the branch tip"'
+
+# A result with no commit at all claims a finish it cannot name.
+printf 'state=done\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'result_check=no-commit'
+
+# A blocked result claims no finish, so there is nothing to check and `state`
+# is the only word: the check never changes it.
+printf 'state=blocked\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'state=blocked'
+check test -z "$(printf '%s\n' "$out" | grep -F 'result_check=' || true)"
 
 # ---- the phased --json-lines stream (#240) ----
 # Phase 1 is file reads only, phase 2 the local runtime (tmux), phase 3 the
@@ -767,11 +827,11 @@ printf 'branch=test/recorded\n' >"$WT/.supervisor-gh"
 git -C "$WT" checkout --detach >/dev/null 2>&1
 check test "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = HEAD
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/recorded
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/recorded
 # Without the gh record, the branch .task.md was written with is the fallback.
 rm -f "$WT/.supervisor-gh"
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/999
 git -C "$WT" checkout test/999 >/dev/null 2>&1
 
 # ---- the branch is the gitdir's HEAD file, not a git call per row (#230) ----
@@ -782,11 +842,11 @@ git -C "$WT" checkout test/999 >/dev/null 2>&1
 WT_GITDIR=$(sed -n 's/^gitdir: //p' "$WT/.git")
 printf 'ref: refs/heads/test/from-gitdir\n' >"$WT_GITDIR/HEAD"
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/from-gitdir
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/from-gitdir
 # The column follows the file back: restoring the real HEAD restores the branch.
 git -C "$WT" checkout test/999 >/dev/null 2>&1
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/999
 
 # A worktree whose gitdir has gone still answers: the row falls back to the
 # launch record instead of dying with the file it wanted.
@@ -795,7 +855,7 @@ printf 'gitdir: %s\n' "$TMP/no-such-gitdir" >"$WT/.git"
 rc=0
 out=$(bash "$TOOL" --root "$REPO" sessions --no-gh 2>&1) || rc=$?
 check test "$rc" -eq 0
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = test/999
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/999
 printf '%s\n' "$WT_GITFILE" >"$WT/.git"
 
 # ---- a stalled tree is not a done one (#169) ----

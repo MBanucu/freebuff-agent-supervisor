@@ -601,7 +601,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                                 [--phases 1,2,3] [--source S]
       One table over every fb-* session and every worktree: live state, idle
       time, attached autostop watcher, whether a worktree exists, the result
-      state, the branch, the open PR, the model the run was launched with
+      state, what that result claims (CHECK: `ok`, `no-commit`,
+      `commit-not-on-branch`, `commit-is-base` for a `done`, `-` otherwise),
+      the branch, the open PR, the model the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
       warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
       hours reading (N/M for a live read, N/M age=47m for the
@@ -613,9 +615,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       reapable by gc --all. --json emits the same rows as an array of
       objects, with the model as its own object ({name, hours}) and `warm` as
       a boolean. --source selects the live STATE column the same way status
-      does (@SOURCE_LIST@). --json also carries each row's `hour` object, the
-      paid-hour window with its state and source; the table keeps its width
-      and does not gain an HOUR column. The last line counts `finished=`
+      does (@SOURCE_LIST@). A `done` row is checked against its own branch
+      (#310): the commit the result names must exist, be an ancestor of the
+      branch tip and not be the branch point it left its base, and the verdict
+      is the CHECK column, `result_check` in --json and a phase-3 patch in
+      --json-lines, with `result_check_reason` when it is not `ok`. `state`
+      stays the result file's word. --json also carries each row's `hour`
+      object, the paid-hour window with its state and source; the table keeps
+      its width and does not gain an HOUR column. The last line counts `finished=`
       beside `warm=`: a warm session is still finished, but only the second
       count says its slot was deliberately kept.
       --json-lines streams the same read as one JSON object per line instead:

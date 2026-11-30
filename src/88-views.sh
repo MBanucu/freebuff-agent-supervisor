@@ -185,6 +185,8 @@ status() {
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" result_checks=""
     local result_check_job="" prs="" pr_json=null
+    local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local check_val="" check_reason=""
     local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
@@ -264,6 +266,12 @@ status() {
         if [ "$result_checks" = fail ]; then
             result_check_job=$(result_key "$wt/$RESULT_FILE" checks_job)
         fi
+        # A `done` is checked against the branch it claims (#310): the named
+        # commit must be one this branch holds and not the point it left its
+        # base. The check is additive and never changes `state`.
+        result_check "$wt"
+        check_val=$RESULT_CHECK
+        check_reason=$RESULT_CHECK_REASON
         if [ "$json" = 0 ]; then
             [ -z "$result_pr" ] || printf 'result_pr=%s\n' "$result_pr"
             [ -z "$result_commit" ] || printf 'result_commit=%s\n' "$result_commit"
@@ -271,6 +279,14 @@ status() {
             [ -z "$result_checks" ] || printf 'checks=%s\n' "$result_checks"
             [ -z "$result_check_job" ] ||
                 printf 'checks_job=%s\n' "$result_check_job"
+            if [ -n "$check_val" ]; then
+                if [ -n "$check_reason" ]; then
+                    printf 'result_check=%s reason=%s\n' \
+                        "$check_val" "$check_reason"
+                else
+                    printf 'result_check=%s\n' "$check_val"
+                fi
+            fi
         fi
     fi
     # The session cast (#180) is found from the worktree whether the session
@@ -549,6 +565,8 @@ status() {
     printf '  "result_tests": %s,\n' "$(json_nullable_str "$result_tests")"
     printf '  "checks": %s,\n' "$(json_nullable_str "$result_checks")"
     printf '  "checks_job": %s,\n' "$(json_nullable_str "$result_check_job")"
+    printf '  "result_check": %s,\n' "$(json_nullable_str "$check_val")"
+    printf '  "result_check_reason": %s,\n' "$(json_nullable_str "$check_reason")"
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
@@ -796,13 +814,14 @@ sessions_table() {
     local model price pid wake stop kind a b c d e
     local task_seen gen_seen started_seen ends_seen
     local started_epoch_seen ends_epoch_seen
-    local gh_branch gh_issue task_branch task_issue task_gen root_branch
+    local gh_branch gh_issue task_branch task_issue task_base task_gen root_branch
     local has_gh has_task has_result has_refusal has_slot has_hour has_git
     local logs=()
     local sep=$'\x1f'
 
     declare -gA SESS_BRANCH=() SESS_RESULT=() SESS_REFUSAL=() SESS_STOP=()
     declare -gA SESS_CHECKS=() SESS_CHECKS_JOB=()
+    declare -gA SESS_BASE=()
     declare -gA SESS_TASK=() SESS_GEN=() SESS_WATCHER=() SESS_WAKE=()
     declare -gA SESS_MODEL=() SESS_MODEL_HOURS=()
     declare -gA SESS_HOUR_STARTED=() SESS_HOUR_ENDS=()
@@ -1035,6 +1054,7 @@ sessions_table() {
         # The brief's branch, issue and last generation in one pass; slot and
         # gh answers still win for the task, as slot_task_name reads them.
         task_branch=''
+        task_base=''
         task_issue=''
         task_gen=''
         if [ "$has_task" = 1 ]; then
@@ -1045,6 +1065,15 @@ sessions_table() {
                             [[ $line == *'Branch: `'* ]]; then
                             line=${line#*'Branch: `'}
                             task_branch=${line%%'`'*}
+                            # The brief names the base the branch left
+                            # (`(based on `main`)`), which is what the done
+                            # check compares against (#310); no second read.
+                            case "$line" in
+                                *'(based on `'*)
+                                    line=${line#*'(based on `'}
+                                    task_base=${line%%'`'*}
+                                    ;;
+                            esac
                         fi
                         ;;
                     '# Task: issue #'*)
@@ -1162,6 +1191,7 @@ sessions_table() {
             fi
         fi
         SESS_TASK[$name]=$task
+        SESS_BASE[$name]=$task_base
         if [ -z "$generation" ]; then
             generation=1
             if [ -n "$task_gen" ]; then
@@ -1401,11 +1431,11 @@ sessions() {
     elif [ "$json" = 1 ]; then
         printf '[\n'
     elif [ -n "$prs" ]; then
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH PR MODEL WAKE WARM HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH PR MODEL WAKE WARM HOURS
     else
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT BRANCH MODEL WAKE WARM HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH MODEL WAKE WARM HOURS
     fi
 
     for name in "${names[@]}"; do
@@ -1428,6 +1458,8 @@ sessions() {
         worktree=missing
         branch=-
         result=-
+        check_val=''
+        check_reason=''
         watcher=-
         running=no
         state=-
@@ -1675,6 +1707,23 @@ sessions() {
             if [ "$p2" = 0 ] && [ "$tree" = yes ]; then
                 branch=${SESS_BRANCH[$name]:-?}
             fi
+            # The done check (#310), in the phase that already pays git: only
+            # a row whose result claims done runs one ancestry test against
+            # the worktree's HEAD, so the fabrication the issue found is named
+            # on the row instead of read as a finish. The base is the brief's
+            # own answer from the table pass; a brief that names none leaves
+            # it to the worktree's default.
+            if [ "$tree" = yes ] && [ "${SESS_RESULT[$name]-}" = done ]; then
+                result_check "$wt" "${SESS_BASE[$name]-}"
+                check_val=$RESULT_CHECK
+                check_reason=$RESULT_CHECK_REASON
+                if [ "$json_lines" = 1 ]; then
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
+                        "$(json_str "$name")" "$(json_nullable_str "$check_val")"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check_reason", "value": %s}\n' \
+                        "$(json_str "$name")" "$(json_nullable_str "$check_reason")"
+                fi
+            fi
             # worktree_stalled's stop line is in the table, so only a row it
             # names as an idle stop with no result pays the one confirm -
             # there is no finish a dirty tree could be hiding. A stopped row
@@ -1753,6 +1802,8 @@ sessions() {
             printf '    "result": %s,\n' "$(json_nullable_str "$result")"
             printf '    "checks": %s,\n' "$(json_nullable_str "$check_state")"
             printf '    "checks_job": %s,\n' "$(json_nullable_str "$check_job")"
+            printf '    "result_check": %s,\n' "$(json_nullable_str "$check_val")"
+            printf '    "result_check_reason": %s,\n' "$(json_nullable_str "$check_reason")"
             printf '    "branch": %s,\n' "$(json_nullable_str "$branch")"
             printf '    "pr": %s,\n' "$(json_nullable_str "$pr")"
             printf '    "hours": {\n'
@@ -1772,15 +1823,15 @@ sessions() {
         elif [ "$json_lines" = 0 ]; then
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 [ -n "$pr" ] || pr=-
-                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-24s %-40s %-32s %s %-30s %s\n' \
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %s\n' \
                     "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                    "$branch" "$pr" "$model_show" "${wake_lock:--}" \
-                    "$warm_show" "$hours"
+                    "${check_val:--}" "$branch" "$pr" "$model_show" \
+                    "${wake_lock:--}" "$warm_show" "$hours"
             else
-                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-40s %-32s %s %-30s %s\n' \
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %s\n' \
                     "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
-                    "$branch" "$model_show" "${wake_lock:--}" \
-                    "$warm_show" "$hours"
+                    "${check_val:--}" "$branch" "$model_show" \
+                    "${wake_lock:--}" "$warm_show" "$hours"
             fi
         fi
     done

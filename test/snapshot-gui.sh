@@ -245,6 +245,29 @@ if bash "$TOOL" --root "$REPO" gui --serve --progressive --port 0 \
 check test "$rc" = 1
 check contains "$(cat "$TMP/prog.out")" 'gui: --progressive belongs to --snapshot'
 
+# ---- the done check on the card (#310) ----
+# A done that names the branch point it left main is not the green a reviewer
+# trusts without reading the diff: the card is amber with a dashed edge and
+# the verdict on its result row, while a commit the branch made stays green.
+base_sha=$(git -C "$WT" merge-base HEAD main || true)
+printf 'state=done\npr=none\ncommit=%s\n' "${base_sha:0:7}" >"$WT/.agent-result"
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/check.html" --no-gh >/dev/null
+SNAP_CHECK=$(cat "$TMP/check.html")
+check contains "$SNAP_CHECK" 'card state-unverified'
+check contains "$SNAP_CHECK" '<dt>result</dt><dd>done <span class="tag">commit-is-base</span></dd>'
+# no card carries the other class; the inlined CSS names both selectors, so
+# this counts the card attribute rather than the word
+check test "$(printf '%s\n' "$SNAP_CHECK" | grep -c 'class="card state-done"' || true)" = 0
+printf 'own work\n' >"$WT/own.txt"
+git -C "$WT" add own.txt
+git -C "$WT" commit -qm 'test: own work'
+own_sha=$(git -C "$WT" rev-parse --short HEAD)
+printf 'state=done\npr=none\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/check.html" --no-gh >/dev/null
+SNAP_CHECK=$(cat "$TMP/check.html")
+check contains "$SNAP_CHECK" 'class="card state-done"'
+check test "$(printf '%s\n' "$SNAP_CHECK" | grep -c 'class="card state-unverified"' || true)" = 0
+
 rm -f "$WT/.agent-result"
 fake_clear
 # The later areas count worktrees and sessions; leave only test-999 behind.

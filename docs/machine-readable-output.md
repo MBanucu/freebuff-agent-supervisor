@@ -11,7 +11,12 @@ bytes, and the rest of the control range becomes `\u00XX`.
 is nothing to report. `state` is the table's STATE column: the live session
 state when it is running, the result state when it has stopped, so `state` can
 read `done` while `result` reads `blocked` — RESULT is what the agent wrote, not
-what the pane is doing. `warm` is the WARM column: `true` only for a live
+what the pane is doing. `result_check` is the CHECK column beside RESULT
+(#310): for a result that says `done` it is `ok`, `no-commit`,
+`commit-not-on-branch` or `commit-is-base` — the commit the result names is
+checked against the worktree's branch tip and the branch point it left its
+base — with `result_check_reason` saying why when it is not `ok`; every other
+state is `null`, and `state` is never changed by it. `warm` is the WARM column: `true` only for a live
 session whose slot `--keep-warm` deliberately keeps, which is a different fact
 from `finished` (the agent is done). Its boundary is the same `hour` object.
 
@@ -32,6 +37,8 @@ from `finished` (the agent is done). Its boundary is the same `hour` object.
     },
     "worktree": "yes",
     "result": "blocked",
+    "result_check": null,
+    "result_check_reason": null,
     "branch": "test/999",
     "pr": null,
     "hours": {
@@ -130,7 +137,9 @@ the exit status is non-zero when `sent` is false.
 `session_state`, `turn_state`, `turn_outcome`, `commit`, `wake_lock`, the
 `model` object (`name` and `hours`, both `null` when none was recorded), the
 `hours` object, the `hour` and `reuse` objects, the `result_*` keys from
-`.agent-result`, `record`, `duration` and `bytes` from the session cast, the
+`.agent-result` (`result_check` and `result_check_reason` included: the same
+verdict the table's CHECK column carries, `null` for a result that is not
+`done`), `record`, `duration` and `bytes` from the session cast, the
 pane tail as a `pane` string, the classifier's decision as the `evidence`
 object documented below, the queue as the `queue` object, and the same ledger
 fields `sessions` carries:
@@ -251,8 +260,9 @@ words.
 A missing value is `null` rather than the table's `-`: `idle_seconds` when the
 session is not running or its state is terminal (`done`, `stopped`, `blocked`,
 `failed`) — a finished run has no idle time, so a done card cannot read `idle
-5495s` — `result` with no `.agent-result`, `branch` and `pr` for a session with
-no worktree, `watcher` with no autostop recorded, `wake_lock` when the run did
+5495s` — `result` with no `.agent-result`, `result_check` when the result is
+not `done` (nothing claimed a finish to check), `branch` and `pr` for a session
+with no worktree, `watcher` with no autostop recorded, `wake_lock` when the run did
 not ask for one, the `model` fields when the run chose no model, and `pane`
 when no session is running. The `hours` values are
 `null` only when neither the pane nor the ledger has a reading; `age_seconds`

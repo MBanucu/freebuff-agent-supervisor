@@ -9,7 +9,10 @@ model it was launched with and its cost class (`free`, `2x`, ...), PR, and
 — for a session with a worktree — the
 commit and the result file's `tests` line. A done session is green, a working
 one amber, a failed or refused one red, and a session with no worktree carries
-a `no worktree` tag. A run that chose no model has no model row, so `free` and
+a `no worktree` tag. A `done` whose result check failed — it named no commit
+of its own branch, or only the branch point (#310) — is amber with a dashed
+edge and the verdict as a tag on its result row, so a fabricated finish is not
+the green a reviewer trusts without reading the diff. A run that chose no model has no model row, so `free` and
 `2x` sessions are told apart at a glance without grepping a log.
 
 ```bash

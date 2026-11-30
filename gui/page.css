@@ -25,13 +25,18 @@ body { margin: 0; padding: 1.25rem; background: var(--bg); color: var(--fg);
 .card.state-done { border-left-color: var(--done); }
 .card.state-working { border-left-color: var(--working); }
 .card.state-failed, .card.state-refused { border-left-color: var(--failed); }
+/* A done whose result names no commit of its own branch is not the green a
+   reviewer trusts without reading the diff (#310): same word, warning colour
+   and a dashed edge, so it reads as "look" rather than "finished". */
+.card.state-unverified { border-left-color: var(--working);
+  border-left-style: dashed; }
 .card header { display: flex; flex-wrap: wrap; gap: .4rem .6rem;
   align-items: center; margin-bottom: .5rem; }
 .card h2 { margin: 0; font-size: 1.05rem; }
 .badge { margin-left: auto; padding: .05rem .5rem; border-radius: 999px;
   border: 1px solid currentColor; font-size: .78rem; color: var(--idle); }
 .state-done .badge { color: var(--done); }
-.state-working .badge { color: var(--working); }
+.state-working .badge, .state-unverified .badge { color: var(--working); }
 .state-failed .badge, .state-refused .badge { color: var(--failed); }
 .tag { font-size: .75rem; padding: .05rem .4rem; border-radius: 4px;
   background: var(--bg); border: 1px solid var(--line); color: var(--muted); }
