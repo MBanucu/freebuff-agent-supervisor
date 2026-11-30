@@ -843,6 +843,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
+                              [--progressive]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model
       it was launched with, with its cost class, beside the hours reading.
@@ -851,6 +852,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --watch N   rewrite the file every N seconds (adds a meta refresh)
       --no-gh     do not ask gh for the PR
       --source S  @SOURCE_LIST@ for the STATE column (see status)
+      --progressive
+                  render the skeleton the phased page patches: every
+                  phase-2/3 value is an empty element carrying
+                  data-field="NAME:FIELD" on an <article data-name="NAME">,
+                  and the read is `sessions --json-lines --phases 1`, so the
+                  page paints without waiting for tmux or gh. Without the
+                  flag the page is byte for byte the one above, still with no
+                  script and default-src 'none'.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
@@ -10838,10 +10847,58 @@ monitor() {
 
 # ---- the GUI ----
 # The static snapshot and the served page, both over `sessions --json`.
+json_line_field() {
+    # json_line_field LINE KEY -> the bare value of KEY in one line of
+    # `sessions --json-lines`, empty when the key is absent. A row line is flat
+    # except its trailing hours object, and the keys a phase-1 row carries
+    # into the card (name, worktree, result) are words: the name is validated,
+    # worktree is yes|missing and result is a `.agent-result` state, so a scan
+    # to the comma or the closing quote is exact. The value comes back
+    # unquoted for the caller's json_str.
+    local line=$1 key=$2 rest
+    rest=${line#*\"$key\": }
+    [ "$rest" != "$line" ] || return 0
+    case "$rest" in
+        \"*) rest=${rest#\"}; printf '%s' "${rest%%\"*}" ;;
+        *) rest=${rest%%,*}; printf '%s' "${rest%\}}" ;;
+    esac
+}
+
+json_rows_to_records() {
+    # json_rows_to_records -> the `sessions --json` record shape from a
+    # `--json-lines` stream, so a progressive page and a full page share one
+    # card path (#241). Only the phase-1 fields the card writes are kept; a
+    # patch or the done summary carries no row and is skipped, so a
+    # `--phases 1` stream and a complete one both render.
+    local line field value
+    while IFS= read -r line; do
+        case "$line" in
+            '{"type": "row"'*) ;;
+            *) continue ;;
+        esac
+        printf '  {\n'
+        for field in name worktree result; do
+            value=$(json_line_field "$line" "$field")
+            case "$value" in
+                ''|null) ;;
+                *) printf '    "%s": %s,\n' "$field" "$(json_str "$value")" ;;
+            esac
+        done
+        printf '  }\n'
+    done
+}
+
+field_attr() {
+    # field_attr NAME FIELD -> the data-field attribute a progressive card
+    # leaves for the patcher (#241): `NAME:FIELD`, escaped like every value so
+    # the attribute cannot end early.
+    printf 'data-field="%s"' "$(html_escape "$1:$2")"
+}
+
 snapshot_html() {
     # snapshot_html FILE JSON META [LINK_PREFIX] [NOTE] [FORM_NONCE] [FLASH]
     #               [SEND_MAX] [REFRESH_LINK] [GENERATED] [GENERATED_EPOCH]
-    #               [SESSION_PREFIX]
+    #               [SESSION_PREFIX] [PROGRESSIVE]
     # -> one self-contained page. `sessions --json` is the input: fixed keys,
     # one per line, so the reader below is a field scan rather than a general
     # JSON parser. META is empty for a page that does not reload itself and a
@@ -10860,12 +10917,17 @@ snapshot_html() {
     # SESSION_PREFIX is `/session/` on the served page, where each tile's
     # heading links to that session's live view (#248); a static snapshot has
     # no such route, so it keeps the plain heading and its bytes.
+    # PROGRESSIVE writes every phase-2/3 value as an empty cell carrying
+    # `data-field="NAME:FIELD"` on an `<article data-name="NAME">`, so a
+    # patch can fill it without a reload (#241). Its JSON is the
+    # `sessions --json-lines --phases 1` stream, which is folded into the
+    # record shape below; without it the page and its bytes are unchanged.
     # The CSS is inlined from gui/page.css, shared with gui/server.py's action
     # pages, so the page stays a single file with no external asset.
     local file="$1" json="$2" meta=${3:-} link_prefix=${4:-} note_text=${5:-}
     local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
-    local session_prefix=${12:-}
+    local session_prefix=${12:-} progressive=${13:-0}
     local line key value name state idle watcher worktree result branch pr
     local model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
@@ -10886,6 +10948,9 @@ snapshot_html() {
     fi
     if is_num "$meta" && [ "$meta" -gt 0 ]; then
         refresh="<meta http-equiv=\"refresh\" content=\"$meta\">"
+    fi
+    if [ "$progressive" = 1 ]; then
+        json=$(json_rows_to_records <<<"$json")
     fi
 
     while IFS= read -r line; do
@@ -10912,8 +10977,18 @@ snapshot_html() {
                             2>/dev/null || true)
                     fi
                 fi
-                cls=$(state_class "$state")
-                card="<article class=\"card state-$cls\">"$'\n'
+                # A progressive card colours from the phase-1 result and
+                # leaves the badge empty: the state patch moves both (#241).
+                if [ "$progressive" = 1 ]; then
+                    cls=$(state_class "${result:-}")
+                else
+                    cls=$(state_class "$state")
+                fi
+                card="<article class=\"card state-$cls\""
+                if [ "$progressive" = 1 ]; then
+                    card+=" data-name=\"$(html_escape "$name")\""
+                fi
+                card+=">"$'\n'
                 # A tile is a door on the served page (#248). A row with no
                 # worktree has no session to open, so it stays a plain
                 # heading whatever the page is.
@@ -10927,25 +11002,51 @@ snapshot_html() {
                 if [ "$worktree" != yes ]; then
                     card+="<span class=\"tag\">no worktree</span>"
                 fi
-                card+="<span class=\"badge\">"
-                card+="$(html_escape "${state:-unknown}")</span></header>"$'\n'
+                card+="<span class=\"badge\""
+                if [ "$progressive" = 1 ]; then
+                    card+=" $(field_attr "$name" state)"
+                fi
+                card+=">"
+                if [ "$progressive" = 1 ]; then
+                    card+="</span></header>"$'\n'
+                else
+                    card+="$(html_escape "${state:-unknown}")</span></header>"$'\n'
+                fi
                 card+="<dl>"$'\n'
-                if [ -n "$idle" ]; then
-                    card+="<dt>idle</dt><dd>${idle}s</dd>"$'\n'
+                if [ "$progressive" = 1 ]; then
+                    # The slow rows exist before their values do, so a patch
+                    # fills a cell instead of inserting a row (#241).
+                    card+="<dt>idle</dt><dd $(field_attr "$name" idle)></dd>"$'\n'
+                    card+="<dt>state</dt><dd $(field_attr "$name" phrase)></dd>"$'\n'
+                    card+="<dt>watcher</dt><dd $(field_attr "$name" watcher)></dd>"$'\n'
+                else
+                    if [ -n "$idle" ]; then
+                        card+="<dt>idle</dt><dd>${idle}s</dd>"$'\n'
+                    fi
+                    # The ledger's short phrase, not a second pane read (#261):
+                    # `released, 3 retries, since 17:31`. A session the ledger
+                    # has never seen gets no row at all, so its card is
+                    # unchanged.
+                    if [ -n "$phrase" ]; then
+                        card+="<dt>state</dt><dd>$(html_escape "$phrase")</dd>"$'\n'
+                    fi
+                    card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
                 fi
-                # The ledger's short phrase, not a second pane read (#261):
-                # `released, 3 retries, since 17:31`. A session the ledger has
-                # never seen gets no row at all, so its card is unchanged.
-                if [ -n "$phrase" ]; then
-                    card+="<dt>state</dt><dd>$(html_escape "$phrase")</dd>"$'\n'
-                fi
-                card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
                 card+="<dt>worktree</dt><dd>$(html_escape "$worktree")</dd>"$'\n'
                 card+="<dt>result</dt><dd>$(html_escape "${result:--}")</dd>"$'\n'
-                card+="<dt>branch</dt><dd><code>$(html_escape "${branch:--}")</code></dd>"$'\n'
+                if [ "$progressive" = 1 ]; then
+                    card+="<dt>branch</dt><dd><code $(field_attr "$name" branch)></code></dd>"$'\n'
+                else
+                    card+="<dt>branch</dt><dd><code>$(html_escape "${branch:--}")</code></dd>"$'\n'
+                fi
                 # The model and its cost class are one row, so `free` and
                 # `2x` are visible at a glance next to the hours reading (#136).
-                if [ -n "$model_name" ]; then
+                # The phase-2 patch carries both, so the skeleton has one
+                # cell each (#241).
+                if [ "$progressive" = 1 ]; then
+                    card+="<dt>model</dt><dd><span $(field_attr "$name" model)></span>"
+                    card+=" <span class=\"tag\" $(field_attr "$name" model_hours)></span></dd>"$'\n'
+                elif [ -n "$model_name" ]; then
                     card+="<dt>model</dt><dd>$(html_escape "$model_name")"
                     card+=" <span class=\"tag\">"
                     card+="$(html_escape "$model_hours")</span></dd>"$'\n'
@@ -10956,19 +11057,24 @@ snapshot_html() {
                     valid_name "$name"; then
                     card+="<dt>terminal</dt><dd><a href=\"$(html_escape "$link_prefix$name")\">open in ttyd</a></dd>"$'\n'
                 fi
-                if [ -n "$pr" ]; then
-                    case "$pr" in
-                        http://*|https://*)
-                            pr_html="<a href=\"$(html_escape "$pr")\">"
-                            pr_html+=$(html_escape "$pr")
-                            pr_html+='</a>'
-                            ;;
-                        *) pr_html=$(html_escape "$pr") ;;
-                    esac
+                if [ "$progressive" = 1 ]; then
+                    # The PR is phase 3: an empty cell until gh answers.
+                    card+="<dt>pr</dt><dd $(field_attr "$name" pr)></dd>"$'\n'
                 else
-                    pr_html='-'
+                    if [ -n "$pr" ]; then
+                        case "$pr" in
+                            http://*|https://*)
+                                pr_html="<a href=\"$(html_escape "$pr")\">"
+                                pr_html+=$(html_escape "$pr")
+                                pr_html+='</a>'
+                                ;;
+                            *) pr_html=$(html_escape "$pr") ;;
+                        esac
+                    else
+                        pr_html='-'
+                    fi
+                    card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
                 fi
-                card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
                 if [ -n "$commit" ]; then
                     card+="<dt>commit</dt><dd><code>$(html_escape "$commit")</code></dd>"$'\n'
                 fi
@@ -11127,7 +11233,7 @@ gui() {
     local links='' note_text='' ttyd=0 interactive=0 source=pane
     local form_nonce='' flash_file='' flash_text='' send_max=2000
     local meta_refresh='' refresh_link='' page_refresh captured_epoch captured
-    local session_prefix=''
+    local session_prefix='' progressive=0
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -11142,6 +11248,9 @@ gui() {
             # The served page links each tile's heading to its live view; a
             # snapshot does not pass this, so its bytes are unchanged (#248).
             --session-links) session_prefix=/session/; shift ;;
+            # The phased page's skeleton: empty data-field cells the patcher
+            # fills, from the phase-1 stream (#241).
+            --progressive) progressive=1; shift ;;
             --terminal-note) note_text=${2:-}; shift 2 ;;
             --form-nonce) form_nonce=${2:-}; shift 2 ;;
             --flash-file) flash_file=${2:-}; shift 2 ;;
@@ -11172,6 +11281,9 @@ gui() {
     if [ "$serve" = 0 ] && { [ "$ttyd" = 1 ] || [ "$interactive" = 1 ]; }; then
         die "gui: --ttyd and --interactive belong to --serve"
     fi
+    if [ "$progressive" = 1 ] && [ "$serve" = 1 ]; then
+        die "gui: --progressive belongs to --snapshot"
+    fi
 
     if [ "$serve" = 1 ]; then
         [ -z "$snapshot" ] ||
@@ -11199,6 +11311,10 @@ gui() {
     [ -z "$meta_refresh" ] || page_refresh=$meta_refresh
     while :; do
         args=(--json --source "$source")
+        if [ "$progressive" = 1 ]; then
+            # Phase 1 only: the skeleton must not wait for tmux or gh (#241).
+            args=(--json-lines --phases 1 --source "$source")
+        fi
         if [ "$no_gh" = 1 ]; then
             args+=(--no-gh)
         fi
@@ -11214,7 +11330,8 @@ gui() {
         fi
         snapshot_html "$snapshot" "$json" "$page_refresh" "$links" \
             "$note_text" "$form_nonce" "$flash_text" "$send_max" \
-            "$refresh_link" "$captured" "$captured_epoch" "$session_prefix"
+            "$refresh_link" "$captured" "$captured_epoch" "$session_prefix" \
+            "$progressive"
         if [ "$first" = 1 ]; then
             note "snapshot=$snapshot"
             [ -z "$watch" ] || note "watch_seconds=$watch"
