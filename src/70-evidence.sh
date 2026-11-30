@@ -964,18 +964,29 @@ transition_phrase() {
 }
 
 transition_tail_json() {
-    # transition_tail_json NAME [LIMIT] -> the last LIMIT ledger entries for a
-    # session as one JSON array, oldest first. It is the same line the writer
-    # appended, read back field by field, so a caller sees the transition, its
-    # evidence and the attempt without a JSON parser.
-    local name=${1-} limit=${2:-3} file line first=1
+    # transition_tail_json NAME [LIMIT] [LINES] -> the last LIMIT ledger entries
+    # for a session as one JSON array, oldest first. It is the same line the
+    # writer appended, read back field by field, so a caller sees the
+    # transition, its evidence and the attempt without a JSON parser. LINES,
+    # when passed, is the already-read tail (`sessions` keeps it in its table);
+    # an empty one means the ledger has no entry for this name.
+    local name=${1-} limit=${2:-3} lines='' cached=0 file='' line first=1
     local at from to evidence attempt action
-    file=$(transition_ledger_file)
+    if [ $# -ge 3 ]; then
+        lines=${3-}
+        cached=1
+    else
+        file=$(transition_ledger_file)
+    fi
     printf '['
-    [ -f "$file" ] || {
+    if [ "$cached" = 0 ] && [ ! -f "$file" ]; then
         printf ']'
         return 0
-    }
+    fi
+    if [ "$cached" = 0 ]; then
+        lines=$(grep -F "\"name\":\"$name\"" "$file" 2>/dev/null |
+            tail -n "$limit" || true)
+    fi
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         at=$(monitor_field "$line" at)
@@ -991,8 +1002,7 @@ transition_tail_json() {
             "$(json_nullable_str "$at")" "$(json_str "$from")" \
             "$(json_str "$to")" "$(json_nullable_str "$evidence")" \
             "$attempt" "$(json_str "$action")"
-    done <<<"$(grep -F "\"name\":\"$name\"" "$file" 2>/dev/null |
-        tail -n "$limit" || true)"
+    done <<<"$lines"
     printf ']'
 }
 

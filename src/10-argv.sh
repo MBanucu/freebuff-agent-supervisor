@@ -65,10 +65,19 @@ PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|ra
 # session that shows that answer is not healthy and idle: the account was
 # penalised. Keep the phrases specific enough that an agent discussing the
 # policy in its own prose does not match them.
-REFUSED_RE='Not enough hours|session limit|Take over to stop another session|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
 # Only the overlay offers an Enter that takes over another live session, so
 # send refuses to type into a pane carrying one of these strings.
-REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session'
+REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session|in use elsewhere|Take over to move it here'
+# One concurrent session per model, which is narrower than the account-wide
+# concurrent-session limit: measured on this account, a launch on Glyph
+# Cluster started and ran while Nemotron 3.5 Lightning held a live session,
+# and a second launch on the model already in use drew this overlay. Its
+# Enter moves the session here and stops the other instance, so it is never
+# pressed; the session is told to change model or stop the holder instead.
+# `Take over to stop another session` belongs to the account-wide overlay and
+# is deliberately absent here.
+MODEL_BUSY_RE='in use elsewhere|Take over to move it here'
 # The account's other refusal: no hours are left for the chosen model, so the
 # brief cannot run until the daily refill or another model. Its Enter opens the
 # model picker instead of submitting, and a wait for submission would sit out

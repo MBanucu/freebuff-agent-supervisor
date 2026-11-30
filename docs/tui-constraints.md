@@ -46,6 +46,17 @@ when the panel shows the account's usage plus a `hint=` naming both ways out,
 and exits non-zero; the worktree is kept. An overlay that is already on screen
 is reported on the first poll, so it never spends `--submit-timeout`.
 
+**One concurrent session per model.** Measured on this account: a launch on
+Glyph Cluster started and took a turn while Nemotron 3.5 Lightning held a live
+session, and a second launch on the model already in use drew `Your paid
+session is in use elsewhere. Take over to move it here and stop its current
+instance.` That overlay is narrower than the account-wide `concurrent-session
+limit across CLI and Desktop`, and its Enter moves that model's session here
+and stops the other instance. `start` and `resume` therefore type nothing when
+they find it, write no `.refusal` (the same brief runs on another model) and
+name the ways out: `--model NAME` for a launch, `stop NAME` for both. Spreading
+parallel agents over different models is what makes them parallel at all.
+
 **The trust prompt is the other pre-TUI stop.** A worktree with `.agents/`
 (or an `mcp.json`) makes Freebuff print `Load and run these? [y/N]` in the
 plain terminal before the TUI mounts. The readiness wait matches that line
