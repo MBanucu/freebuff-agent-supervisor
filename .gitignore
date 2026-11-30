@@ -10,3 +10,7 @@ session.cast.gz
 # worktree (and a checkout that used them). Local coordination state, not
 # project content; start also excludes it in .git/info/exclude (#154).
 .concord/
+# FUSE leaves these beside a file that was deleted while still open. They
+# come and go on their own, nothing reads them, and a `git add -A` in the
+# main checkout used to sweep them into a commit (#306).
+.fuse_hidden*
