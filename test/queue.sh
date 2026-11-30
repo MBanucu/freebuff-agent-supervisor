@@ -3,7 +3,9 @@
 # so the actor waits without pressing a key, leaves the model within one
 # shared budget, or prints the exhausted verdict and types nothing more. Every
 # check reads the keys the fake tmux received, so the silence is proved rather
-# than assumed; no test sits in a real queue.
+# than assumed; no test sits in a real queue. The watcher replays the same
+# corpus fixture: its line names the switch it made (`held=none`) and the
+# verdict it reached (#270).
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -23,6 +25,18 @@ chmod +x "$TMP/bin/sleep"
 
 sleeps() {
     wc -l <"$FAKE_DIR/sleeps" 2>/dev/null | tr -d ' '
+}
+
+typed_literals() {
+    # typed_literals -> one line per literal text the fake tmux was handed.
+    # `send-keys -t S -l TEXT` records TEXT as the fifth tab field, so a held
+    # message would show up here and a key press would not.
+    awk -F'\t' '$4 == "-l" { print $5 }' "$FAKE_DIR/sent" 2>/dev/null
+}
+
+enters() {
+    # enters -> how many Enter keys the fake tmux received
+    awk -F'\t' '$4 == "C-m"' "$FAKE_DIR/sent" 2>/dev/null | wc -l | tr -d ' '
 }
 
 ledger() {
@@ -153,6 +167,60 @@ check contains "$out" 'switches=2'
 # second switch, however long the turn stays queued (#255's rule).
 check test ! -s "$FAKE_DIR/escaped"
 check test -z "$(grep -F '/model' "$FAKE_DIR/sent" || true)"
+check test "$(grep -c '"to":"model-switch"' "$(ledger)")" -eq 2
+
+# ---- watch replays the queue fixture: the switch and no held text ----
+
+# watch has no message in hand, so the switch is the whole action: it leaves
+# the model and says `held=none` instead of naming a re-send that never
+# happened. The queued fixture is replayed by the watcher rather than send,
+# and the keys prove nothing follows the selection on the composer.
+reset_ledger
+queue_setup
+rc=0
+# The idle window is zero so the watch ends on the halted turn the switch
+# left, not on the deadline; the timeout is only a backstop against a watcher
+# that never sees the pane again.
+out=$(bash "$TOOL" --root "$REPO" watch test-999 --queue-wait 120 \
+    --idle-seconds 0 --timeout 10 --poll 1 2>&1) || rc=$?
+check test "$rc" -eq 0
+check contains "$out" 'state=queueing'
+check contains "$out" 'queue=left'
+check contains "$out" 'from=Beam 1.0'
+check contains "$out" 'to=Solar Pro 4'
+check contains "$out" 'switched=yes'
+# No held text was rebuilt from scrollback: the line says the switch had none.
+check contains "$out" 'held=none'
+# The switch left the pane on the new model's resting composer, so the watch
+# ended on the idle window with that state named.
+check contains "$out" 'state=idle idle_seconds=0'
+check grep -qxF 'fb-test-999' "$FAKE_DIR/escaped"
+# Escape, /model and the picker's open-and-select Enters are the whole
+# switch: no literal text after `/model`, and no extra Enter on the composer.
+check test "$(typed_literals)" = '/model'
+check test "$(enters)" -eq 2
+check test "$(grep -c '"to":"model-switch"' "$(ledger)")" -eq 1
+
+# ---- the exhausted verdict reaches watch, and it types nothing ----
+
+# Two switches are already in the ledger, so the pane that is still queued
+# gets the verdict instead of a third key: no Escape, no picker, no held text
+# and no new ledger entry, however long the watch keeps polling.
+reset_ledger
+queue_setup
+seed_switches 2
+rc=0
+out=$(bash "$TOOL" --root "$REPO" watch test-999 --queue-wait 120 \
+    --timeout 1 --poll 1 2>&1) || rc=$?
+check test "$rc" -eq 1
+check contains "$out" 'queue=exhausted'
+check contains "$out" 'model=Beam 1.0'
+check contains "$out" 'position=453'
+check contains "$out" 'switches=2'
+check contains "$out" 'state=queueing verdict=timeout'
+check test ! -s "$FAKE_DIR/escaped"
+check test -z "$(typed_literals)"
+check test "$(enters)" -eq 0
 check test "$(grep -c '"to":"model-switch"' "$(ledger)")" -eq 2
 
 # ---- a working turn is never read as a queue: nothing is typed at it ----
