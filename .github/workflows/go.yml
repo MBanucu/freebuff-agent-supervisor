@@ -1,0 +1,66 @@
+name: go
+
+# The #354 spike's own job: build the hybrid fbgo and run the whole deviceless
+# suite against it through the FB_TOOL override (#352). Every command it does
+# not implement execs the bash artifact, so a dispatch difference shows up as a
+# normal area failure. This job is a measurement, not a gate: the ruleset
+# requires `deviceless`, which still runs the artifact itself.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-port:
+    name: go-port
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Same two stubs as `deviceless`: the suite never launches Freebuff and
+      # never reaches a real gh, and a call that escapes the harness must fail
+      # here rather than touch the network.
+      - name: Stub freebuff and gh on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/usr/bin/env bash\nexit 0\n' >"$RUNNER_TEMP/bin/freebuff"
+          printf '#!/usr/bin/env bash\nprintf "unexpected gh call: %%s\\n" "$*" >&2\nexit 64\n' >"$RUNNER_TEMP/bin/gh"
+          chmod +x "$RUNNER_TEMP/bin/freebuff" "$RUNNER_TEMP/bin/gh"
+          printf '%s\n' "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: false
+
+      # CGO_ENABLED=0 is the measurement: the binary must be static, so a
+      # Termux install has nothing to resolve at run time.
+      - name: Build the static binary
+        run: ./go/build.sh
+
+      - name: Confirm it is static
+        run: |
+          ldd go/fbgo || true
+          if ldd go/fbgo 2>&1 | grep -q 'not a dynamic executable'; then
+            printf 'static=yes\n'
+          else
+            printf 'the spike binary is dynamically linked\n' >&2
+            exit 1
+          fi
+
+      - name: Cross-compile the arm64 binary
+        run: ./go/build.sh --arm64 --out "$RUNNER_TEMP/fbgo-arm64"
+
+      # The whole suite, not --changed: a delegated command that reads a
+      # different argv than the artifact would show up in any area, so the
+      # spike runs the full set the issue asks for.
+      - name: Run the deviceless suite against fbgo
+        run: |
+          FB_TOOL="$PWD/go/fbgo" ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
