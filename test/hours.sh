@@ -18,6 +18,18 @@ check contains "$out" 'session=fb-test-hours'
 check contains "$out" 'source=panel'
 check grep -qE '^hours=0/21 session=fb-test-hours age=[0-9]+s source=panel$' <<<"$out"
 
+# ---- a read never writes the ledger (#232) ----
+printf 'ts=%s hours=2/21 source=panel session=fb-seed\n' \
+    "$(($(date +%s) - 600))" >"$REPO/.supervisor-hours"
+before=$(cksum <"$REPO/.supervisor-hours")
+fake_session test-hours "$HOURS_PANEL_PANE"
+if out=$(bash "$TOOL" --root "$REPO" sessions --no-gh); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$(cksum <"$REPO/.supervisor-hours")" = "$before"
+# The live row still shows the pane's own reading, which the ledger lacks.
+check contains "$out" '0/21'
+rm -f "$REPO/.supervisor-hours"
+
 # ---- the footer fraction next to the model is the fallback ----
 fake_session test-hours "$BANNER_IDLE_PANE"
 if out=$(bash "$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
