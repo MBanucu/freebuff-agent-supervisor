@@ -990,7 +990,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       is not a failure: the last line names the state the pane was in and a
       `verdict=timeout` (--timeout expired) or `verdict=exhausted` (the
       released-retry budget was spent), so a retry that worked is never
-      reported as a timeout. Never stops anything. A capacity queue gets one bounded attempt per run: wait
+      reported as a timeout. A poll already running finishes before an
+      expired --timeout is honoured, so a short budget never reports a state
+      no scan saw; the same line carries `polls=` and the last evidence
+      block's `rule=` and `window_lines=`. Never stops anything. A capacity queue gets one bounded attempt per run: wait
       --queue-wait seconds, change the model, or print queue=exhausted; the
       ledger's 2-switch budget is shared with send and start, so a watcher
       cannot loop on a queue.
