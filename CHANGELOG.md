@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `status` dates a turn parked in the vendor's capacity queue: `queue_model`,
+  `queue_position` and `queue_eta_s` come from the queue line, and
+  `queue_since`/`queue_seen_s` from the transition ledger's queueing run, so
+  the age of the wait survives the next poll; `status --json` carries all five
+  as one `queue` object (`null` when the pane is not queued). A queue left in
+  scrollback after a model switch still names the old model and stays
+  `working` (#266).
+
+- A launch or send that meets the vendor's hours overlay no longer stops: it
+  dismisses the overlay, walks the model picker to a zero-hour entry, verifies
+  the footer, and types the held text there. Every arrow step is checked, a
+  `Paid plan` entry is never selected, and a model that refused an hour is
+  remembered as costing hours even when its picker line says free, so the next
+  choice avoids it. An empty account budget now chooses a zero-hour entry
+  instead of refusing the launch; a picker with none stops with `model=none`
+  (#259).
 - `gui --snapshot --progressive` renders the card skeleton the phased page
   patches: every phase-2/3 value is an empty cell carrying
   `data-field="NAME:FIELD"` on a `data-name="NAME"` article, and the read is
@@ -78,6 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cores on a suite CI runs. The refusal lives in `test/lib.sh`, the one file
   every area sources, and the runners export the `--local-ok` opt-in for the
   run they were told to make (#319).
+- A read no longer writes the hours ledger: `sessions` and `status` show a
+  live pane's fraction without appending it, so an inventory leaves the
+  file's bytes and mtime alone and a read-only root cannot fail the JSON
+  read. The launch path is the one writer (`hours_note`), which keeps the
+  observation a later inventory can show with its age (#232).
 - The live view keeps a session's last frame instead of turning into a `409`
   when it ends: the route answers `200` with the frame it last rendered (or
   the `.agent-result` evidence when it never rendered one), a `session ended`

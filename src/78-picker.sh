@@ -23,12 +23,23 @@ model_memory_file() {
 model_memory_note() {
     # model_memory_note QUEUE COST NAME -> append one observation for today.
     # A name with a tab or a newline cannot be represented in the fixed
-    # columns, so it is not recorded rather than corrupting the file.
+    # columns, so it is not recorded rather than corrupting the file. An
+    # unobserved column (`-`) keeps the model's last value, so noting that a
+    # model queued does not erase that it cost hours, and a successful turn
+    # does not erase that it was seen queueing.
     local queue=${1:--} cost=${2:--} name=${3-} file tmp day
     [ -n "$name" ] || return 1
     case "$name" in
         *$'\t'*|*$'\n'*) return 1 ;;
     esac
+    if [ "$queue" = - ]; then
+        queue=$(model_memory_field "$name" 3)
+        queue=${queue:--}
+    fi
+    if [ "$cost" = - ]; then
+        cost=$(model_memory_field "$name" 4)
+        cost=${cost:--}
+    fi
     file=$(model_memory_file)
     day=$(transition_day)
     mkdir -p "$(dirname -- "$file")" 2>/dev/null || true
@@ -71,6 +82,92 @@ model_memory_any() {
     [ "$(awk -F'\t' -v day="$(transition_day)" \
         '$1 == day && $3 == "queued" { n++ } END { print n + 0 }' \
         "$file" 2>/dev/null || printf 0)" -gt 0 ]
+}
+
+model_memory_costs() {
+    # model_memory_costs NAME -> 0 when today's set saw NAME cost hours, either
+    # because its picker price was not free or because a turn was refused with
+    # `Not enough hours for NAME`. A model the picker lists free but the vendor
+    # charges is therefore costs-hours here, which is why the set is read from
+    # the account's answers and not from the picker alone (#259). One cost
+    # observation is enough for the day: a later free-looking success on the
+    # same model must not bury the refusal that proved it charged.
+    local file
+    file=$(model_memory_file)
+    [ -f "$file" ] || return 1
+    awk -F'\t' -v day="$(transition_day)" -v name="${1-}" '
+        $1 == day && $2 == name && $4 == "costs" { found = 1 }
+        END { exit(found ? 0 : 1) }' "$file" 2>/dev/null
+}
+
+model_memory_free() {
+    # model_memory_free NAME -> 0 when today's set saw NAME take a turn and the
+    # picker's own price line for it said free. A queued-only entry is not
+    # remembered free: the observation is the successful turn. A cost
+    # observation wins over a later free one, so a zero-hour turn cannot
+    # rehabilitate a model the account refused today.
+    model_memory_costs "${1-}" && return 1
+    [ "$(model_memory_field "${1-}" 4)" = free ]
+}
+
+model_memory_free_any() {
+    # model_memory_free_any -> 0 when the set remembers at least one model
+    # taking a zero-hour turn today, which is the launch's reason to prefer it.
+    # A model that also has a cost observation is not free for this purpose.
+    local file
+    file=$(model_memory_file)
+    [ -f "$file" ] || return 1
+    awk -F'\t' -v day="$(transition_day)" '
+        $1 == day {
+            if ($4 == "costs") costs[$2] = 1
+            if ($4 == "free") free[$2] = 1
+        }
+        END {
+            for (name in free) if (!(name in costs)) exit 0
+            exit 1
+        }' "$file" 2>/dev/null
+}
+
+model_memory_success() {
+    # model_memory_success NAME PRICE -> remember a turn that began as free.
+    # PRICE is the picker's line for NAME; a model the picker already prices
+    # above free is not learned as free, so the set only ever grows from an
+    # observed zero-hour turn. A second free turn adds nothing, so the day's
+    # file keeps one free line per model instead of one per send.
+    local name=${1-} cost
+    [ -n "$name" ] || return 1
+    cost=$(model_hours_cost "${2-}")
+    [ "$cost" = free ] || return 1
+    model_memory_free "$name" && return 0
+    model_memory_note - free "$name"
+}
+
+model_refused_names() {
+    # model_refused_names PANE -> the model names an hours refusal on the pane
+    # names, one per line. The vendor writes `Not enough hours for NAME:` or
+    # `... for NAME. You can switch ...`; the name itself may carry a dot
+    # (`V4.1`), so only the sentence's own terminator ends it.
+    printf '%s\n' "${1-}" | awk '
+        /Not enough hours for / {
+            sub(/^.*Not enough hours for /, "")
+            sub(/:.*$/, "")
+            sub(/\. You can switch.*$/, "")
+            sub(/\.?[[:space:]]*$/, "")
+            if ($0 != "") print
+            exit
+        }'
+}
+
+model_refusal_note() {
+    # model_refusal_note PANE -> remember every model the hours refusal names
+    # as costing hours today. This is the observation the picker cannot give:
+    # the entry may still say free, and the refusal is the account's answer.
+    local pane=${1-} name found=1
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        model_memory_note - costs "$name" && found=0
+    done <<<"$(model_refused_names "$pane")"
+    return "$found"
 }
 
 picker_frame() {
@@ -348,13 +445,17 @@ picker_wait() {
 
 model_queue_target() {
     # model_queue_target PANE EXCLUDE -> 0 with MODEL_RESOLVED and MODEL_PRICE
-    # naming the first entry that spends no hours, is not EXCLUDE, and is not
-    # remembered queueing today; 1 when the frame draws no such entry. Only
-    # the picker's own zero-hour entries qualify: Paid and daily caps are not
-    # hours, so they are never chosen behind the user's back.
-    local pane=${1-} exclude=${2-} sel name price
+    # naming a zero-hour entry that is not EXCLUDE. A model remembered taking
+    # a free turn today is preferred; one remembered costing hours is skipped
+    # even if its picker line still says free, and one remembered queueing is
+    # skipped as before (#259/#269). Without a remembered free entry the first
+    # clean free entry is chosen. Only the picker's own zero-hour entries
+    # qualify: Paid and daily caps are not hours, so they are never chosen
+    # behind the user's back.
+    local pane=${1-} exclude=${2-} sel name price remembered=''
     MODEL_RESOLVED=''
     MODEL_PRICE=''
+    local -a clean_names=() clean_prices=()
     while IFS=$'\t' read -r sel name price; do
         [ -n "$name" ] || continue
         [ "$(model_hours_cost "$price")" = free ] || continue
@@ -362,12 +463,23 @@ model_queue_target() {
             [ "$(model_norm "$name")" = "$(model_norm "$exclude")" ]; then
             continue
         fi
+        model_memory_costs "$name" && continue
         model_memory_queued "$name" && continue
-        MODEL_RESOLVED=$name
-        MODEL_PRICE=$price
-        return 0
+        if [ -z "$remembered" ] && model_memory_free "$name"; then
+            remembered=$name
+            MODEL_RESOLVED=$name
+            MODEL_PRICE=$price
+        fi
+        clean_names+=("$name")
+        clean_prices+=("$price")
     done <<<"$(picker_entries "$pane")"
-    return 1
+    if [ -n "$remembered" ]; then
+        return 0
+    fi
+    [ "${#clean_names[@]}" -gt 0 ] || return 1
+    MODEL_RESOLVED=${clean_names[0]}
+    MODEL_PRICE=${clean_prices[0]}
+    return 0
 }
 
 model_choose() {
@@ -382,7 +494,8 @@ model_choose() {
     # marker sits on the wanted name.
     local tmux=$1 session=$2 wt=$3 want=$4 exclude=${5-}
     local frame='' selected target names cur tgt key dir='' step=0 footer
-    local moved polls i norm_target
+    local moved polls i norm_target price expected verify
+    local -a entry_names=()
     MODEL_NO_TARGET=0
     "$tmux" send-keys -t "$session" -l '/model' 2>/dev/null || true
     sleep "$MODEL_PICKER_POLL"
@@ -399,8 +512,8 @@ model_choose() {
         model_frame_get "$tmux" "$session"
         if ! model_queue_target "$MODEL_FRAME" "$exclude"; then
             MODEL_NO_TARGET=1
-            MODEL_ERROR='no zero-hour model outside the queued set'
-            ready_note "$wt" "model=no want=auto reason=all-queued session=$session"
+            MODEL_ERROR='no zero-hour model outside the observed set'
+            ready_note "$wt" "model=no want=auto reason=no-zero-hour session=$session"
             "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
             return 1
         fi
@@ -415,9 +528,33 @@ model_choose() {
     fi
     target=$MODEL_RESOLVED
     frame=$MODEL_FRAME
+    if [ -n "$exclude" ] &&
+        [ "$(model_norm "$target")" = "$(model_norm "$exclude")" ]; then
+        # --model resolved to the model that just refused. Selecting it again
+        # would spend the same hour twice, so fall back to the walk's own
+        # zero-hour target and refuse the recovery when the list has none.
+        if ! model_queue_target "$frame" "$exclude"; then
+            MODEL_NO_TARGET=1
+            MODEL_ERROR='no zero-hour model outside the observed set'
+            ready_note "$wt" "model=no want=$want reason=no-zero-hour session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
+        fi
+        target=$MODEL_RESOLVED
+    fi
     while :; do
         selected=$(picker_selected "$frame")
         [ "$(model_norm "$selected")" != "$(model_norm "$target")" ] || break
+        if [ -z "$selected" ]; then
+            # No `›` means the frame does not say which entry has the focus;
+            # an arrow key from an unknown position could land on any model,
+            # and the price guard would only see it after the move. Stop here
+            # instead of guessing (#259).
+            MODEL_ERROR="the picker frame has no selected entry, so '$target' cannot be walked to"
+            ready_note "$wt" "model=no want=$want reason=no-selection steps=$step session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
+        fi
         if [ "$step" -ge "$MODEL_PICKER_STEPS" ]; then
             MODEL_ERROR="the picker never moved the selection to '$target' (it stayed on '${selected:-none}' after $MODEL_PICKER_STEPS keys)"
             ready_note "$wt" "model=no want=$want reason=selection-stuck steps=$step session=$session"
@@ -425,6 +562,7 @@ model_choose() {
             return 1
         fi
         names=$(picker_names "$frame")
+        mapfile -t entry_names <<<"$names"
         cur=$(printf '%s\n' "$names" | grep -nxF -- "${selected:-}" |
             head -n 1 | cut -d: -f1 || true)
         tgt=$(printf '%s\n' "$names" | grep -nxF -- "$target" |
@@ -437,6 +575,24 @@ model_choose() {
             fi
         fi
         key=$dir
+        # Every step is verified against the frame it moved: the arrow must
+        # land on the entry that was next to the old marker, or the marker
+        # must not have moved. A picker that skips an entry, wraps, or redraws
+        # a different order is stopped rather than allowed to spend a turn on
+        # a model nobody chose (#259).
+        expected=''
+        verify=1
+        if is_num "$cur"; then
+            if [ "$key" = Up ]; then
+                if [ "$cur" -gt 1 ]; then
+                    expected=${entry_names[$((cur - 2))]}
+                fi
+            else
+                expected=${entry_names[$cur]}
+            fi
+        else
+            verify=0
+        fi
         "$tmux" send-keys -t "$session" "$key" 2>/dev/null || true
         step=$((step + 1))
         sleep "$MODEL_PICKER_POLL"
@@ -449,8 +605,22 @@ model_choose() {
                 Up) dir=Down ;;
                 *) dir=Up ;;
             esac
+        elif [ "$verify" = 1 ] && [ "$moved" != "$expected" ]; then
+            MODEL_ERROR="the picker moved to '${moved:-nothing}' on $key, not '${expected:-the edge}'"
+            ready_note "$wt" "model=no want=$want reason=selection-moved from=$selected to=${moved:-none} key=$key steps=$step session=$session"
+            "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+            return 1
         fi
     done
+    # Paid is never a zero-hour model, even when --model named it: the guard
+    # is the entry's own price line, so a stale name cannot select it.
+    price=$(picker_price "$frame" "$target")
+    if [ "$(model_hours_cost "$price")" = paid ]; then
+        MODEL_ERROR="refusing to select '$target': the picker marks it Paid plan"
+        ready_note "$wt" "model=no want=$want reason=paid-plan session=$session"
+        "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
+        return 1
+    fi
     "$tmux" send-keys -t "$session" C-m 2>/dev/null || true
     # The Enter is not proof: the footer is. Read it back until it names the
     # chosen model and the picker frame is gone, bounded like every other wait.

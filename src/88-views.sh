@@ -189,6 +189,7 @@ status() {
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
     local conc_block conc_status="" conc_task="" conc_reason=""
+    local qmodel='' qposition='' qeta='' qsince='' qseen='' qnow=''
     local tr_phrase='' tr_json='[]'
     [ -d "$wt" ] || die "status: no worktree at $wt"
     branch=$(worktree_branch "$wt")
@@ -301,6 +302,29 @@ status() {
             idle=$(idle_seconds "$name" || true)
         fi
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$lines" 2>/dev/null || true)
+        # A parked turn says what it is waiting for and for how long (#266).
+        # The model, the position and the ETA come from the queue line; the
+        # age comes from the transition ledger's queueing run, because the
+        # pane redraws the position but never says when the wait began. This
+        # read happens before transition_observe, so the first sighting starts
+        # the clock at zero rather than leaving the age empty.
+        if [ "$sstate" = queueing ]; then
+            qmodel=$(evidence_field "$evidence" queue_model)
+            qposition=$(evidence_field "$evidence" queue_position)
+            qeta=$(evidence_field "$evidence" queue_eta_s)
+            transition_summary "$name"
+            qnow=$(date +%s)
+            if [ "$TRANSITION_LAST" = queueing ] &&
+                is_num "$TRANSITION_SINCE_TS" &&
+                [ "$TRANSITION_SINCE_TS" -gt 0 ]; then
+                qsince=$TRANSITION_SINCE
+                qseen=$((qnow - TRANSITION_SINCE_TS))
+            else
+                qsince=$(hour_iso "$qnow" 2>/dev/null || true)
+                qseen=0
+            fi
+            [ "$qseen" -ge 0 ] || qseen=0
+        fi
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
@@ -314,17 +338,16 @@ status() {
                 [ -z "$ev_rule_plain" ] ||
                     printf 'evidence=%s\n' "$ev_rule_plain"
             fi
-            # A parked turn says what it is waiting for, so the queue is
-            # readable without --explain (#267).
+            # A parked turn says what it is waiting for and how long it has
+            # been parked, so the queue is readable without --explain (#267,
+            # #266).
             if [ "$sstate" = queueing ]; then
-                local qmodel qposition qeta
-                qmodel=$(evidence_field "$evidence" queue_model)
-                qposition=$(evidence_field "$evidence" queue_position)
-                qeta=$(evidence_field "$evidence" queue_eta_s)
                 [ -z "$qmodel" ] || printf 'queue_model=%s\n' "$qmodel"
                 [ -z "$qposition" ] ||
                     printf 'queue_position=%s\n' "$qposition"
                 [ -z "$qeta" ] || printf 'queue_eta_s=%s\n' "$qeta"
+                [ -z "$qsince" ] || printf 'queue_since=%s\n' "$qsince"
+                printf 'queue_seen_s=%s\n' "$qseen"
             fi
             if [ "$source" != pane ]; then
                 [ -z "$tstate" ] && [ -z "$tout" ] ||
@@ -553,6 +576,17 @@ status() {
     printf '    "window_sha256": %s,\n' "$(json_nullable_str "$ev_sha")"
     printf '    "stable_scans": %s\n' "$(json_nullable_num "$ev_scans")"
     printf '  },\n'
+    # The queue's own evidence (#266), null unless the pane is queued: the
+    # five fields a parked turn is known by, with the age the ledger gives it.
+    if [ "$sstate" = queueing ]; then
+        printf '  "queue": {"model": %s, "position": %s, "eta_s": %s, "since": %s, "seen_s": %s},\n' \
+            "$(json_nullable_str "$qmodel")" \
+            "$(json_nullable_str "$qposition")" \
+            "$(json_nullable_num "$qeta")" \
+            "$(json_nullable_str "$qsince")" "$(json_nullable_num "$qseen")"
+    else
+        printf '  "queue": null,\n'
+    fi
     # The transition ledger's view of the same session (#261), additive: the
     # last state it recorded, when that run began, how many times it entered
     # it, the last three entries and the dashboard's one-line phrase. All are
@@ -1166,8 +1200,9 @@ sessions_hours_ledger() {
 
 sessions_hours() {
     # sessions_hours NAME PANE NOW -> HOURS_* for one row. A pane is a live
-    # observation and hours_read reads it (and records it, #108); every other
-    # row takes the table's ledger reading instead of a grep and a date.
+    # observation and hours_read reads it without recording anything (#232);
+    # every other row takes the table's ledger reading instead of a grep and
+    # a date.
     local name=${1-} pane=${2-} now=${3:-0}
     if [ -n "$pane" ]; then
         hours_read "fb-$name" "$pane"
@@ -1846,7 +1881,7 @@ models() {
     # read, and names a rejected token rather than an unknown list.
     local name="" json=0 want=pane tmux="" session="" wt="" pane="" opened=0
     local free_only=0 listed="" rows="" n h pr recent limit reset sel step=0
-    local count=0 free_n=0 queued_n=0 first=1 note_account=''
+    local count=0 free_n=0 queued_n=0 costs_n=0 first=1 note_account=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -1871,11 +1906,24 @@ models() {
         if account_models; then
             rows=$ACCOUNT_MODELS
             if [ "$free_only" = 1 ]; then
-                rows=$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "free"' || true)
+                # A model remembered costing hours is not free, even when the
+                # account's catalog still says it is: the refusal is the
+                # vendor's answer and the observation #259 keeps.
+                rows=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n h pr recent limit reset; do
+                    [ -n "$n" ] || continue
+                    [ "$h" = free ] || continue
+                    model_memory_costs "$n" && continue
+                    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+                        "$n" "$h" "$pr" "$recent" "$limit" "$reset"
+                done || true)
             fi
             count=$(printf '%s\n' "$rows" | grep -c . || true)
-            free_n=$(printf '%s\n' "$rows" |
-                awk -F'\t' '$2 == "free"' | grep -c . || true)
+            free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n h _; do
+                [ -n "$n" ] || continue
+                [ "$h" = free ] || continue
+                model_memory_costs "$n" && continue
+                printf '.\n'
+            done | grep -c . || true)
             if [ "$json" = 1 ]; then
                 printf '{\n  "session": null,\n  "count": %s,\n  "free": %s,\n  "source": "account",\n  "models": [\n' \
                     "$count" "$free_n"
@@ -1883,9 +1931,17 @@ models() {
                     [ -n "$n" ] || continue
                     [ "$first" = 1 ] || printf ',\n'
                     first=0
-                    printf '    {"name": %s, "hours": %s, "price": %s, "daily": %s}' \
+                    local cost_state=''
+                    if model_memory_costs "$n"; then
+                        cost_state=costs
+                        costs_n=$((costs_n + 1))
+                    elif model_memory_free "$n"; then
+                        cost_state=free
+                    fi
+                    printf '    {"name": %s, "hours": %s, "price": %s, "cost": %s, "daily": %s}' \
                         "$(json_str "$n")" "$(json_str "$h")" \
                         "$(json_nullable_str "$pr")" \
+                        "$(json_nullable_str "$cost_state")" \
                         "$(account_daily_json "$recent" "$limit" "$reset")"
                 done <<<"$rows"
                 printf '\n  ]\n}\n'
@@ -1893,9 +1949,15 @@ models() {
             fi
             while IFS=$'\t' read -r n h _; do
                 [ -n "$n" ] || continue
-                printf 'model=%s hours=%s\n' "$n" "$h"
+                local suffix=''
+                if model_memory_costs "$n"; then
+                    suffix=' cost=costs'
+                    costs_n=$((costs_n + 1))
+                fi
+                printf 'model=%s hours=%s%s\n' "$n" "$h" "$suffix"
             done <<<"$rows"
-            printf 'models=%s free=%s session=- source=account\n' "$count" "$free_n"
+            printf 'models=%s free=%s session=- source=account\n' \
+                "$count" "$free_n"
             return 0
         fi
         if [ "$ACCOUNT_STATE" = unauthorized ]; then
@@ -1983,6 +2045,7 @@ models() {
         rows=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
             [ -n "$n" ] || continue
             [ "$(model_hours_cost "$pr")" = free ] || continue
+            model_memory_costs "$n" && continue
             printf '%s\t%s\n' "$n" "$pr"
         done || true)
         count=$(printf '%s\n' "$rows" | grep -c . || true)
@@ -1990,6 +2053,7 @@ models() {
     free_n=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r n pr; do
         [ -n "$n" ] || continue
         [ "$(model_hours_cost "$pr")" = free ] || continue
+        model_memory_costs "$n" && continue
         printf '.\n'
     done | grep -c . || true)
     if [ "$json" = 1 ]; then
@@ -2002,16 +2066,24 @@ models() {
             [ -n "$n" ] || continue
             [ "$first" = 1 ] || printf ',\n'
             first=0
-            local queue_state=clean
+            local queue_state=clean cost_state=''
             if model_memory_queued "$n"; then
                 queue_state=queued
                 queued_n=$((queued_n + 1))
             fi
-            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s}' \
+            if model_memory_costs "$n"; then
+                cost_state=costs
+                costs_n=$((costs_n + 1))
+            elif model_memory_free "$n"; then
+                cost_state=free
+            fi
+            printf '    {"name": %s, "hours": %s, "price": %s, "queue": %s, "cost": %s}' \
                 "$(json_str "$n")" "$(json_str "$(model_hours_cost "$pr")")" \
-                "$(json_str "$pr")" "$(json_str "$queue_state")"
+                "$(json_str "$pr")" "$(json_str "$queue_state")" \
+                "$(json_nullable_str "$cost_state")"
         done <<<"$rows"
-        printf '\n  ],\n  "queued": %s\n}\n' "$queued_n"
+        printf '\n  ],\n  "queued": %s,\n  "costs": %s\n}\n' \
+            "$queued_n" "$costs_n"
         return 0
     fi
     [ -z "$note_account" ] || note "account=$note_account"
@@ -2023,6 +2095,10 @@ models() {
         if model_memory_queued "$n"; then
             suffix=' queue=queued'
             queued_n=$((queued_n + 1))
+        fi
+        if model_memory_costs "$n"; then
+            suffix+=' cost=costs'
+            costs_n=$((costs_n + 1))
         fi
         printf 'model=%s hours=%s%s\n' "$n" "$(model_hours_cost "$pr")" "$suffix"
     done <<<"$rows"

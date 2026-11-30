@@ -39,12 +39,14 @@ staggered too: while a live `fb-*` session has not proven its submission,
 `start` waits 0–2N seconds before `tmux new-session` — the bound
 `--max-sessions` gives a send, or `FREEBUFF_START_JITTER` — and records
 `launch_delay=Ns max=Ns booting=N`. A session that already submitted delays
-nothing. The concurrent-session and hours overlays are refusals instead:
-no keys are typed (their Enter takes over another live session or opens the
-model picker), `start` prints `refused=yes`, or `refused=hours` with `hours=N/M`
-when the panel shows the account's usage plus a `hint=` naming both ways out,
-and exits non-zero; the worktree is kept. An overlay that is already on screen
-is reported on the first poll, so it never spends `--submit-timeout`.
+nothing. The concurrent-session overlay is a refusal: no keys are typed (its
+Enter would take over another live session), `start` prints `refused=yes`, and
+it exits non-zero with the worktree kept. The hours overlay is recovered
+instead: its Escape only dismisses it, so `start` and `send` escape it, walk
+the model picker to a zero-hour entry, prove the footer, and type the held text
+there. A picker with no zero-hour entry prints `model=none` and stops. An
+overlay that is already on screen is reported on the first poll, so it never
+spends `--submit-timeout`.
 
 **One concurrent session per model.** Measured on this account: a launch on
 Glyph Cluster started and took a turn while Nemotron 3.5 Lightning held a live
@@ -144,6 +146,10 @@ Markers, captured from 0.2.38:
   interrupt` and the spinner glyphs from other builds
 - busy while a turn is in flight: `Add to the current task (/ for commands)` —
   no idle marker, so it is never mistaken for idle
+- queued: `<model> is busy — you're #N in the queue (about Ns)…` above the
+  same busy chrome, with the model the chat is on in the footer; the line is
+  redrawn in place as the position moves, so the turn is parked rather than
+  producing output
 - refused: the concurrent-session overlay (`concurrent-session limit`,
   `Take over to stop another session`) and the vendor's anti-automation answer
   (`Scripted or automated use`, `sent over and over`, `strike N today`, an
@@ -160,11 +166,36 @@ Markers, captured from 0.2.38:
 
 The order of those checks matters. `session_state` reads a recorded refusal,
 then the result file, then the refusal vocabulary across the window, then the
-busy markers, then the resting prompt, and only then the protected strings;
+capacity queue, then the busy markers, then the released overlay, then the
+picker, then the resting prompt, and only then the protected strings;
 when none of them matches it reports `unknown`. The resting prompt outranks them because
 the startup banner `Can't reach Freebuff's servers. Retrying…` lands inside the
 same 12-line window: while it was checked first, a finished session carrying
 that banner reported `working` forever and was never reaped.
+
+**The capacity queue is a state to leave, not a turn.** The vendor parks the
+turn behind a busy model and keeps drawing the busy marker, so the queue line
+outranks it: the pane is `queueing` with `queue_model`, `queue_position` and
+`queue_eta_s`, and `status` adds `queue_since`/`queue_seen_s` from the
+transition ledger, because the age of the wait is not on the pane. A queue
+left in scrollback after a model switch names a model the footer no longer
+shows, so it stays `working` instead of claiming the new turn is parked.
+Opening `/model` is free and walking it is free — the hour is charged at
+submit — so the one documented action follows: Escape abandons the parked
+turn, `/model` opens the picker, the verified walk selects a clean zero-hour
+entry other than the one just left, and the held text — when the caller has
+one — is re-sent through the normal submit proof. Every step is read back: a
+composer that Escape did not clear stops the transition with
+`reason=draft-dirty` and no further key, a footer already on the target stops
+it with `reason=same-model`, and a `Paid plan` entry is never selected.
+Whether the client opens the picker while a turn is queued has not been
+observed on 0.2.38; the sequence escapes first so that question does not have
+to be answered by a guess, and a client that refuses the Escape is left alone
+rather than typed into. At most two switches are spent per session, counted in
+`.supervisor-transitions.jsonl`, after which the verdict
+`queue=exhausted model=... position=... waited=...s switches=2` is printed and
+nothing more is typed, so a queue that no switch clears costs no further keys
+(#266).
 
 A pane none of those rules claims is `unknown`, not `working`. The old
 fallback made new vendor chrome indistinguishable from a live turn: a pane the
