@@ -25,6 +25,33 @@ check contains "$out" 'result_pr=https://example.test/pr/1'
 check contains "$out" 'result_commit=abc1234'
 check contains "$out" 'result_tests=ok 12 checks'
 check test -z "$(git -C "$WT" status --short)"
+# A done is checked against the worktree's own branch (#310). abc1234 is no
+# commit this repository has, and the empty worktree has made none at all:
+# the base commit is the point it left main, which is the fabricated case.
+check contains "$out" 'result_check=commit-not-on-branch'
+check contains "$out" 'reason=commit abc1234 is not an ancestor of the branch tip'
+base_sha=$(git -C "$WT" merge-base HEAD main || true)
+printf 'state=done\npr=none\ncommit=%s\n' "${base_sha:0:7}" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'state=done'
+check contains "$out" 'result_check=commit-is-base'
+# A commit the branch really made passes, and the JSON carries the verdict.
+printf 'own work\n' >"$WT/own.txt"
+git -C "$WT" add own.txt
+git -C "$WT" commit -qm 'test: own work'
+own_sha=$(git -C "$WT" rev-parse --short HEAD)
+printf 'state=done\npr=none\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+check json_ok "$out"
+check contains "$out" '"state": "done"'
+check contains "$out" '"result_check": "ok"'
+check contains "$out" '"result_check_reason": null'
+# A blocked result claims no finish, so nothing is checked and `state` is
+# still the result file's word.
+printf 'state=blocked\npr=none\n' >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'state=blocked'
+check test -z "$(printf '%s\n' "$out" | grep -F 'result_check=' || true)"
 
 # ---- the result's check verdict (#320) ----
 

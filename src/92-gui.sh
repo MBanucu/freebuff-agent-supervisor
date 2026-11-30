@@ -82,7 +82,7 @@ snapshot_html() {
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local session_prefix=${12:-} progressive=${13:-0}
     local line key value name state idle watcher worktree result branch pr
-    local model_name model_hours phrase in_model=0
+    local result_check='' model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
     local cls pr_html refresh='' css_file age=0 rendered
     css_file=$(stylesheet_file)
@@ -110,7 +110,8 @@ snapshot_html() {
         case "$line" in
             '  {'*)
                 name='' state='' idle='' watcher='' worktree='' result=''
-                branch='' pr='' model_name='' model_hours='' phrase='' in_model=0
+                result_check='' branch='' pr='' model_name='' model_hours=''
+                phrase='' in_model=0
                 continue
                 ;;
             '  }'*)
@@ -136,6 +137,13 @@ snapshot_html() {
                     cls=$(state_class "${result:-}")
                 else
                     cls=$(state_class "$state")
+                fi
+                # A done the result check could not verify is not the green a
+                # reviewer trusts without reading the diff (#310): same word,
+                # different colour. A check that did not run (`-`, no value)
+                # changes nothing.
+                if [ -n "$result_check" ] && [ "$result_check" != ok ]; then
+                    cls=unverified
                 fi
                 card="<article class=\"card state-$cls\""
                 if [ "$progressive" = 1 ]; then
@@ -186,7 +194,11 @@ snapshot_html() {
                     card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
                 fi
                 card+="<dt>worktree</dt><dd>$(html_escape "$worktree")</dd>"$'\n'
-                card+="<dt>result</dt><dd>$(html_escape "${result:--}")</dd>"$'\n'
+                card+="<dt>result</dt><dd>$(html_escape "${result:--}")"
+                if [ -n "$result_check" ] && [ "$result_check" != ok ]; then
+                    card+=" <span class=\"tag\">$(html_escape "$result_check")</span>"
+                fi
+                card+="</dd>"$'\n'
                 if [ "$progressive" = 1 ]; then
                     card+="<dt>branch</dt><dd><code $(field_attr "$name" branch)></code></dd>"$'\n'
                 else
@@ -302,6 +314,7 @@ snapshot_html() {
             watcher) watcher=$value ;;
             worktree) worktree=$value ;;
             result) result=$value ;;
+            result_check) result_check=$value ;;
             branch) branch=$value ;;
             pr) pr=$value ;;
         esac

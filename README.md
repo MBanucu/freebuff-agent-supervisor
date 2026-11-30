@@ -497,6 +497,9 @@ approval chrome are in
 
 ```
 state=done                  # from .agent-result
+result_check=ok             # a done is checked against its own branch: ok,
+                            # no-commit, commit-not-on-branch or
+                            # commit-is-base, plus reason= when not ok (#310)
 watcher=pid:123             # autostop watcher: pid:N, dead or -
 wake_lock=acquired          # recorded at start; absent without --wake-lock
 model=DeepSeek V4.1 Flash Fast hours=free   # recorded at start; absent
@@ -838,14 +841,19 @@ the decision trail described in
 `sessions` is the inventory: one row per `fb-*` session **and** per worktree,
 with `WORKTREE yes|missing`, the attached `autostop` watcher (`pid:N`, `dead`
 or `-`; the pid is the one `start --auto-stop` wrote to
-`.supervisor.log`), the result state, the branch, the open PR, the MODEL
+`.supervisor.log`), the result state, the CHECK beside it, the branch, the open
+PR, the MODEL
 column (`Name (free)`, `Name (2x)`, `Name (paid)`, `Name (daily)` or `-` for a
 run that chose none), the WAKE column (`acquired`, `unavailable`, `failed` or
 `-` for a run that did not ask for the lock), the WARM column (`yes
 until=<hour.ends_at>` for a live hold, `no` otherwise) and the HOURS column
 (`N/M` for a reading made this run, `N/M age=47m` for the `.supervisor-hours`
-ledger, `-` with neither). A mixed pool is therefore auditable from one table,
-instead of by grepping each worktree's log. It
+ledger, `-` with neither). CHECK is the result check (#310): a `done` names a
+commit that must exist, be an ancestor of the branch tip and not be the branch
+point it left its base, so the row reads `ok`, `no-commit`,
+`commit-not-on-branch` or `commit-is-base`; every other state leaves `-`, and
+`state` stays whatever the result file said. A mixed pool is therefore
+auditable from one table, instead of by grepping each worktree's log. It
 starts from `tmux list-sessions`, so a session with no worktree appears there
 instead of only being found when `gc` kills it; `list` also names such
 orphans.

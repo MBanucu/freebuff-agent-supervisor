@@ -33,6 +33,61 @@ result_checks() {
     esac
 }
 
+result_check() {
+    # result_check WORKTREE [BASE] -> ok, no-commit, commit-not-on-branch or
+    # commit-is-base in RESULT_CHECK, with RESULT_CHECK_REASON saying why, for
+    # a result that claims `done`. Any other state, or no result file, leaves
+    # both empty: nothing claimed a finish, so there is nothing to check. The
+    # result file is prose the agent wrote and nothing cross-checks it, while
+    # the branch tip and the base are facts git already holds, so a `done` that
+    # names no commit, a commit another branch owns, or the branch point
+    # itself (the run that stayed on `main`) is named instead of trusted
+    # (#310). `state` stays the result file's word: a reviewer is told to
+    # look, not handed a different lifecycle state. BASE is the brief's base
+    # branch, and an empty one is read from the brief, so `sessions` can pass
+    # the answer its table already read.
+    local wt=${1:?} base=${2:-} commit ref base_sha
+    RESULT_CHECK=''
+    RESULT_CHECK_REASON=''
+    [ "$(result_state "$wt")" = done ] || return 0
+    commit=$(result_key "$wt/$RESULT_FILE" commit)
+    case "$commit" in
+        ''|none)
+            RESULT_CHECK=no-commit
+            RESULT_CHECK_REASON='the result names no commit'
+            return 0
+            ;;
+    esac
+    # Existence and ancestry in one call: a commit this repository cannot
+    # resolve fails it exactly as one another branch holds does, and the
+    # branch tip is the worktree's HEAD, which is the branch it launched on.
+    if ! git -C "$wt" merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
+        RESULT_CHECK=commit-not-on-branch
+        RESULT_CHECK_REASON="commit $commit is not an ancestor of the branch tip"
+        return 0
+    fi
+    [ -n "$base" ] || base=$(finish_base_name "$wt")
+    # The branch point is where this branch left its base, and resolving the
+    # ref and the point is the same merge-base call: origin/<base> first, as
+    # finish merges it, then the local branch.
+    base_sha=''
+    for ref in "origin/$base" "$base"; do
+        if base_sha=$(git -C "$wt" merge-base HEAD "$ref" 2>/dev/null); then
+            break
+        fi
+        base_sha=''
+    done
+    case "$base_sha" in
+        '') ;;
+        "$commit"*)
+            RESULT_CHECK=commit-is-base
+            RESULT_CHECK_REASON="commit $commit is the branch point with $base, not a commit of its own"
+            return 0
+            ;;
+    esac
+    RESULT_CHECK=ok
+}
+
 state_is_terminal() {
     # state_is_terminal STATE -> 0 when the run is over and the session can no
     # longer take a turn. Idle time is meaningless there: a done card reading

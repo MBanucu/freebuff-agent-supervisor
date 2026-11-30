@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `5` on a `done` whose checks failed instead of calling it finished, and does
   not accept `checks=pending` as pass. A result with no `checks=` line behaves
   exactly as it did (#320).
+- A `done` result is checked against the branch it claims: `status` prints
+  `result_check=ok|no-commit|commit-not-on-branch|commit-is-base` (with
+  `reason=` when it is not `ok`), `sessions` shows the same verdict in a CHECK
+  column beside RESULT and in `--json`, and the GUI card turns an unverified
+  done amber with the verdict as a tag, so a result naming no commit of its own
+  branch, another branch's commit, or the branch point it left `main` is
+  visible instead of trusted. `state` and the exit codes are unchanged (#310).
 
 - `status` dates a turn parked in the vendor's capacity queue: `queue_model`,
   `queue_position` and `queue_eta_s` come from the queue line, and
