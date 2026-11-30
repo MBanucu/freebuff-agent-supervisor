@@ -850,8 +850,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --send-max N    longest text the Send form accepts (default 2000); a
                       longer POST is 413 and types nothing
 
-  spawn-freebuff-agent attach NAME
-      Attach to the tmux session (detach with Ctrl-b d).
+  spawn-freebuff-agent attach NAME [-r|--read-only] [--detach-on-done]
+                              [--timeout N] [--print]
+      Attach to the tmux session (detach with Ctrl-b d). A session the tool
+      reads as working is named on stderr first, because typing into a
+      working agent corrupts its turn; the warning never enters the pane.
+      --read-only   attach with tmux -r: the pane renders and every keystroke
+                    is dropped, so watching cannot type into the agent
+      --detach-on-done
+                    detach the client when the run writes .agent-result or
+                    the session is gone; the session and its worktree stay
+      --timeout N   with --detach-on-done, detach and exit 2 after N seconds
+                    (default: 0, never)
+      --print       print the tmux argv it would run and exit; needs no
+                    terminal, so a caller can compose its own invocation
 
   spawn-freebuff-agent tail NAME [--lines N] [--follow] [--interval N]
                               [--timeout N] [--until done]

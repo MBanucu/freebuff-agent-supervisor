@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `attach NAME` grew the view-only and unattended forms (#29): `-r` /
+  `--read-only` attaches with tmux's `-r` so no keystroke reaches the agent,
+  `--detach-on-done [--timeout N]` detaches the client when the run writes
+  `.agent-result` or the session is gone (exit `2` on the timeout) and never
+  kills the session or its worktree, `--print` writes the tmux argv and exits
+  so the construction needs no terminal, and a session read as `working` is
+  named on stderr before the client starts.
+
 - `wait NAME` wakes on a tmux channel instead of sleeping through its
   `--interval` (#31): `stop`, `gc` and the autostop reap signal
   `fb-done-NAME` after the kill, and a single-name wait blocks on it under

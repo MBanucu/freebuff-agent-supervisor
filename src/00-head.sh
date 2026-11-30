@@ -137,8 +137,8 @@
 #   the GUI [src/92-gui.sh]
 #     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
 #   attach, tail, send and stop [src/93-send.sh]
-#     attach, tail_session, worktree_issue, queue_leave, hours_leave
-#     queue_policy
+#     attach_watcher, attach, tail_session, worktree_issue, queue_leave
+#     hours_leave, queue_policy
 #   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
 #     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
