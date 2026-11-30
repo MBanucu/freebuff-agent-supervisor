@@ -56,13 +56,15 @@ check test "$(grep -c '^complete ' "$TMP/completion.bash")" -ge 3
 check test "$(grep '^complete ' "$TMP/completion.bash" |
     grep -c nospace || true)" -eq 0
 
-# A missing or unknown shell is a named error, not an empty script.
+# A missing or unknown shell is a named error, not an empty script. The three
+# names it does write, and the zsh and fish scripts themselves, are checked at
+# the end of this area (#348).
 if out=$("$TOOL" completion 2>&1); then rc=0; else rc=$?; fi
-check test "$rc" -eq 1
+check test "$rc" -eq 2
 check contains "$out" 'name the shell'
-if out=$("$TOOL" completion zsh 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" completion tcsh 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
-check contains "$out" 'unsupported argument: zsh'
+check contains "$out" 'unsupported argument: tcsh'
 
 # ---- the candidates ---------------------------------------------------------
 # The test calls the same function `complete -F` would, with the words bash
@@ -293,3 +295,130 @@ check contains "$table_flags" 'status|--lines'
 missing=$(comm -23 <(printf '%s\n' "$usage_flags") \
     <(printf '%s\n' "$table_flags"))
 check test -z "$missing"
+
+# ---- zsh and fish are emitted from the same table (#348) -------------------
+# `completion` names the three shells it writes; anything else is the unknown
+# argument error. Next to it, each script must carry the table unchanged: bash
+# and zsh embed the same block, and every flag row reaches fish as one -l line.
+if out=$("$TOOL" completion 2>&1); then rc=0; else rc=$?; fi
+check contains "$out" 'bash, zsh or fish'
+if "$TOOL" completion zsh >"$TMP/completion.zsh" 2>"$TMP/completion-zsh.err"
+then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test ! -s "$TMP/completion-zsh.err"
+zsh_script=$(cat "$TMP/completion.zsh")
+check contains "$zsh_script" '#compdef spawn-freebuff-agent'
+check contains "$zsh_script" \
+    'compdef _spawn_freebuff_agent spawn-freebuff-agent ./spawn-freebuff-agent'
+check contains "$zsh_script" 'completion zsh needs compinit'
+if "$TOOL" completion fish >"$TMP/completion.fish" 2>"$TMP/completion-fish.err"
+then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test ! -s "$TMP/completion-fish.err"
+fish_script=$(cat "$TMP/completion.fish")
+check contains "$fish_script" 'for cmd in spawn-freebuff-agent'
+check contains "$fish_script" "-n '__fish_seen_subcommand_from start' -l issue -r"
+check contains "$fish_script" "-n '__fish_seen_subcommand_from export' -l format -x -a 'md json txt'"
+check contains "$fish_script" "-l area -x -a '(__spawn_freebuff_agent_areas)'"
+# --command registers one more word in each of them.
+check contains "$("$TOOL" completion zsh --command wrap-name 2>&1)" 'wrap-name'
+check contains "$("$TOOL" completion fish --command wrap-name 2>&1)" \
+    'for cmd in spawn-freebuff-agent wrap-name'
+
+# One table, three scripts: the embedded block is byte for byte the bash one,
+# and fish has exactly one -l line per flag row (a row that fails to parse
+# would be a missing line, not a different count).
+btable=$(sed -n "/^_SPAWN_FREEBUFF_AGENT_TABLE='/,/^'\$/p" "$TMP/completion.bash")
+ztable=$(sed -n "/^_SPAWN_FREEBUFF_AGENT_TABLE='/,/^'\$/p" "$TMP/completion.zsh")
+check test -n "$btable"
+check test "$btable" = "$ztable"
+check test "$(grep -c ' -l ' "$TMP/completion.fish")" -eq "$(printf '%s\n' "$rows" | grep -c '^flag|')"
+# ...and the zsh script walks the same kinds: a NAME list and a flag value
+# both come from the rows above.
+check contains "$zsh_script" '_spawn_freebuff_agent_rows cmd'
+check contains "$zsh_script" 'value|$kind@$key'
+check contains "$zsh_script" '.worktrees/*(N/:t)'
+check contains "$fish_script" 'refs/heads refs/remotes refs/tags'
+
+# Each script is parsed by the shell it is for, and a shell that is not
+# installed is skipped out loud: a skipped shell is never a pass.
+if command -v zsh >/dev/null 2>&1; then
+    if zsh -n "$TMP/completion.zsh" 2>"$TMP/zsh-n.err"; then rc=0; else rc=$?; fi
+    check test "$rc" -eq 0
+    check test ! -s "$TMP/zsh-n.err"
+else
+    printf 'skip zsh -n: zsh is not installed\n' >&2
+fi
+if command -v fish >/dev/null 2>&1; then
+    if fish -n "$TMP/completion.fish" 2>"$TMP/fish-n.err"; then rc=0; else rc=$?; fi
+    check test "$rc" -eq 0
+    check test ! -s "$TMP/fish-n.err"
+else
+    printf 'skip fish -n: fish is not installed\n' >&2
+fi
+
+# The zsh function is the one `compdef` runs: `words` is the line with the
+# command at [1], `CURRENT` the word being completed, and compadd receives the
+# candidates (zsh filters them against PREFIX itself, so they are unfiltered).
+if command -v zsh >/dev/null 2>&1; then
+    cat >"$TMP/zsh-candidates.zsh" <<'ZSH_CANDIDATES'
+compadd() { local a; for a in "$@"; do [[ $a == '--' ]] && continue; print -r -- "$a"; done }
+compset() { :; }
+compdef() { :; }
+_files() { print -r -- '<file>'; }
+source "$COMPLETION_ZSH"
+typeset -ga words
+words=("$@")
+CURRENT=${#words}
+_spawn_freebuff_agent
+ZSH_CANDIDATES
+    zcandidates() {
+        COMPLETION_ZSH="$TMP/completion.zsh" \
+            zsh -f "$TMP/zsh-candidates.zsh" "$@" 2>"$TMP/zsh-run.err"
+    }
+    out=$(zcandidates ./spawn-freebuff-agent '')
+    check contains "$out" 'completion'
+    check contains "$out" '--root'
+    out=$(zcandidates ./spawn-freebuff-agent status --source '')
+    check contains "$out" 'concord'
+    out=$(zcandidates ./spawn-freebuff-agent pool '')
+    check contains "$out" 'assign'
+    out=$(zcandidates ./spawn-freebuff-agent --root "$phase2" status '')
+    check contains "$out" 'issue-1'
+    out=$(zcandidates ./spawn-freebuff-agent --root "$phase2" finish x --area '')
+    check contains "$out" 'wait'
+    out=$(zcandidates ./spawn-freebuff-agent start --name '')
+    check contains "$out" '<file>'
+    out=$(zcandidates ./spawn-freebuff-agent sessions '')
+    check contains "$out" '--json'
+    out=$(zcandidates ./spawn-freebuff-agent ls '')
+    check contains "$out" '-h'
+    check test ! -s "$TMP/zsh-run.err"
+else
+    printf 'skip zsh candidates: zsh is not installed\n' >&2
+fi
+
+# fish answers `complete -C` for the same line, including the path form: it
+# matches a command by its name, not by the path typed.
+if command -v fish >/dev/null 2>&1; then
+    fcomplete() {
+        fish -c "source '$TMP/completion.fish'; complete -C'$1'" 2>"$TMP/fish-run.err"
+    }
+    out=$(cd "$TMP/outside" && fcomplete 'spawn-freebuff-agent ')
+    check contains "$out" 'completion'
+    out=$(cd "$TMP/outside" && fcomplete './spawn-freebuff-agent hours --source ')
+    check contains "$out" 'account'
+    case "$out" in *concord*) rc=1 ;; *) rc=0 ;; esac
+    check test "$rc" -eq 0
+    out=$(cd "$phase2" && fcomplete 'spawn-freebuff-agent status ')
+    check contains "$out" 'issue-1'
+    out=$(cd "$phase2" && fcomplete 'spawn-freebuff-agent finish x --area ')
+    check contains "$out" 'wait'
+    out=$(cd "$phase2" && fcomplete 'spawn-freebuff-agent start --name ')
+    check contains "$out" 'brief.md'
+    out=$(cd "$TMP/outside" && fcomplete 'spawn-freebuff-agent pool ')
+    check contains "$out" 'assign'
+    check test ! -s "$TMP/fish-run.err"
+else
+    printf 'skip fish candidates: fish is not installed\n' >&2
+fi

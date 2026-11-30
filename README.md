@@ -75,16 +75,26 @@ chmod +x spawn-freebuff-agent spawn-freebuff-agent-test.sh
 The scripts need no build step and have no runtime dependencies beyond bash,
 git, tmux and Freebuff.
 
-### Bash completion
+### Tab completion
 
-`completion bash` prints a self-contained script and the registrations for the
-spellings bash will actually see — `spawn-freebuff-agent`,
-`./spawn-freebuff-agent` and the absolute path it was run from, because
-`complete` matches the word literally. Source it once in `~/.bashrc`:
+`completion bash|zsh|fish` prints a self-contained completion script from one
+table in `src/11-completion.sh` — the command words, each command's flags with
+the kind of value they take, the NAME a command takes and the values a kind
+offers — so a row added for one shell reaches all three.
 
-```bash
-source <(./spawn-freebuff-agent completion bash)
-```
+| shell | install once | registered words |
+| --- | --- | --- |
+| bash | `source <(./spawn-freebuff-agent completion bash)` in `~/.bashrc` | the name, `./name`, the absolute path |
+| zsh | `source <(./spawn-freebuff-agent completion zsh)` in `~/.zshrc`, after `compinit` | the same three, one `compdef` each |
+| fish | `./spawn-freebuff-agent completion fish > ~/.config/fish/completions/spawn-freebuff-agent.fish` | the command name |
+
+bash and zsh match the word as typed, so `./spawn-freebuff-agent` needs a
+registration of its own: bash gets a `complete` line per spelling and zsh a
+`compdef` per spelling. fish matches a command by its name, so `./name` and an
+absolute path complete from the single registration (checked with
+`complete -C`). A wrapper or a copy installed under another name needs
+`--command PATH` in any of the three; the fish file loops over the names it was
+generated with.
 
 Tab at the command position lists every command and `--root`; after a command
 it lists that command's own flags, never another command's (and
@@ -99,9 +109,13 @@ used, unless the table marks it repeatable like `--allow-host` — falls back to
 file completion. Everything is read locally, at Tab time: the worktree
 directory, one `tmux list-sessions`, one `git for-each-ref` run in the
 checkout `--root` names. A missing source is an empty list, never an error in
-the middle of a command line. A `--` ends the flags. Nothing is parsed out of `--help`, so the
-print needs no repository and no Freebuff install, and `--command PATH`
-registers one more word for a wrapper or a copy installed under another name.
+the middle of a command line. A `--` ends the flags. Nothing is parsed out of
+`--help`, so the print needs no repository and no Freebuff install.
+
+Two differences follow from the shells themselves. bash and zsh read `--root`
+when it is on the line; the fish functions read the current directory only.
+fish has no depth, so `pool add` is matched by both of its words rather than by
+position.
 
 ## Usage
 

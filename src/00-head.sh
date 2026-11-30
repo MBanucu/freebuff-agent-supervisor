@@ -24,12 +24,16 @@
 #   argv and usage [src/10-argv.sh]
 #     usage, die, note, is_num, is_duration, valid_name, source_arg
 #   completion [src/11-completion.sh]
-#     completion_table, completion_self, completion_bash
+#     completion_table, completion_self, completion_table_var, completion_bash
 #     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
 #     _spawn_freebuff_agent_reply, _spawn_freebuff_agent_files
 #     _spawn_freebuff_agent_root, _spawn_freebuff_agent_dynamic
 #     _spawn_freebuff_agent_positions, _spawn_freebuff_agent_value_reply
-#     _spawn_freebuff_agent_complete, completion
+#     _spawn_freebuff_agent_complete, completion_zsh
+#     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
+#     _spawn_freebuff_agent_root, _spawn_freebuff_agent_dynamic
+#     _spawn_freebuff_agent_positions, _spawn_freebuff_agent_value
+#     _spawn_freebuff_agent, completion_fish, completion
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes

@@ -29,6 +29,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory, one `tmux list-sessions`, one `git for-each-ref` in the
   `--root` checkout — and a missing source is an empty list, never an error.
 
+- `completion zsh` and `completion fish` print from the same table (#348): zsh
+  gets a `#compdef` script whose function walks the line the way the bash one
+  does, registered for `spawn-freebuff-agent`, `./spawn-freebuff-agent` and the
+  absolute path, and it says so when `compinit` has not run instead of failing
+  silently; fish gets a block of `complete` lines generated from the rows, one
+  registration per command name (fish matches a path by its basename, checked
+  with `complete -C`) and five small functions for the reads it cannot do
+  itself. `completion` with no shell, or one this tool does not write, names
+  the three and exits 2. A suite area parses each script with its own shell
+  when it is installed and prints `skip` when it is not, and the bash output is
+  unchanged.
+
 - `land NAME [--wait SECONDS] [--base REF] [--json]` lands a green PR without
   the seven hand steps: stop a live session, rebase, push, wait for the
   checks, ready a draft, squash-merge with the `(#issue) (#PR)` subject,

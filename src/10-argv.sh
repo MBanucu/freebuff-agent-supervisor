@@ -1200,19 +1200,26 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       the command. Worktrees and branches are never removed. --all is still
       accepted, but a worktree-less session is stopped by plain gc now.
 
-  spawn-freebuff-agent completion bash [--command PATH]
-      Print a self-contained bash completion script and the registrations for
+  spawn-freebuff-agent completion bash|zsh|fish [--command PATH]
+      Print a self-contained completion script for one shell, all three from
+      the same table: the command words, each command's flags with the kind of
+      value they take, the NAME a command takes and the values a kind offers.
+      Tab at the command position lists the commands and the global --root;
+      after a command it lists that command's flags, never another command's,
+      and add|assign|status after pool. A value-taking flag offers its own
+      values (the source, format, record, seal, until, fail-on and phases
+      lists); any other value, and a flag already used, falls back to file
+      completion or no list. A `--` ends the flags. It needs no repository and
+      no Freebuff install, and it answers before the git lookup like --help.
+      bash and zsh match the word as typed, so each script registers
       spawn-freebuff-agent, ./spawn-freebuff-agent and the absolute path this
-      file was run from (`complete` matches literally, so each spelling needs
-      its own line). Tab at the command position lists the commands and the
-      global --root; after a command it lists that command's flags, never
-      another command's, and add|assign|status after pool. A value-taking flag
-      offers its own values (the source, format, record, seal, until, fail-on
-      and phases lists); any other value, and a flag already used, falls back
-      to file completion or no list. A `--` ends the flags. It needs no
-      repository and no Freebuff install, and it answers before the git
-      lookup like --help. Source it once from ~/.bashrc:
-        source <(./spawn-freebuff-agent completion bash)
+      file was run from. Source it once:
+        source <(./spawn-freebuff-agent completion bash)   # ~/.bashrc
+        source <(./spawn-freebuff-agent completion zsh)    # ~/.zshrc, after compinit
+      fish matches a command by its name, so one registration covers a path
+      invocation; write the script to its completions directory:
+        ./spawn-freebuff-agent completion fish > \
+            ~/.config/fish/completions/spawn-freebuff-agent.fish
       --command PATH  also register another invocation's word, for a wrapper
                       or a copy installed under a different name; repeat it
                       for more than one
