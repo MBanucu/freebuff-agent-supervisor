@@ -240,6 +240,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `watch`'s timeout note says what its verdict rests on (#378): a poll already
+  running finishes before an expired `--timeout` is honoured, so a 1s budget on
+  a loaded runner can no longer report `state=unknown` with no scan behind it,
+  and the line now carries `polls=`, `rule=` and `window_lines=` so an empty
+  capture (`window_lines=0`) reads differently from a full window no rule
+  claimed.
+
 - `start --dry-run` prints no plan a real start would refuse (#375): the name
   and branch refusals now run before the plan, so a name that already has a
   worktree answers `worktree already exists: … on branch <actual> (not the

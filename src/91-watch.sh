@@ -143,7 +143,8 @@ watch_run() {
     local name="$1" idle_limit="$2" poll="$3" timeout="$4"
     local retry_max="${5:-0}" retry_backoff="${6:-$RELEASED_RETRY_BACKOFF}"
     local queue_wait="${7:-$QUEUE_WAIT}"
-    local tmux session start now state last_state="" pane hash last_hash=""
+    local tmux session start now state last_state="" last_rule="" last_lines=""
+    local polls=0 block="" pane hash last_hash=""
     local idle_since="" elapsed wt retries=0 retry_rc=0 cap=0
     local check_state check_job checks_noted=0
     local queue_done=0 queue_rc=0
@@ -155,14 +156,27 @@ watch_run() {
 
     while :; do
         now=$(date +%s)
-        if [ "$timeout" -gt 0 ] && [ $((now - start)) -ge "$timeout" ]; then
+        if [ "$timeout" -gt 0 ] && [ $((now - start)) -ge "$timeout" ] &&
+            [ "$polls" -gt 0 ]; then
             # --timeout means stop watching, not that the session failed. The
             # verdict says why the watch ended and the state says what it saw
-            # (#260): a retry that worked used to be reported as a timeout.
-            note "state=${last_state:-unknown} verdict=timeout elapsed=$((now - start))s"
+            # (#260): a retry that worked used to be reported as a timeout. A
+            # poll already running always finishes first, so a 1s budget on a
+            # loaded runner cannot expire before the first read and report
+            # `unknown` with no scan behind it (#378). polls= says how many
+            # reads the state rests on; rule= and window_lines= say what the
+            # last one saw, which tells an empty capture (window_lines=0) apart
+            # from a full window no rule claimed.
+            note "state=${last_state:-unknown} verdict=timeout elapsed=$((now - start))s polls=$polls rule=${last_rule:--} window_lines=${last_lines:--}"
             return 1
         fi
-        state=$(session_state "$name")
+        # session_state throws the evidence block away, and the timeout note
+        # needs the rule and the window size, so the block is read here.
+        block=$(classify_state "$name" "$REFUSAL_WINDOW" pane)
+        state=$(evidence_field "$block" state)
+        last_rule=$(evidence_field "$block" rule)
+        last_lines=$(evidence_field "$block" window_lines)
+        polls=$((polls + 1))
         case "$state" in
             done)
                 [ "$retries" -gt 0 ] || retries=$(retries_from_log "$wt")

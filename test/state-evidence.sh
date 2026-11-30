@@ -117,6 +117,10 @@ check contains "$(cat "$TMP/watch.out")" 'state=working'
 # The verdict says the watch was stopped; the state stays what the pane was
 # (#260), so a stop is not read as a failed session.
 check contains "$(cat "$TMP/watch.out")" 'verdict=timeout'
+# The note says what the verdict rests on, so a timeout is answerable (#378):
+# a first poll always completes, and rule=/window_lines= separate an empty
+# capture from a scan no rule claimed.
+check grep -qE 'polls=[1-9][0-9]* rule=[^ ]+ window_lines=[1-9][0-9]*$' "$TMP/watch.out"
 
 # watch: a refused session is not reported as finished
 fake_session test-999 "$REFUSED_PANE"
