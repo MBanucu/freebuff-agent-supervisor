@@ -28,7 +28,7 @@ check bash -n "$TMP/artifact"
 check test -s "$ROOT/src/00-head.sh"
 check contains "$(cat "$ROOT/src/00-head.sh")" 'Map. The file is one unit'
 check contains "$(cat "$ROOT/src/10-argv.sh")" '# ---- argv and usage ----'
-check test -s "$ROOT/src/85-start.sh"
+check test -s "$ROOT/src/81-cast.sh"
 check test -s "$ROOT/src/99-dispatch.sh"
 
 # The map block and the docs part table are generated from the banners (#139),
@@ -51,7 +51,7 @@ check test "$(sed -n '/^# map:begin$/,/^# map:end$/p' "$ROOT/spawn-freebuff-agen
 # The docs table comes from the same pass, so it names every part as well.
 if bash "$ROOT/scripts/map.sh" --docs $map_parts >"$TMP/map.docs" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
-check contains "$(cat "$TMP/map.docs")" '| `85-start.sh` | the session cast; claims; start; resume |'
+check contains "$(cat "$TMP/map.docs")" '| `81-cast.sh` | the session cast |'
 check test "$(sed -n '/^<!-- map:begin -->$/,/^<!-- map:end -->$/p' "$ROOT/docs/development.md")" = \
     "$(cat "$TMP/map.docs")"
 check bash -n "$ROOT/scripts/map.sh"
