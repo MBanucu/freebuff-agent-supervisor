@@ -8,6 +8,10 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
+# The usage text is static: one launch answers this area's help checks, and a
+# second launch would print the same block (#221).
+help=$(bash "$TOOL" --help 2>&1)
+
 PATH="$TMP/bin:$PATH"
 export PATH
 export FREEBUFF_BIN="$TMP/bin/freebuff"
@@ -90,7 +94,7 @@ out=$(bash "$TOOL" --root "$REPO" start --issue 1101 --name test-model-dry \
     --branch test/model-dry --title T --url U --model fast --dry-run)
 check contains "$out" 'model=fast'
 check test ! -e "$REPO/.worktrees/test-model-dry"
-check contains "$(bash "$TOOL" --help 2>&1)" '--model NAME'
+check contains "$help" '--model NAME'
 
 if bash "$TOOL" --root "$REPO" start --issue 1101 --name test-model-empty \
     --branch test/model-empty --title T --url U --model '' --dry-run \
@@ -299,7 +303,7 @@ rm -f "$FAKE_DIR/picker_next_pane"
 
 # ---- models: the list, from the picker the client already has ----
 
-check contains "$(bash "$TOOL" --help 2>&1)" 'models [NAME]'
+check contains "$help" 'models [NAME]'
 picker_on
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/picker_open" "$FAKE_DIR/picker_next_pane"
@@ -334,7 +338,7 @@ check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
 check test -z "$(printf '%s\n' "$out" | grep 'hours=2x' || true)"
 check test -z "$(printf '%s\n' "$out" | grep 'hours=paid' || true)"
 check contains "$out" 'models=1 session=fb-test-999'
-check contains "$(bash "$TOOL" --help 2>&1)" '--free'
+check contains "$help" '--free'
 
 # A turn in flight, and a session with no picker to read, get no keys at all.
 fake_session test-999 "$BUSY_PANE"
@@ -481,7 +485,7 @@ check contains "$out" 'models: --source account needs no NAME'
 if out=$(bash "$TOOL" --root "$REPO" models --source bogus 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'models: --source must be pane or account'
-check contains "$(bash "$TOOL" --help 2>&1)" '--source pane|account'
+check contains "$help" '--source pane|account'
 rm -f "$FREEBUFF_CONFIG_DIR/credentials.json" "$FAKE_DIR/curl_body" \
     "$FAKE_DIR/curl_http" "$FAKE_DIR/curl_status"
 

@@ -208,7 +208,9 @@ check test "$rc" -eq 1
 check contains "$out" 'tail: unsupported argument: --bogus'
 
 # ---- the command is in the help text ----
-check contains "$(bash "$TOOL" --help 2>&1)" 'tail NAME [--lines N] [--follow]'
-check contains "$(bash "$TOOL" --help 2>&1)" '--until done'
+# One launch, two checks: the usage text is static (#221).
+help=$(bash "$TOOL" --help 2>&1)
+check contains "$help" 'tail NAME [--lines N] [--follow]'
+check contains "$help" '--until done'
 
 fake_clear

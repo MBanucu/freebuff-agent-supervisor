@@ -4,6 +4,12 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
+# The usage text is static, so one launch answers every help check in this
+# area (#221): the same block printed again is a launch, not a check. Only the
+# one outside a checkout further down launches again, because its cwd is what
+# it proves.
+help=$(bash "$TOOL" --help 2>&1)
+
 out=$(bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --dry-run)
@@ -25,7 +31,7 @@ out=$(bash "$TOOL" --root "$REPO" start --issue 996 --name test-prompt \
     --prompt 'custom brief' --dry-run)
 check contains "$out" 'session=fb-test-prompt'
 check test ! -e "$REPO/.worktrees/test-prompt"
-check contains "$(bash "$TOOL" --help 2>&1)" '--prompt TEXT'
+check contains "$help" '--prompt TEXT'
 
 # ---- the preflight (#98) ----
 
@@ -40,7 +46,7 @@ check contains "$out" 'preflight=gh ok'
 check contains "$out" 'preflight=ok'
 check test "$(printf '%s\n' "$out" | grep -c '^preflight=')" = 6
 check contains "$out" 'worktree='
-check contains "$(bash "$TOOL" --help 2>&1)" '--no-check'
+check contains "$help" '--no-check'
 
 # A Termux-shaped PATH without tmux names the package that installs it, on a
 # dry run and on a real start, and neither leaves a worktree or a branch.
@@ -137,7 +143,7 @@ out=$(bash "$TOOL" --root "$REPO" start --issue 998 --name test-prbase-dry \
     --branch test/prbase-dry --base main --pr-base release/x --title T --url U \
     --dry-run)
 check contains "$out" 'pr_base=release/x'
-check contains "$(bash "$TOOL" --help 2>&1)" '--pr-base REF'
+check contains "$help" '--pr-base REF'
 # The fixture is shared with the areas after this one, which count rows: put
 # the extra worktree and branch back the way this area found them.
 git -C "$REPO" worktree remove --force "$REPO/.worktrees/test-prbase" >/dev/null
@@ -308,9 +314,9 @@ check contains "$(cat "$REPO/.worktrees/test-custom/.task.md")" 'Do the thing.'
 git -C "$REPO" worktree remove --force "$REPO/.worktrees/test-custom" \
     >/dev/null 2>&1 || true
 
-check contains "$(bash "$TOOL" --help 2>&1)" 'start'
-check contains "$(bash "$TOOL" --help 2>&1)" 'gui --serve'
-check contains "$(bash "$TOOL" --help 2>&1)" '--source pane|log|concord|auto'
+check contains "$help" 'start'
+check contains "$help" 'gui --serve'
+check contains "$help" '--source pane|log|concord|auto'
 # The server's argparse choices are the CLI's own four --source values (#155),
 # so the API surface cannot accept a value the validator refuses, or the
 # reverse.
