@@ -184,10 +184,19 @@ PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|ra
 # session that shows that answer is not healthy and idle: the account was
 # penalised. Keep the phrases specific enough that an agent discussing the
 # policy in its own prose does not match them.
-REFUSED_RE='Not enough hours|session limit|Take over to stop another session|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
 # Only the overlay offers an Enter that takes over another live session, so
 # send refuses to type into a pane carrying one of these strings.
-REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session'
+REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session|in use elsewhere|Take over to move it here'
+# One concurrent session per model, which is narrower than the account-wide
+# concurrent-session limit: measured on this account, a launch on Glyph
+# Cluster started and ran while Nemotron 3.5 Lightning held a live session,
+# and a second launch on the model already in use drew this overlay. Its
+# Enter moves the session here and stops the other instance, so it is never
+# pressed; the session is told to change model or stop the holder instead.
+# `Take over to stop another session` belongs to the account-wide overlay and
+# is deliberately absent here.
+MODEL_BUSY_RE='in use elsewhere|Take over to move it here'
 # The account's other refusal: no hours are left for the chosen model, so the
 # brief cannot run until the daily refill or another model. Its Enter opens the
 # model picker instead of submitting, and a wait for submission would sit out
@@ -6421,6 +6430,21 @@ start() {
         # another live session, so no keys are typed at all; the worktree and
         # the sentence are kept so status reports refused until stop.
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        # One concurrent session per model (#304). The vendor's "in use
+        # elsewhere" overlay is narrower than the account-wide limit and it is
+        # not a refusal of the brief: another session already holds this
+        # model, and the same text runs on a different one. Its Enter moves
+        # the session here and stops the other instance, so nothing is typed
+        # and no .refusal is written; both ways out are named instead.
+        if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note 'refused=yes'
+            note "session=$session"
+            note 'refusal=model-busy'
+            note 'sent=no'
+            record_log "$wt" 'refusal=model-busy sent=no'
+            die "spawn-freebuff-agent: another session is already on this model: one concurrent session per model is allowed, and that model is in use (no keys typed; the overlay's Enter would move the session here and stop the other one). Stop the session holding it (sessions lists the live ones, stop NAME ends one), or start this launch with --model NAME for a free model. Worktree kept at $wt"
+        fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
         refusal_record "$wt" "$refusal"
@@ -6874,6 +6898,21 @@ resume() {
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
     if [ "$ready_rc" -eq 2 ]; then
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        # One concurrent session per model (#304). The vendor's "in use
+        # elsewhere" overlay is narrower than the account-wide limit and it is
+        # not a refusal of the brief: another session already holds this
+        # model, and the same text runs on a different one. Its Enter moves
+        # the session here and stops the other instance, so nothing is typed
+        # and no .refusal is written; both ways out are named instead.
+        if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            note 'refused=yes'
+            note "session=$session"
+            note 'refusal=model-busy'
+            note 'sent=no'
+            record_log "$wt" 'refusal=model-busy sent=no'
+            die "spawn-freebuff-agent: another session is already on this model: one concurrent session per model is allowed, and that model is in use (no keys typed; the overlay's Enter would move the session here and stop the other one). Stop the session holding it (sessions lists the live ones, stop NAME ends one), or start this launch with --model NAME for a free model. Worktree kept at $wt"
+        fi
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the launch'
         refusal_record "$wt" "$refusal"
