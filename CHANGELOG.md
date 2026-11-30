@@ -144,6 +144,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rebase` commits the regions `./build.sh` rewrites along with the artifact,
+  so a branch rebased over a conflict in the generated map block no longer
+  passes `--check` locally and then fails CI with `stale=map` (#339).
+
 - The CI-only suite policy (`--no-local-suite`, #311) now guards every test
   area, not only a run through the two runners: a direct
   `bash test/<area>.sh` used to walk past the gate and spend the phone's

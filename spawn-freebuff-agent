@@ -15277,14 +15277,23 @@ rebase() {
     fi
 
     # A rebuilt artifact is a commit, not a dirty file: CI reads commits, and
-    # the branch is pushable as it stands without a manual stash.
+    # the branch is pushable as it stands without a manual stash. The build
+    # also rewrites the regions it owns (#139) -- src/00-head.sh's map block
+    # and the docs part table -- so those ride along: leaving them dirty is
+    # exactly the `stale=map` a CI --check reports after a clean local build.
     artifact=$(rebase_artifact_path "$wt")
-    if [ "$REBASE_BUILD" = ok ] && [ -n "$artifact" ] &&
-        [ -n "$(git -C "$wt" status --porcelain -- "$artifact" 2>/dev/null || true)" ]; then
+    local -a rebuilt=()
+    if [ "$REBASE_BUILD" = ok ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            rebuilt+=("$f")
+        done < <(git -C "$wt" diff --name-only 2>/dev/null || true)
+    fi
+    if [ "${#rebuilt[@]}" -gt 0 ]; then
         issue=$(rebase_issue "$wt" "$branch")
         subject='chore: rebuild the artifact'
         [ -z "$issue" ] || subject="$subject (#$issue)"
-        if ! out=$(git -C "$wt" add -- "$artifact" 2>&1); then
+        if ! out=$(git -C "$wt" add -- "${rebuilt[@]}" 2>&1); then
             [ -z "$out" ] || printf '%s\n' "$out" >&2
             REBASE_RESULT=no
             REBASE_REASON=build
