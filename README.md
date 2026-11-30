@@ -1059,8 +1059,11 @@ source and the same loser. `GET /live` is the progressive page: it paints the
 same cards from the file-only `sessions --json-lines --phases 1` read and
 streams the slow fields from `/api/live` into them, one flushed ndjson line per
 field, through `/live.js`; it is the only route that carries a script and a
-`script-src 'self'` policy, and `/` keeps the strict policy and no script.
-Headers, the nonce and `Origin` rules, ttyd and the routes are in
+`script-src 'self'` policy, and `/` keeps the strict policy and no script. It
+is at `http://127.0.0.1:7788/live` on a default `gui --serve` (or at the URL
+`--port` prints); `gui --snapshot FILE --progressive` writes the same skeleton
+as a file, still with no script and no `script-src`. Headers, the nonce and
+`Origin` rules, ttyd and the routes are in
 [static snapshot and browser GUI](docs/browser-gui.md).
 
 ## Threat model and deployment

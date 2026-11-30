@@ -923,6 +923,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       Serve the dashboard and JSON API from python3's standard library:
       GET / is the --snapshot page, GET /api/sessions is `sessions --json`
       verbatim and GET /api/session/<name>/pane is `status --json`.
+      GET /live is the phased page: the same cards painted from the
+      file-only `sessions --json-lines --phases 1` read, with the slow
+      fields streamed in by GET /api/live and /live.js. It is the only
+      route with a script (`script-src 'self'`); / and every snapshot keep
+      no script and no script-src.
       GET /session/<name> is a read-only live view: one tmux capture-pane
       (55 lines by default, ?lines=N capped), escaped as text, with the
       worktree, branch and state in its header and the card's Stop / Stop

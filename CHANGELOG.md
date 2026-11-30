@@ -158,6 +158,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `start --model` names a promotional picker entry, which the frame draws with
   `·` separators and no `•`, so a zero-hour model is selectable instead of
   reported as missing (#271).
+- The browser GUI documentation records the phased page: the field-to-phase
+  table, what `/live` promises (first paint from the phase-1 read, patches
+  after), and the fence that `gui --snapshot` and `/` still carry no script
+  and no `script-src`. The threat model argues why the one same-origin
+  `live.js` is acceptable where injected markup is not, and names its limits;
+  `--help` and the README point at the `/live` URL and the `--progressive`
+  snapshot opt-in (#244).
 - `gui --serve` always states whether terminal links are on, off or missing —
   naming the ttyd it found — and probes ttyd on every render, so a binary
   installed under a running server shows up at the next reload (#254).
