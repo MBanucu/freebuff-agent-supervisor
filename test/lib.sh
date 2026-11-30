@@ -10,6 +10,21 @@
 [ -n "${FB_TEST_LIB-}" ] && return 0
 FB_TEST_LIB=1
 
+# An agent session launched with --no-local-suite carries
+# FREEBUFF_SUITE_CI_ONLY=1 (#311), and both runners refuse it. They are not
+# the only way into an area: `bash test/hours.sh` is one command, and it used
+# to walk past the gate and spend the phone's cores on a suite CI runs (#319).
+# The refusal belongs here, where every area starts. The runner exports
+# FREEBUFF_LOCAL_OK=1 for the run it was told to make with --local-ok, and
+# that export is the only way past this.
+if [ "${FREEBUFF_SUITE_CI_ONLY:-}" = 1 ] && [ "${FREEBUFF_LOCAL_OK:-}" != 1 ]; then
+    printf 'local suites are off for this agent session\n' >&2
+    printf '  push the branch and read the checks: gh pr checks NAME --watch\n' >&2
+    printf '  a last-step check CI cannot answer is: %s --local-ok --areas ...\n' \
+        "$(basename -- "$0")" >&2
+    exit 2
+fi
+
 set -euo pipefail
 # An unguarded command that fails ends a suite under `set -e`. Say which one:
 # without this a CI run stops with no FAIL line and only the last stderr write

@@ -72,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The CI-only suite policy (`--no-local-suite`, #311) now guards every test
+  area, not only a run through the two runners: a direct
+  `bash test/<area>.sh` used to walk past the gate and spend the phone's
+  cores on a suite CI runs. The refusal lives in `test/lib.sh`, the one file
+  every area sources, and the runners export the `--local-ok` opt-in for the
+  run they were told to make (#319).
 - The live view keeps a session's last frame instead of turning into a `409`
   when it ends: the route answers `200` with the frame it last rendered (or
   the `.agent-result` evidence when it never rendered one), a `session ended`
