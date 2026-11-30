@@ -463,6 +463,7 @@ check test "$rc" -eq 0
 if launch_brief test-strip 2121 --no-gh --record=builtin \
     >"$TMP/strip-start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
+WT_STRIP="$REPO/.worktrees/test-strip"
 esc=$(printf '\033')
 fake_pipe_write "$(printf '%s[2KDownloading 10%%\r%s[2KDownloading 20%%\rall done\n' \
     "$esc" "$esc")"
