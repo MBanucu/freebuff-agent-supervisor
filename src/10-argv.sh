@@ -475,6 +475,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
+      --no-local-suite   launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
+                         both test runners refuse without --local-ok: the
+                         suite belongs on CI, and the worktree is not meant
+                         to spend four phone cores on it
       --wake-lock        ask Termux for a partial wake lock before tmux starts,
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
@@ -512,6 +516,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
       --no-check         skip the preflight (tmux, freebuff, stty, git)
+      --no-local-suite   as start: the resumed session keeps the CI-only suite
+                         policy
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
