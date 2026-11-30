@@ -7950,6 +7950,38 @@ start() {
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
     result="$wt/$RESULT_FILE"
+    # The name and the branch are what a launch spends, so the refusals that
+    # guard them run before the plan is printed: `start --dry-run` on a name
+    # that already has a worktree used to print a plan a real start refuses,
+    # then die on stderr, so the dispatch looked like it had worked (#375).
+    # The branch the worktree is actually on is named, because "worktree
+    # already exists" alone never said that `--branch` had no effect.
+    if [ -e "$wt" ]; then
+        existing=$(worktree_branch "$wt" 2>/dev/null || true)
+        detail=""
+        [ -z "$existing" ] || detail=" on branch $existing"
+        if [ -n "$existing" ] && [ "$existing" != "$branch" ]; then
+            detail="$detail (not the requested $branch)"
+        fi
+        die "start: worktree already exists: $wt${detail}; resume $name reuses it on its own branch, or pick a new --name. Nothing was created."
+    fi
+    if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+        # A leftover branch is a decision, not a dead end: a finished run that
+        # was never merged, an abandoned attempt and a worktree still checked
+        # out are three different next steps. Name the tip and the worktree
+        # that holds it, in one `worktree list` pass.
+        tip=$(git -C "$ROOT" rev-parse --short "$branch" 2>/dev/null || true)
+        holder=$(git -C "$ROOT" worktree list --porcelain 2>/dev/null |
+            awk -v want="refs/heads/$branch" '
+                /^worktree / { path = substr($0, 10); next }
+                $0 == "branch " want { print path; exit }')
+        detail="tip ${tip:-?}"
+        [ -z "$holder" ] || detail="$detail, checked out in $holder"
+        die "start: branch already exists: $branch ($detail); finish or merge it, or resume the session that holds it. Nothing was created."
+    fi
+    if ! git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
+        die "start: base ref not found: $base"
+    fi
     # `auto` is resolved once, before a worktree is spent, so the dry-run plan
     # names the recorder that would actually run.
     record_mode=$(record_mode_resolve "$record_want")
@@ -8116,27 +8148,6 @@ start() {
             done
             note "slot-free=yes live=$live"
         fi
-    fi
-
-    if [ -e "$wt" ]; then
-        die "start: worktree already exists: $wt (try status $name)"
-    fi
-    if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
-        # A leftover branch is a decision, not a dead end: a finished run that
-        # was never merged, an abandoned attempt and a worktree still checked
-        # out are three different next steps. Name the tip and the worktree
-        # that holds it, in one `worktree list` pass.
-        tip=$(git -C "$ROOT" rev-parse --short "$branch" 2>/dev/null || true)
-        holder=$(git -C "$ROOT" worktree list --porcelain 2>/dev/null |
-            awk -v want="refs/heads/$branch" '
-                /^worktree / { path = substr($0, 10); next }
-                $0 == "branch " want { print path; exit }')
-        detail="tip ${tip:-?}"
-        [ -z "$holder" ] || detail="$detail, checked out in $holder"
-        die "start: branch already exists: $branch ($detail); finish or merge it, or resume the session that holds it. Nothing was created."
-    fi
-    if ! git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
-        die "start: base ref not found: $base"
     fi
 
     # A brief already sent inside the ledger window is a hard error: the

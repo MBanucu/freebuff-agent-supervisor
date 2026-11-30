@@ -232,6 +232,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `start --dry-run` prints no plan a real start would refuse (#375): the name
+  and branch refusals now run before the plan, so a name that already has a
+  worktree answers `worktree already exists: … on branch <actual> (not the
+  requested <branch>)` and exits non-zero instead of printing
+  `branch=<requested>` and 0. That mismatch was the second half of a silent
+  dispatch: the plan named a branch the dispatch never touched, and the real
+  start's refusal went to stderr.
+
 - `land` names the branch the root checkout is on when its catch-up cannot
   fast-forward, and the hint that follows carries the two commands that fix it.
   A root on a local feature branch refuses `merge --ff-only` with a git fatal
