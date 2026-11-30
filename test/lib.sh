@@ -788,6 +788,11 @@ case "${1:-}" in
         # The command line is the last argument; keep it so a test can prove
         # which flags start actually passed to Freebuff.
         printf '%s\n' "${!#}" >>"$d/launch"
+        # Opt-in: run the command once, the way tmux would, so a stub client
+        # can die at once and leave the stderr the launch redirected (#349).
+        if [ -f "$d/exec_cmd" ]; then
+            bash -c "${!#}" >/dev/null 2>&1 || true
+        fi
         # Opt-in: only a test that reaches the send path creates the ready
         # file, so a launch in a pane that cannot take input still fails fast
         # (wait_ready would otherwise poll for the whole window).
@@ -893,6 +898,7 @@ fake_session() {
     : >"$FAKE_DIR/concord_calls"
     rm -f "$FAKE_DIR/pipe_cmd"
     rm -f "$FAKE_DIR/capture_s"
+    rm -f "$FAKE_DIR/exec_cmd"
 }
 
 fake_clear() {
@@ -906,6 +912,7 @@ fake_clear() {
     : >"$FAKE_DIR/concord_calls"
     rm -f "$FAKE_DIR/pipe_cmd"
     rm -f "$FAKE_DIR/capture_s"
+    rm -f "$FAKE_DIR/exec_cmd"
 }
 
 fake_pipe_write() {

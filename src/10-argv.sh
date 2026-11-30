@@ -34,6 +34,10 @@ SLOT_RECORD='.supervisor-slot'
 # otherwise. The cap is per session because a phone has no room for an
 # unbounded one, and the bare file is gzipped when the session ends.
 RECORD_FILE='session.cast'
+# The client's stderr, redirected into the worktree at launch: a client that
+# dies at once takes its tmux pane with it, and this is the only copy of the
+# sentence it printed (#349).
+CLIENT_ERR_FILE='.supervisor-client.err'
 # start's own record of what was recorded: mode, file, start time and, once
 # the session ended, the duration and size. status reads it after the cast is
 # gzipped or the worktree is the only thing left.

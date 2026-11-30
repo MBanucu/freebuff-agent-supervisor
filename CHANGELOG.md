@@ -169,6 +169,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per account, instead of only `disappeared before it reached raw input after
   0.0s` (#349).
 
+- A launch whose client dies at once also quotes what the client printed: its
+  stderr is kept in the worktree's `.supervisor-client.err`, so the refusal
+  says `client=error: An unknown error occurred (Unexpected)`, and a checkout
+  that could not be read (`getcwd:` / `Transport endpoint is not connected`)
+  is named `cause=worktree-unreadable` with a retry hint instead of the elapsed
+  time alone (#349).
+
 - `rebase` commits the regions `./build.sh` rewrites along with the artifact,
   so a branch rebased over a conflict in the generated map block no longer
   passes `--check` locally and then fails CI with `stale=map` (#339).

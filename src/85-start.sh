@@ -1290,6 +1290,10 @@ start() {
     else
         printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
     fi
+    # The client's own stderr is kept in the worktree, not only on the pane: a
+    # client that dies at once takes its pane with it, and a refusal that can
+    # quote `error: ...` names the cause instead of the elapsed time (#349).
+    printf -v cmd '%s 2> %q' "$cmd" "$wt/$CLIENT_ERR_FILE"
     # The vendor recorder wraps the client instead of the pane, so asciinema
     # writes the file itself; the builtin writer is opened on the pane below.
     if [ "$record_mode" = asciinema ]; then
@@ -1471,12 +1475,37 @@ start() {
                 # A client that dies at once is not a slow one (#349): every
                 # launch shares one account and its admission lock, so another
                 # live session is the usual cause and is named here instead of
-                # left for the operator to find with tmux.
+                # left for the operator to find with tmux. The tmux pane died
+                # with the client, so the sentence it printed is read from the
+                # stderr the launch redirected into the worktree, and a checkout
+                # that could not be read is named as the other cause.
                 others=$("$tmux" list-sessions -F '#{session_name}' 2>/dev/null |
                     grep '^fb-' | grep -vx "$session" | tr '\n' ',' |
                     sed 's/,$//' || true)
-                ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}"
-                die "start: session $session disappeared before it reached raw input after ${READY_ELAPSED}s${others:+ while $others was running: freebuff admits one interactive client per account, so stop $others first (stop ${others%%,*}) or retry}; stopped it, worktree kept ($wt)."
+                client=''
+                if [ -f "$wt/$CLIENT_ERR_FILE" ]; then
+                    client=$(sed -n 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d; p; q' \
+                        "$wt/$CLIENT_ERR_FILE" 2>/dev/null || true)
+                fi
+                cause=''
+                hint=''
+                case "$client" in
+                    *'Transport endpoint is not connected'*|\
+                    *'cannot access parent directories'*|*getcwd:*)
+                        cause=worktree-unreadable
+                        hint="the checkout $wt could not be read at startup (a dropped mount does this); retry once it is back"
+                        ;;
+                    '')
+                        ;;
+                    *)
+                        cause=client-error
+                        ;;
+                esac
+                if [ -z "$hint" ] && [ -n "$others" ]; then
+                    hint="freebuff admits one interactive client per account, so stop $others first (stop ${others%%,*}) or retry"
+                fi
+                ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}${cause:+ cause=$cause}${client:+ client=$client}"
+                die "start: session $session exited before it reached raw input after ${READY_ELAPSED}s${client:+ — the client printed: $client}.${hint:+ ${hint};} stopped it, worktree kept ($wt)."
                 ;;
             canonical-drawn)
                 # The pane is drawn and its tty never went raw: a brief typed
