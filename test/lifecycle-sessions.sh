@@ -668,6 +668,21 @@ out=$(bash "$TOOL" --root "$REPO" status --no-gh test-gh)
 check contains "$out" 'root=dirty paths=rootfile.txt'
 git -C "$REPO" checkout -- rootfile.txt
 
+# A client that dies at once names the session that was already live (#349):
+# freebuff admits one interactive client per account, and the bare "disappeared
+# after 0.0s" left the operator to find the other pane with tmux.
+rm -f "$FAKE_DIR/ready"
+printf 'fb-other\n' >"$FAKE_DIR/session"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+if launch_brief test-dies 1003 >"$TMP/dies.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/dies.out")" 'others=fb-other'
+check contains "$(cat "$TMP/dies.out")" 'one interactive client per account'
+check contains "$(cat "$TMP/dies.out")" 'stop fb-other'
+: >"$FAKE_DIR/ready"
+fake_clear
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+
 # No issue, no sync: --no-gh leaves the state file out entirely.
 : >"$GH_LOG"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
