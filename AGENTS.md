@@ -25,6 +25,13 @@ change.
 
 ## Checks
 
+- **Agents run the suites on CI, not on the phone.** Push the branch and open a
+  pull request early (a draft is fine), then read `gh pr checks NAME --watch`
+  and fix what it reports; a re-run is another push. A local suite is the
+  last-step verification for a change CI cannot judge, and then only the areas
+  the diff touches. The phone's four cores and the shared suite lock make a
+  parallel local run the slowest way to learn what the runner already answered.
+
 Run both suites before you commit:
 
 ```bash
