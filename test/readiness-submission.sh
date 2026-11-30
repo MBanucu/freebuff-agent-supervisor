@@ -16,6 +16,10 @@ rm -f "$FAKE_DIR/ready_after" "$FAKE_DIR/raw_after" "$FAKE_DIR/pane_after_send" 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 
+# The usage text is static: one launch answers both help checks in this area,
+# and a second launch would print the same block (#221).
+help=$(bash "$TOOL" --help 2>&1)
+
 # ---- readiness gate: a deadline, not a fixed 45 s (#46) ----
 
 # The gate's verdict must not depend on the wall clock in a suite: with this
@@ -34,7 +38,7 @@ out=$(bash "$TOOL" --root "$REPO" start --issue 1012 --name test-ready-dry \
     --branch test/ready-dry --title T --url U \
     --ready-timeout 30 --ready-poll 0.25 --dry-run)
 check contains "$out" 'ready_timeout=30s ready_poll=0.25s'
-check contains "$(bash "$TOOL" --help 2>&1)" '--ready-timeout N'
+check contains "$help" '--ready-timeout N'
 check test ! -e "$REPO/.worktrees/test-ready-dry"
 if bash "$TOOL" --root "$REPO" start --issue 1012 --name test-ready-bad \
     --branch test/ready-bad --title T --url U --ready-poll 0 \
@@ -267,7 +271,7 @@ check contains "$out" 'trust_agents=no'
 out=$(bash "$TOOL" --root "$REPO" start --issue 1022 --name test-trust-dry \
     --branch test/trust-dry --title T --url U --trust-agents --dry-run)
 check contains "$out" 'trust_agents=yes'
-check contains "$(bash "$TOOL" --help 2>&1)" '--trust-agents'
+check contains "$help" '--trust-agents'
 
 # ---- submission proof: the Enter is not proof (#39) ----
 
