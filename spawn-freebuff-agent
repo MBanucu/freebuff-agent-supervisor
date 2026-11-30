@@ -3862,15 +3862,16 @@ Read it with: \`gh issue view $issue${slug:+ -R $slug}\`.
 Implement the issue end to end in this worktree. Follow the repository's
 existing conventions. Add or update the tests the change needs.
 
-Run the areas your change touches through the runner
-(\`./spawn-freebuff-agent-test.sh --changed\`): that is the same selection CI
-re-runs on the pull request, and a diff of a shared file expands to the whole
-pair. Do not run it again "for the commit": push, open the PR, then read its
-checks (\`gh pr checks NAME --watch\`) and fix what they report. The pair on
-the phone is the fallback for when CI cannot answer. Both runners take a shared
-lock, so worktrees that run a suite at the same time queue instead of
-saturating the machine, and a suite that had to wait says so.
-Report exactly what was run.
+Do not run the test suites on this machine: they belong on GitHub CI, which is
+free and has the cores this phone does not. Commit and push early (a draft PR
+is enough), read the checks with \`gh pr checks NAME --watch\`, and fix what
+they report; a re-run is another push, not a local suite. CI runs
+\`--changed\` on the pull request, which is the areas your diff touches.
+Use the local CPU only for a last-step verification when CI cannot answer for
+you, and then only the areas the change touches
+(\`./spawn-freebuff-agent-test.sh --areas ...\`, \`./gui-test.sh --no-wait\`).
+Both runners take a shared lock, so the worktrees that do run one queue instead
+of saturating the machine. Report exactly what was run, and where.
 
 ## Constraints
 
@@ -4332,7 +4333,7 @@ compose_resume_brief() {
         printf '%s' "$prompt"
         return 0
     fi
-    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Run the areas the change touches (./spawn-freebuff-agent-test.sh --changed, and ./gui-test.sh when the GUI is touched), commit with a conventional message, push $branch, open the PR against main with gh pr create, then read the PR's checks with gh pr checks and fix what they report instead of re-running the pair locally. Write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Do not run the suites locally: commit with a conventional message, push $branch, open the PR against main with gh pr create, then read the PR's checks with gh pr checks NAME --watch and fix what they report; a local run is only the last-step check CI cannot answer. Write .agent-result in the worktree root. Do not commit .task.md, .agent-result or local.properties."
 }
 
 # ---- the model picker ----
