@@ -34,6 +34,8 @@ Report exactly what was run.
 - Work only in this worktree. Do not modify the main worktree or another
   worktree.
 - Do not commit \`.task.md\`, \`.agent-result\` or \`local.properties\`.
+- No AI attribution in the commit: no \`Generated with\` line, no
+  \`Co-Authored-By\` trailer, no tool signature. This repository rejects them.
 - Do not touch unrelated files.
 - If you need the phone, do not reboot or lock it; read-only adb checks only.
 - If blocked, commit what works and open a draft PR explaining the blocker.
