@@ -994,3 +994,365 @@ rebase() {
     rebase_emit "$json" "$name" "$branch" "$base_name" ''
     return 0
 }
+
+# ---- land ----
+# Landing a green PR without the seven hand steps (#341): stop a live session,
+# rebase onto the base, push, wait for the checks, squash-merge with the
+# subject convention, fast-forward the root checkout and rebuild it, then close
+# the issue. Every failure is a named refusal, so a supervisor can tell "wait"
+# (checks-pending) from "fix" (conflict, checks-failed) without reading git.
+#
+# The merge subject is `type: sentence (#issue) (#PR)`: the PR's own title
+# carries the type and the sentence, so it is reused rather than rebuilt from
+# the brief. The issue is closed with `gh issue close` because GitHub does not
+# read the number out of a squash subject, and `Closes` may not ride in one.
+#
+# A merge that happened cannot be undone, so a failure after it is `partial`
+# and names the step: the PR is merged and the operator has one step left.
+LAND_RESULT=''
+LAND_REASON=''
+LAND_PR=''
+LAND_URL=''
+LAND_ISSUE=''
+LAND_COMMIT=''
+LAND_BUILD=''
+LAND_STOPPED=''
+LAND_FILES=''
+LAND_CHECKS=''
+LAND_CHECKS_FAILED=''
+LAND_PENDING=''
+
+land_reset() {
+    # land_reset -> the empty verdict, the same way finish_reset does: a
+    # second call in one process must not inherit a previous merge.
+    LAND_RESULT=''
+    LAND_REASON=''
+    LAND_PR=''
+    LAND_URL=''
+    LAND_ISSUE=''
+    LAND_COMMIT=''
+    LAND_BUILD=''
+    LAND_STOPPED=''
+    LAND_FILES=''
+    LAND_CHECKS=''
+    LAND_CHECKS_FAILED=''
+    LAND_PENDING=''
+}
+
+land_emit() {
+    # land_emit JSON NAME BRANCH -> one `land=merged pr=... commit=... issue=...
+    # build=ok` line, or the same fields as one JSON object.
+    local json=$1 name=$2 branch=$3 files='[]' joined='' f line
+    if [ "$json" = 1 ]; then
+        if [ -n "$LAND_FILES" ]; then
+            joined=''
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                joined+="${joined:+, }$(json_str "$f")"
+            done <<<"$LAND_FILES"
+            files="[$joined]"
+        fi
+        printf '{\n'
+        printf '  "land": %s,\n' "$(json_str "$LAND_RESULT")"
+        printf '  "name": %s,\n' "$(json_str "$name")"
+        printf '  "branch": %s,\n' "$(json_str "$branch")"
+        printf '  "reason": %s,\n' "$(json_nullable_str "$LAND_REASON")"
+        printf '  "pr": %s,\n' "$(json_nullable_str "$LAND_PR")"
+        printf '  "issue": %s,\n' "$(json_nullable_str "$LAND_ISSUE")"
+        printf '  "commit": %s,\n' "$(json_nullable_str "$LAND_COMMIT")"
+        printf '  "build": %s,\n' "$(json_nullable_str "$LAND_BUILD")"
+        printf '  "stopped": %s,\n' "$(json_str "$LAND_STOPPED")"
+        printf '  "checks": %s,\n' "$(json_nullable_num "$LAND_CHECKS")"
+        printf '  "checks_failed": %s,\n' \
+            "$(json_nullable_num "$LAND_CHECKS_FAILED")"
+        printf '  "pending": %s,\n' "$(json_nullable_num "$LAND_PENDING")"
+        printf '  "url": %s,\n' "$(json_nullable_str "$LAND_URL")"
+        printf '  "files": %s\n' "$files"
+        printf '}\n'
+        return 0
+    fi
+    printf 'land=%s' "$LAND_RESULT"
+    [ -z "$LAND_REASON" ] || printf ' reason=%s' "$LAND_REASON"
+    if [ -n "$LAND_FILES" ]; then
+        line=$(printf '%s\n' "$LAND_FILES" | tr '\n' ',' | sed 's/,$//')
+        printf ' files=%s' "$line"
+    fi
+    [ -z "$LAND_PR" ] || printf ' pr=%s' "$LAND_PR"
+    [ -z "$LAND_COMMIT" ] || printf ' commit=%s' "$LAND_COMMIT"
+    [ -z "$LAND_ISSUE" ] || printf ' issue=%s' "$LAND_ISSUE"
+    [ -z "$LAND_BUILD" ] || printf ' build=%s' "$LAND_BUILD"
+    printf ' name=%s branch=%s stopped=%s' "$name" "$branch" "$LAND_STOPPED"
+    [ -z "$LAND_CHECKS" ] || printf ' checks=%s' "$LAND_CHECKS"
+    [ -z "$LAND_CHECKS_FAILED" ] || printf ' checks_failed=%s' "$LAND_CHECKS_FAILED"
+    [ -z "$LAND_PENDING" ] || printf ' pending=%s' "$LAND_PENDING"
+    [ -z "$LAND_URL" ] || printf ' url=%s' "$LAND_URL"
+    printf '\n'
+}
+
+land_stop() {
+    # land_stop RESULT REASON NAME BRANCH JSON -> record the verdict and print
+    # it. 0 for a merge, 2 for everything that stopped short, which is the same
+    # split finish and rebase use.
+    local result=$1 reason=$2 name=$3 branch=$4 json=$5
+    LAND_RESULT=$result
+    LAND_REASON=$reason
+    land_emit "$json" "$name" "$branch"
+    [ "$result" = merged ] && return 0
+    return 2
+}
+
+land_pr_view() {
+    # land_pr_view GH SLUG PR -> `draft<TAB>mergeState<TAB>title` in
+    # $LAND_VIEW, or nothing when gh could not answer. One call, because the
+    # three fields are one object and three calls would be three races.
+    LAND_VIEW=$("$1" pr view "$3" -R "$2" \
+        --json isDraft,mergeStateStatus,title \
+        --jq '"\(.isDraft)\t\(.mergeStateStatus)\t\(.title)"' 2>/dev/null || true)
+    LAND_VIEW=$(printf '%s\n' "$LAND_VIEW" | head -n 1)
+}
+
+land() {
+    local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
+    local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
+    local title='' draft='' merge_state='' out='' rc=0
+    local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
+    local deadline='' reason='' build=''
+    local -a rebase_args=()
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wait) wait_s=${2:-}; shift 2 ;;
+            --base) base_arg=${2:-}; shift 2 ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "land: unsupported argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "land: unexpected argument: $1 (quote a name with spaces)"
+                name=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "land: NAME is required"
+    valid_name "$name" || die "land: invalid name"
+    is_num "$wait_s" || die "land: --wait must be a number"
+    is_num "$poll" || poll=15
+
+    land_reset
+    LAND_STOPPED=no
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || die "land: no worktree at $wt"
+    branch=$(worktree_branch "$wt")
+    [ "$branch" != '?' ] || die "land: cannot read the branch of $wt"
+
+    # gh and a remote are the two things the merge needs, and neither can be
+    # worked around: refuse before anything is pushed.
+    gh=${GH_BIN:-gh}
+    if ! command -v "$gh" >/dev/null 2>&1; then
+        land_stop no no-gh "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "hint=install gh (or set GH_BIN); land merges the PR with it"
+        return 2
+    fi
+    slug=$(repo_slug || true)
+    if [ -z "$slug" ]; then
+        land_stop no no-remote "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "hint=land pushes to origin and merges the PR there; add a remote first"
+        return 2
+    fi
+
+    # The PR is derived from the branch, not passed: a wrong number would
+    # merge someone else's work.
+    pr_line=$("$gh" pr list -R "$slug" --head "$branch" --state open \
+        --json number,url --jq '.[0] | "\(.number)\t\(.url)"' 2>/dev/null || true)
+    pr_line=$(printf '%s\n' "$pr_line" | head -n 1)
+    if [ -z "$pr_line" ]; then
+        land_stop no no-pr "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "hint=open the PR first (finish NAME), or check the branch is pushed"
+        return 2
+    fi
+    pr=${pr_line%%$'\t'*}
+    url=${pr_line#*$'\t'}
+    LAND_PR=$pr
+    LAND_URL=$url
+
+    # 1. A live session writes the worktree the rebase is about to replay, so
+    # it is stopped first. stop is also what clears the warm marker and the
+    # recorded refusal, which a merged branch must not keep.
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+        out=$(stop "$name" 2>&1) || true
+        LAND_STOPPED=yes
+    fi
+
+    # 2. Rebase onto the base. rebase prints its own line, so it is captured:
+    # land's stdout stays one line. A conflict is land's conflict too, and
+    # names the same files.
+    [ -z "$base_arg" ] || rebase_args=(--base "$base_arg")
+    # No command substitution: rebase reports its verdict in globals, and a
+    # subshell would lose the reason and the conflicting files with it.
+    rebase "$name" "${rebase_args[@]+"${rebase_args[@]}"}" >/dev/null || rc=$?
+    LAND_COMMIT=$REBASE_COMMIT
+    if [ "$rc" -ne 0 ]; then
+        LAND_FILES=$REBASE_FILES
+        reason=${REBASE_REASON:-rebase}
+        land_stop no "$reason" "$name" "$branch" "$json"
+        [ "$json" = 1 ] ||
+            note "hint=run rebase $name, fix what it names, then land $name again"
+        return 2
+    fi
+
+    # The issue is the branch's own, else the brief's: the same two sources
+    # finish uses for its subject.
+    issue=$(worktree_issue "$wt")
+    if [ -z "$issue" ]; then
+        issue=${branch##*/}
+        is_num "$issue" || issue=''
+    fi
+    if [ -z "$issue" ]; then
+        land_stop no no-issue "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "hint=the brief and the branch name carry no issue number"
+        return 2
+    fi
+    LAND_ISSUE=$issue
+
+    # 3. Push the replayed branch. --force-with-lease keeps a concurrent push
+    # safe: the rebase rewrote the history the lease names.
+    if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        land_stop no push "$name" "$branch" "$json"
+        return 2
+    fi
+    LAND_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+
+    # 4. Wait for the checks. A draft is readied first, the way the manual loop
+    # does; a topology GitHub has not computed yet (UNKNOWN right after a push)
+    # is waited out instead of read as behind, or every fresh push would look
+    # like a refusal.
+    deadline=$(( $(date +%s) + wait_s ))
+    reason=''
+    while :; do
+        land_pr_view "$gh" "$slug" "$pr"
+        IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
+        if [ -z "$title" ]; then
+            reason=pr-view
+            break
+        fi
+        if [ "$draft" = true ]; then
+            if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                reason=draft
+                break
+            fi
+            draft=false
+        fi
+        # gh pr checks exits non-zero for pending and failing checks, so its
+        # output is read and its status ignored: the buckets are the verdict.
+        counts=$("$gh" pr checks "$pr" -R "$slug" --json bucket \
+            --jq '[(map(select(.bucket=="pending"))|length), (map(select(.bucket=="fail"))|length), (map(select(.bucket=="pass"))|length), length] | @tsv' \
+            2>/dev/null || true)
+        IFS=$'\t' read -r p f ok total <<<"$counts"
+        is_num "$p" || p=''
+        is_num "$f" || f=''
+        is_num "$total" || total=''
+        if [ -z "$total" ]; then
+            reason=checks
+            break
+        fi
+        LAND_CHECKS=$total
+        LAND_CHECKS_FAILED=$f
+        LAND_PENDING=$p
+        if [ "$f" -gt 0 ]; then
+            reason=checks-failed
+            break
+        fi
+        if [ "$total" -eq 0 ]; then
+            reason=no-checks
+            break
+        fi
+        if [ "$p" -gt 0 ] || [ "$merge_state" = UNKNOWN ]; then
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                if [ "$p" -gt 0 ]; then
+                    reason=checks-pending
+                else
+                    reason=merge-state
+                fi
+                break
+            fi
+            sleep "$poll"
+            continue
+        fi
+        break
+    done
+    case "$reason" in
+        '')
+            case "$merge_state" in
+                BEHIND) reason=behind ;;
+                DIRTY|CONFLICTING|BLOCKED) reason=not-green ;;
+                DRAFT) reason=draft ;;
+            esac
+            ;;
+    esac
+    if [ -n "$reason" ]; then
+        land_stop no "$reason" "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
+        return 2
+    fi
+
+    # 5. Merge. The subject is the PR's own title, its issue once and its
+    # number once, which is the `type: sentence (#issue) (#PR)` convention.
+    subject=$title
+    case "$subject" in
+        *"(#$issue)"*) ;;
+        *) subject="$subject (#$issue)" ;;
+    esac
+    subject="$subject (#$pr)"
+    if ! out=$("$gh" pr merge "$pr" -R "$slug" --squash \
+        --delete-branch=false --subject "$subject" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        land_stop no merge "$name" "$branch" "$json"
+        return 2
+    fi
+
+    # 6. The root checkout catches up and is rebuilt: the next launch starts
+    # from main, and a stale root artifact is what the next branch would build
+    # on. fetch + merge --ff-only needs no upstream, unlike pull.
+    base=${base_arg#origin/}
+    [ -n "$base" ] || base=main
+    if ! out=$(git -C "$ROOT" fetch -q origin "$base" 2>&1) ||
+        ! out=$(git -C "$ROOT" merge --ff-only FETCH_HEAD 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        land_stop partial root "$name" "$branch" "$json"
+        [ "$json" = 1 ] ||
+            note "hint=the PR is merged; make $ROOT clean and fast-forward it by hand"
+        return 2
+    fi
+    if [ -f "$ROOT/build.sh" ]; then
+        if out=$(cd "$ROOT" && bash ./build.sh 2>&1) &&
+            out=$(cd "$ROOT" && bash ./build.sh --check 2>&1); then
+            build=ok
+        else
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            build=stale
+        fi
+        LAND_BUILD=$build
+        if [ "$build" != ok ]; then
+            land_stop partial build "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=the PR is merged; ./build.sh in $ROOT does not reproduce the artifact"
+            return 2
+        fi
+    fi
+
+    # 7. Close the issue: the squash subject carries the number for a human,
+    # not for GitHub, so nothing else closes it.
+    if ! out=$("$gh" issue close "$issue" -R "$slug" --reason completed 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" >&2
+        land_stop partial close "$name" "$branch" "$json"
+        [ "$json" = 1 ] ||
+            note "hint=the PR is merged; close issue #$issue by hand"
+        return 2
+    fi
+
+    land_stop merged '' "$name" "$branch" "$json"
+    return 0
+}

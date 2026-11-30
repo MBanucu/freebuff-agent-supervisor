@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `land NAME [--wait SECONDS] [--base REF] [--json]` lands a green PR without
+  the seven hand steps: stop a live session, rebase, push, wait for the
+  checks, ready a draft, squash-merge with the `(#issue) (#PR)` subject,
+  fast-forward the root checkout and rebuild it, then close the issue with
+  `gh issue close`. Every stop is a named refusal (`no-pr`, `behind`,
+  `checks-failed`, `conflict`, ...), and a failure after the merge is
+  `land=partial` naming the one step left (#341).
+
 - A dirty root checkout is reported instead of waited on: a launch prints
   `root=clean` or `root=dirty paths=...` with a hint that a run edits its own
   worktree, and `status` names the same field when it is dirty. A stray edit in

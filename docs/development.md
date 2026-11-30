@@ -80,7 +80,7 @@ shebang, the map and the constants and has no banner of its own).
 | `92-gui.sh` | the GUI |
 | `94-send.sh` | attach, tail, send and stop; the lifecycle actor (#258) |
 | `95-replay.sh` | replay: the cast index and its seek |
-| `96-finish.sh` | finish; rebase |
+| `96-finish.sh` | finish; rebase; land |
 | `97-pool.sh` | the slot pool |
 | `99-dispatch.sh` | the dispatch |
 <!-- map:end -->

@@ -60,6 +60,7 @@ case "$cmd" in
     stop) stop "$@" ;;
     finish) finish "$@" ;;
     rebase) rebase "$@" ;;
+    land) land "$@" ;;
     pool) pool "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;
