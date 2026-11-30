@@ -17,9 +17,12 @@ starts a real agent.
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then starts each area file in a process of its own, in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218, #200). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). Before the first area it runs `./build.sh --check`, because every area calls the built artifact: an edit that was never built would otherwise test the old code and print `ok N checks` (#283). |
-| `test/lib.sh` | The shared harness: a temporary git repo per area process, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, the executable the areas run (`$TOOL`, overridable with `FB_TOOL`), and the cleanup trap. |
+| `test/lib.sh` | The one file an area sources (#141): the `FREEBUFF_SUITE_CI_ONLY` gate, then `test/harness.sh`, `test/panes.sh` and `test/fake-tools.sh` in that order. |
+| `test/harness.sh` | The harness: a temporary git repo per area process, `$TMP`/`$REPO`/`$WT`, the executable the areas run (`$TOOL`, overridable with `FB_TOOL`), `check`/`contains`/`json_ok`, the cleanup trap, the suite lock and the tables that turn a diff into areas. |
+| `test/fake-tools.sh` | The fake tools, opt-in through `PATH`: the fail-closed `gh` stub, `curl`, `concord`, `tmux`, `stty`, `freebuff` and the clock, plus the `fake_*`/`launch_brief` helpers an area drives them with. |
+| `test/panes.sh` | The captured pane fixtures, verbatim, with `pane_fixture`/`pane_corpus` reading them. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
-| `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/lib.sh`. |
+| `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/panes.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `--help` documents. |
 | `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
@@ -188,7 +191,7 @@ check json_ok "$out"
 `grep -qF`; `json_ok` parses with python3 when available and otherwise checks
 the JSON shape and the absence of raw tabs and CR bytes, so it still means
 something on a bare phone. More helpers (`fake_session`, `fake_clear`,
-`fake_add_session`, `launch_brief`) are defined in `test/lib.sh`.
+`fake_add_session`, `launch_brief`) are defined in `test/fake-tools.sh`.
 
 To answer the common question directly: a check that `status --json` keeps its
 round-trip fields goes in `test/cli-json.sh`; a check about what
