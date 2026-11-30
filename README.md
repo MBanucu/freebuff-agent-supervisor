@@ -12,6 +12,7 @@ git checkout, or point it at one with `--root`.
 - [Requirements](#requirements)
 - [Install](#install)
 - [Usage](#usage)
+- [MCP](#mcp)
 - [Completion](#completion)
 - [Inspect and control](#inspect-and-control)
 - [Machine-readable output](#machine-readable-output)
@@ -479,6 +480,111 @@ every `gh` failure is swallowed, so a flaky API cannot cost a vendor slot or a
 worktree, and the run's own result file still decides the outcome. `--no-gh` on
 `start` and `FREEBUFF_GH_SYNC=0` turn it off; `GH_BIN` selects a different
 executable.
+
+## MCP
+
+Freebuff is an MCP **client**: it starts the servers a `mcp.json` lists and
+adds their tools to the agent's own tool list. This tool hosts nothing and has
+no server of its own, so the tools a spawned session has are exactly the ones
+the client loaded from the files below.
+
+The file format is the familiar Claude Code / Cursor shape — `mcpServers`, one
+entry per server, `stdio` with `command`/`args`/`env` or `http`/`sse` with
+`url`/`headers`:
+
+```json
+{
+  "mcpServers": {
+    "concord": {
+      "type": "stdio",
+      "command": "concord-mcp",
+      "args": ["--workspace", "."],
+      "env": { "CONCORD_TOKEN": "$CONCORD_TOKEN" }
+    }
+  }
+}
+```
+
+A `$VAR` inside `env` is resolved from the client's own environment.
+
+### Where the file is read
+
+`mcp.json` lives in an `.agents/` directory, and the client reads three of them
+in this order, with **later winning**:
+
+| # | Path | Scope |
+| --- | --- | --- |
+| 1 | `<cwd>/.agents/mcp.json` | the worktree the session runs in |
+| 2 | `<cwd>/../.agents/mcp.json` | its parent — `.worktrees/.agents` for a worktree |
+| 3 | `~/.agents/mcp.json` | every session on the machine |
+
+Later winning means a home entry overrides a worktree entry that names the same
+server: a worktree file adds tools, and cannot take away one the home file
+gives.
+
+### Getting tools into `.worktrees/<name>`
+
+The parent lookup is what makes the intuitive answer wrong. A worktree sits at
+`.worktrees/<name>`, so its parent is `.worktrees/`, **not** the repository
+root: a `.agents/mcp.json` committed at the root is never read by a spawned
+session. There are two working options:
+
+- **Home config.** Put the server in `~/.agents/mcp.json`. Every worktree gets
+  it, nothing in the repository changes, and no trust question is asked because
+  the directory is yours. This is the right choice for a tool every session
+  should have.
+- **A worktree's own `.agents/`.** Create
+  `.worktrees/<name>/.agents/mcp.json` to give one session extra tools. It
+  loads only after that directory is trusted, which is a decision about
+  running repository-supplied code (below).
+
+### The trust gate
+
+A directory holding an `mcp.json` — or an executable agent file — is
+*untrusted* until it is recorded, because loading it runs repository-supplied
+code with your permissions. The trusted directories are kept in
+`<config>/trusted-agent-dirs.json`, keyed by realpath with
+`{"trustedAt": "<iso>"}`, where `<config>` is `~/.config/manicode` unless
+`FREEBUFF_CONFIG_DIR` moves it.
+
+- An interactive launch (stdin and stdout are TTYs, which is what tmux gives
+  it) prints `Load and run these? [y/N]` in the plain terminal **before** the
+  TUI mounts and waits for an answer. `start` never types one: it prints
+  `trust_prompt=yes` and `trust_dir=<dir>`, stops the session and keeps the
+  worktree.
+- A non-interactive launch skips the directory with `Not loading agents or
+  mcp.json from <dir>: it has not been trusted and this is not an interactive
+  terminal.`
+- `--trust-agents` loads it without asking, and so does
+  `CODEBUFF_TRUST_AGENT_DIRS=1` (also `true` or `yes`). Note the prefix: the
+  variable is Codebuff's, `CODEBUFF_TRUST_AGENT_DIRS`, even in the Freebuff
+  build, so a guessed `FREEBUFF_TRUST_AGENT_DIRS` is silently ignored. `start`
+  forwards the flag, not the variable, and `--dry-run` prints
+  `trust_agents=yes|no`.
+- `~/.agents` is your own directory and never prompts, which is why the home
+  option above needs no gate.
+
+Answer `y` once in an interactive launch there (`freebuff --cwd <worktree>`) to
+record the directory, or pass `--trust-agents`; the [Usage](#usage) section has
+the flags. Prefer the home file where it will do: trusting a repository means
+running its code, because an `mcp.json` names a command the client spawns and
+an agent file is instructions to the agent.
+
+### Verifying that a session loaded its servers
+
+There is no `/mcp` command in the TUI, so the client's per-chat debug log is
+the only check. A load writes `Loaded MCP servers from mcp.json` with the
+server names and the source path:
+
+```bash
+grep -F 'Loaded MCP servers' \
+  "${FREEBUFF_CONFIG_DIR:-$HOME/.config/manicode}"/projects/103-example/chats/*/log.jsonl
+```
+
+`103-example` is the worktree's directory name (the project directory is
+`basename` of the cwd, not the full path). A directory that failed writes
+`Failed to load MCP config from .agents directories` with the error instead,
+which is the diagnosis the pane does not show.
 
 ## Completion
 
