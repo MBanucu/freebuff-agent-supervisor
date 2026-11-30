@@ -175,6 +175,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `land` polls an empty `gh pr checks` answer instead of refusing on it: right
+  after the push GitHub has not registered a run for the new head and answers
+  nothing, which is pending rather than unreadable, so `--wait` applies and
+  the same command no longer has to be run twice. `reason=checks` is reported
+  once the deadline is reached, and a PR with no checks at all still refuses
+  as `no-checks` (#363).
+
 - A `done` result whose branch adds nothing to its base is no longer `ok`: a
   replay of an already-merged commit reads `commit-already-merged` and a
   branch still at the base reads `no-own-commits`, with a reason that says the
