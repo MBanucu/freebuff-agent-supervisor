@@ -67,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The live view keeps a session's last frame instead of turning into a `409`
+  when it ends: the route answers `200` with the frame it last rendered (or
+  the `.agent-result` evidence when it never rendered one), a `session ended`
+  banner names the state and when the result was written, the refresh tag is
+  dropped, and Stop/Send are not offered for a run that is over (#249).
 - `sessions` reads each row's branch from the worktree's own gitdir `HEAD`
   instead of running `git rev-parse` per row, which was 0.25s of every row's
   phase 2 across a large worktree set. A detached HEAD, an unreadable gitdir

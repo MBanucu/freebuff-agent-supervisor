@@ -197,11 +197,15 @@ capture; a field whose read fails is left out rather than guessed.
   nor at least 1 is refused at startup with exit 2. The dashboard's reload is a
   separate flag, `--refresh N`, off by default and refusing anything under 5,
   because a dashboard render shells out to `sessions` and a pane view does not.
-- **A session that ends while the page is open** keeps the frame it has: a pane
-  that vanishes between the running check and the capture renders a page that
-  names the stop (`fb-<name> stopped while this page was read`) and stops
-  reloading, rather than replacing the frame with an empty view. A request for
-  a session that is not running is `409`, not a blank page presented as live.
+- **A session that ends while the page is open keeps the frame it has.** The
+  server remembers the last capture it rendered for each name. A name that
+  exists but is no longer running answers `200` with that frame, a
+  `session ended` banner naming the state and when the result was written, and
+  no refresh tag: a dead session never changes again. A server that never
+  rendered the session falls back to the `.agent-result` evidence as the page
+  text. A name with no worktree is still `404`, and a pane that vanishes
+  between the running check and the capture renders the stop as a note. Stop
+  and Send are not offered for a run that is already over.
 - **The page itself types nothing.** It carries the card's Stop, graceful Stop
   and Send forms — the same routes, nonce, length cap and cooldown — but has no
   terminal input: typing into an agent stays the ttyd path only (`--ttyd

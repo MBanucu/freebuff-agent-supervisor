@@ -44,7 +44,10 @@ one `status N --json`, bounded by its own small SESSION_STATUS_TIMEOUT; when
 that read is slow it drops out of the header rather than holding the page. `--session-refresh N`
 (default 2, 0 off) reloads the view with a meta tag, and the page carries
 the same Stop / Stop (graceful) / Send forms a card does, none of them under
-`--read-only`.
+`--read-only`. A session that has ended is a page with the last frame the
+view rendered, or its result file's evidence, and a `session ended` banner:
+no refresh tag and no forms, because there is nothing left to reload or act
+on (#249).
 
 Auth: every request needs the token, compared in constant time. It is
 accepted as `Authorization: Bearer ...`, as the `fb_token` cookie, or as
@@ -112,6 +115,14 @@ DEFAULT_SEND_INTERVAL = 5.0
 SESSION_LINES = 55
 SESSION_LINES_MAX = 300
 DEFAULT_SESSION_REFRESH = 2
+# The view keeps the last frame it rendered (#249): a session can end between
+# two reloads, capture-pane on a dead session fails, and that frame is the
+# last evidence a reader can still get. The cache is per server process and
+# bounded oldest-first, so a long-lived server over many worktrees stays small.
+SESSION_FRAMES_MAX = 64
+# The result file a run writes about itself; the view reads it when a dead
+# session left no frame to keep (#249).
+RESULT_FILE = ".agent-result"
 # The view's own bound, separate from the inventory render bound above: the
 # page is one `capture-pane` plus one header `status`, so a hung CLI must cost
 # a header row, not a two-minute wait. It shares nothing with
@@ -350,6 +361,33 @@ def pane_text(raw):
     return ANSI_RE.sub("", raw)
 
 
+def result_evidence(worktree, limit):
+    """(state, written, text) from WORKTREE/.agent-result, or three Nones.
+
+    A dead session has no pane to capture, so its result file is the last text
+    the view can produce. `written` is the file's mtime as a UTC stamp, so the
+    banner can say when the result landed; a missing or unreadable file is no
+    evidence at all. `state` is the result's own word (`done`, `blocked`,
+    `failed`) or `unknown`, matching `result_state` in the CLI.
+    """
+    path = os.path.join(worktree, RESULT_FILE)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+        mtime = os.stat(path).st_mtime
+    except OSError:
+        return None, None, None
+    state = "unknown"
+    for line in lines:
+        if line.startswith("state="):
+            value = line[len("state="):].strip()
+            if value in ("done", "blocked", "failed"):
+                state = value
+            break
+    written = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime))
+    return state, written, pane_text("\n".join(lines[-limit:]))
+
+
 def worktree_branch(worktree):
     """The branch a worktree has checked out, from its gitdir's HEAD.
 
@@ -461,6 +499,10 @@ class Server(ThreadingHTTPServer):
         # name -> (port, process); one viewer per session, started on demand.
         self.viewers = {}
         self.viewers_lock = threading.Lock()
+        # name -> the last frame the view rendered (#249). A session that ends
+        # keeps the frame a reader was already looking at.
+        self.frames = {}
+        self.frames_lock = threading.Lock()
         # The send cap and the last accepted send per session (#54): state
         # that lives only as long as this process, like the nonce.
         self.send_max = send_max
@@ -554,6 +596,19 @@ class Server(ThreadingHTTPServer):
         with self.flashes_lock:
             item = self.flashes.pop(key, None)
         return item[1] if item else ""
+
+    def remember_frame(self, name, text):
+        """Keep NAME's last rendered capture, evicting the oldest frame."""
+        with self.frames_lock:
+            self.frames.pop(name, None)
+            while len(self.frames) >= SESSION_FRAMES_MAX:
+                del self.frames[next(iter(self.frames))]
+            self.frames[name] = text
+
+    def last_frame(self, name):
+        """NAME's last rendered capture, or None if this server saw none."""
+        with self.frames_lock:
+            return self.frames.get(name)
 
     def send_wait(self, name):
         """Seconds until NAME may be sent to again, or 0 when it may now."""
@@ -980,12 +1035,42 @@ class Handler(BaseHTTPRequestHandler):
                 503, name, extra, pane=None,
                 note="tmux not found; set FREEBUFF_TMUX", state=None, idle=None)
         if not self._running(name, SESSION_STATUS_TIMEOUT):
-            return self._json(
-                409, {"error": "fb-%s is not running" % name}, extra=extra)
+            return self._ended_view(name, extra)
         pane, note = self._capture(tmux, name, lines)
+        if pane is not None:
+            # Keep the frame this render read: if the session ends before the
+            # next reload, that frame is the last evidence there is (#249).
+            self.server.remember_frame(name, pane)
         state, idle = self._view_status(name)
         return self._session_page(200, name, extra, pane=pane, note=note,
                                   state=state, idle=idle)
+
+    def _ended_view(self, name, extra):
+        """The page for a name that exists but is no longer running (#249).
+
+        The interesting moment is where the pane stops changing, so this is
+        not a 409 and not an empty view: the last frame this server rendered
+        for NAME if it has one, otherwise the result file's evidence. The
+        banner names the state and when the result was written, the refresh
+        tag is dropped (a dead session never changes again), and Stop is not
+        offered for a run that is already over.
+        """
+        worktree = os.path.join(self.server.root, ".worktrees", name)
+        pane = self.server.last_frame(name)
+        state, written, evidence = result_evidence(worktree, SESSION_LINES)
+        if state is None:
+            state = "stopped"
+            banner = "session ended: state=stopped; no result file"
+        else:
+            banner = ("session ended: state=%s; result written %s"
+                      % (state, written))
+        if pane is None:
+            pane = evidence or None
+        note = ("" if pane is not None
+                else "nothing was left to show: no last frame and no result")
+        return self._session_page(200, name, extra, pane=pane, note=note,
+                                  state=state, idle=None, ended=True,
+                                  banner=banner)
 
     def _capture(self, tmux, name, lines):
         """One `capture-pane` of the last LINES lines: (text, note).
@@ -1031,11 +1116,14 @@ class Handler(BaseHTTPRequestHandler):
         return (state if isinstance(state, str) and state else None,
                 idle if isinstance(idle, int) else None)
 
-    def _session_page(self, code, name, extra, pane, note, state, idle):
+    def _session_page(self, code, name, extra, pane, note, state, idle,
+                      ended=False, banner=""):
         """The live view's markup: header, the card's forms, one <pre>.
 
         A capture that failed still gets a page: a note in place of the pane
-        and no refresh tag, never a 500 with a traceback.
+        and no refresh tag, never a 500 with a traceback. An ended session
+        passes its banner in place of the reload sentence and renders no
+        form at all: there is no running agent left to stop or send to.
         """
         worktree = os.path.join(self.server.root, ".worktrees", name)
         branch = worktree_branch(worktree)
@@ -1049,7 +1137,7 @@ class Handler(BaseHTTPRequestHandler):
         if idle is not None:
             rows.append("<dt>idle</dt><dd>%ds</dd>" % idle)
         actions = ""
-        if (not self.server.read_only and pane is not None
+        if (not ended and not self.server.read_only and pane is not None
                 and state not in TERMINAL_STATES):
             actions = (
                 '<div class="actions">%s%s%s</div>\n'
@@ -1064,7 +1152,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.ttyd:
             links.append('<a href="/tty/%s">open in ttyd</a>'
                          % html.escape(name))
-        if pane is None:
+        if ended:
+            pane_html = (('<pre class="pane">%s</pre>\n' % html.escape(pane))
+                         if pane is not None
+                         else '<p class="note">%s</p>\n'
+                              % html.escape(note))
+            reload_after = 0
+            interval = banner
+        elif pane is None:
             pane_html = '<p class="note">%s</p>\n' % html.escape(note)
             reload_after = 0
             interval = "This view does not reload."

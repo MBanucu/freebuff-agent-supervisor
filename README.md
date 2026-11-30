@@ -988,7 +988,8 @@ checkbox and a length cap guard — and an optional ttyd terminal per card; the
 CLI stays the only source of state. A card's heading opens a read-only pane
 view (`/session/<name>`) that reloads every 2 s unless `--session-refresh N`
 says otherwise (`0` off), and takes at most `?lines=` (55 by default, 300 at
-most) lines from one `capture-pane`. `--source` is forwarded to `sessions` and to the pane route's `status`,
+most) lines from one `capture-pane`; once the session ends the view keeps its
+last frame, or its result file's evidence, and says so instead of reloading. `--source` is forwarded to `sessions` and to the pane route's `status`,
 so the cards, `/api/sessions` and `/api/session/<name>/pane` name the same
 source and the same loser. Headers, the nonce and `Origin` rules, ttyd and the
 routes are in [static snapshot and browser GUI](docs/browser-gui.md).
