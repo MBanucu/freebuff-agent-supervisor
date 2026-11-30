@@ -189,9 +189,11 @@ PROG=$(cat "$TMP/prog.html")
 tmux_after=$(grep -c . "$FAKE_DIR/tmux.log" 2>/dev/null || true)
 check contains "$(cat "$TMP/prog.out")" "snapshot=$TMP/prog.html"
 check test "${tmux_after:-0}" -eq "${tmux_before:-0}"
-check test "$(printf '%s\n' "$PROG" | grep -c '<article')" = 3
+# Two cards, not three: a session with no worktree is only visible through
+# tmux, and phase 1 does not read it, so `ghost` is absent until a full read.
+check test "$(printf '%s\n' "$PROG" | grep -c '<article')" = 2
 # every card names itself, so a patch finds it without a second selector
-check test "$(printf '%s\n' "$PROG" | grep -c 'data-name=')" = 3
+check test "$(printf '%s\n' "$PROG" | grep -c 'data-name=')" = 2
 prog_card=$(printf '%s\n' "$PROG" | card_of test-999)
 check test -n "$prog_card"
 check contains "$prog_card" '<article class="card state-failed" data-name="test-999">'
@@ -200,7 +202,7 @@ for field in state idle phrase watcher branch model model_hours pr; do
     check test "$(printf '%s' "$prog_card" | grep -cF "data-field=\"test-999:$field\"")" = 1
 done
 check test "$(printf '%s' "$prog_card" |
-    grep -cE 'data-field="test-999:[a-z_]+"></')" = 8
+    grep -oE 'data-field="test-999:[a-z_]+"></' | wc -l)" = 8
 # the phase-1 values are written as on the full page, and escaped there too
 check contains "$prog_card" '<dt>worktree</dt><dd>yes</dd>'
 check contains "$prog_card" '<dt>result</dt><dd>blocked</dd>'
