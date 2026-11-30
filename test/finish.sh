@@ -561,12 +561,39 @@ land_setup() {
     printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
     : >"$FAKE_GH_PR_VIEW"
     : >"$FAKE_GH_CHECKS"
+    # A first-polls-empty wrapper from the previous test must not outlive it.
+    GH_BIN="$TMP/gh-bin/gh"
+    rm -f "$TMP/land-gh-left"
     : >"$GH_LOG"
 }
 
 land_pr() {
     # land_pr NUMBER -> the open PR `gh pr list` answers for the branch.
     printf '%s\thttps://example.test/pr/%s\n' "$1" "$1" >"$FAKE_GH_PR_LIST"
+}
+
+land_checks_empty() {
+    # land_checks_empty N -> point $GH_BIN at a gh that answers the next N
+    # `pr checks` calls with nothing, the way GitHub does before it has
+    # registered a run for a just-pushed head (#363), then hands every call to
+    # the suite's stub. The calls left are kept in $TMP/land-gh-left, so a
+    # check can prove the loop polled instead of giving up on the first one.
+    local n=$1
+    cat >"$TMP/land-gh" <<'SH'
+#!/usr/bin/env bash
+real=${FAKE_GH_REAL:?}
+left=$(cat "${FAKE_GH_CHECKS_LEFT:?}" 2>/dev/null || printf '0')
+if [ "${1:-}" = pr ] && [ "${2:-}" = checks ] && [ "$left" -gt 0 ]; then
+    printf '%s\n' "$((left - 1))" >"$FAKE_GH_CHECKS_LEFT"
+    exit 0
+fi
+exec "$real" "$@"
+SH
+    chmod +x "$TMP/land-gh"
+    export FAKE_GH_REAL="$TMP/gh-bin/gh"
+    export FAKE_GH_CHECKS_LEFT="$TMP/land-gh-left"
+    printf '%s\n' "$n" >"$FAKE_GH_CHECKS_LEFT"
+    GH_BIN="$TMP/land-gh"
 }
 
 land_setup
@@ -601,6 +628,38 @@ check contains "$out" 'pr=7'
 check contains "$out" 'pending=2'
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 check test -z "$(grep 'issue close' "$GH_LOG" || true)"
+
+# ---- land: an empty checks answer is pending, not a verdict (#363) ----
+
+# Right after the push GitHub has registered no run, so `gh pr checks`
+# answers nothing. That is waited out like a pending count and green then
+# lands the PR, instead of refusing with reason=checks on the first answer.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_checks_empty 2
+export FREEBUFF_LAND_POLL=0
+land_run t178-finish --wait 30
+unset FREEBUFF_LAND_POLL
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'checks=3'
+check test "$(cat "$FAKE_GH_CHECKS_LEFT")" -eq 0
+check grep -q -- 'pr merge 7' "$GH_LOG"
+
+# No answer for the whole --wait budget is still a refusal, and it is named
+# once the deadline is reached rather than on the first empty answer.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_checks_empty 99
+export FREEBUFF_LAND_POLL=1
+land_run t178-finish --wait 1
+unset FREEBUFF_LAND_POLL
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=checks'
+check test "$(cat "$FAKE_GH_CHECKS_LEFT")" -lt 99
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
 # ---- land: a failing check refuses with the count ----
 

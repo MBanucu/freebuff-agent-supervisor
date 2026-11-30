@@ -1255,8 +1255,18 @@ land() {
         is_num "$f" || f=''
         is_num "$total" || total=''
         if [ -z "$total" ]; then
-            reason=checks
-            break
+            # No bucket at all means gh answered nothing, which is what GitHub
+            # does between the push and the workflow run it registers for the
+            # new head (#363): that is pending, not unreadable, so it is polled
+            # like a pending count and named `checks` only once the --wait
+            # deadline is reached. A gh that cannot answer at all was caught by
+            # the `pr view` above, which is the call that reads the PR itself.
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                reason=checks
+                break
+            fi
+            sleep "$poll"
+            continue
         fi
         LAND_CHECKS=$total
         LAND_CHECKS_FAILED=$f
