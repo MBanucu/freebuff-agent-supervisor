@@ -830,7 +830,7 @@ claims() {
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0
+    local wake_lock=0 no_local_suite=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -860,6 +860,7 @@ start() {
             --auto-stop) autostop=1; shift ;;
             --no-gh) no_gh=1; shift ;;
             --no-check) no_check=1; shift ;;
+            --no-local-suite) no_local_suite=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
@@ -1291,6 +1292,14 @@ start() {
         printf -v cmd '%q rec --append %q -c %q' \
             "$(asciinema_bin)" "$wt/$RECORD_FILE" "$cmd"
     fi
+    # #311: the session inherits the CI-only suite policy, and both runners
+    # refuse without --local-ok. Set after the recorder wrapped the client, so
+    # the variable reaches Freebuff itself.
+    if [ "$no_local_suite" = 1 ]; then
+        printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
+        note 'suite_policy=ci-only'
+        ready_note "$wt" 'suite_policy=ci-only'
+    fi
     # Stagger the launch itself, not only the send: a second client that
     # reaches tmux in the same second as a booting one is the case #138
     # stopped on, and a retry succeeding seconds later is the proof it is a
@@ -1721,6 +1730,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
+    local no_local_suite=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local generation hour_state jitter_max jitter
@@ -1734,6 +1744,7 @@ resume() {
             --ready-poll) ready_poll=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --no-check) no_check=1; shift ;;
+            --no-local-suite) no_local_suite=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -1808,6 +1819,11 @@ resume() {
         >>"$wt/.supervisor.log"
 
     printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
+    if [ "$no_local_suite" = 1 ]; then
+        # #311: the resumed session keeps the CI-only suite policy.
+        printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
+        ready_note "$wt" 'suite_policy=ci-only'
+    fi
     "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?

@@ -208,6 +208,11 @@ HOURS_OVERLAY_RE='Not enough hours'
 # classifier names it `released` so a stuck wave is visible without reading
 # the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# The model picker is a full-screen frame with its own aid line. No composer
+# and no busy marker is drawn behind it, so a rule that only knows those two
+# calls an open picker `unknown`; it accepts navigation keys and nothing else
+# (#257).
+PICKER_RE='↑↓ choose model'
 # How a `watch --retry-released` attempt works: one Enter, then a bounded
 # proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
 # A retry never types into another overlay, and the attempts are bounded so a
@@ -594,6 +599,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
+      --no-local-suite   launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
+                         both test runners refuse without --local-ok: the
+                         suite belongs on CI, and the worktree is not meant
+                         to spend four phone cores on it
       --wake-lock        ask Termux for a partial wake lock before tmux starts,
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
@@ -631,6 +640,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
       --no-check         skip the preflight (tmux, freebuff, stty, git)
+      --no-local-suite   as start: the resumed session keeps the CI-only suite
+                         policy
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
@@ -2960,6 +2971,25 @@ classify_chrome() {
     # matched), PANE_RULE, PANE_MATCHED and the checks that were run. The
     # order is the tool's existing precedence; only the terminal fallback
     # changed.
+    #
+    # The live-pane enum, in precedence order (#257). Every caller — status,
+    # sessions, watch, the GUI — prints the same word, and the rule name is the
+    # evidence for why it printed that word:
+    #
+    #   1. refused   the vendor declined: refusal prose or an overlay
+    #   2. queueing  capacity queue, with the model, position and ETA it draws
+    #   3. working   a busy marker is on screen
+    #   4. released  the vendor released the session; Enter re-admits it
+    #   5. picker    the model picker frame is open (navigation keys only)
+    #   6. idle      the resting composer: the last turn finished
+    #   7. working   the protected approval/rate-limit window
+    #   8. unknown   no rule matched, after two identical scans
+    #
+    # Two names are not pane states: `missing` comes from the tmux inventory
+    # (there is no pane to read), and done/blocked/failed come from the result
+    # file, which outranks the pane. A released overlay below a live turn is
+    # still released because rule 4 sits below 3; one that scrolled above a
+    # live turn is not, because only the bottom window is read.
     local pane="$1" chrome="$2" matched
     PANE_STATE=''
     PANE_RULE=''
@@ -3037,6 +3067,23 @@ classify_chrome() {
     if [ -n "$matched" ]; then
         PANE_STATE=released
         PANE_RULE=released-overlay
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
+    # The picker frame replaces the composer, so it is named before the
+    # resting-prompt rule: an open picker is a state to leave (arrows navigate,
+    # Enter selects, Esc cancels), not an idle session that accepts a brief
+    # (#257). A busy marker still outranks it above, which is what keeps an
+    # agent's prose about the picker from renaming a working turn.
+    # The aid line sits above the model boxes, not in the 12-line chrome
+    # window, so this one rule reads the whole captured pane. Its marker is the
+    # frame's own arrow legend, which no brief or agent sentence carries.
+    matched=$(first_match "$PICKER_RE" "$pane")
+    PANE_CHECKS+=$'\n'"check: picker pattern=\"$PICKER_RE\": $([ -n "$matched" ] && printf yes || printf no)"
+    if [ -n "$matched" ]; then
+        PANE_STATE=picker
+        PANE_RULE=picker
         PANE_MATCHED=$matched
         return 0
     fi
@@ -5925,7 +5972,7 @@ claims() {
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0
+    local wake_lock=0 no_local_suite=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -5955,6 +6002,7 @@ start() {
             --auto-stop) autostop=1; shift ;;
             --no-gh) no_gh=1; shift ;;
             --no-check) no_check=1; shift ;;
+            --no-local-suite) no_local_suite=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
@@ -6386,6 +6434,14 @@ start() {
         printf -v cmd '%q rec --append %q -c %q' \
             "$(asciinema_bin)" "$wt/$RECORD_FILE" "$cmd"
     fi
+    # #311: the session inherits the CI-only suite policy, and both runners
+    # refuse without --local-ok. Set after the recorder wrapped the client, so
+    # the variable reaches Freebuff itself.
+    if [ "$no_local_suite" = 1 ]; then
+        printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
+        note 'suite_policy=ci-only'
+        ready_note "$wt" 'suite_policy=ci-only'
+    fi
     # Stagger the launch itself, not only the send: a second client that
     # reaches tmux in the same second as a booting one is the case #138
     # stopped on, and a retry succeeding seconds later is the proof it is a
@@ -6816,6 +6872,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
+    local no_local_suite=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local generation hour_state jitter_max jitter
@@ -6829,6 +6886,7 @@ resume() {
             --ready-poll) ready_poll=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --no-check) no_check=1; shift ;;
+            --no-local-suite) no_local_suite=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -6903,6 +6961,11 @@ resume() {
         >>"$wt/.supervisor.log"
 
     printf -v cmd 'TERM=xterm-256color %q --cwd %q' "$fb" "$wt"
+    if [ "$no_local_suite" = 1 ]; then
+        # #311: the resumed session keeps the CI-only suite policy.
+        printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
+        ready_note "$wt" 'suite_policy=ci-only'
+    fi
     "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
@@ -7332,6 +7395,16 @@ status() {
         if [ "$json" = 0 ]; then
             printf 'running=yes\ninput=%s\n' "$mode"
             printf 'session_state=%s\n' "$sstate"
+            # The rule that claimed the pane is the evidence for the word, and
+            # `--explain` prints every check behind it (#257). Printed only
+            # when the pane produced the answer: a result file or a recorded
+            # refusal has no rule.
+            if [ "$source" = pane ]; then
+                local ev_rule_plain
+                ev_rule_plain=$(evidence_field "$evidence" rule)
+                [ -z "$ev_rule_plain" ] ||
+                    printf 'evidence=%s\n' "$ev_rule_plain"
+            fi
             # A parked turn says what it is waiting for, so the queue is
             # readable without --explain (#267).
             if [ "$sstate" = queueing ]; then

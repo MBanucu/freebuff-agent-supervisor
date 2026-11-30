@@ -56,7 +56,7 @@ check test "$(fixture_state queueing)" = queueing
 check test "$(fixture_state released-model)" = released
 check test "$(fixture_state released-retry)" = idle
 check test "$(fixture_state released-before-start)" = idle
-check test "$(fixture_state picker)" = unknown
+check test "$(fixture_state picker)" = picker
 
 # ---- passive states: the actor types nothing at them ----
 

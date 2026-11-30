@@ -138,6 +138,25 @@ classify_chrome() {
     # matched), PANE_RULE, PANE_MATCHED and the checks that were run. The
     # order is the tool's existing precedence; only the terminal fallback
     # changed.
+    #
+    # The live-pane enum, in precedence order (#257). Every caller — status,
+    # sessions, watch, the GUI — prints the same word, and the rule name is the
+    # evidence for why it printed that word:
+    #
+    #   1. refused   the vendor declined: refusal prose or an overlay
+    #   2. queueing  capacity queue, with the model, position and ETA it draws
+    #   3. working   a busy marker is on screen
+    #   4. released  the vendor released the session; Enter re-admits it
+    #   5. picker    the model picker frame is open (navigation keys only)
+    #   6. idle      the resting composer: the last turn finished
+    #   7. working   the protected approval/rate-limit window
+    #   8. unknown   no rule matched, after two identical scans
+    #
+    # Two names are not pane states: `missing` comes from the tmux inventory
+    # (there is no pane to read), and done/blocked/failed come from the result
+    # file, which outranks the pane. A released overlay below a live turn is
+    # still released because rule 4 sits below 3; one that scrolled above a
+    # live turn is not, because only the bottom window is read.
     local pane="$1" chrome="$2" matched
     PANE_STATE=''
     PANE_RULE=''
@@ -215,6 +234,23 @@ classify_chrome() {
     if [ -n "$matched" ]; then
         PANE_STATE=released
         PANE_RULE=released-overlay
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
+    # The picker frame replaces the composer, so it is named before the
+    # resting-prompt rule: an open picker is a state to leave (arrows navigate,
+    # Enter selects, Esc cancels), not an idle session that accepts a brief
+    # (#257). A busy marker still outranks it above, which is what keeps an
+    # agent's prose about the picker from renaming a working turn.
+    # The aid line sits above the model boxes, not in the 12-line chrome
+    # window, so this one rule reads the whole captured pane. Its marker is the
+    # frame's own arrow legend, which no brief or agent sentence carries.
+    matched=$(first_match "$PICKER_RE" "$pane")
+    PANE_CHECKS+=$'\n'"check: picker pattern=\"$PICKER_RE\": $([ -n "$matched" ] && printf yes || printf no)"
+    if [ -n "$matched" ]; then
+        PANE_STATE=picker
+        PANE_RULE=picker
         PANE_MATCHED=$matched
         return 0
     fi

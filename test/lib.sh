@@ -248,7 +248,7 @@ suite_area_src() {
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;
         50-refusal.sh) printf 'brief-refusals hours model-choice\n' ;;
         60-json.sh) printf 'cli-json snapshot-gui wait-actions\n' ;;
-        70-evidence.sh) printf 'state-evidence queue\n' ;;
+        70-evidence.sh) printf 'state-evidence queue recovery\n' ;;
         75-brief.sh) printf 'readiness-submission brief-refusals\n' ;;
         78-picker.sh) printf 'model-choice\n' ;;
         79-model-key.sh) printf 'model-choice\n' ;;

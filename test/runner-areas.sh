@@ -81,6 +81,7 @@ run_areas_suite() {
     # A lock directory of its own unless the caller picked one, so a child run
     # never waits on the suite it is running inside.
     FB_SUITE_LOCK_DIR="${FB_SUITE_LOCK_DIR:-$TMP/areas-lock-$RANDOM}" \
+        FREEBUFF_SUITE_CI_ONLY=0 \
         bash "$areas_suite/spawn-freebuff-agent-test.sh" "$@" \
         >"$TMP/areas.out" 2>"$TMP/areas.err" || rc=$?
     areas_out=$(cat "$TMP/areas.out")
@@ -95,6 +96,24 @@ if run_areas_suite --no-wait --areas passfixture; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$areas_out" 'ok 3 checks'
 check contains "$areas_err" 'areas=passfixture source=areas'
+
+# ---- the CI-only suite policy (#311) ----
+# A session launched with --no-local-suite carries FREEBUFF_SUITE_CI_ONLY=1, and
+# the runner refuses instead of spending the phone's cores on a suite CI runs.
+# The refusal names the loop and the escape hatch, and runs no area at all.
+if FREEBUFF_SUITE_CI_ONLY=1 FB_SUITE_LOCK_DIR="$TMP/ci-only-lock" \
+    bash "$areas_suite/spawn-freebuff-agent-test.sh" --no-wait \
+    --areas passfixture >"$TMP/ci.out" 2>"$TMP/ci.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$(cat "$TMP/ci.err")" 'local suites are off for this agent session'
+check contains "$(cat "$TMP/ci.err")" 'gh pr checks NAME --watch'
+check test -z "$(cat "$TMP/ci.out")"
+# --local-ok is the documented way past it for a check CI cannot answer.
+if FREEBUFF_SUITE_CI_ONLY=1 FB_SUITE_LOCK_DIR="$TMP/ci-only-lock" \
+    bash "$areas_suite/spawn-freebuff-agent-test.sh" --no-wait --local-ok \
+    --areas passfixture >"$TMP/ci.out" 2>"$TMP/ci.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/ci.out")" 'ok 3 checks'
 
 # #218: the area run says what it cost on stderr, and stdout is untouched: one
 # `area=` line carrying the fixture's own count, one `suite=` line for the run.

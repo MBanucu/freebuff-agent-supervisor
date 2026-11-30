@@ -89,6 +89,11 @@ HOURS_OVERLAY_RE='Not enough hours'
 # classifier names it `released` so a stuck wave is visible without reading
 # the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# The model picker is a full-screen frame with its own aid line. No composer
+# and no busy marker is drawn behind it, so a rule that only knows those two
+# calls an open picker `unknown`; it accepts navigation keys and nothing else
+# (#257).
+PICKER_RE='↑↓ choose model'
 # How a `watch --retry-released` attempt works: one Enter, then a bounded
 # proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
 # A retry never types into another overlay, and the attempts are bounded so a
@@ -475,6 +480,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight that names a missing tmux,
                          freebuff, stty or git before anything is created
                          (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
+      --no-local-suite   launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
+                         both test runners refuse without --local-ok: the
+                         suite belongs on CI, and the worktree is not meant
+                         to spend four phone cores on it
       --wake-lock        ask Termux for a partial wake lock before tmux starts,
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
@@ -512,6 +521,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --ready-poll N     as start (default: 0.5)
       --submit-timeout N as start (default: 20)
       --no-check         skip the preflight (tmux, freebuff, stty, git)
+      --no-local-suite   as start: the resumed session keeps the CI-only suite
+                         policy
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
