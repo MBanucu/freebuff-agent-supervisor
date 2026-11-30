@@ -73,6 +73,13 @@ cp "$ROOT/spawn-freebuff-agent-test.sh" "$areas_suite/"
 cp "$ROOT/test/lib.sh" "$areas_suite/test/"
 printf 'check true\ncheck true\ncheck true\n' >"$areas_suite/test/passfixture.sh"
 printf 'check test 1 -eq 2\n' >"$areas_suite/test/failfixture.sh"
+# An area that starts the way a real one does, by sourcing the harness, so the
+# CI-only gate can be met with and without the runners (#319).
+cat >"$areas_suite/test/gatedfixture.sh" <<'EOF'
+#!/usr/bin/env bash
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+check true
+EOF
 
 run_areas_suite() {
     # run_areas_suite [ARGS...] -> sets $areas_out (stdout) and $areas_err
@@ -114,6 +121,24 @@ if FREEBUFF_SUITE_CI_ONLY=1 FB_SUITE_LOCK_DIR="$TMP/ci-only-lock" \
     --areas passfixture >"$TMP/ci.out" 2>"$TMP/ci.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/ci.out")" 'ok 3 checks'
+
+# The gate is where an area starts, so a direct `bash test/<area>.sh` meets the
+# same refusal instead of walking past the runner (#319).
+if FREEBUFF_SUITE_CI_ONLY=1 bash "$areas_suite/test/gatedfixture.sh" \
+    >"$TMP/ci.out" 2>"$TMP/ci.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$(cat "$TMP/ci.err")" 'local suites are off for this agent session'
+check contains "$(cat "$TMP/ci.err")" '--local-ok'
+check test -z "$(cat "$TMP/ci.out")"
+# The export the runner makes for a --local-ok run is the opt-in it accepts.
+if FREEBUFF_SUITE_CI_ONLY=1 FREEBUFF_LOCAL_OK=1 \
+    bash "$areas_suite/test/gatedfixture.sh" >"$TMP/ci.out" 2>"$TMP/ci.err"; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check test -z "$(cat "$TMP/ci.err")"
 
 # #218: the area run says what it cost on stderr, and stdout is untouched: one
 # `area=` line carrying the fixture's own count, one `suite=` line for the run.

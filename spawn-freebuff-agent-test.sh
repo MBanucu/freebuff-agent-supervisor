@@ -78,6 +78,12 @@ if [ "${FREEBUFF_SUITE_CI_ONLY:-}" = 1 ] && [ -z "$local_ok" ]; then
     exit 2
 fi
 
+# The same refusal guards a direct `bash test/<area>.sh`, where it lives in
+# test/lib.sh (#319). This export is the one opt-in that gate accepts, and only
+# the run asked for with --local-ok carries it, so a child area started here
+# does not meet the refusal itself.
+[ -z "$local_ok" ] || export FREEBUFF_LOCAL_OK=1
+
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 # shellcheck source=test/lib.sh
 . "$HERE/test/lib.sh"

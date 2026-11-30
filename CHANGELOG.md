@@ -88,6 +88,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The CI-only suite policy (`--no-local-suite`, #311) now guards every test
+  area, not only a run through the two runners: a direct
+  `bash test/<area>.sh` used to walk past the gate and spend the phone's
+  cores on a suite CI runs. The refusal lives in `test/lib.sh`, the one file
+  every area sources, and the runners export the `--local-ok` opt-in for the
+  run they were told to make (#319).
 - A read no longer writes the hours ledger: `sessions` and `status` show a
   live pane's fraction without appending it, so an inventory leaves the
   file's bytes and mtime alone and a read-only root cannot fail the JSON

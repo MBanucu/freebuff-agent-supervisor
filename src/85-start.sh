@@ -1294,9 +1294,10 @@ start() {
         printf -v cmd '%q rec --append %q -c %q' \
             "$(asciinema_bin)" "$wt/$RECORD_FILE" "$cmd"
     fi
-    # #311: the session inherits the CI-only suite policy, and both runners
-    # refuse without --local-ok. Set after the recorder wrapped the client, so
-    # the variable reaches Freebuff itself.
+    # #311/#319: the session inherits the CI-only suite policy, and every
+    # test area refuses without --local-ok, not only a run through the
+    # runners. Set after the recorder wrapped the client, so the variable
+    # reaches Freebuff itself.
     if [ "$no_local_suite" = 1 ]; then
         printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
         ready_note "$wt" 'suite_policy=ci-only'

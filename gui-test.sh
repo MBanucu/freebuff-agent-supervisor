@@ -39,6 +39,10 @@ if [ "${FREEBUFF_SUITE_CI_ONLY:-}" = 1 ] && [ -z "$local_ok" ]; then
     exit 2
 fi
 
+# The refusal also guards a direct `bash test/<area>.sh`, so the harness it
+# sources needs the same opt-in this run was given (#319).
+[ -z "$local_ok" ] || export FREEBUFF_LOCAL_OK=1
+
 # The CLI suite keeps working without python3; only the server needs it, so
 # this harness skips instead of failing when the pieces are missing.
 if ! command -v python3 >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
