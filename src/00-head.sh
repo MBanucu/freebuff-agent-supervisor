@@ -24,8 +24,8 @@
 #   argv and usage [src/10-argv.sh]
 #     usage, die, note, is_num, is_duration, valid_name, source_arg
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
-#     repo_slug, tmux_bin, freebuff_bin, stty_bin, tool_path, exclude_path
-#     ensure_excludes
+#     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
+#     exclude_path, ensure_excludes
 #   the preflight [src/30-preflight.sh]
 #     preflight_termux, preflight_pkg, preflight_hint, preflight_run
 #     preflight_die, preflight
