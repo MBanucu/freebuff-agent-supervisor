@@ -1087,6 +1087,8 @@ stop() {
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         warm_clear "$ROOT/.worktrees/$name"
+        # A session that died on its own still ends a wait.
+        wake_signal "$name"
         note "stopped=no (fb-$name not running)"
         return 0
     fi
@@ -1094,6 +1096,8 @@ stop() {
     if [ "$graceful" = 0 ]; then
         record_detach "$tmux" "fb-$name" || true
         "$tmux" kill-session -t "fb-$name"
+        # The session is over: wake anything blocking on it (#31).
+        wake_signal "$name"
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         warm_clear "$ROOT/.worktrees/$name"

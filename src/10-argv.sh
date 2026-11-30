@@ -1023,7 +1023,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       is the state that ended the wait.
       --timeout N   bound the whole wait, not each session (default: 0, no
                     bound)
-      --interval N  seconds between polls (default: 5)
+      --interval N  seconds between polls (default: 5). A single NAME blocks
+                    on the tmux channel a reap signals (`fb-done-NAME`), so the
+                    interval is the upper bound on the latency, not the
+                    latency; without `timeout` on the platform, or with
+                    several names, it polls at the interval as before
       --any         return on the first session that is over
       --all         wait for every session (the default)
       --json        one object with outcome, waited_seconds and a sessions

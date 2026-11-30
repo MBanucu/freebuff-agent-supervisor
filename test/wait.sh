@@ -101,3 +101,35 @@ check test -z "$out"
 check test ! -s "$FAKE_DIR/sent"
 check test ! -s "$FAKE_DIR/killed"
 check test ! -s "$WT/.supervisor.log"
+
+# ---- a single name blocks on the channel a reap signals (#31) ----
+# With --interval 5 a poll would take five seconds to notice; the channel makes
+# the wait return when the session ends, so the interval bounds the latency
+# instead of setting it.
+fake_clear
+fake_session test-999 "$BUSY_PANE"
+rm -f "$WT/.agent-result"
+check test ! -s "$FAKE_DIR/wakeups"
+started=$SECONDS
+"$TOOL" --root "$REPO" wait test-999 --timeout 30 --interval 5 \
+    >"$TMP/wake.out" 2>&1 &
+pid=$!
+sleep 1
+printf 'state=done\npr=none\n' >"$WT/.agent-result"
+"$FREEBUFF_TMUX" wait-for -S fb-done-test-999
+if wait "$pid"; then rc=0; else rc=$?; fi
+elapsed_wake=$((SECONDS - started))
+check test "$rc" -eq 0
+check test "$elapsed_wake" -lt 4
+check contains "$(cat "$TMP/wake.out")" 'name=test-999 state=done'
+
+# ---- stop signals the channel, so a wait on a session that is stopped wakes ----
+: >"$FAKE_DIR/wakeups"
+fake_session test-998 "$BUSY_PANE"
+"$TOOL" --root "$REPO" stop test-998 >/dev/null 2>&1 || true
+check grep -qxF 'fb-done-test-998' "$FAKE_DIR/wakeups"
+
+# ---- the signal is best effort: a missing session still wakes the channel ----
+: >"$FAKE_DIR/wakeups"
+"$TOOL" --root "$REPO" stop test-997 >/dev/null 2>&1 || true
+check grep -qxF 'fb-done-test-997' "$FAKE_DIR/wakeups"

@@ -200,6 +200,7 @@ chmod +x "$TMP/concord-bin/concord"
 : >"$FAKE_DIR/sent"
 : >"$FAKE_DIR/pipe"
 rm -f "$FAKE_DIR/pipe_cmd"
+: >"$FAKE_DIR/wakeups"
 cat >"$TMP/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
 d=${FAKE_TMUX_DIR:?}
@@ -431,6 +432,25 @@ case "${1:-}" in
             rm -f "$d/pipe_cmd"
             printf 'close %s\n' "$session" >>"$d/pipe"
         fi
+        ;;
+    wait-for)
+        # wait-for [-S] CHANNEL: the server-wide wakeup a `wait` blocks on
+        # (#31). -S records the channel; without it the call blocks until the
+        # channel is there, which is what the real tmux does. The record is a
+        # latch rather than a queue: an unconsumed signal makes a later wait
+        # poll early, which is harmless, and never makes one poll late.
+        if [ "${2:-}" = -S ]; then
+            printf '%s\n' "${3:-}" >>"$d/wakeups"
+            exit 0
+        fi
+        chan=${2:-}
+        tries=0
+        while [ "$tries" -lt 600 ]; do
+            grep -qxF -- "$chan" "$d/wakeups" 2>/dev/null && exit 0
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        exit 124
         ;;
     kill-session)
         printf '%s\n' "${3:-}" >>"$d/killed"

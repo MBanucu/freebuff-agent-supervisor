@@ -65,6 +65,10 @@ reap() {
     else
         note "stopped=no (session already gone) reason=$reason log=$log"
     fi
+    # The session is over, so anything blocking on it can look now (#31). The
+    # signal is sent after the kill, never before: a waiter woken early would
+    # read the pane the kill is still taking down.
+    wake_signal "$name"
     # Settle the cast either way: a session that died on its own still leaves
     # a readable recording, and the worktree is where the reviewer looks.
     record_finish "$wt"
@@ -386,6 +390,40 @@ wait_worst() {
     fi
 }
 
+wake_channel() {
+    # wake_channel NAME -> the tmux server-wide channel a reap signals when a
+    # session is over (#31). One name, one channel; tmux keys them by string.
+    printf 'fb-done-%s' "$1"
+}
+
+wake_signal() {
+    # wake_signal NAME -> unblock whoever is waiting on fb-done-NAME. Best
+    # effort by design: a missing server, an older tmux without wait-for and a
+    # channel nobody is waiting on are all not errors, and the waiter's own
+    # --interval still bounds the wait.
+    local tmux
+    tmux=$(tmux_bin 2>/dev/null || true)
+    [ -n "$tmux" ] || return 0
+    "$tmux" wait-for -S "$(wake_channel "$1")" >/dev/null 2>&1 || true
+    return 0
+}
+
+wake_block() {
+    # wake_block NAME SECONDS -> 0 when fb-done-NAME was signalled within the
+    # bound, 1 when it was not, when `timeout` is missing, or when tmux cannot
+    # be found. 1 always means "the caller sleeps and polls as before", so the
+    # wakeup is an optimisation and never the source of truth.
+    # `tmux wait-for` has no timeout of its own, so the bound is `timeout`'s:
+    # its 124 is the bound expiring, which is a timeout here, not an error.
+    local name=${1-} secs=${2-} tmux
+    is_num "$secs" && [ "$secs" -gt 0 ] || return 1
+    command -v timeout >/dev/null 2>&1 || return 1
+    tmux=$(tmux_bin 2>/dev/null || true)
+    [ -n "$tmux" ] || return 1
+    timeout "$secs" "$tmux" wait-for "$(wake_channel "$name")" >/dev/null 2>&1
+    return $?
+}
+
 wait_for() {
     # wait_for NAME [NAME...] [--timeout N] [--interval N] [--any] [--all]
     #           [--json] [--quiet] [--verbose] -> block until the named
@@ -484,7 +522,19 @@ wait_for() {
             remaining=$((timeout - elapsed))
             [ "$remaining" -ge "$interval" ] || interval=$remaining
         fi
-        [ "$interval" -le 0 ] || sleep "$interval"
+        if [ "$interval" -gt 0 ]; then
+            # One name blocks on the channel a reap signals (#31), so a wait
+            # ends when the session does instead of on the next tick. Several
+            # names keep the interval: one channel cannot say which of them
+            # finished, and the poll is the only honest answer then. A platform
+            # without `timeout` (some Termux installs) keeps the sleep, which
+            # is exactly what this was before.
+            if [ "$n" -eq 1 ]; then
+                wake_block "${names[0]}" "$interval" || sleep "$interval"
+            else
+                sleep "$interval"
+            fi
+        fi
     done
     elapsed=$(( $(date +%s) - start ))
 
