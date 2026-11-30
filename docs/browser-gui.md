@@ -48,6 +48,38 @@ buttons that only pretend to act. `gui --snapshot` never receives a form
 nonce, so a static file has no forms at all; only `gui --serve` adds them (see
 below), because only a server can check the nonce back.
 
+### The progressive card
+
+`gui --snapshot FILE --progressive` renders the same cards from
+`sessions --json-lines --phases 1` instead of the full read, and leaves every
+phase-2/3 value as an empty cell so a patch can fill it without a reload: the
+`<article>` carries `data-name="NAME"` and each slow cell carries
+`data-field="NAME:FIELD"`. The default path is untouched — without the flag
+the page is byte for byte the one above, and no snapshot ever carries a
+`<script>` or a `script-src` allowance; only the `/live` route (see the
+phased-page roadmap, #239) may serve a script.
+
+| cell | field | phase | source |
+| --- | --- | --- | --- |
+| the header badge | `state` | 2 | the tmux read |
+| `idle` | `idle` | 2 | the pane's activity stamp |
+| the `state` row | `phrase` | 2 | `.supervisor-transitions.jsonl` |
+| `watcher` | `watcher` | 2 | the autostop marker's pid |
+| `branch` | `branch` | 2 | the worktree's gitdir `HEAD` |
+| `model` and its cost-class tag | `model`, `model_hours` | 2 | the launch record |
+| `pr` | `pr` | 3 | one `gh pr list` |
+
+`warm`, `wake_lock` and the account `hours` are phase-2/3 patches that today's
+card draws no row for, so the skeleton has no cell for them and a patch for one
+changes nothing on the page. The phase-1 values (`worktree`, `result`, the
+`commit` and `tests` lines) are written as usual, and a card's colour is the
+phase-1 `result` guess until the `state` patch arrives and moves the class and
+the badge. Rows a live card only gains from the slow read — `idle`, the ledger
+`state` row, `model` — are emitted empty even when the full card would leave
+them out, so every card has the same cells and a reader can tell "not read
+yet" from "no such row". `--progressive` needs `--snapshot`: the served
+routes keep their own headers and behaviour.
+
 ## Browser GUI
 
 `gui --serve` serves that page over HTTP from python3's standard library, with

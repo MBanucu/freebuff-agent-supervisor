@@ -178,6 +178,73 @@ check contains "$(cat "$TMP/page-refresh.html")" '<a href="/">Refresh</a>'
 check test "$(grep -c 'discards unsaved form text' \
     "$TMP/page-refresh.html" || true)" = 0
 
+# ---- the progressive card (#241) ----
+# The skeleton the phased page patches: every phase-2/3 value is an empty
+# data-field cell, and the read behind it is phase 1 only, so no tmux (and no
+# gh, which the fail-closed stub would refuse) is reached to draw the page.
+tmux_before=$(grep -c . "$FAKE_DIR/tmux.log" 2>/dev/null || true)
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/prog.html" --no-gh \
+    --progressive >"$TMP/prog.out"
+PROG=$(cat "$TMP/prog.html")
+tmux_after=$(grep -c . "$FAKE_DIR/tmux.log" 2>/dev/null || true)
+check contains "$(cat "$TMP/prog.out")" "snapshot=$TMP/prog.html"
+check test "${tmux_after:-0}" -eq "${tmux_before:-0}"
+# Two cards, not three: a session with no worktree is only visible through
+# tmux, and phase 1 does not read it, so `ghost` is absent until a full read.
+check test "$(printf '%s\n' "$PROG" | grep -c '<article')" = 2
+# every card names itself, so a patch finds it without a second selector
+check test "$(printf '%s\n' "$PROG" | grep -c 'data-name=')" = 2
+prog_card=$(printf '%s\n' "$PROG" | card_of test-999)
+check test -n "$prog_card"
+check contains "$prog_card" '<article class="card state-failed" data-name="test-999">'
+# one cell per slow field on every card, and every cell is empty
+for field in state idle phrase watcher branch model model_hours pr; do
+    check test "$(printf '%s' "$prog_card" | grep -cF "data-field=\"test-999:$field\"")" = 1
+done
+check test "$(printf '%s' "$prog_card" |
+    grep -oE 'data-field="test-999:[a-z_]+"></' | wc -l)" = 8
+# the phase-1 values are written as on the full page, and escaped there too
+check contains "$prog_card" '<dt>worktree</dt><dd>yes</dd>'
+check contains "$prog_card" '<dt>result</dt><dd>blocked</dd>'
+check contains "$prog_card" '<dt>tests</dt><dd>ok &lt;b&gt;&amp;&quot;quoted&quot;'
+check test "$(printf '%s' "$prog_card" | grep -c '<b>')" = 0
+# a slow value is not written, only its cell: the model row and the idle row
+# are there for the patch, with nothing in them
+live_prog=$(printf '%s\n' "$PROG" | card_of test-two)
+check test -n "$live_prog"
+check test "$(printf '%s' "$live_prog" | grep -c 'DeepSeek')" = 0
+check contains "$live_prog" '<dd><span data-field="test-two:model"></span>'
+check test "$(printf '%s' "$PROG" | grep -c 'https://example.test/pr/18')" = 0
+# the same fixture without the flag has the values and no cell attributes
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/full.html" --no-gh >/dev/null
+FULL=$(cat "$TMP/full.html")
+full_card=$(printf '%s\n' "$FULL" | card_of test-two)
+check contains "$full_card" 'DeepSeek V4.1 Flash <span class="tag">2x</span>'
+check contains "$full_card" '<dt>idle</dt><dd>'
+check test "$(printf '%s' "$FULL" | grep -c 'data-name\|data-field')" = 0
+# the phased page is still a script-free page with the strict meta CSP: it is
+# a topology for a patcher the server serves, not a page that runs one
+check test "$(printf '%s' "$PROG" | grep -c '<script')" = 0
+check test "$(printf '%s' "$PROG" | grep -c 'script-src')" = 0
+check contains "$PROG" "default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'"
+# an empty root renders the same sentence from a done-only stream
+bash "$TOOL" --root "$TMP/empty-gui" gui --snapshot "$TMP/empty-prog.html" \
+    --no-gh --progressive >/dev/null
+check contains "$(cat "$TMP/empty-prog.html")" 'no sessions'
+# arbitrary branch text is escaped in both modes: the progressive card has
+# only the empty cell, the full card has the text and no markup
+check test "$(git -C "$WT" checkout -q -b '<b>x</b>' && echo ok)" = ok
+bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/esc.html" --no-gh >/dev/null
+check contains "$(cat "$TMP/esc.html")" '&lt;b&gt;x&lt;/b&gt;'
+check test "$(grep -c '<b>x</b>' "$TMP/esc.html" || true)" = 0
+git -C "$WT" checkout -q test/999
+# the flag is a snapshot flag: the served page keeps its own routes and
+# headers, so it is refused there instead of quietly changing them
+if bash "$TOOL" --root "$REPO" gui --serve --progressive --port 0 \
+    >"$TMP/prog.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" = 1
+check contains "$(cat "$TMP/prog.out")" 'gui: --progressive belongs to --snapshot'
+
 rm -f "$WT/.agent-result"
 fake_clear
 # The later areas count worktrees and sessions; leave only test-999 behind.

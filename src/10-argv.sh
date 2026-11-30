@@ -735,6 +735,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit {name, at, event, duration, cast, lines} for tooling
 
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
+                              [--progressive]
       Write one self-contained HTML page from `sessions --json`: one card
       per session with done-versus-working visible at a glance and the model
       it was launched with, with its cost class, beside the hours reading.
@@ -743,6 +744,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --watch N   rewrite the file every N seconds (adds a meta refresh)
       --no-gh     do not ask gh for the PR
       --source S  @SOURCE_LIST@ for the STATE column (see status)
+      --progressive
+                  render the skeleton the phased page patches: every
+                  phase-2/3 value is an empty element carrying
+                  data-field="NAME:FIELD" on an <article data-name="NAME">,
+                  and the read is `sessions --json-lines --phases 1`, so the
+                  page paints without waiting for tmux or gh. Without the
+                  flag the page is byte for byte the one above, still with no
+                  script and default-src 'none'.
 
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
