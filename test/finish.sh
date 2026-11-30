@@ -419,6 +419,14 @@ check contains "$out" 'files=part.sh'
 printf 'resolved\n' >"$finish_wt/part.sh"
 git -C "$finish_wt" add part.sh
 check test -z "$(git -C "$finish_wt" diff --name-only --diff-filter=U)"
+# The staged resolution is not in the way; a dirty path that is not the
+# artifact still is, and is still named.
+printf 'wip\n' >"$finish_wt/notes.txt"
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no reason=dirty'
+check contains "$out" 'files=notes.txt'
+rm -f "$finish_wt/notes.txt"
 cat "$finish_wt/part.sh" >"$finish_wt/spawn-freebuff-agent"
 check contains "$(git -C "$finish_wt" status --porcelain)" 'spawn-freebuff-agent'
 rebase_run t178-finish

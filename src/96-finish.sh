@@ -643,10 +643,22 @@ rebase_reset() {
 }
 
 rebase_dirty_paths() {
-    # rebase_dirty_paths WORKTREE -> every path git reports as changed, one
-    # per line, with the porcelain status columns dropped. A rename keeps the
-    # `old -> new` form: the names are what a reviewer needs, not a pair.
+    # rebase_dirty_paths WORKTREE -> every path with a change of any kind, the
+    # index included, one per line, porcelain status columns dropped. A fresh
+    # `git rebase` refuses a staged change too: it is work outside the commits.
+    # A rename keeps the `old -> new` form: the names are what a reviewer
+    # needs, not a parsed pair.
     git -C "$1" status --porcelain 2>/dev/null | sed 's/^...//' || true
+}
+
+rebase_worktree_paths() {
+    # rebase_worktree_paths WORKTREE -> the unstaged changes and untracked
+    # files, one per line. This is what `git rebase --continue` refuses over
+    # and what the artifact is among: while a rebase is stopped, the staged
+    # paths are the resolved conflicts the next commit carries, so they are
+    # not in the way (#325).
+    git -C "$1" diff --name-only 2>/dev/null || true
+    git -C "$1" ls-files --others --exclude-standard 2>/dev/null || true
 }
 
 rebase_unmerged() {
@@ -684,20 +696,27 @@ rebase_artifact_path() {
 }
 
 rebase_clear_artifact() {
-    # rebase_clear_artifact WORKTREE -> 0 when every dirty path is the built
-    # artifact, which is then put back to the index's copy; 1 with the other
-    # paths in $REBASE_FILES. Dropping it costs nothing, because the rebuild
-    # after the replay writes it from src/ again; keeping it is what made
-    # `git rebase --continue` refuse a tree with no conflict left (#325).
-    local wt=$1 artifact path rest=''
+    # rebase_clear_artifact WORKTREE [all|worktree] -> 0 when the artifact is
+    # the only path in the way, and it is then put back to the commit's copy;
+    # 1 with the other paths in $REBASE_FILES. Dropping it costs nothing,
+    # because the rebuild after the replay writes it from src/ again; keeping
+    # it is what made `git rebase --continue` refuse a tree with no conflict
+    # left (#325). The mode picks what "in the way" means: `all` before a
+    # replay, staged paths included, or `worktree` while one is stopped.
+    local wt=$1 mode=${2:-all} artifact paths path rest='' dirty=''
     artifact=$(rebase_artifact_path "$wt")
+    if [ "$mode" = worktree ]; then
+        paths=$(rebase_worktree_paths "$wt")
+    else
+        paths=$(rebase_dirty_paths "$wt")
+    fi
     while IFS= read -r path; do
         [ -n "$path" ] || continue
         if [ -n "$artifact" ] && [ "$path" = "$artifact" ]; then
             continue
         fi
         rest+="${rest:+$'\n'}$path"
-    done <<<"$(rebase_dirty_paths "$wt")"
+    done <<<"$paths"
     if [ -n "$rest" ]; then
         REBASE_FILES=$rest
         return 1
@@ -705,8 +724,14 @@ rebase_clear_artifact() {
     if [ -z "$artifact" ]; then
         return 0
     fi
-    [ -n "$(rebase_dirty_paths "$wt")" ] || return 0
+    dirty=$(git -C "$wt" status --porcelain -- "$artifact" 2>/dev/null || true)
+    [ -n "$dirty" ] || return 0
     if git -C "$wt" ls-files --error-unmatch -- "$artifact" >/dev/null 2>&1; then
+        # A staged copy blocks the replay start just as the worktree copy
+        # blocks a continue, and both are regenerated from src/ after it.
+        if [ "$mode" = all ]; then
+            git -C "$wt" reset -q HEAD -- "$artifact" 2>/dev/null || true
+        fi
         git -C "$wt" checkout -- "$artifact" 2>/dev/null || true
     else
         rm -f "$wt/$artifact"
@@ -846,7 +871,7 @@ rebase() {
                 note "hint=resolve the conflict in $wt, git add the files, then run rebase $name again"
             return 2
         fi
-        if ! rebase_clear_artifact "$wt"; then
+        if ! rebase_clear_artifact "$wt" worktree; then
             REBASE_RESULT=no
             REBASE_REASON=dirty
             rebase_emit "$json" "$name" "$branch" "$base_name" ''
@@ -872,7 +897,7 @@ rebase() {
     else
         # The artifact is the one thing a rebase may drop on its own; anything
         # else dirty is real work and is named rather than overwritten.
-        if ! rebase_clear_artifact "$wt"; then
+        if ! rebase_clear_artifact "$wt" all; then
             REBASE_RESULT=no
             REBASE_REASON=dirty
             rebase_emit "$json" "$name" "$branch" "$base_name" ''
