@@ -211,7 +211,7 @@ change this table too. A part the table does not name is `pair`.
 | `40-wakelock.sh` | `lifecycle-sessions` |
 | `50-refusal.sh` | `brief-refusals hours model-choice` |
 | `60-json.sh` | `cli-json snapshot-gui wait-actions` |
-| `70-evidence.sh` | `state-evidence queue` |
+| `70-evidence.sh` | `state-evidence queue recovery` |
 | `75-brief.sh` | `readiness-submission brief-refusals` |
 | `78-picker.sh` | `model-choice` |
 | `79-model-key.sh` | `model-choice` |
