@@ -1713,7 +1713,7 @@ preflight() {
             preflight_die "${missing%% *}"
         fi
         if [ -n "$fb_timeout" ]; then
-            die "start: freebuff at $fb_path did not answer --version in ${fb_timeout}s; set FREEBUFF_BIN to a client that runs (see docs/termux.md)"
+            die "start: freebuff at $fb_path did not answer --version in ${fb_timeout}s; a busy machine can need longer, so raise it with FREEBUFF_PREFLIGHT_TIMEOUT=N (or point FREEBUFF_BIN at another client; see docs/termux.md)"
         fi
         die "start: freebuff at $fb_path exits $fb_rc, so it cannot run (a glibc binary on bionic Termux reports its missing loader this way); set FREEBUFF_BIN to a runnable client (see docs/termux.md)"
     fi

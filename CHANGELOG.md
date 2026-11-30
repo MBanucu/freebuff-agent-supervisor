@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A preflight timeout names the knob that fixes it: the probe gives a busy
+  machine `FREEBUFF_PREFLIGHT_TIMEOUT=N` (default 5 seconds) instead of
+  pointing at `FREEBUFF_BIN`, which cannot help when the client is fine and
+  only slow, and the test asserts the message says so (#327).
+
 - `.agent-result` can carry the PR's check verdict: `checks=pass|fail|pending`,
   written after `gh pr checks` rather than right after `gh pr create`, plus
   `checks_job=<the failing job>` when one failed. `status` prints both and

@@ -85,6 +85,9 @@ out=$(FREEBUFF_PREFLIGHT_TIMEOUT=1 FREEBUFF_BIN="$TMP/bin/freebuff-hang" \
     bash "$TOOL" --root "$REPO" start --issue 97 --name test-hang \
     --branch test/hang --title T --url U 2>&1) || true
 check contains "$out" 'preflight=freebuff error=timeout'
+# The timeout names the knob that fixes it: a busy machine slows the version
+# probe, and pointing FREEBUFF_BIN at the same client cannot help (#327).
+check contains "$out" 'FREEBUFF_PREFLIGHT_TIMEOUT'
 check test ! -e "$REPO/.worktrees/test-hang"
 
 # gh is optional: a miss is reported, not fatal, because the run can still be
