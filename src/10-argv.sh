@@ -89,6 +89,11 @@ HOURS_OVERLAY_RE='Not enough hours'
 # classifier names it `released` so a stuck wave is visible without reading
 # the pane (#177).
 RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+# The model picker is a full-screen frame with its own aid line. No composer
+# and no busy marker is drawn behind it, so a rule that only knows those two
+# calls an open picker `unknown`; it accepts navigation keys and nothing else
+# (#257).
+PICKER_RE='↑↓ choose model'
 # How a `watch --retry-released` attempt works: one Enter, then a bounded
 # proof that the overlay is gone and a turn (or a fresh idle prompt) is back.
 # A retry never types into another overlay, and the attempts are bounded so a
