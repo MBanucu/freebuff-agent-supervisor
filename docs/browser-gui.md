@@ -51,6 +51,32 @@ buttons that only pretend to act. `gui --snapshot` never receives a form
 nonce, so a static file has no forms at all; only `gui --serve` adds them (see
 below), because only a server can check the nonce back.
 
+### The phases
+
+`/` runs one `sessions` read over every worktree, so on a phone it waits for
+the slowest field of the last row: 95 s idle and 140.5 s with four agents
+running at 86 worktrees. The phased page splits that same read by what a field
+costs, not by how the card looks (#239): phase 1 is file reads only, phase 2 is
+the local runtime, and phase 3 is the network plus the one expensive git call.
+
+| field | phase | where it comes from | cost measured on the phone |
+| --- | --- | --- | --- |
+| `name`, `worktree`, `result`, `slot`, `task`, `generation` | 1 | `.worktrees/*`, `.agent-result`, the slot record | file reads, ms |
+| `hours` | 1, upgraded in 2 | the `.supervisor-hours` tail, then the live pane | one file read |
+| `branch` | 2 | `.git/worktrees/<dir>/HEAD`, in the table's one pass (#230) | 86 heads = 2.5 s total |
+| `model`, `watcher`, `wake_lock` | 2 | the launch log and the marker files, in that same pass | a few greps per row |
+| `state`, `idle_seconds`, `finished`, `warm` | 2 | `tmux list-sessions`, one `capture-pane` per **live** row | has-session 1.4 s, pane per live row |
+| `pr` | 3 | one `gh pr list` for every branch | ~1 s, network |
+| `hour` window, account hours | 3 | the account API | network |
+| `stalled` | 3 | one `git status --short` per idle stop | 0.94 s each |
+
+`name`, `worktree` and `result` are read from files, and a stopped row's
+`state` is its `.agent-result`, so the phase-2 work scales with the running
+sessions and not with the 86 worktrees. `sessions --json-lines --phases 1`
+runs that first group only and calls no git, `gh` or tmux; `--phases 2,3`
+reads the rest and emits one patch per field. The wire format is in
+[machine-readable output](machine-readable-output.md).
+
 ### The progressive card
 
 `gui --snapshot FILE --progressive` renders the same cards from
@@ -59,8 +85,8 @@ phase-2/3 value as an empty cell so a patch can fill it without a reload: the
 `<article>` carries `data-name="NAME"` and each slow cell carries
 `data-field="NAME:FIELD"`. The default path is untouched — without the flag
 the page is byte for byte the one above, and no snapshot ever carries a
-`<script>` or a `script-src` allowance; only the `/live` route (see the
-phased-page roadmap, #239) may serve a script.
+`<script>` or a `script-src` allowance; only the `/live` route (see
+[the live page](#the-live-page)) may serve a script.
 
 | cell | field | phase | source |
 | --- | --- | --- | --- |
@@ -141,10 +167,21 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
 route renders `gui --snapshot --progressive` instead: `sessions --json-lines
 --phases 1` — files only, no git, `gh` or tmux — with every slow value left
 as an empty `data-field="NAME:FIELD"` cell in a `data-name="NAME"` article.
-The served page is that skeleton plus exactly one
-`<script src="/live.js"></script>`, and `/live` is the only route that
-carries a script: its CSP appends `script-src 'self'`, while `/` and every
-other response keep the policy above and no script at all.
+The promise is **first paint from phase 1**: every card is on screen once the
+file-only read lands (about 2 s at 86 worktrees on the phone), and each slow
+field then appears in its own cell as its patch arrives — no reload, no
+second page and no second source of state. The served page is that skeleton
+plus exactly one `<script src="/live.js"></script>`, and `/live` is the only
+route that carries a script: its CSP appends `script-src 'self'`, while `/`
+and every other response keep the policy above, no `script-src` and no script
+at all.
+
+The page shows no `filled N/M` counter: the skeleton does not know how many
+patches are still coming, and a cell that is still empty simply has not been
+read yet. The skeleton never reflows, so a reader can still tell "not read
+yet" from "no such row". The only line `live.js` adds is a failure note under
+the header (`the slow read stopped: ...`) when the stream ends early; the
+phase-1 values stay on screen and no painted card is blanked.
 
 `GET /live.js` serves `gui/live.js`, the patcher next to `gui/server.py`, as
 `text/javascript` with `no-store`. It holds no state and fetches nothing but

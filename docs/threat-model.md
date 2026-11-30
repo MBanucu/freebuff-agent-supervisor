@@ -95,6 +95,39 @@ suite asserts it on the wire. The static `--snapshot` page keeps its narrower
 `<meta>` policy, because a file opened over `file://` has no headers; where
 both apply the two policies agree, so the intersection changes nothing.
 
+### Why `/live` may run one script
+
+The `script-src 'self'` on `/live` admits exactly one file: `gui/live.js`, which
+this server reads from its own directory, serves with `text/javascript` and
+`no-store`, and references with one tag it wrote itself. That is the difference
+between an asset the server ships and injected markup: `gui/page.css` is the
+same kind of thing, and neither can be supplied by a request, a pane capture, a
+branch name or a PR URL. Nothing a reader or a token holder controls becomes a
+script URL, because no value is ever interpolated into the tag and `'self'`
+admits no other origin. Inline script and `eval` remain blocked — there is no
+`unsafe-inline` and no `unsafe-eval` for script, and the page's only inline
+block is still `<style>` — and `/`, every `--snapshot` file and every other
+route carry neither the tag nor the allowance.
+
+Injected markup is different in kind from that asset: it is text the page did
+not write, and the browser cannot tell a card's value from the page's own tags.
+The CSP's job there is to make the question moot — no script may run, so markup
+that slips past escaping has nothing to execute — but the first line of defence
+has not moved: every rendered value is still HTML-escaped, and escaping is what
+decides what is markup. `live.js` does not weaken that: it writes each patch
+with `textContent` (and builds the one `pr` link with `createElement`), so a
+patched value is text even when it contains a tag.
+
+The limits are the token's, not the script's. `live.js` reads `/api/live` and
+fills cells; both that stream and the endpoints behind it are the same
+authenticated reads a token holder could make with curl, so the script grants
+nothing a holder did not already have. It adds no mutation — `/live` is a GET,
+so `--read-only` keeps its meaning and every POST keeps its nonce, `Origin` and
+token checks — and it computes nothing: the CLI stays the only source of state.
+A foreign page still cannot frame the dashboard (`frame-ancestors 'none'` and
+`X-Frame-Options: DENY`) or read its body, and a `Host` it does not serve is
+still `421`, so the same-origin script is not a way in for a rebinding name.
+
 ### Host validation and DNS rebinding
 
 The server answers only the names it serves: `127.0.0.1`, `localhost` and
