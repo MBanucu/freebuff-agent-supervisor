@@ -157,6 +157,84 @@ for served, printed in zip(api, cli):
 PY
 }
 
+# The slow fields the progressive card leaves a cell for, one per phase-2/3
+# value it shows (#241). A patch fills one; until then the cell is empty.
+skeleton_ok() {
+    # skeleton_ok PAGE: every card carries exactly one data-field cell per
+    # slow field, and every one of those cells is empty. A patch has somewhere
+    # to land, and no value the phase-1 read never had is already on the page.
+    python3 - "$1" <<'PY'
+import re
+import sys
+
+SLOW = ("state", "idle", "phrase", "watcher", "branch", "model",
+        "model_hours", "pr")
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    page = handle.read()
+cards = re.findall(
+    r'<article class="card[^"]*" data-name="([^"]*)">(.*?)</article>',
+    page, re.S)
+assert cards, "the skeleton has no card"
+for name, card in cards:
+    for field in SLOW:
+        pattern = re.compile(
+            r'<(\w+)[^>]*\bdata-field="%s:%s"[^>]*>(.*?)</\1>'
+            % (re.escape(name), field), re.S)
+        cells = pattern.findall(card)
+        assert len(cells) == 1, (name, field, len(cells))
+        assert cells[0][1] == "", (name, field, cells[0][1])
+PY
+}
+
+patches_follow() {
+    # patches_follow PAGE STREAM: every patch names a row the page already
+    # carries, so the fill-in lands on a card the skeleton painted instead of
+    # inventing one.
+    python3 - "$1" "$2" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    page = handle.read()
+cards = set(re.findall(r'<article class="card[^"]*" data-name="([^"]*)"',
+                       page))
+assert cards, "the skeleton has no card"
+with open(sys.argv[2], encoding="utf-8") as handle:
+    stream = handle.read()
+patches = [json.loads(line) for line in stream.splitlines() if line.strip()]
+patches = [message for message in patches
+           if message.get("type") == "patch"]
+assert patches, "the stream has no patch"
+for message in patches:
+    assert message.get("name") in cards, message.get("name")
+PY
+}
+
+patch_value() {
+    # patch_value STREAM NAME FIELD: the one patch's value, printed as text.
+    # A JSON string comes back bare, so a branch of markup can be compared
+    # with the fixture without the string's quoting standing in the way.
+    python3 - "$1" "$2" "$3" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    stream = handle.read()
+values = [message.get("value")
+          for message in map(json.loads,
+                             [line for line in stream.splitlines()
+                              if line.strip()])
+          if message.get("type") == "patch"
+          and message.get("name") == sys.argv[2]
+          and message.get("field") == sys.argv[3]]
+assert len(values) == 1, (sys.argv[2], sys.argv[3], len(values))
+value = values[0]
+sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
+PY
+}
+
 bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
@@ -305,6 +383,9 @@ check contains "$(cat "$TMP/live.js")" 'data-field'
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
     "$base/live.js" || true)
 check test "$code" = 401
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    "$base/live" || true)
+check test "$code" = 401
 
 # 401 without a token, and with the wrong one.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
@@ -326,6 +407,45 @@ code=$(curl -sS --max-time 10 -o /dev/null -D "$TMP/h404" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" \
     "$base/api/session/nope/pane" || true)
 check test "$code" = 404
+
+# ---- the phased contract: phase 1 is silent, the cells are empty, and the
+# ---- stream only fills rows the page already carries (#242, #245) ----
+# `/live` is `sessions --json-lines --phases 1` through the skeleton renderer,
+# so the read behind the first paint may reach neither tmux nor gh. A full
+# read of the same inventory does both, so two empty logs are the contract and
+# not a coincidence of this fixture.
+: >"$GH_LOG"
+: >"$FAKE_DIR/tmux.log"
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/phase1.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$base/live" || true)
+check test "$code" = 200
+check test ! -s "$GH_LOG"
+check test ! -s "$FAKE_DIR/tmux.log"
+# A session with no worktree is only there for the read that asks tmux, so it
+# is absent from the skeleton and present on the full page below.
+check test "$(grep -cF 'data-name="ghost"' "$TMP/phase1.html" || true)" = 0
+check test "$(grep -c '<article' "$TMP/phase1.html" || true)" = 1
+# One empty cell per slow field per card, and a phase-1 card still has its
+# worktree value, so the split is the phase and not a missing field.
+check skeleton_ok "$TMP/phase1.html"
+check contains "$(cat "$TMP/phase1.html")" '<dt>worktree</dt><dd>yes</dd>'
+# The same inventory, fully read: the values are written and no cell is left
+# for a patch, because this page is not the one that gets patched.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/phase3.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$base/" || true)
+check test "$code" = 200
+check test "$(grep -cF 'data-field=' "$TMP/phase3.html" || true)" = 0
+check contains "$(cat "$TMP/phase3.html")" \
+    '<dt>branch</dt><dd><code>test/999</code></dd>'
+check contains "$(cat "$TMP/phase3.html")" '<dt>worktree</dt><dd>yes</dd>'
+# A snapshot of the same inventory is a file, not a route: its renderer never
+# emits a script and its meta policy never allows one, so the strict page is
+# still the default and `/live` is the only exception.
+if bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/fence.html" --no-gh \
+    >"$TMP/fence.out" 2>&1; then fence_rc=0; else fence_rc=$?; fi
+check test "$fence_rc" = 0
+check test "$(grep -c '<script' "$TMP/fence.html" || true)" = 0
+check test "$(grep -c 'script-src' "$TMP/fence.html" || true)" = 0
 
 # ---- the headers and the Host check, on the wire ----
 # The page is interactive now, so the CSP travels as a header (a meta tag
@@ -1171,6 +1291,15 @@ start_server stream || true
 START_TOOL="$TOOL"
 stream_base=$SERVER_BASE
 check test -n "$SERVER_PID"
+# The skeleton is served before the stream starts, and its phase-1 read is
+# the real one (the guard only paces `--phases 2,3`), so every patch has a
+# row to land on rather than a card it would have to invent.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/stream-skeleton.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$stream_base/live" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/stream-skeleton.html")" 'data-name="test-999"'
+check skeleton_ok "$TMP/stream-skeleton.html"
 read -r live_ttfb live_secs <<<"$(curl -sS --max-time 30 \
     -o "$TMP/stream.ndjson" -D "$TMP/stream.headers" \
     -w '%{time_starttransfer} %{time_total}' \
@@ -1185,6 +1314,10 @@ check contains "$(sed -n '2p' "$TMP/stream.ndjson")" '"field": "state"'
 check contains "$(sed -n '3p' "$TMP/stream.ndjson")" '"type": "done"'
 check test "$(awk -v first="$live_ttfb" -v all="$live_secs" \
     'BEGIN { print (first + 0.5 < all) ? 1 : 0 }')" = 1
+# Every patch names a row the skeleton already carries, and the branch patch
+# carries the value phase 1 left out.
+check patches_follow "$TMP/stream-skeleton.html" "$TMP/stream.ndjson"
+check test "$(patch_value "$TMP/stream.ndjson" test-999 branch)" = test/999
 check stop_server "$SERVER_PID" "$stream_base"
 
 # A stream that overruns RENDER_TIMEOUT ends with the error line the page can
@@ -1225,6 +1358,63 @@ check test "$code" = 500
 check json_ok "$(cat "$TMP/nolive.json")"
 check contains "$(cat "$TMP/nolive.json")" "$nolive_tool/gui/live.js"
 check stop_server "$SERVER_PID" "$nolive_base"
+
+# ---- a branch of markup is text on every path that carries it (#245) ----
+# The branch is read from the worktree's gitdir HEAD file (#230), and a git
+# ref name may not carry spaces, so the crafted value goes in through the file
+# the read trusts: a branch that would be an <img> tag if anything ever wrote
+# it as HTML. Nothing here starts a browser; the proof is the escaped text on
+# the full page, the empty cell on the skeleton, and the patcher's own text
+# assignment for the stream that fills it.
+MARKUP_BRANCH='<img src=x onerror=alert(1)>'
+gitdir=$(sed -n 's/^gitdir: //p' "$WT/.git")
+check test -f "$gitdir/HEAD"
+head_saved=$(cat "$gitdir/HEAD")
+printf 'ref: refs/heads/%s\n' "$MARKUP_BRANCH" >"$gitdir/HEAD"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+start_server markup || true
+markup_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+# The skeleton does not carry the slow value at all: the branch is an empty
+# code cell, and the tag is nowhere on the page.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/markup-live.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$markup_base/live" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/markup-live.html")" \
+    '<code data-field="test-999:branch"></code>'
+check test "$(grep -cF '<img' "$TMP/markup-live.html" || true)" = 0
+# The full page writes the same value escaped, so the characters are the
+# branch and the page has no tag to run.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/markup-page.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$markup_base/" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/markup-page.html")" \
+    '&lt;img src=x onerror=alert(1)&gt;'
+check test "$(grep -cF '<img' "$TMP/markup-page.html" || true)" = 0
+# The fill-in is data on the wire: the line parses as one JSON object and its
+# branch value is the string, which is what live.js sets with textContent.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/markup.ndjson" \
+    -D "$TMP/markup.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$markup_base/api/live" || true)
+check test "$code" = 200
+check header_is "$TMP/markup.headers" Content-Type application/x-ndjson
+check test "$(patch_value "$TMP/markup.ndjson" test-999 branch)" = \
+    "$MARKUP_BRANCH"
+bad=0
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    json_ok "$line" || bad=$((bad + 1))
+done <"$TMP/markup.ndjson"
+check test "$bad" = 0
+check test "$(grep -c 'innerHTML' "$TMP/live.js" || true)" = 0
+check contains "$(cat "$TMP/live.js")" 'textContent'
+# The crafted HEAD was only the fixture: the checkout is the test branch again
+# for whatever reads it next.
+printf '%s\n' "$head_saved" >"$gitdir/HEAD"
+check test "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = test/999
+check stop_server "$SERVER_PID" "$markup_base"
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2
