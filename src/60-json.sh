@@ -1,52 +1,84 @@
 # ---- escaping and JSON ----
 # The escapers and emitters: JSON strings and numbers, HTML text, page
 # classes, action forms and the JSON PR array.
-json_str() {
-    # json_str STRING -> a quoted JSON string. Session names are already
+json_str_into() {
+    # json_str_into VAR STRING -> VAR gets the quoted JSON string json_str
+    # returns, without the subshell `$(json_str ...)` costs. The row loops
+    # escape every field of every row, and on a large worktree set one fork
+    # per field is the whole cost of a read (#229). Session names are already
     # restricted by valid_name, so only values need escaping: a pane carries
     # tabs, newlines and CR from tmux, and prose may carry quotes and
     # backslashes. This is not a general JSON writer, only a string escaper for
     # values this tool produces. Byte-wise in the C locale so a multibyte glyph
     # is re-emitted unchanged instead of being split.
-    local s=${1-} out='' c i
+    local __dest=${1:?} s=${2-} buf='' c i
     local LC_ALL=C
     for ((i = 0; i < ${#s}; i++)); do
         c=${s:i:1}
         case "$c" in
-            '\') out+='\\' ;;
-            '"') out+='\"' ;;
-            $'\n') out+='\n' ;;
-            $'\r') out+='\r' ;;
-            $'\t') out+='\t' ;;
-            $'\b') out+='\b' ;;
-            $'\f') out+='\f' ;;
+            '\') buf+='\\' ;;
+            '"') buf+='\"' ;;
+            $'\n') buf+='\n' ;;
+            $'\r') buf+='\r' ;;
+            $'\t') buf+='\t' ;;
+            $'\b') buf+='\b' ;;
+            $'\f') buf+='\f' ;;
             [[:cntrl:]])
                 printf -v c '\\u%04x' "'$c"
-                out+=$c
+                buf+=$c
                 ;;
-            *) out+=$c ;;
+            *) buf+=$c ;;
         esac
     done
-    printf '"%s"' "$out"
+    # The buffer is not named after the destination: a wrapper that passes its
+    # own `out` must not have it shadowed by this function's local (#229).
+    printf -v "$__dest" '"%s"' "$buf"
+}
+
+json_str() {
+    # json_str STRING -> a quoted JSON string (json_str_into VAR STRING sets a
+    # variable without a subshell, which is how a row loop calls it).
+    local out
+    json_str_into out "${1-}"
+    printf '%s' "$out"
+}
+
+json_nullable_str_into() {
+    # json_nullable_str_into VAR VALUE -> VAR gets `"value"`, or null for
+    # empty and for the `-` placeholder the human views print for "not
+    # applicable".
+    local __dest=${1:?} value=${2-}
+    if [ -n "$value" ] && [ "$value" != '-' ]; then
+        json_str_into "$__dest" "$value"
+    else
+        printf -v "$__dest" '%s' null
+    fi
 }
 
 json_nullable_str() {
     # json_nullable_str VALUE -> "value", or null for empty and for the `-`
     # placeholder the human views print for "not applicable"
-    if [ -n "${1:-}" ] && [ "$1" != '-' ]; then
-        json_str "$1"
+    local out
+    json_nullable_str_into out "${1-}"
+    printf '%s' "$out"
+}
+
+json_nullable_num_into() {
+    # json_nullable_num_into VAR VALUE -> VAR gets a bare number, or null when
+    # it is not one.
+    local __dest=${1:?} value=${2-}
+    if is_num "$value"; then
+        printf -v "$__dest" '%s' "$value"
     else
-        printf 'null'
+        printf -v "$__dest" '%s' null
     fi
 }
 
 json_nullable_num() {
     # json_nullable_num VALUE -> a bare number, or null when it is not one
-    if is_num "${1:-}"; then
-        printf '%s' "$1"
-    else
-        printf 'null'
-    fi
+    local out
+    json_nullable_num_into out "${1-}"
+    printf '%s' "$out"
 }
 
 html_escape() {
@@ -180,24 +212,37 @@ pr_json_array() {
     printf ']'
 }
 
-hour_window_json() {
-    # hour_window_json -> the `hour` object sessions and status share (#129).
-    # `local` is the tool's own record when there is one, so an account window
-    # that disagrees with it is visible beside it instead of replacing it.
-    local local_json=null disagree=false
+hour_window_json_into() {
+    # hour_window_json_into VAR -> VAR gets the `hour` object sessions and
+    # status share (#129). `local` is the tool's own record when there is one,
+    # so an account window that disagrees with it is visible beside it instead
+    # of replacing it. The fields are escaped into variables: a row loop that
+    # asked for this object through `$(hour_window_json)` paid a fork per row
+    # for it (#229).
+    local __dest=${1:?} local_json=null disagree=false
+    local start_json ends_json remaining_json state_json source_json
     if [ -n "$HOUR_LOCAL_ENDS_AT" ]; then
-        local_json=$(printf '{"started_at": %s, "ends_at": %s}' \
-            "$(json_nullable_str "$HOUR_LOCAL_STARTED_AT")" \
-            "$(json_nullable_str "$HOUR_LOCAL_ENDS_AT")")
+        json_nullable_str_into start_json "$HOUR_LOCAL_STARTED_AT"
+        json_nullable_str_into ends_json "$HOUR_LOCAL_ENDS_AT"
+        printf -v local_json '{"started_at": %s, "ends_at": %s}' \
+            "$start_json" "$ends_json"
     fi
     [ "$HOUR_DISAGREE" = 0 ] || disagree=true
-    printf '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
-        "$(json_nullable_str "$HOUR_STARTED_AT")" \
-        "$(json_nullable_str "$HOUR_ENDS_AT")" \
-        "$(json_nullable_num "$HOUR_REMAINING")" \
-        "$(json_str "$HOUR_STATE")" \
-        "$(json_nullable_str "$HOUR_SOURCE")" \
-        "$local_json" "$disagree"
+    json_nullable_str_into start_json "$HOUR_STARTED_AT"
+    json_nullable_str_into ends_json "$HOUR_ENDS_AT"
+    json_nullable_num_into remaining_json "$HOUR_REMAINING"
+    json_str_into state_json "$HOUR_STATE"
+    json_nullable_str_into source_json "$HOUR_SOURCE"
+    printf -v "$__dest" '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
+        "$start_json" "$ends_json" "$remaining_json" "$state_json" \
+        "$source_json" "$local_json" "$disagree"
+}
+
+hour_window_json() {
+    # hour_window_json -> the `hour` object sessions and status share (#129).
+    local out
+    hour_window_json_into out
+    printf '%s' "$out"
 }
 
 hour_reuse_json() {
