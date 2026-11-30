@@ -134,6 +134,8 @@
 #     rebase_reset, rebase_dirty_paths, rebase_worktree_paths, rebase_unmerged
 #     rebase_running, rebase_artifact_path, rebase_clear_artifact
 #     rebase_issue, rebase_emit, rebase
+#   land [src/96-finish.sh]
+#     land_reset, land_emit, land_stop, land_pr_view, land
 #   the slot pool [src/97-pool.sh]
 #     slot_record_path, slot_is, slot_field, slot_task_name
 #     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner

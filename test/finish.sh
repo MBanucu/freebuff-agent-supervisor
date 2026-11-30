@@ -537,3 +537,161 @@ check test "$rc" -eq 1
 rebase_run no-such-worktree
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" 'no worktree at'
+
+# ---- land: stop, rebase, push, wait, merge, rebuild the root, close (#341) ----
+
+land_run() {
+    # land_run ARGS... -> the tool's status in $rc, stdout in $out and stderr
+    # in $finish_err.
+    if out=$(bash "$TOOL" --root "$finish_root" land "$@" 2>"$finish_err"); then
+        rc=0
+    else
+        rc=$?
+    fi
+}
+
+land_setup() {
+    # land_setup -> the finish fixture plus the two things land needs: a bare
+    # remote the root checkout can fetch from (land fast-forwards the root),
+    # and an open PR whose view and checks are green by default. The defaults
+    # live in test/lib.sh's fake gh, so a test only writes the file when it
+    # stages a refusal.
+    finish_setup
+    git -C "$finish_root" remote set-url origin "$finish_remote"
+    printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
+    : >"$FAKE_GH_PR_VIEW"
+    : >"$FAKE_GH_CHECKS"
+    : >"$GH_LOG"
+}
+
+land_pr() {
+    # land_pr NUMBER -> the open PR `gh pr list` answers for the branch.
+    printf '%s\thttps://example.test/pr/%s\n' "$1" "$1" >"$FAKE_GH_PR_LIST"
+}
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'pr=7'
+check contains "$out" 'issue=178'
+check contains "$out" 'build=ok'
+check contains "$out" 'stopped=no'
+check test ! -s "$finish_err"
+# The merge subject carries the title once, the issue once and the PR once.
+check grep -q -- 'pr merge 7 .*--squash --delete-branch=false --subject feat: branch work (#178) (#7)' "$GH_LOG"
+check grep -q -- 'issue close 178 .*--reason completed' "$GH_LOG"
+# The branch was pushed at the head land built, and it is on top of main.
+check test "$(git --git-dir="$finish_remote" rev-parse refs/heads/feat/178-finish)" = \
+    "$(git -C "$finish_wt" rev-parse HEAD)"
+check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+
+# ---- land: pending checks are waited out, then refused as checks-pending ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf '2\t0\t1\t3\n' >"$FAKE_GH_CHECKS"
+land_run t178-finish --wait 0
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=checks-pending'
+check contains "$out" 'pr=7'
+check contains "$out" 'pending=2'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+check test -z "$(grep 'issue close' "$GH_LOG" || true)"
+
+# ---- land: a failing check refuses with the count ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf '0\t1\t2\t3\n' >"$FAKE_GH_CHECKS"
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=checks-failed'
+check contains "$out" 'checks=3 checks_failed=1'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# ---- land: a behind PR is refused, and a draft is readied before the merge ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'false\tBEHIND\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=behind'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'true\tCLEAN\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check grep -q -- 'pr ready 7' "$GH_LOG"
+check grep -q -- 'pr merge 7' "$GH_LOG"
+
+# ---- land: a live session is stopped first, not a refusal ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+fake_session t178-finish "$IDLE_PANE"
+land_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'stopped=yes'
+fake_clear
+
+# ---- land: no PR, and a rebase conflict, are named refusals ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+: >"$FAKE_GH_PR_LIST"
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=no-pr'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+land_setup
+printf 'branch side\n' >"$finish_wt/part.sh"
+git -C "$finish_wt" add part.sh
+git -C "$finish_wt" commit -qm 'fix: branch changes the source'
+rebase_main_moves_file part.sh 'main side'
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=conflict'
+check contains "$out" 'files=part.sh'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# ---- land --json and argument handling ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_run t178-finish --json
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"land": "merged"'
+check contains "$out" '"name": "t178-finish"'
+check contains "$out" '"branch": "feat/178-finish"'
+check contains "$out" '"pr": "7"'
+check contains "$out" '"issue": "178"'
+check contains "$out" '"build": "ok"'
+check contains "$out" '"stopped": "no"'
+check contains "$out" '"reason": null'
+check contains "$out" '"checks": 3'
+
+check contains "$(bash "$TOOL" --help 2>&1)" 'land NAME [--wait SECONDS]'
+if out=$(bash "$TOOL" --root "$finish_root" land 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'NAME is required'
+land_run t178-finish --bogus
+check test "$rc" -eq 1
+land_run no-such-worktree
+check test "$rc" -eq 1
+check contains "$(cat "$finish_err")" 'no worktree at'

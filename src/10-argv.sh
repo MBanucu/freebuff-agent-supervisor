@@ -1115,6 +1115,23 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-build    skip the rebuild and its --check
       --json        emit one JSON object instead of the key=value line
 
+  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--json]
+      Land a green PR without the seven hand steps: stop NAME when its session
+      is still live, rebase onto the base, push the branch, wait for the PR's
+      checks, ready it when it is a draft, squash-merge it with the
+      `type: sentence (#issue) (#PR)` subject, fast-forward the root checkout
+      and run ./build.sh there, then close the issue with `gh issue close`
+      (a squash subject does not close anything). The PR is found from the
+      worktree's branch, so a wrong number cannot merge someone else's work.
+            Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
+      `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
+      `checks-failed`, `checks-pending`, `conflict`, `push`, `merge`) and
+      `pr=N`. A failure after the merge is `land=partial` with the step that
+      is left (`root`, `build` or `close`), because a merge cannot be undone.
+      --wait SECONDS  how long to wait for pending checks (default: 1800)
+      --base REF      the ref to replay onto (default: the brief's base, main)
+      --json          emit one JSON object instead of the key=value line
+
   spawn-freebuff-agent pool add [--slots N] [--base REF] [--issue N]
                                 [--name SLOT] [--dry-run] [--json]
       Create N long-lived slot worktrees at .worktrees/slot-1..N, detached at

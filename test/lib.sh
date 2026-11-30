@@ -384,9 +384,36 @@ case " ${1:-} ${2:-} " in
         # The issue status update is an `api -X PATCH` call (#334); like the
         # mutations above it answers nothing and is asserted through GH_LOG.
         ;;
-    ' issue edit '|' issue comment '|' label create ')
+    ' issue edit '|' issue comment '|' label create '|' issue close '|' pr ready '|' pr merge ')
         # Mutations answer nothing. A test asserts the argv it logged, not the
         # output it invented.
+        ;;
+    ' pr view ')
+        # What `land` reads before a merge (#341): the draft flag, the merge
+        # state and the title, in the `--jq` shape land asks for. $FAKE_GH_PR_VIEW
+        # holds that one line; the default is a green, non-draft PR whose title
+        # is the branch's own.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        if [ -s "${FAKE_GH_PR_VIEW:-/nonexistent}" ]; then
+            cat "$FAKE_GH_PR_VIEW"
+        else
+            printf 'false\tCLEAN\tfeat: branch work (#178)\n'
+        fi
+        ;;
+    ' pr checks ')
+        # The bucket counts land asks `--jq` to compose: pending, failed,
+        # passed and total, tab-separated. A test writes $FAKE_GH_CHECKS to
+        # stage pending checks; the default is three passing checks.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        if [ -s "${FAKE_GH_CHECKS:-/nonexistent}" ]; then
+            cat "$FAKE_GH_CHECKS"
+        else
+            printf '0\t0\t3\t3\n'
+        fi
         ;;
     ' pr list ')
         # The open PR a branch already has, opt-in through $FAKE_GH_PR_LIST, so
@@ -424,6 +451,12 @@ export FAKE_GH_FAIL="$TMP/gh-fail"
 : >"$TMP/gh-pr-list"
 export FAKE_GH_PR_LIST="$TMP/gh-pr-list"
 export FAKE_GH_PR_URL="https://example.test/pr/1"
+# The `land` reads (#341): the PR's view line and its check buckets, both
+# opt-in files so an area that never lands is no worse off.
+: >"$TMP/gh-pr-view"
+export FAKE_GH_PR_VIEW="$TMP/gh-pr-view"
+: >"$TMP/gh-checks"
+export FAKE_GH_CHECKS="$TMP/gh-checks"
 
 # ---- fake curl: the account API, opt-in through PATH (#124) ----
 # The account source reads one authenticated GET. This fake answers with the
