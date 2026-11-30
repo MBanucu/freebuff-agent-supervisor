@@ -7,8 +7,14 @@ change.
 
 ## The shipped artifact
 
-- `spawn-freebuff-agent` is the whole tool: one bash file, nothing to install
-  beside it and no build step at install time.
+- `spawn-freebuff-agent` is one executable named `spawn-freebuff-agent`.
+  Today it is the bash file built from `src/`, installed by copying it and
+  running `chmod +x`; [#355](https://github.com/MBanucu/freebuff-agent-supervisor/issues/355)
+  decided the target is one Go multicall binary, landing in slices with this
+  bash file as the oracle until the last slice. Read
+  [`docs/runtime.md`](docs/runtime.md) before starting a Go slice: the old
+  "one bash file, nothing to install" contract is the migration's starting
+  point, not its end state.
 - **Edit `src/`, not the artifact.** The artifact is generated: the
   `src/NN-area.sh` parts concatenated by `./build.sh` in the order that file
   lists. Run `./build.sh` after a change and commit the result;
@@ -26,7 +32,8 @@ change.
   ship, and it may not gain a runtime dependency, a JSON helper or `jq`.
 - The tests are not shipped, so `test/lib.sh` may be shared by both suites.
 - Runtime needs are bash, git, tmux and Freebuff. `python3` is optional and
-  only for `gui --serve`; `gh` enriches output but must not be required.
+  only for `gui --serve` and `export --format json`; the Go migration removes
+  both uses. `gh` enriches output but must not be required.
 
 ## Checks
 

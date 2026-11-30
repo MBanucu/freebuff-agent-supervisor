@@ -50,8 +50,9 @@ anything, and it never modifies the main worktree.
   (no `-F`) can be overridden with `FREEBUFF_STTY`.
 - `gh` authenticated for the PR column and for the generated brief. The tool
   still works without it with `--title`/`--url` or `--no-gh`.
-- `python3` is optional and used only by `gui --serve`; every other command
-  works without it.
+- `python3` is optional and used only by `gui --serve` and `export --format
+  json`; every other command works without it. The [runtime
+  decision](docs/runtime.md) removes both uses when the Go migration lands.
 - `ttyd` is optional and used only by `gui --serve --ttyd` (or
   `FREEBUFF_TTYD`); the served page says whether the terminal links are on,
   off or missing, and probes for ttyd on every render.
@@ -72,8 +73,13 @@ Termux is bionic — so a phone needs a glibc layer or a remote host before
 chmod +x spawn-freebuff-agent spawn-freebuff-agent-test.sh
 ```
 
-The scripts need no build step and have no runtime dependencies beyond bash,
-git, tmux and Freebuff.
+The bash artifact needs no build step and has no runtime dependencies beyond
+bash, git, tmux and Freebuff. [#355](https://github.com/MBanucu/freebuff-agent-supervisor/issues/355)
+chose one Go multicall binary as the target runtime; until the last migration
+slice the shipped tool is still this bash file, so this install stays copy +
+`chmod +x`. The target install is a static release binary with checksums,
+named per platform, and no `python3`; see the [runtime
+decision](docs/runtime.md).
 
 ### Tab completion
 
