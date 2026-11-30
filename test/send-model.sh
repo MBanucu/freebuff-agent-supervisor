@@ -46,7 +46,7 @@ queue_setup() {
 queue_setup
 printf '%s\n' "$MODEL_PROMO_PICKER_PANE" >"$FAKE_DIR/picker_pane"
 printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
-if bash "$TOOL" --root "$REPO" send test-999 --model 'Solar Pro 4' \
+if "$TOOL" --root "$REPO" send test-999 --model 'Solar Pro 4' \
     'continue the fixture work' --submit-timeout 2 --poll 0.5 \
     >"$TMP/send.out" 2>&1; then
     rc=0
@@ -73,7 +73,7 @@ check contains "$(sed -n '1p' "$FAKE_DIR/sent")" '/model'
 # ---- the target is the model already in the footer: no key is sent ----
 
 queue_setup
-out=$(bash "$TOOL" --root "$REPO" send test-999 --model 'Beam 1.0' 'x' 2>&1) ||
+out=$("$TOOL" --root "$REPO" send test-999 --model 'Beam 1.0' 'x' 2>&1) ||
     rc=$?
 check test "${rc:-0}" -eq 1
 check contains "$out" 'reason=same-model'
@@ -87,7 +87,7 @@ queue_setup '╭──────────────────╮
 │  ▍half a draft the Escape did not clear
 ╰──────────────────╯
  Beam 1.0 • high · /tmp/x/proj · /model to change · Chat: Read .task.md'
-out=$(bash "$TOOL" --root "$REPO" send test-999 --model 'Solar Pro 4' 'x' \
+out=$("$TOOL" --root "$REPO" send test-999 --model 'Solar Pro 4' 'x' \
     --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check test "$rc" -eq 1
 check contains "$out" 'steps=esc'
@@ -101,7 +101,7 @@ check test ! -s "$FAKE_DIR/sent"
 rc=0
 queue_setup
 printf '%s\n' "$MODEL_PROMO_PICKER_PANE" >"$FAKE_DIR/picker_pane"
-out=$(bash "$TOOL" --root "$REPO" send test-999 --model 'gpt-9' 'x' \
+out=$("$TOOL" --root "$REPO" send test-999 --model 'gpt-9' 'x' \
     --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check test "$rc" -eq 1
 check contains "$out" 'reason=no-target'
@@ -120,7 +120,7 @@ printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
 pane_corpus_fixture hours-refused >"$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
 : >"$FAKE_DIR/escaped"
-if bash "$TOOL" --root "$REPO" send test-259 'continue after the refusal' \
+if "$TOOL" --root "$REPO" send test-259 'continue after the refusal' \
     --submit-timeout 2 --poll 0.5 >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 out=$(cat "$TMP/send.out")
 check test "$rc" -eq 0
@@ -139,7 +139,7 @@ check contains "$(cat "$REPO/.supervisor-transitions.jsonl")" '"evidence":"hours
 # The pane still lists the charged model as free, so the view's filter is the
 # observed set, not the picker's line.
 fake_session test-259 "$MODEL_CHARGED_PICKER_PANE"
-if out=$(bash "$TOOL" --root "$REPO" models test-259 --free); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" models test-259 --free); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'model=Solar Pro 4 hours=free'
 check test -z "$(printf '%s\n' "$out" | grep -F 'DeepSeek V4.1 Flash Efficient' || true)"

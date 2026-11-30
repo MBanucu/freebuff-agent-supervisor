@@ -4,7 +4,7 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
-[ -d "$WT" ] || bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+[ -d "$WT" ] || "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
 rm -f "$WT/.agent-result" "$WT/.refusal"
@@ -15,14 +15,14 @@ rm -f "$WT/.agent-result" "$WT/.refusal"
 # session can leak in from the shared fake tmux)
 fake_clear
 mkdir -p "$TMP/empty-gui"
-bash "$TOOL" --root "$TMP/empty-gui" gui --snapshot "$TMP/empty.html" \
+"$TOOL" --root "$TMP/empty-gui" gui --snapshot "$TMP/empty.html" \
     --no-gh >/dev/null
 check test -f "$TMP/empty.html"
 check contains "$(cat "$TMP/empty.html")" 'no sessions'
 check test "$(grep -c '<article' "$TMP/empty.html")" = 0
 
 # two sessions and one orphan: one done, the others working, one no worktree
-bash "$TOOL" --root "$REPO" start --issue 996 --name test-two \
+"$TOOL" --root "$REPO" start --issue 996 --name test-two \
     --branch test/two --title T --url U --no-start >/dev/null
 # the launch record the card reads for its model and cost class (#136)
 printf '2026-01-01T00:00:00Z model=DeepSeek V4.1 Flash price=2x elapsed=1.1s session=fb-test-two\n' \
@@ -35,7 +35,7 @@ printf 'state=blocked\npr=https://example.test/pr/18\ncommit=abc1234\ntests=ok <
 rm -f "$REPO/.supervisor-transitions.jsonl"*
 fake_session test-two "$BUSY_PANE"
 fake_add_session ghost
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/snap.html" --no-gh \
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/snap.html" --no-gh \
     >"$TMP/gui.out"
 SNAP=$(cat "$TMP/snap.html")
 check contains "$(cat "$TMP/gui.out")" "snapshot=$TMP/snap.html"
@@ -84,7 +84,7 @@ check contains "$live_card" 'working, since '
 check test "$(printf '%s' "$done_card" | grep -c '<dt>state</dt>')" = 0
 fake_session test-two "$IDLE_PANE"
 fake_add_session ghost
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/snap2.html" --no-gh \
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/snap2.html" --no-gh \
     >/dev/null
 SNAP2=$(cat "$TMP/snap2.html")
 done_after=$(printf '%s\n' "$SNAP2" | card_of test-999)
@@ -95,7 +95,7 @@ check contains "$live_after" 'idle, since '
 # The served page is the same renderer with the link prefix (#248): a tile's
 # heading opens its live view, and an orphan with no worktree keeps a plain
 # heading because it has no session to open.
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/served.html" --no-gh \
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/served.html" --no-gh \
     --session-links >/dev/null
 SERVED=$(cat "$TMP/served.html")
 served_live=$(printf '%s\n' "$SERVED" | card_of test-two)
@@ -125,7 +125,7 @@ check contains "$SNAP" ' UTC · '
 check contains "$SNAP" 's ago at render'
 
 # --watch rewrites the file and asks the browser to reload it
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/watch.html" --no-gh \
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/watch.html" --no-gh \
     --watch 1 >"$TMP/gui-watch.out" 2>&1 &
 guipid=$!
 # The watcher writes on its first pass. A fixed 1.2 s assumed that pass had
@@ -161,7 +161,7 @@ case "\$*" in
 esac
 FAKE
 chmod +x "$TMP/clock-bin/date"
-PATH="$TMP/clock-bin:$PATH" bash "$TOOL" --root "$REPO" gui \
+PATH="$TMP/clock-bin:$PATH" "$TOOL" --root "$REPO" gui \
     --snapshot "$TMP/clock.html" --no-gh >"$TMP/clock.out"
 CLOCK=$(cat "$TMP/clock.html")
 check contains "$CLOCK" 'generated 2026-11-25 15:23:40 UTC'
@@ -170,7 +170,7 @@ check test "$(printf '%s' "$CLOCK" | grep -c 'http-equiv="refresh"')" = 0
 
 # The server's renderer arguments: the tag for a kiosk page and the Refresh
 # link; no warning, because a static snapshot has no form a reload could eat.
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/page-refresh.html" --no-gh \
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/page-refresh.html" --no-gh \
     --meta-refresh 10 --refresh-link >/dev/null
 check contains "$(cat "$TMP/page-refresh.html")" \
     '<meta http-equiv="refresh" content="10">'
@@ -183,7 +183,7 @@ check test "$(grep -c 'discards unsaved form text' \
 # data-field cell, and the read behind it is phase 1 only, so no tmux (and no
 # gh, which the fail-closed stub would refuse) is reached to draw the page.
 tmux_before=$(grep -c . "$FAKE_DIR/tmux.log" 2>/dev/null || true)
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/prog.html" --no-gh \
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/prog.html" --no-gh \
     --progressive >"$TMP/prog.out"
 PROG=$(cat "$TMP/prog.html")
 tmux_after=$(grep -c . "$FAKE_DIR/tmux.log" 2>/dev/null || true)
@@ -216,7 +216,7 @@ check test "$(printf '%s' "$live_prog" | grep -c 'DeepSeek')" = 0
 check contains "$live_prog" '<dd><span data-field="test-two:model"></span>'
 check test "$(printf '%s' "$PROG" | grep -c 'https://example.test/pr/18')" = 0
 # the same fixture without the flag has the values and no cell attributes
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/full.html" --no-gh >/dev/null
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/full.html" --no-gh >/dev/null
 FULL=$(cat "$TMP/full.html")
 full_card=$(printf '%s\n' "$FULL" | card_of test-two)
 check contains "$full_card" 'DeepSeek V4.1 Flash <span class="tag">2x</span>'
@@ -228,19 +228,19 @@ check test "$(printf '%s' "$PROG" | grep -c '<script')" = 0
 check test "$(printf '%s' "$PROG" | grep -c 'script-src')" = 0
 check contains "$PROG" "default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'"
 # an empty root renders the same sentence from a done-only stream
-bash "$TOOL" --root "$TMP/empty-gui" gui --snapshot "$TMP/empty-prog.html" \
+"$TOOL" --root "$TMP/empty-gui" gui --snapshot "$TMP/empty-prog.html" \
     --no-gh --progressive >/dev/null
 check contains "$(cat "$TMP/empty-prog.html")" 'no sessions'
 # arbitrary branch text is escaped in both modes: the progressive card has
 # only the empty cell, the full card has the text and no markup
 check test "$(git -C "$WT" checkout -q -b '<b>x</b>' && echo ok)" = ok
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/esc.html" --no-gh >/dev/null
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/esc.html" --no-gh >/dev/null
 check contains "$(cat "$TMP/esc.html")" '&lt;b&gt;x&lt;/b&gt;'
 check test "$(grep -c '<b>x</b>' "$TMP/esc.html" || true)" = 0
 git -C "$WT" checkout -q test/999
 # the flag is a snapshot flag: the served page keeps its own routes and
 # headers, so it is refused there instead of quietly changing them
-if bash "$TOOL" --root "$REPO" gui --serve --progressive --port 0 \
+if "$TOOL" --root "$REPO" gui --serve --progressive --port 0 \
     >"$TMP/prog.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" = 1
 check contains "$(cat "$TMP/prog.out")" 'gui: --progressive belongs to --snapshot'
@@ -251,7 +251,7 @@ check contains "$(cat "$TMP/prog.out")" 'gui: --progressive belongs to --snapsho
 # the verdict on its result row, while a commit the branch made stays green.
 base_sha=$(git -C "$WT" merge-base HEAD main || true)
 printf 'state=done\npr=none\ncommit=%s\n' "${base_sha:0:7}" >"$WT/.agent-result"
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/check.html" --no-gh >/dev/null
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/check.html" --no-gh >/dev/null
 SNAP_CHECK=$(cat "$TMP/check.html")
 check contains "$SNAP_CHECK" 'card state-unverified'
 check contains "$SNAP_CHECK" '<dt>result</dt><dd>done <span class="tag">commit-is-base</span></dd>'
@@ -263,7 +263,7 @@ git -C "$WT" add own.txt
 git -C "$WT" commit -qm 'test: own work'
 own_sha=$(git -C "$WT" rev-parse --short HEAD)
 printf 'state=done\npr=none\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
-bash "$TOOL" --root "$REPO" gui --snapshot "$TMP/check.html" --no-gh >/dev/null
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/check.html" --no-gh >/dev/null
 SNAP_CHECK=$(cat "$TMP/check.html")
 check contains "$SNAP_CHECK" 'class="card state-done"'
 check test "$(printf '%s\n' "$SNAP_CHECK" | grep -c 'class="card state-unverified"' || true)" = 0

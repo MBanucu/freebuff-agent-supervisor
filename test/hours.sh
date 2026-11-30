@@ -11,7 +11,7 @@ rm -f "$FAKE_DIR/pane_after_send"
 
 # ---- the welcome panel wins over the footer ----
 fake_session test-hours "$HOURS_PANEL_PANE"
-if out=$(bash "$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'hours=0/21'
 check contains "$out" 'session=fb-test-hours'
@@ -23,7 +23,7 @@ printf 'ts=%s hours=2/21 source=panel session=fb-seed\n' \
     "$(($(date +%s) - 600))" >"$REPO/.supervisor-hours"
 before=$(cksum <"$REPO/.supervisor-hours")
 fake_session test-hours "$HOURS_PANEL_PANE"
-if out=$(bash "$TOOL" --root "$REPO" sessions --no-gh); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" sessions --no-gh); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$(cksum <"$REPO/.supervisor-hours")" = "$before"
 # The live row still shows the pane's own reading, which the ledger lacks.
@@ -32,27 +32,27 @@ rm -f "$REPO/.supervisor-hours"
 
 # ---- the footer fraction next to the model is the fallback ----
 fake_session test-hours "$BANNER_IDLE_PANE"
-if out=$(bash "$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'hours=10/17'
 check contains "$out" 'source=footer'
 
 # ---- NAME picks that session, not just any live one ----
 fake_add_session test-other
-if out=$(bash "$TOOL" --root "$REPO" hours test-other); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours test-other); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'session=fb-test-other'
 check contains "$out" 'hours=10/17'
 
 # ---- an age is the time since the pane last changed, not a fixed zero ----
 fake_session test-hours "$BANNER_IDLE_PANE" "$(($(date +%s) - 600))"
-if out=$(bash "$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check grep -qE '^hours=10/17 session=fb-test-hours age=6[0-9][0-9]s source=footer$' <<<"$out"
 
 # ---- a live pane that shows no fraction is unknown, never a guess ----
 fake_session test-hours "$IDLE_PANE"
-if out=$(bash "$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check contains "$out" 'hours=unknown'
 check contains "$out" 'session=fb-test-hours'
@@ -60,18 +60,18 @@ check contains "$out" 'source=none'
 
 # ---- no live session: unknown with exit 2, and no session field ----
 fake_clear
-if out=$(bash "$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check test "$out" = 'hours=unknown'
 
 # A NAME naming a session that is not live is the same answer.
-if out=$(bash "$TOOL" --root "$REPO" hours test-gone); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours test-gone); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check test "$out" = 'hours=unknown'
 
 # ---- --json is the same fields as one object ----
 fake_session test-hours "$BANNER_IDLE_PANE"
-if out=$(bash "$TOOL" --root "$REPO" hours --json); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
 check contains "$out" '"hours":"10/17"'
@@ -80,7 +80,7 @@ check contains "$out" '"source":"footer"'
 
 # Without a live session the object carries nulls, not invented values.
 fake_clear
-if out=$(bash "$TOOL" --root "$REPO" hours --json); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check json_ok "$out"
 check contains "$out" '"hours":null'
@@ -88,16 +88,16 @@ check contains "$out" '"session":null'
 check contains "$out" '"source":null'
 
 # ---- argument handling ----
-if out=$(bash "$TOOL" --root "$REPO" hours --bogus 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours --bogus 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'hours: unsupported argument: --bogus'
-if out=$(bash "$TOOL" --root "$REPO" hours a b 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours a b 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'hours: at most one NAME'
 
 # ---- the pane object keeps the account fields, null when unfetched ----
 fake_session test-hours "$BANNER_IDLE_PANE"
-if out=$(bash "$TOOL" --root "$REPO" hours --json); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" hours --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" '"remaining":null'
 check contains "$out" '"limit":null'
@@ -115,7 +115,7 @@ printf '200\n' >"$FAKE_DIR/curl_http"
 printf '0\n' >"$FAKE_DIR/curl_status"
 rm -f "$REPO/.supervisor-hours"
 fake_clear
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$out" = 'hours=5/21 reset=2026-11-27T23:00:00Z session=- source=account'
 check grep -qF 'Authorization: Bearer tok-abc' "$FAKE_DIR/curl_args"
@@ -123,7 +123,7 @@ check grep -qF 'https://freebuff.com/api/web/freebuff-session' "$FAKE_DIR/curl_a
 # The account reading is not a pane observation, so it does not enter the ledger.
 check test ! -e "$REPO/.supervisor-hours"
 
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
 check contains "$out" '"hours":"5/21"'
@@ -136,7 +136,7 @@ check contains "$out" '"source":"account"'
 # An empty remaining is exactly the refusal the pane shows as 0/21.
 printf '%s\n' '{"freebucks":{"daily":{"limit":105,"spent":105,"remaining":0,"resetAt":"2026-11-28T23:00:00.000Z"}}}' \
     >"$FAKE_DIR/curl_body"
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$out" = 'hours=0/21 reset=2026-11-28T23:00:00Z session=- source=account'
 
@@ -146,11 +146,11 @@ check test "$out" = 'hours=0/21 reset=2026-11-28T23:00:00Z session=- source=acco
 # the last `limit` on the line cannot pair with the daily remaining.
 printf '%s' '{"freebucks":{"balance":5,"daily":{"limit":105,"spent":0,"remaining":105,"resetAt":"2026-11-29T08:00:00.000Z","resetTimeZone":"Europe/Berlin"},"prices":{"fast":{"limit":6,"remaining":6},"smart":{"limit":6},"pro":{"limit":6}},"wallet":{"balance":0,"limit":6},"remaining":1056}}' \
     >"$FAKE_DIR/curl_body"
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$out" = 'hours=21/21 reset=2026-11-29T08:00:00Z session=- source=account'
 
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
 check contains "$out" '"hours":"21/21"'
@@ -163,11 +163,11 @@ check contains "$out" '"limit":105'
 printf '%s' '{"freebucks":{"daily":{"limit":6,"spent":0,"remaining":105,"resetAt":"2026-11-29T08:00:00.000Z"},"prices":[{"limit":6}],"remaining":1056}}' \
     >"$FAKE_DIR/curl_body"
 fake_clear
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check test "$out" = $'account=novalue\nhours=unknown'
 
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check json_ok "$out"
 check contains "$out" '"account":"novalue"'
@@ -177,7 +177,7 @@ check contains "$out" '"remaining":null'
 # line is not it, and the whole-line grep this replaces is gone.
 printf '%s' '{"freebucks":{"remaining":1056,"wallet":{"limit":6}}}' \
     >"$FAKE_DIR/curl_body"
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check test "$out" = $'account=novalue\nhours=unknown'
 
@@ -187,13 +187,13 @@ check test "$out" = $'account=novalue\nhours=unknown'
 printf '401\n' >"$FAKE_DIR/curl_http"
 printf '22\n' >"$FAKE_DIR/curl_status"
 fake_session test-hours "$BANNER_IDLE_PANE"
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check contains "$out" 'hours=unknown session=- source=account status=unauthorized'
 check test -z "$(printf '%s\n' "$out" | grep -F 'source=footer' || true)"
 check contains "$out" 'hint=log in again'
 
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check json_ok "$out"
 check contains "$out" '"status":"unauthorized"'
@@ -208,7 +208,7 @@ printf '{"default":{"email":"dev@example.invalid"}}\n' \
     >"$FREEBUFF_CONFIG_DIR/credentials.json"
 : >"$FAKE_DIR/curl_args"
 fake_session test-hours "$BANNER_IDLE_PANE"
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'account=unconfigured'
 check contains "$out" 'hours=10/17'
@@ -220,7 +220,7 @@ check test -z "$(cat "$FAKE_DIR/curl_args")"
 rm -f "$FREEBUFF_CONFIG_DIR/credentials.json"
 mkdir -p "$FREEBUFF_CONFIG_DIR/credentials.json"
 fake_clear
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account); then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check test "$out" = $'account=unconfigured\nhours=unknown'
 check test -z "$(cat "$FAKE_DIR/curl_args")"
@@ -239,7 +239,7 @@ fake_clear
 printf '%s\n' "$MODEL_PROMO_PICKER_PANE" >"$FAKE_DIR/picker_pane"
 printf '%s\n' "$MODEL_AFTER_PANE" >"$FAKE_DIR/pane_after_model"
 rm -f "$REPO/.supervisor-models"
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" start --issue 1240 \
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" start --issue 1240 \
     --name test-empty --branch test/empty --title T --url U 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" 'hours=0/21'
@@ -254,7 +254,7 @@ rm -f "$REPO/.supervisor-models" "$FAKE_DIR/picker_pane" \
     "$FAKE_DIR/pane_after_model"
 
 # --no-start launches nothing, so an empty account must not refuse it.
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" start --issue 1241 \
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" start --issue 1241 \
     --name test-empty-nostart --branch test/empty-nostart --title T --url U \
     --no-start --no-gh 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -263,7 +263,7 @@ check test -z "$(printf '%s\n' "$out" | grep -F 'refused=hours' || true)"
 
 # --model skips the pre-flight: a free model spends no hours and the picker
 # price is the only place that is known.
-if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" bash "$TOOL" --root "$REPO" start --issue 1242 \
+if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" start --issue 1242 \
     --name test-empty-model --branch test/empty-model --title T --url U \
     --model fast --ready-timeout 1 2>&1); then rc=0; else rc=$?; fi
 check test -z "$(printf '%s\n' "$out" | grep -F 'refused=hours' || true)"
@@ -298,7 +298,7 @@ printf 'started_at=%s\nends_at=%s\n' \
 fake_session test-hour "$IDLE_PANE"
 
 # Active before the boundary: yes, with the local window.
-out=$(bash "$TOOL" --root "$REPO" status --no-gh --json test-hour)
+out=$("$TOOL" --root "$REPO" status --no-gh --json test-hour)
 check json_ok "$out"
 check contains "$out" '"state": "active"'
 check contains "$out" '"source": "local"'
@@ -306,7 +306,7 @@ check contains "$out" '"verdict": "yes"'
 check grep -qE '"remaining_seconds": (29|30)[0-9][0-9]' <<<"$out"
 check contains "$out" '"local": {"started_at": "'"$(iso_time "$HOUR_START")"'"'
 
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-hour)
+out=$("$TOOL" --root "$REPO" status --no-gh test-hour)
 check contains "$out" 'hour=active'
 check contains "$out" 'source=local'
 check contains "$out" 'reuse=yes remaining='
@@ -314,19 +314,19 @@ check contains "$out" 'reuse=yes remaining='
 # The fake clock walks the same record across the boundary: still active one
 # second before, expired one second after, with the same file.
 if out=$(PATH="$TMP/clock-bin:$TMP/bin:$PATH" FAKE_NOW=$((HOUR_END - 1)) \
-    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+    "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" '"state": "active"'
 check contains "$out" '"remaining_seconds": 1'
 if out=$(PATH="$TMP/clock-bin:$TMP/bin:$PATH" FAKE_NOW=$((HOUR_END + 1)) \
-    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+    "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" '"state": "expired"'
 check contains "$out" '"remaining_seconds": 0'
 check contains "$out" '"verdict": "no"'
 check contains "$out" '"reason": "expired"'
 out=$(PATH="$TMP/clock-bin:$TMP/bin:$PATH" FAKE_NOW=$((HOUR_END + 1)) \
-    bash "$TOOL" --root "$REPO" status --no-gh test-hour)
+    "$TOOL" --root "$REPO" status --no-gh test-hour)
 check contains "$out" 'hour=expired'
 check contains "$out" 'reuse=no reason=expired'
 
@@ -339,7 +339,7 @@ printf '%s\n' '{"freebucks":{"daily":{"limit":105,"spent":80,"remaining":25,"res
 printf '200\n' >"$FAKE_DIR/curl_http"
 printf '0\n' >"$FAKE_DIR/curl_status"
 if out=$(PATH="$TMP/clock-bin:$TMP/account-bin:$TMP/bin:$PATH" \
-    FAKE_NOW=1893454766 bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then
+    FAKE_NOW=1893454766 "$TOOL" --root "$REPO" status --no-gh --json test-hour); then
     rc=0
 else
     rc=$?
@@ -362,7 +362,7 @@ check contains "$out" '"disagree": true'
 printf '%s\n' '{"freebucks":{"daily":{"limit":105,"remaining":25}},"session":{"status":"active","admittedAt":"2029-12-31T23:00:00.000Z","expiresAt":"2029-12-31T23:59:00.000Z"}}' \
     >"$FAKE_DIR/curl_body"
 if out=$(PATH="$TMP/clock-bin:$TMP/account-bin:$TMP/bin:$PATH" \
-    FAKE_NOW=1893456060 bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then
+    FAKE_NOW=1893456060 "$TOOL" --root "$REPO" status --no-gh --json test-hour); then
     rc=0
 else
     rc=$?
@@ -377,7 +377,7 @@ check contains "$out" '"reason": "expired"'
 printf '%s\n' '{"freebucks":{"daily":{"limit":105,"remaining":25}}}' \
     >"$FAKE_DIR/curl_body"
 if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" \
-    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+    "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" '"source": "local"'
 check contains "$out" '"state": "active"'
@@ -387,7 +387,7 @@ check contains "$out" '"state": "active"'
 printf '401\n' >"$FAKE_DIR/curl_http"
 printf '22\n' >"$FAKE_DIR/curl_status"
 if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" \
-    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+    "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" '"source": "local"'
 check contains "$out" '"state": "active"'
@@ -398,7 +398,7 @@ printf '200\n' >"$FAKE_DIR/curl_http"
 printf '0\n' >"$FAKE_DIR/curl_status"
 : >"$FAKE_DIR/curl_body"
 if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" \
-    bash "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
+    "$TOOL" --root "$REPO" status --no-gh --json test-hour); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
 check contains "$out" '"state": "unknown"'
@@ -407,7 +407,7 @@ check contains "$out" '"ends_at": null'
 check contains "$out" '"verdict": "unknown"'
 check contains "$out" '"reason": "no-record"'
 check contains "$out" '"local": null'
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-hour)
+out=$("$TOOL" --root "$REPO" status --no-gh test-hour)
 check contains "$out" 'hour=unknown'
 check contains "$out" 'reuse=unknown reason=no-record'
 
@@ -418,7 +418,7 @@ printf 'started_at=%s\nends_at=%s\n' \
     >"$REPO/.worktrees/test-hour/.supervisor-hour"
 rm -f "$FREEBUFF_CONFIG_DIR/credentials.json"
 fake_session test-hour "$IDLE_PANE"
-if out=$(bash "$TOOL" --root "$REPO" sessions --no-gh --json); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" sessions --no-gh --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$out"
 check contains "$out" '"name": "test-hour"'
@@ -445,7 +445,7 @@ check contains "$(cat "$HOUR_WT/.supervisor.log")" 'hour=started_at='
 # The record is excluded like the other run evidence, so it cannot make the
 # worktree dirty.
 check contains "$(cat "$REPO/.git/info/exclude")" '.supervisor-hour'
-if out=$(bash "$TOOL" --root "$REPO" status --no-gh --json test-hour-start); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" status --no-gh --json test-hour-start); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$out" '"source": "local"'
 check contains "$out" '"state": "active"'

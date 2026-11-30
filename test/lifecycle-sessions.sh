@@ -16,7 +16,7 @@ fi
 
 # No session, no result and no readiness opt-in: a launch that cannot take
 # input fails fast instead of polling the whole readiness window.
-[ -d "$WT" ] || bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+[ -d "$WT" ] || "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
 rm -f "$WT/.agent-result" "$WT/.supervisor.log" "$WT/.refusal"
@@ -25,7 +25,7 @@ fake_clear
 
 # autostop: idle agent is stopped exactly once and evidence is kept
 fake_session test-999 "$IDLE_PANE"
-if bash "$TOOL" --root "$REPO" autostop test-999 --idle-seconds 0 --poll 0 \
+if "$TOOL" --root "$REPO" autostop test-999 --idle-seconds 0 --poll 0 \
     --timeout 10 >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check grep -qxF 'fb-test-999' "$FAKE_DIR/killed"
@@ -39,20 +39,20 @@ check test -z "$(git -C "$WT" status --short)"
 
 # gc: a busy session is skipped and dry-run changes nothing
 fake_session test-999 "$BUSY_PANE"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
 check contains "$out" 'skip name=test-999 reason=busy'
 check test ! -s "$FAKE_DIR/killed"
 
 # gc: an idle past the threshold is reported, not stopped, in dry-run
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 7200))"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
 check contains "$out" 'would-stop name=test-999 reason=idle'
 check test ! -s "$FAKE_DIR/killed"
 
 # gc: a done session is stopped and evidence appended, but the cleanup
 # command is opt-in: the default run offers no way to lose the worktree
 printf 'state=done\npr=none\n' >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1)
 check contains "$out" 'stop name=test-999 reason=done'
 check test -z "$(printf '%s\n' "$out" | grep 'cleanup=' || true)"
 check grep -qxF 'fb-test-999' "$FAKE_DIR/killed"
@@ -61,7 +61,7 @@ check contains "$(cat "$WT/.supervisor.log")" 'reason=done'
 
 # gc: --prune-worktrees prints what it would remove, and removes nothing
 fake_session test-999 "$IDLE_PANE"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --prune-worktrees --dry-run)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1 --prune-worktrees --dry-run)
 check contains "$out" 'would-stop name=test-999 reason=done'
 check contains "$out" 'would-prune name=test-999 cleanup=git worktree remove .worktrees/test-999'
 check test -d "$WT"
@@ -71,7 +71,7 @@ rm -f "$WT/.agent-result"
 # pruning: the branch was never pushed and may hold the only copy of the work
 printf 'concurrent-session limit\n' >"$WT/.refusal"
 fake_session test-999 "$IDLE_PANE"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --prune-worktrees)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1 --prune-worktrees)
 check contains "$out" 'stop name=test-999 reason=refused'
 check test -z "$(printf '%s\n' "$out" | grep 'cleanup=' || true)"
 check test -d "$WT"
@@ -83,18 +83,18 @@ printf 'fb-ghost\n' >"$FAKE_DIR/session"
 printf 'Enter a coding task\n' >"$FAKE_DIR/pane"
 printf '%s\n' "$(date +%s)" >"$FAKE_DIR/activity"
 : >"$FAKE_DIR/killed"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
 check contains "$out" 'would-stop name=ghost reason=orphan'
 check test ! -s "$FAKE_DIR/killed"
 
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1)
 check contains "$out" 'stop name=ghost reason=orphan'
 check grep -qxF 'fb-ghost' "$FAKE_DIR/killed"
 check test -f "$REPO/.worktrees/.orphans.log"
 check contains "$(cat "$REPO/.worktrees/.orphans.log")" 'reason=orphan'
 # the old flag still parses
 printf 'fb-ghost\n' >"$FAKE_DIR/session"
-out=$(bash "$TOOL" --root "$REPO" gc --all --idle-hours 1 --dry-run)
+out=$("$TOOL" --root "$REPO" gc --all --idle-hours 1 --dry-run)
 check contains "$out" 'would-stop name=ghost reason=orphan'
 
 # gc: a worktree whose session is gone has no pane left to record, so the
@@ -105,7 +105,7 @@ fake_session test-999 "$IDLE_PANE"
 mkdir -p "$REPO/.worktrees/test-writer"
 printf '999999\n' >"$REPO/.worktrees/test-writer/.supervisor-record.pid"
 printf '999998\n' >"$WT/.supervisor-record.pid"
-out=$(bash "$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
+out=$("$TOOL" --root "$REPO" gc --idle-hours 1 --dry-run)
 check contains "$out" 'would-reap-writer name=test-writer'
 check test -z "$(printf '%s\n' "$out" |
     grep 'would-reap-writer name=test-999' || true)"
@@ -119,13 +119,13 @@ fake_session test-999 "$IDLE_PANE"
 printf 'state=blocked\n' >"$WT/.agent-result"
 fake_add_session ghost
 # no autostop has been recorded yet: the watcher is `-`, and null in JSON
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $4 }')" = -
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check contains "$out" '"watcher": null'
 printf 'autostop=pid:%s\n' "$$" >>"$WT/.supervisor.log"
 
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'WORKTREE'
 check contains "$out" 'RESULT'
 check contains "$out" 'BRANCH'
@@ -145,12 +145,12 @@ check contains "$out" 'sessions=2 running=2 worktrees=1 orphans=1'
 check contains "$out" 'HOURS'
 rm -f "$REPO/.supervisor-hours"
 fake_session test-999 "$HOURS_FOOTER_PANE"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $NF }')" = 3/4
 printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
     "$(($(date +%s) - 2820))" >"$REPO/.supervisor-hours"
 fake_clear
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-1) }')" = 1/2
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $NF }')" = age=47m
 rm -f "$REPO/.supervisor-hours"
@@ -161,27 +161,27 @@ fake_add_session ghost
 # the MODEL column and its JSON object: what start recorded at launch (#136)
 printf '2026-01-01T00:00:00Z model=DeepSeek V4.1 Flash Fast price=free elapsed=1.2s session=fb-test-999\n' \
     >>"$WT/.supervisor.log"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'MODEL'
 check contains "$out" 'DeepSeek V4.1 Flash Fast (free)'
 # a row with no recorded model says so, and WAKE/WARM/HOURS stay the last three
 check test "$(printf '%s\n' "$out" | awk '$1 == "ghost" { print $9 }')" = -
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-2) }')" = -
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check json_ok "$out"
 check contains "$out" '"model": {'
 check contains "$out" '"name": "DeepSeek V4.1 Flash Fast",'
 check contains "$out" '"hours": "free"'
 # status prints the same evidence, and a failed picker attempt is not a model
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
 printf '2026-01-01T00:00:01Z model=no want=flash reason=resolve elapsed=0.1s session=fb-test-999\n' \
     >>"$WT/.supervisor.log"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check json_ok "$out"
 check contains "$out" '"name": "DeepSeek V4.1 Flash Fast",'
 # the failed line adds no second model= row: the choice is still the one
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check test "$(printf '%s\n' "$out" | grep -c '^model=')" = 1
 
 # ---- the result check (#310) ----
@@ -192,9 +192,9 @@ check test "$(printf '%s\n' "$out" | grep -c '^model=')" = 1
 base_sha=$(git -C "$WT" merge-base HEAD main || true)
 base_sha=${base_sha:0:7}
 printf 'state=done\ncommit=%s\n' "$base_sha" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-is-base
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'state=done'
 check contains "$out" 'result_check=commit-is-base'
 check contains "$out" 'reason=commit '"$base_sha"' is the branch point with main'
@@ -204,12 +204,12 @@ git -C "$WT" add own.txt
 git -C "$WT" commit -qm 'test: own work'
 own_sha=$(git -C "$WT" rev-parse --short HEAD)
 printf 'state=done\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = ok
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check contains "$out" '"result_check": "ok"'
 check contains "$out" '"result_check_reason": null'
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 # an ok is the whole line: no reason= suffix, and reason= elsewhere in the
 # status (a reuse source, a refuted claim) is not this line's
 check test "$(printf '%s\n' "$out" | grep -c '^result_check=ok$')" = 1
@@ -225,19 +225,19 @@ git -C "$REPO" add moved.txt
 git -C "$REPO" commit -qm 'test: main moved on'
 root_sha=$(git -C "$REPO" rev-list --max-parents=0 main)
 printf 'state=done\ncommit=%s\n' "${root_sha:0:7}" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = ok
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check contains "$out" '"result_check": "ok"'
 # The commit main moved to is not on the branch at all.
 main_sha=$(git -C "$REPO" rev-parse --short main)
 printf 'state=done\ncommit=%s\n' "$main_sha" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-not-on-branch
 # The branch point main moved away from is still the branch point.
 base_sha=$(git -C "$WT" merge-base HEAD main)
 printf 'state=done\ncommit=%s\n' "${base_sha:0:7}" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-is-base
 
 # The check reads a working tree's tip from its gitdir, and falls back to the
@@ -247,10 +247,10 @@ own_sha=$(git -C "$WT" rev-parse --short HEAD)
 WT_GITDIR=$(sed -n 's/^gitdir: //p' "$WT/.git")
 printf 'ref: refs/heads/test/from-gitdir\n' >"$WT_GITDIR/HEAD"
 printf 'state=done\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 row_check=$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')
 check test -n "$row_check"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" "result_check=$row_check"
 git -C "$WT" checkout -q test/999
 
@@ -263,24 +263,24 @@ git -C "$REPO" commit -qm 'test: other work'
 other_sha=$(git -C "$REPO" rev-parse --short HEAD)
 git -C "$REPO" checkout -q main
 printf 'state=done\ncommit=%s\n' "$other_sha" >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-not-on-branch
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'state=done'
 check contains "$out" 'result_check=commit-not-on-branch'
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check contains "$out" '"result_check": "commit-not-on-branch"'
 check contains "$out" '"result_check_reason": "commit '"$other_sha"' is not an ancestor of the branch tip"'
 
 # A result with no commit at all claims a finish it cannot name.
 printf 'state=done\n' >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'result_check=no-commit'
 
 # A blocked result claims no finish, so there is nothing to check and `state`
 # is the only word: the check never changes it.
 printf 'state=blocked\n' >"$WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'state=blocked'
 check test -z "$(printf '%s\n' "$out" | grep -F 'result_check=' || true)"
 
@@ -404,7 +404,7 @@ SPATH="$TMP/git-bin:$FAKE_CLOCK_BIN:$PATH"
 : >"$TMP/git-calls"
 : >"$GH_LOG"
 : >"$FAKE_DIR/tmux.log"
-rows1=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 1)
+rows1=$(PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines --phases 1)
 check test ! -s "$TMP/git-calls"
 check test ! -s "$GH_LOG"
 check test ! -s "$FAKE_DIR/tmux.log"
@@ -418,7 +418,7 @@ check contains "$rows1" '"sessions": 2'
 : >"$TMP/git-calls"
 : >"$GH_LOG"
 : >"$FAKE_DIR/tmux.log"
-rows2=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 2)
+rows2=$(PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines --phases 2)
 check test -s "$FAKE_DIR/tmux.log"
 check test ! -s "$GH_LOG"
 check test -z "$(printf '%s\n' "$rows2" | grep '"type": "row"' || true)"
@@ -435,7 +435,7 @@ check test ! -s "$TMP/git-calls"
 : >"$TMP/git-calls"
 : >"$GH_LOG"
 : >"$FAKE_DIR/tmux.log"
-rows3=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 3)
+rows3=$(PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines --phases 3)
 check test -s "$GH_LOG"
 check test ! -s "$FAKE_DIR/tmux.log"
 check test -z "$(printf '%s\n' "$rows3" | grep '"type": "row"' || true)"
@@ -444,7 +444,7 @@ check contains "$rows3" 'https://example.test/pr/9'
 check contains "$rows3" '"field": "hour"'
 check contains "$rows3" '"sessions": 2'
 
-all=$(PATH="$SPATH" bash "$TOOL" --root "$SREPO" sessions --json-lines)
+all=$(PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines)
 check test "$(printf '%s\n' "$all" | grep -c '"type": "row"')" = 3
 bad=0
 while IFS= read -r line; do
@@ -462,25 +462,25 @@ check test "$(printf '%s\n' "$all" | tail -n 1 | sed -n 's/.*"sessions": \([0-9]
 check test "$(printf '%s\n' "$all" | awk -F'"' '$4 == "patch" && $8 == "stream-quiet" && $14 == "state" { v = $18 } END { print v }')" = stalled
 
 # --json is untouched, and the phases together carry its fields and values
-json=$(PATH="$FAKE_CLOCK_BIN:$PATH" bash "$TOOL" --root "$SREPO" sessions --json)
+json=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$SREPO" sessions --json)
 check json_ok "$json"
 check merge_ok "$json" "$all"
 check contains "$json" '"name": "stream-live"'
 
 # the flags that cannot be combined, and the phase that does not exist
-if bash "$TOOL" --root "$SREPO" sessions --json --phases 1 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$SREPO" sessions --json --phases 1 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/ph.out")" '--phases needs --json-lines'
-if bash "$TOOL" --root "$SREPO" sessions --json --json-lines >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$SREPO" sessions --json --json-lines >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/ph.out")" 'exclusive'
-if bash "$TOOL" --root "$SREPO" sessions --json-lines --phases 4 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$SREPO" sessions --json-lines --phases 4 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/ph.out")" 'unknown phase'
 
 # an empty inventory is a legal stream: just the summary
 mkdir -p "$TMP/stream-empty"
-out=$(PATH="$FAKE_CLOCK_BIN:$PATH" bash "$TOOL" --root "$TMP/stream-empty" sessions --json-lines --phases 1)
+out=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$TMP/stream-empty" sessions --json-lines --phases 1)
 check test "$out" = '{"type": "done", "sessions": 0, "seconds": 0}'
 
 # put the shared fixture back for the rest of the area
@@ -491,18 +491,18 @@ fake_add_session ghost
 
 # a watcher that was recorded but has gone is not reported as alive
 printf 'autostop=pid:999999\n' >>"$WT/.supervisor.log"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $4 }')" = dead
 
 # list names the orphan, so it cannot be reaped without ever being seen;
 # its IDLE column follows the same terminal rule (#57)
-out=$(bash "$TOOL" --root "$REPO" list)
+out=$("$TOOL" --root "$REPO" list)
 check contains "$out" 'orphans=ghost'
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $6 }')" = -
 
 # even a root with no worktrees reports the orphan instead of only "no worktrees"
 mkdir -p "$TMP/no-worktrees"
-out=$(bash "$TOOL" --root "$TMP/no-worktrees" list)
+out=$("$TOOL" --root "$TMP/no-worktrees" list)
 check contains "$out" 'no worktrees'
 check contains "$out" 'orphans=test-999 ghost'
 rm -f "$WT/.agent-result"
@@ -513,7 +513,7 @@ rm -f "$WT/.supervisor.log"
 fake_session test-999 "$BUSY_PANE"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_escape"
 : >"$FAKE_DIR/escaped"
-if bash "$TOOL" --root "$REPO" stop test-999 --graceful --wait 5 \
+if "$TOOL" --root "$REPO" stop test-999 --graceful --wait 5 \
     >"$TMP/stop.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check grep -qxF 'fb-test-999' "$FAKE_DIR/escaped"
@@ -526,7 +526,7 @@ check contains "$(cat "$WT/.supervisor.log")" 'pane_state=idle'
 # a turn that does not end within the window is left running, not killed
 rm -f "$FAKE_DIR/pane_after_escape"
 fake_session test-999 "$BUSY_PANE"
-if bash "$TOOL" --root "$REPO" stop test-999 --graceful --wait 1 \
+if "$TOOL" --root "$REPO" stop test-999 --graceful --wait 1 \
     >"$TMP/stop.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check test ! -s "$FAKE_DIR/killed"
@@ -534,7 +534,7 @@ check contains "$(cat "$TMP/stop.out")" 'still busy'
 
 # nothing to interrupt when the turn already ended
 fake_session test-999 "$IDLE_PANE"
-if bash "$TOOL" --root "$REPO" stop test-999 --graceful --wait 1 \
+if "$TOOL" --root "$REPO" stop test-999 --graceful --wait 1 \
     >"$TMP/stop.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/stop.out")" 'graceful=already-idle'
@@ -543,32 +543,32 @@ check contains "$(cat "$WT/.supervisor.log")" 'interrupted=no'
 # the hard stop keeps working and sends nothing
 fake_session test-999 "$BUSY_PANE"
 : >"$FAKE_DIR/escaped"
-out=$(bash "$TOOL" --root "$REPO" stop test-999)
+out=$("$TOOL" --root "$REPO" stop test-999)
 check contains "$out" 'stopped=fb-test-999'
 check test ! -s "$FAKE_DIR/escaped"
 
 # ---- capacity before the worktree is spent (#12) ----
 
 fake_session test-999 "$IDLE_PANE"
-if bash "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
+if "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
     --branch test/cap --title T --url U --max-sessions 1 --no-start \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'already live'
 check test ! -e "$REPO/.worktrees/test-cap"
 
-out=$(bash "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
+out=$("$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
     --branch test/cap --title T --url U --max-sessions 1 --dry-run 2>&1)
 check contains "$out" 'max_sessions=1 live=1 wait_slot=0'
 
-if bash "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
+if "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
     --branch test/cap --title T --url U --max-sessions 1 --wait-slot 0 \
     --no-start >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'nothing was created'
 check test ! -e "$REPO/.worktrees/test-cap"
 
-if bash "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
+if "$TOOL" --root "$REPO" start --issue 1000 --name test-cap \
     --branch test/cap --title T --url U --wait-slot 5 --no-start \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -579,7 +579,7 @@ check contains "$(cat "$TMP/start.out")" 'needs --max-sessions'
 # the refusal says which one this is.
 git -C "$REPO" branch test/leftover >/dev/null 2>&1 || true
 git -C "$REPO" worktree add "$TMP/holder" test/leftover >/dev/null 2>&1 || true
-if bash "$TOOL" --root "$REPO" start --issue 1000 --name test-left \
+if "$TOOL" --root "$REPO" start --issue 1000 --name test-left \
     --branch test/leftover --title T --url U --no-start \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -590,7 +590,7 @@ check contains "$(cat "$TMP/start.out")" 'Nothing was created.'
 check test ! -e "$REPO/.worktrees/test-left"
 
 # a launch that never takes input is stopped; the worktree is kept
-if bash "$TOOL" --root "$REPO" start --issue 1001 --name test-dead \
+if "$TOOL" --root "$REPO" start --issue 1001 --name test-dead \
     --branch test/dead --title T --url U >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'stopped it, worktree kept'
@@ -613,9 +613,9 @@ RESULT_SAVED=''
 printf 'state=done\n' >"$WT/.agent-result"
 fake_session test-999 "$IDLE_PANE"
 fake_add_session ghost
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'finished=1'
-out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check test "$(printf '%s\n' "$out" | grep -c '"finished": true' || true)" = 1
 # every row carries the key; only a live finished one can be true
 check test "$(printf '%s\n' "$out" | grep -c '"finished": false' || true)" -ge 1
@@ -650,7 +650,7 @@ check contains "$(cat "$GH_LOG")" 'api -X PATCH repos/owner/repo/issues/1001'
 check contains "$(cat "$GH_LOG")" 'status=In progress'
 # One status label at a time: the previous label is removed in the same edit.
 printf 'status:working' >"$FAKE_GH_LABELS"
-bash "$TOOL" --root "$REPO" stop test-gh >/dev/null 2>&1 || true
+"$TOOL" --root "$REPO" stop test-gh >/dev/null 2>&1 || true
 check contains "$(cat "$GH_LOG")" '--add-label status:stopped'
 check contains "$(cat "$GH_LOG")" '--remove-label status:working'
 # A stop is not a review: the status field is left where the launch put it.
@@ -661,10 +661,10 @@ check test -z "$(grep -F -- 'status=In review' "$GH_LOG" || true)"
 printf 'root file\n' >"$REPO/rootfile.txt"
 git -C "$REPO" add rootfile.txt
 git -C "$REPO" commit -qm 'test: a root file'
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-gh)
+out=$("$TOOL" --root "$REPO" status --no-gh test-gh)
 check test -z "$(printf '%s\n' "$out" | grep '^root=' || true)"
 printf 'stray\n' >>"$REPO/rootfile.txt"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-gh)
+out=$("$TOOL" --root "$REPO" status --no-gh test-gh)
 check contains "$out" 'root=dirty paths=rootfile.txt'
 git -C "$REPO" checkout -- rootfile.txt
 
@@ -729,16 +729,16 @@ check contains "$(cat "$REPO/.worktrees/test-wake-two/.supervisor.log")" 'wake_l
 check test ! -s "$TMP/unlock.log"
 
 # stop never unlocks, even for the session that asked for the lock.
-out=$(bash "$TOOL" --root "$REPO" stop test-wake)
+out=$("$TOOL" --root "$REPO" stop test-wake)
 check contains "$out" 'stopped=fb-test-wake'
 check test ! -s "$TMP/unlock.log"
 
 # status and sessions report what was recorded at start, not a live claim.
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-wake)
+out=$("$TOOL" --root "$REPO" status --no-gh test-wake)
 check contains "$out" 'wake_lock=acquired'
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-wake)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-wake)
 check contains "$out" '"wake_lock": "acquired"'
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-wake" { print $(NF-2) }')" = acquired
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-wake-two" { print $(NF-2) }')" = acquired
 
@@ -785,13 +785,13 @@ if launch_brief test-nowake 1105 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; 
 check test "$rc" -eq 0
 check test ! -s "$TMP/wake.log"
 check test -z "$(grep -F 'wake_lock=' "$REPO/.worktrees/test-nowake/.supervisor.log" 2>/dev/null || true)"
-out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-nowake)
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-nowake)
 check contains "$out" '"wake_lock": null'
 
 # The flag is part of the surface, and a dry run names the plan without
 # acquiring anything.
-check contains "$(bash "$TOOL" --help 2>&1)" '--wake-lock'
-out=$(bash "$TOOL" --root "$REPO" start --issue 1106 --name test-wake-dry \
+check contains "$("$TOOL" --help 2>&1)" '--wake-lock'
+out=$("$TOOL" --root "$REPO" start --issue 1106 --name test-wake-dry \
     --branch test/wake-dry --title T --url U --wake-lock --dry-run)
 check contains "$out" 'wake_lock=requested'
 check test ! -s "$TMP/wake.log"
@@ -806,7 +806,7 @@ export PATH="$PATH_SAVED"
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
-out=$(bash "$TOOL" --root "$REPO" send test-999 -- '-also a follow-up')
+out=$("$TOOL" --root "$REPO" send test-999 -- '-also a follow-up')
 check contains "$out" 'send=fb-test-999 sent=yes proof=turn-began elapsed='
 check grep -qF -- $'-also a follow-up\t' "$FAKE_DIR/sent"
 check test "$(grep -c . "$FAKE_DIR/sent")" = 2
@@ -816,7 +816,7 @@ check test "$(grep -c . "$FAKE_DIR/sent")" = 2
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
-out=$(bash "$TOOL" --root "$REPO" send test-999 'continue')
+out=$("$TOOL" --root "$REPO" send test-999 'continue')
 check contains "$out" 'send=fb-test-999 sent=yes proof=turn-began'
 check test "$(grep -c -- '-l' "$FAKE_DIR/sent")" = 1
 check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
@@ -826,7 +826,7 @@ check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
 fake_session test-999 "$IDLE_PANE"
 printf '%s\n' "$SWALLOWED_PANE" >"$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-999 'swallowed follow-up' \
+if "$TOOL" --root "$REPO" send test-999 'swallowed follow-up' \
     --submit-timeout 1 --poll 0.1 >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" 'send=fb-test-999 sent=no proof=none'
@@ -841,7 +841,7 @@ rm -f "$FAKE_DIR/pane_after_send"
 fake_session test-999 "$BUSY_PANE"
 rm -f "$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
-out=$(bash "$TOOL" --root "$REPO" send test-999 'a queued note' --json)
+out=$("$TOOL" --root "$REPO" send test-999 'a queued note' --json)
 check json_ok "$out"
 check contains "$out" '"name": "test-999"'
 check contains "$out" '"sent": true'
@@ -856,7 +856,7 @@ fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
 out=$(printf 'line one\nline two\nline three\n' |
-    bash "$TOOL" --root "$REPO" send test-999 --stdin)
+    "$TOOL" --root "$REPO" send test-999 --stdin)
 check contains "$out" 'sent=yes proof=turn-began'
 check contains "$(cat "$FAKE_DIR/sent")" $'line one\nline two\nline three'
 check test "$(grep -c -- $'\t-l\t' "$FAKE_DIR/sent")" = 1
@@ -868,12 +868,12 @@ printf 'first paragraph\n\nsecond paragraph\n' >"$TMP/instruction.txt"
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
-out=$(bash "$TOOL" --root "$REPO" send test-999 --file "$TMP/instruction.txt")
+out=$("$TOOL" --root "$REPO" send test-999 --file "$TMP/instruction.txt")
 check contains "$out" 'sent=yes proof=turn-began'
 check contains "$(cat "$FAKE_DIR/sent")" $'first paragraph\n\nsecond paragraph'
 check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-999 --file "$TMP/no-such-note" \
+if "$TOOL" --root "$REPO" send test-999 --file "$TMP/no-such-note" \
     >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" '--file: no such file'
@@ -881,7 +881,7 @@ check test ! -s "$FAKE_DIR/sent"
 
 # A `--` with nothing after it is a missing text, not a message of "--".
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-999 -- >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" send test-999 -- >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" 'send: TEXT is required'
 check test ! -s "$FAKE_DIR/sent"
@@ -890,7 +890,7 @@ check test ! -s "$FAKE_DIR/sent"
 # text, so send refuses and names the step that retries the session.
 fake_session test-999 "$RELEASED_PANE"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-999 'continue' >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" send test-999 'continue' >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" 'released-session overlay'
 check contains "$(cat "$TMP/send.out")" 'press Enter in the pane'
@@ -899,7 +899,7 @@ check test ! -s "$FAKE_DIR/sent"
 # A stopped session is refused by name before any key is typed.
 fake_clear
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send gone-session 'nope' >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" send gone-session 'nope' >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/send.out")" 'send: session fb-gone-session is not running'
 check test ! -s "$FAKE_DIR/sent"
@@ -910,11 +910,11 @@ fake_session test-999 "$IDLE_PANE"
 printf 'branch=test/recorded\n' >"$WT/.supervisor-gh"
 git -C "$WT" checkout --detach >/dev/null 2>&1
 check test "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = HEAD
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/recorded
 # Without the gh record, the branch .task.md was written with is the fallback.
 rm -f "$WT/.supervisor-gh"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/999
 git -C "$WT" checkout test/999 >/dev/null 2>&1
 
@@ -925,11 +925,11 @@ git -C "$WT" checkout test/999 >/dev/null 2>&1
 # record still says test/999, which is what a fallback would report.
 WT_GITDIR=$(sed -n 's/^gitdir: //p' "$WT/.git")
 printf 'ref: refs/heads/test/from-gitdir\n' >"$WT_GITDIR/HEAD"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/from-gitdir
 # The column follows the file back: restoring the real HEAD restores the branch.
 git -C "$WT" checkout test/999 >/dev/null 2>&1
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/999
 
 # A worktree whose gitdir has gone still answers: the row falls back to the
@@ -937,7 +937,7 @@ check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = tes
 WT_GITFILE=$(cat "$WT/.git")
 printf 'gitdir: %s\n' "$TMP/no-such-gitdir" >"$WT/.git"
 rc=0
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh 2>&1) || rc=$?
+out=$("$TOOL" --root "$REPO" sessions --no-gh 2>&1) || rc=$?
 check test "$rc" -eq 0
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $8 }')" = test/999
 printf '%s\n' "$WT_GITFILE" >"$WT/.git"
@@ -949,20 +949,20 @@ printf '%s\n' "$WT_GITFILE" >"$WT/.git"
 # table nor the issue may say done. `stalled` is the word, and resume is the
 # way back into it.
 STALL_WT="$REPO/.worktrees/test-stalled"
-bash "$TOOL" --root "$REPO" start --issue 1201 --name test-stalled \
+"$TOOL" --root "$REPO" start --issue 1201 --name test-stalled \
     --branch test/stalled --title T --url U --no-start >/dev/null
 printf 'half-done\n' >"$STALL_WT/wip.txt"
 printf '=== 2026-01-01T00:00:00Z stop name=test-stalled reason=idle session=fb-test-stalled ===\n' \
     >>"$STALL_WT/.supervisor.log"
 fake_clear
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-stalled" { print $2 }')" = stalled
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-stalled)
+out=$("$TOOL" --root "$REPO" status --no-gh test-stalled)
 check contains "$out" 'state=stalled'
 
 # A result file is the finish, whatever the diff says: done stays done.
 printf 'state=done\npr=https://example.test/pr/9\n' >"$STALL_WT/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-stalled)
+out=$("$TOOL" --root "$REPO" status --no-gh test-stalled)
 check contains "$out" 'state=done'
 check test -z "$(printf '%s\n' "$out" | grep '^state=stalled' || true)"
 rm -f "$STALL_WT/.agent-result"
@@ -970,7 +970,7 @@ rm -f "$STALL_WT/.agent-result"
 # An idle stop with a clean tree is only stopped: there is no unfinished work
 # to name, so `stalled` must not be claimed on the watcher's reason alone.
 rm -f "$STALL_WT/wip.txt"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-stalled" { print $2 }')" = stopped
 
 # The issue mirror gets the same word instead of the done the idle stop used
@@ -980,7 +980,7 @@ printf 'issue=1201\nslug=owner/repo\nbranch=test/stalled\nsession=fb-test-stalle
 printf 'half-done\n' >"$STALL_WT/wip.txt"
 : >"$GH_LOG"
 fake_session test-stalled "$IDLE_PANE"
-if bash "$TOOL" --root "$REPO" autostop test-stalled --idle-seconds 0 --poll 0 \
+if "$TOOL" --root "$REPO" autostop test-stalled --idle-seconds 0 --poll 0 \
     --timeout 10 >"$TMP/stall.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$GH_LOG")" '--add-label status:stalled'
@@ -993,7 +993,7 @@ rm -f "$STALL_WT/wip.txt"
 printf 'state=done\npr=https://example.test/pr/9\n' >"$STALL_WT/.agent-result"
 : >"$GH_LOG"
 fake_session test-stalled "$IDLE_PANE"
-if bash "$TOOL" --root "$REPO" autostop test-stalled --idle-seconds 0 --poll 0 \
+if "$TOOL" --root "$REPO" autostop test-stalled --idle-seconds 0 --poll 0 \
     --timeout 10 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$GH_LOG")" '--add-label status:done'
@@ -1044,12 +1044,12 @@ fake_add_session warm-expired
 
 # gc without --keep-warm still stops a finished warm session: the default is
 # unchanged, and the flag is the opt-in.
-out=$(bash "$TOOL" --root "$WREPO" gc --dry-run --idle-hours 1)
+out=$("$TOOL" --root "$WREPO" gc --dry-run --idle-hours 1)
 check contains "$out" 'would-stop name=warm-open reason=done'
 
 # With --keep-warm a dry run skips the open hour and names the expired one it
 # would stop, and kills nothing.
-out=$(bash "$TOOL" --root "$WREPO" gc --keep-warm --dry-run --idle-hours 1)
+out=$("$TOOL" --root "$WREPO" gc --keep-warm --dry-run --idle-hours 1)
 check contains "$out" 'skip name=warm-open reason=warm remaining='
 check contains "$out" 'until='
 check contains "$out" 'would-stop name=warm-expired reason=warm-expired'
@@ -1057,7 +1057,7 @@ check test ! -s "$FAKE_DIR/killed"
 check test -f "$WREPO/.worktrees/warm-open/.supervisor-warm"
 check test -f "$WREPO/.worktrees/warm-expired/.supervisor-warm"
 
-out=$(bash "$TOOL" --root "$WREPO" gc --keep-warm --idle-hours 1)
+out=$("$TOOL" --root "$WREPO" gc --keep-warm --idle-hours 1)
 check contains "$out" 'skip name=warm-open reason=warm'
 check contains "$out" 'stop name=warm-expired reason=warm-expired'
 check test "$(grep -c . "$FAKE_DIR/killed")" = 1
@@ -1071,11 +1071,11 @@ check test -d "$WREPO/.worktrees/warm-expired"
 
 # The inventory carries the hold and the counts agree: one live warm row,
 # one stopped worktree, and finished=1 warm=1 beside the JSON booleans.
-out=$(bash "$TOOL" --root "$WREPO" sessions --no-gh)
+out=$("$TOOL" --root "$WREPO" sessions --no-gh)
 check contains "$out" 'WARM'
 check contains "$out" 'yes until='
 check contains "$out" 'finished=1 warm=1'
-out=$(bash "$TOOL" --root "$WREPO" sessions --no-gh --json)
+out=$("$TOOL" --root "$WREPO" sessions --no-gh --json)
 check json_ok "$out"
 check test "$(printf '%s\n' "$out" | grep -c '"warm": true' || true)" = 1
 check test "$(printf '%s\n' "$out" | grep -c '"warm": false' || true)" = 1
@@ -1118,7 +1118,7 @@ printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 
 if PATH="$TMP/bin:$PATH" FREEBUFF_TMUX="$TMP/warm-bin/tmux" \
     FREEBUFF_START_JITTER=0 \
-    bash "$TOOL" --root "$WREPO" start --issue 3001 --name warm-new \
+    "$TOOL" --root "$WREPO" start --issue 3001 --name warm-new \
     --branch test/warm-new --title T --url U --max-sessions 3 \
     --evict-warm --no-gh >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -1143,7 +1143,7 @@ check test ! -e "$WREPO/.worktrees/warm-new/.supervisor-warm"
 check test "$(grep -c . "$FAKE_DIR/session")" = 3
 
 # Without --evict-warm the limit still refuses and lists what holds a slot.
-if PATH="$TMP/bin:$PATH" bash "$TOOL" --root "$WREPO" start --issue 3002 \
+if PATH="$TMP/bin:$PATH" "$TOOL" --root "$WREPO" start --issue 3002 \
     --name warm-refused --branch test/warm-refused --title T --url U \
     --max-sessions 3 --no-gh >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -1156,7 +1156,7 @@ fake_clear
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/ready"
 if PATH="$TMP/bin:$PATH" FREEBUFF_START_JITTER=0 \
-    bash "$TOOL" --root "$WREPO" start --issue 3003 --name warm-mark \
+    "$TOOL" --root "$WREPO" start --issue 3003 --name warm-mark \
     --branch test/warm-mark --title T --url U --keep-warm --no-gh \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -1173,7 +1173,7 @@ NOW=$(date +%s)
 printf 'started_epoch=%s\nends_epoch=%s\n' "$((NOW - 3598))" "$((NOW + 2))" \
     >"$WREPO/.worktrees/warm-mark/.supervisor-hour"
 fake_session warm-mark "$IDLE_PANE"
-if bash "$TOOL" --root "$WREPO" autostop warm-mark --keep-warm \
+if "$TOOL" --root "$WREPO" autostop warm-mark --keep-warm \
     --idle-seconds 0 --poll 1 --timeout 20 >"$TMP/autostop.out" 2>&1; then
     rc=0
 else
@@ -1200,7 +1200,7 @@ export FREEBUFF_CONCORD="$TMP/concord-bin/concord"
 
 # No claim yet: --claims checks the paths before the worktree exists, records
 # them in .task.md for the agent to claim, and otherwise changes nothing.
-if bash "$TOOL" --root "$REPO" start --issue 1300 --name test-claims \
+if "$TOOL" --root "$REPO" start --issue 1300 --name test-claims \
     --branch test/claims --title T --url U --no-start \
     --claims 'src/claimed.sh, src/other.sh' >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -1213,7 +1213,7 @@ check contains "$(cat "$FAKE_DIR/concord_calls")" 'check src/claimed.sh src/othe
 # A second session on a path the first task claims fails before a worktree is
 # spent, and the claimant is named rather than left in a raw log line.
 printf 'T-first\tagent-a\tsrc/claimed.sh\n' >"$FAKE_DIR/concord_claims"
-if bash "$TOOL" --root "$REPO" start --issue 1301 --name test-claims-two \
+if "$TOOL" --root "$REPO" start --issue 1301 --name test-claims-two \
     --branch test/claims-two --title T --url U --no-start \
     --claims 'src/claimed.sh src/unclaimed.sh' >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
@@ -1224,7 +1224,7 @@ check test -z "$(git -C "$REPO" show-ref --verify --quiet refs/heads/test/claims
 
 # No Concord: a named skip, exit 0, and the worktree is created exactly as
 # without the flag. This is the accepted no-behaviour-change case.
-if FREEBUFF_CONCORD=/nonexistent/concord bash "$TOOL" --root "$REPO" start \
+if FREEBUFF_CONCORD=/nonexistent/concord "$TOOL" --root "$REPO" start \
     --issue 1302 --name test-claims-off --branch test/claims-off --title T --url U \
     --no-start --claims src/new.sh >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -1236,19 +1236,19 @@ check test -d "$REPO/.worktrees/test-claims-off"
 : >"$FAKE_DIR/concord_claims"
 mkdir -p "$REPO/src"
 printf 'x\n' >"$REPO/src/new.sh"
-out=$(bash "$TOOL" --root "$REPO" claims --base main)
+out=$("$TOOL" --root "$REPO" claims --base main)
 # The untracked file is the only change against main, so the mapped set is
 # exactly it; the test does not need the names echoed to prove that.
 check contains "$out" 'claims=ok files=1'
 printf 'T-mine\tagent-b\tsrc/new.sh\n' >"$FAKE_DIR/concord_claims"
-if bash "$TOOL" --root "$REPO" claims --base main >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" claims --base main >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/claims.out")" 'claims=overlap'
 check contains "$(cat "$TMP/claims.out")" 'claimant=T-mine (agent-b)'
-out=$(bash "$TOOL" --root "$REPO" claims --base main --task T-mine)
+out=$("$TOOL" --root "$REPO" claims --base main --task T-mine)
 check contains "$out" 'claims=ok'
 # And without Concord the hook is a clean no-op, so it can be installed today.
-if FREEBUFF_CONCORD=/nonexistent/concord bash "$TOOL" --root "$REPO" claims \
+if FREEBUFF_CONCORD=/nonexistent/concord "$TOOL" --root "$REPO" claims \
     --base main >"$TMP/claims.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/claims.out")" 'claims=skipped reason=no-concord'

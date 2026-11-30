@@ -135,7 +135,7 @@ check contains "$(cat "$ROOT/.gitignore")" 'session.cast'
 # ---- stop flushes, gzips and names the file in both records ---- #
 
 printf 'state=done\npr=https://example.test/pr/9\n' >"$WT_REC/.agent-result"
-if bash "$TOOL" --root "$REPO" stop test-rec >"$TMP/rec-stop.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-rec >"$TMP/rec-stop.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$FAKE_DIR/pipe")" 'close fb-test-rec'
 if command -v gzip >/dev/null 2>&1; then
@@ -155,9 +155,9 @@ check contains "$(cat "$WT_REC/.agent-result")" 'duration='
 check contains "$(cat "$WT_REC/.agent-result")" 'bytes='
 check contains "$(cat "$WT_REC/.agent-result")" 'state=done'
 
-out=$(bash "$TOOL" --root "$REPO" status test-rec --no-gh)
+out=$("$TOOL" --root "$REPO" status test-rec --no-gh)
 check contains "$out" "record=$OUT_REC duration="
-out=$(bash "$TOOL" --root "$REPO" status test-rec --no-gh --json)
+out=$("$TOOL" --root "$REPO" status test-rec --no-gh --json)
 check json_ok "$out"
 check contains "$out" "\"record\": \"$OUT_REC\""
 check contains "$out" '"duration":'
@@ -198,7 +198,7 @@ wait "$NONL_PID" 2>/dev/null || true
 check cast_lines_ok "$CAST_NL"
 # replay --text returns the pane's own bytes, in order, across the chunk and
 # escape boundaries the writer split them on.
-if bash "$TOOL" --root "$REPO" replay test-nl --text --unredacted \
+if "$TOOL" --root "$REPO" replay test-nl --text --unredacted \
     >"$TMP/nl-replay.out" 2>"$TMP/nl-replay.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 # --text applies CR the way a terminal does, so the row drawn last is the one
@@ -207,7 +207,7 @@ check test "$rc" -eq 0
 check test "$(sed '1d' "$TMP/nl-replay.out")" = 'Cpu(s): 3.1 us'
 check contains "$(cat "$TMP/nl-replay.err")" 'warning:'
 check contains "$(cat "$TMP/nl-replay.out")" 'replay=unredacted name=test-nl'
-if bash "$TOOL" --root "$REPO" stop test-nl >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-nl >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # ---- a session killed outside stop still leaves a readable cast ---- #
@@ -221,7 +221,7 @@ check test -f "$WT_KILL/$RECORD_FILE"
 check cast_lines_ok "$WT_KILL/$RECORD_FILE"
 check test "$(cast_replay "$WT_KILL/$RECORD_FILE")" = 'still writing'
 # stop on the dead session settles what it left instead of forgetting it.
-if bash "$TOOL" --root "$REPO" stop test-kill >"$TMP/kill-stop.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-kill >"$TMP/kill-stop.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test -f "$WT_KILL/$RECORD_FILE.gz" -o -f "$WT_KILL/$RECORD_FILE"
 check contains "$(cat "$TMP/kill-stop.out")" 'stopped=no (fb-test-kill not running)'
@@ -239,7 +239,7 @@ check cast_lines_ok "$WT_MAX/$RECORD_FILE"
 check test "$(wc -c <"$WT_MAX/$RECORD_FILE" | tr -d ' ')" -lt 4500
 check test "$("$FREEBUFF_TMUX" has-session -t fb-test-max >/dev/null 2>&1; echo $?)" = 0
 check contains "$(cat "$WT_MAX/.supervisor.log")" 'record=stopped reason=max-bytes'
-if bash "$TOOL" --root "$REPO" stop test-max >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-max >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # A chunk boundary is not an event boundary, so the cap can fall inside an
@@ -253,7 +253,7 @@ fake_pipe_write "$(printf '\033%.0s' {1..3000})"
 check contains "$(cat "$WT_MAX2/$RECORD_FILE")" 'truncated at 4096 bytes'
 check cast_lines_ok "$WT_MAX2/$RECORD_FILE"
 check test "$(wc -c <"$WT_MAX2/$RECORD_FILE" | tr -d ' ')" -lt 4500
-if bash "$TOOL" --root "$REPO" stop test-max2 >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-max2 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # ---- auto: the vendor recorder when installed, the builtin otherwise ---- #
@@ -297,7 +297,7 @@ check test -z "$(grep -F 'asciinema rec' "$FAKE_DIR/launch" || true)"
 check contains "$(cat "$WT_V3/.supervisor-record")" 'mode=builtin'
 check contains "$(cat "$WT_V3/.supervisor.log")" 'record=fallback reason=asciinema'
 check test -f "$WT_V3/$RECORD_FILE"
-if bash "$TOOL" --root "$REPO" stop test-v3 >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-v3 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # A recorder that exits at once, the observed symptom of the flag clash, is the
@@ -317,7 +317,7 @@ check test -z "$(grep -F 'asciinema rec' "$FAKE_DIR/launch" || true)"
 check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-refuse'
 check contains "$(cat "$WT_REFUSE/.supervisor-record")" 'mode=builtin'
 check contains "$(cat "$WT_REFUSE/.supervisor.log")" 'record=fallback reason=asciinema'
-if bash "$TOOL" --root "$REPO" stop test-refuse >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-refuse >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # The lookup is overrideable like tmux and freebuff, so a machine that has a
@@ -334,7 +334,7 @@ check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-fallback'
 check test -f "$WT_FALLBACK/$RECORD_FILE"
 check contains "$(cat "$WT_FALLBACK/.supervisor-record")" 'mode=builtin'
 unset FREEBUFF_ASCIINEMA
-if bash "$TOOL" --root "$REPO" stop test-fallback >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-fallback >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # ---- off records nothing and the launch is untouched ---- #
@@ -348,13 +348,13 @@ check test ! -e "$WT_OFF/.supervisor-record"
 check test ! -s "$FAKE_DIR/pipe"
 check contains "$(cat "$TMP/off-start.out")" 'started=yes'
 check test -z "$(grep -F 'record=' "$TMP/off-start.out" || true)"
-if bash "$TOOL" --root "$REPO" stop test-off >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-off >/dev/null 2>&1; then rc=0; else rc=$?; fi
 
 # The dry-run names the recorder without creating anything.
-out=$(bash "$TOOL" --root "$REPO" start --issue 2107 --name test-dry --dry-run \
+out=$("$TOOL" --root "$REPO" start --issue 2107 --name test-dry --dry-run \
     --record=builtin 2>&1)
 check contains "$out" "record=builtin file=$REPO/.worktrees/test-dry/$RECORD_FILE"
-out=$(bash "$TOOL" --root "$REPO" start --issue 2108 --name test-dry-off --dry-run \
+out=$("$TOOL" --root "$REPO" start --issue 2108 --name test-dry-off --dry-run \
     --record=off 2>&1)
 check contains "$out" 'record=off'
 
@@ -365,13 +365,13 @@ check test "$rc" -eq 0
 WT_MARK="$REPO/.worktrees/test-mark"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/pane_after_send"
-if bash "$TOOL" --root "$REPO" reuse test-mark --submit-timeout 5 --poll 0.5 \
+if "$TOOL" --root "$REPO" reuse test-mark --submit-timeout 5 --poll 0.5 \
     >"$TMP/mark-reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$WT_MARK/$RECORD_FILE")" '"m", "reuse generation=2"'
 check test "$(find "$WT_MARK" -maxdepth 1 -name 'session.cast*' | wc -l | tr -d ' ')" = 1
 check cast_lines_ok "$WT_MARK/$RECORD_FILE"
-if bash "$TOOL" --root "$REPO" stop test-mark >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-mark >/dev/null 2>&1; then rc=0; else rc=$?; fi
 
 # The stub clock is this area's, not the suite's: later areas read real time.
 PATH=$_record_path_before
@@ -404,7 +404,7 @@ home: $HOME/secret/path termux: $SECRET_TERMUX mail: $SECRET_MAIL"
 fake_pipe_write "$SECRET_TEXT"$'\n'
 raw_before=$(cksum "$CAST_REDACT")
 
-if bash "$TOOL" --root "$REPO" replay test-redact --text >"$TMP/redact-replay.out" 2>"$TMP/redact-replay.err"; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" replay test-redact --text >"$TMP/redact-replay.out" 2>"$TMP/redact-replay.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 redacted=$(cat "$TMP/redact-replay.out")
 check contains "$redacted" 'replay=redacted name=test-redact'
@@ -426,7 +426,7 @@ check test -z "$(cat "$TMP/redact-replay.err")"
 # --unredacted is explicit, warns on stderr and says so in the header.
 # --text keeps the raw transcript on stdout instead of handing the cast to a
 # player that may be installed beside the suite's stub.
-if bash "$TOOL" --root "$REPO" replay test-redact --unredacted --text >"$TMP/raw-replay.out" 2>"$TMP/raw-replay.err"; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" replay test-redact --unredacted --text >"$TMP/raw-replay.out" 2>"$TMP/raw-replay.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/raw-replay.out")" 'replay=unredacted name=test-redact'
 check contains "$(cat "$TMP/raw-replay.out")" "$SECRET_TOKEN"
@@ -435,7 +435,7 @@ check contains "$(cat "$TMP/raw-replay.err")" 'warning:'
 check test "$(cksum "$CAST_REDACT")" = "$raw_before"
 
 # recordings --json carries the excerpt redacted and the disk total.
-out=$(bash "$TOOL" --root "$REPO" recordings --json)
+out=$("$TOOL" --root "$REPO" recordings --json)
 check json_ok "$out"
 check contains "$out" '"recordings":'
 check contains "$out" '"total_bytes":'
@@ -443,15 +443,15 @@ check contains "$out" '"name": "test-redact"'
 check contains "$out" '<token>'
 # The fused index still carries the event count beside the redacted excerpt.
 check contains "$out" '"events":'
-out=$(bash "$TOOL" --root "$REPO" recordings test-redact)
+out=$("$TOOL" --root "$REPO" recordings test-redact)
 check contains "$out" 'name=test-redact branch='
 check contains "$out" 'events='
 check contains "$out" 'casts=1 total_bytes='
-out=$(bash "$TOOL" --root "$REPO" status test-redact --no-gh --json)
+out=$("$TOOL" --root "$REPO" status test-redact --no-gh --json)
 check json_ok "$out"
 check contains "$out" '"cast_total_bytes": '
 check test "$(sed -n 's/.*"cast_total_bytes": \([0-9][0-9]*\).*/\1/p' <<<"$out")" -gt 0
-if bash "$TOOL" --root "$REPO" stop test-redact >/dev/null 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" stop test-redact >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
 # ---- recordings --prune: older-than deletes old casts, keeps a live one ---- #
@@ -467,7 +467,7 @@ touch -d '30 days ago' "$PRUNE_REPO/.worktrees/test-older/$RECORD_FILE"
 touch -d '1 day ago' "$PRUNE_REPO/.worktrees/test-new/$RECORD_FILE"
 touch -d '1 day ago' "$PRUNE_REPO/.worktrees/test-live/$RECORD_FILE"
 fake_session test-live "$IDLE_PANE"
-out=$(bash "$TOOL" --root "$PRUNE_REPO" recordings --prune --older-than 7)
+out=$("$TOOL" --root "$PRUNE_REPO" recordings --prune --older-than 7)
 check contains "$out" 'pruned=2 bytes='
 check contains "$out" 'kept=2'
 check test ! -e "$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE"
@@ -489,7 +489,7 @@ touch -d '3 days ago' "$CAP_REPO/.worktrees/test-cap-old/$RECORD_FILE"
 touch -d '2 days ago' "$CAP_REPO/.worktrees/test-cap-mid/$RECORD_FILE"
 touch -d '1 day ago' "$CAP_REPO/.worktrees/test-cap-new/$RECORD_FILE"
 fake_clear
-out=$(bash "$TOOL" --root "$CAP_REPO" recordings --prune --max-bytes 100)
+out=$("$TOOL" --root "$CAP_REPO" recordings --prune --max-bytes 100)
 check contains "$out" 'pruned=2 bytes=600 kept=1'
 check test ! -e "$CAP_REPO/.worktrees/test-cap-old/$RECORD_FILE"
 check test ! -e "$CAP_REPO/.worktrees/test-cap-mid/$RECORD_FILE"
@@ -499,7 +499,7 @@ check test -z "$(grep 'name=test-cap-new$' <<<"$(grep '^prune=deleted' <<<"$out"
 mkdir -p "$CAP_REPO/.worktrees/test-cap-only"
 head -c 300 /dev/zero | tr '\0' x >"$CAP_REPO/.worktrees/test-cap-only/$RECORD_FILE"
 touch -d '1 hour ago' "$CAP_REPO/.worktrees/test-cap-only/$RECORD_FILE"
-out=$(bash "$TOOL" --root "$CAP_REPO" recordings --prune --max-bytes 0)
+out=$("$TOOL" --root "$CAP_REPO" recordings --prune --max-bytes 0)
 check test -f "$CAP_REPO/.worktrees/test-cap-only/$RECORD_FILE"
 check test ! -e "$CAP_REPO/.worktrees/test-cap-new/$RECORD_FILE"
 check contains "$out" 'pruned=1 bytes=300 kept=1'

@@ -17,7 +17,7 @@ starts a real agent.
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then starts each area file in a process of its own, in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218, #200). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). Before the first area it runs `./build.sh --check`, because every area calls the built artifact: an edit that was never built would otherwise test the old code and print `ok N checks` (#283). |
-| `test/lib.sh` | The shared harness: a temporary git repo per area process, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, and the cleanup trap. |
+| `test/lib.sh` | The shared harness: a temporary git repo per area process, fake tmux/stty/freebuff, the fail-closed `gh` stub on `PATH`, pane fixtures, `check`/`contains`/`json_ok`, the executable the areas run (`$TOOL`, overridable with `FB_TOOL`), and the cleanup trap. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/lib.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
@@ -345,6 +345,11 @@ same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
   `fake_pipe_write` can feed it pane bytes the way tmux would, and `fake_clock`,
   whose `date` stub steps `+%s%N` so a cast's event times are the test's;
 - `check`, `contains`, `json_ok` and the cleanup hook that removes `$TMP`.
+- `$TOOL`, the executable every area runs: the built artifact, or whatever
+  `FB_TOOL` names (a candidate binary, a stub), started directly so the
+  executable bit an install relies on is the one the tests use. A port runs
+  these areas against its own build with `FB_TOOL=/path/to/binary`, and a
+  check in `test/runner-areas.sh` keeps the interpreter prefix out (#352).
 
 `gui-test.sh` sources the same file and adds only its server harness, so a
 fixture change is one edit. The panes are captured from Freebuff 0.2.38; when

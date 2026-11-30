@@ -56,7 +56,7 @@ check contains "$(cat "$WT_REUSE/.task.md")" '# Task: issue #2001'
 check test -z "$(grep '^generation=' "$WT_REUSE/.task.md" || true)"
 
 ready_reuse
-if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 5 --poll 0.5 \
+if "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 5 --poll 0.5 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/reuse.out")" \
@@ -74,11 +74,11 @@ check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
 check test ! -e "$WT_REUSE/.agent-result"
 check contains "$(cat "$WT_REUSE/.agent-result.1")" 'state=done'
 check contains "$(cat "$WT_REUSE/.task.md")" 'generation=2'
-out=$(bash "$TOOL" --root "$REPO" status test-reuse --no-gh)
+out=$("$TOOL" --root "$REPO" status test-reuse --no-gh)
 check test -z "$(grep '^state=done' <<<"$out" || true)"
 # The new generation gets its own result, and status reads that one.
 printf 'state=done\ntests=reuse suite\n' >"$WT_REUSE/.agent-result"
-out=$(bash "$TOOL" --root "$REPO" status test-reuse --no-gh)
+out=$("$TOOL" --root "$REPO" status test-reuse --no-gh)
 check contains "$out" 'state=done'
 check contains "$out" 'result_tests=reuse suite'
 
@@ -93,7 +93,7 @@ check contains "$(cat "$REPO/.supervisor-briefs.jsonl")" '"name": "test-reuse"'
 if launch_reuse test-alias 2002; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 ready_reuse
-if bash "$TOOL" --root "$REPO" send --new test-alias --submit-timeout 5 \
+if "$TOOL" --root "$REPO" send --new test-alias --submit-timeout 5 \
     --poll 0.5 >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/reuse.out")" 'reuse=fb-test-alias generation=2'
@@ -107,7 +107,7 @@ rm -f "$WT_REUSE/.agent-result"
 
 printf '%s\n' "$BUSY_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
+if "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'is working, not idle/done/blocked/failed'
@@ -116,7 +116,7 @@ check test ! -s "$FAKE_DIR/sent"
 
 printf '%s\n' "$NOMARKER_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
+if "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'is unknown, not idle/done/blocked/failed'
@@ -126,14 +126,14 @@ check test ! -s "$FAKE_DIR/sent"
 
 printf '%s\n' "$REFUSED_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" reuse test-reuse >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'concurrent-session overlay or the hours overlay'
 check test ! -s "$FAKE_DIR/sent"
 
 printf '%s\n' "$HOURS_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$REPO" reuse test-reuse >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'concurrent-session overlay or the hours overlay'
 check test ! -s "$FAKE_DIR/sent"
@@ -147,7 +147,7 @@ printf '%s\n' "$(pane_corpus_fixture released-retry)" >"$FAKE_DIR/pane"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_send"
 printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 5 \
+if "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 5 \
     --poll 0.5 >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$(awk -F'\t' 'NR == 1 { print $(NF - 1) }' "$FAKE_DIR/sent")" = C-m
@@ -161,7 +161,7 @@ rm -f "$FAKE_DIR/pane_after_send"
 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --issue 9999 \
+if "$TOOL" --root "$REPO" reuse test-reuse --issue 9999 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'belongs to issue #2001, not #9999'
@@ -174,7 +174,7 @@ NOW=$(date +%s)
 set_hour test-reuse "$((NOW - 3700))" "$((NOW - 100))"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
+if "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" \
@@ -183,7 +183,7 @@ check contains "$(cat "$TMP/reuse.out")" '--new-hour'
 check test ! -s "$FAKE_DIR/sent"
 
 ready_reuse
-if bash "$TOOL" --root "$REPO" reuse test-reuse --new-hour --submit-timeout 5 \
+if "$TOOL" --root "$REPO" reuse test-reuse --new-hour --submit-timeout 5 \
     --poll 0.5 >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/reuse.out")" 'hour=expired sent=yes'
@@ -193,7 +193,7 @@ check test "$ends" -gt "$(date +%s)"
 rm -f "$WT_REUSE/.supervisor-hour"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
+if "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 2 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" \
@@ -202,7 +202,7 @@ check contains "$(cat "$TMP/reuse.out")" '--assume-hour'
 check test ! -s "$FAKE_DIR/sent"
 
 ready_reuse
-if bash "$TOOL" --root "$REPO" reuse test-reuse --assume-hour --submit-timeout 5 \
+if "$TOOL" --root "$REPO" reuse test-reuse --assume-hour --submit-timeout 5 \
     --poll 0.5 >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/reuse.out")" 'hour=unknown sent=yes'
@@ -213,7 +213,7 @@ printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 printf '%s\n' "$SWALLOWED_PANE" >"$FAKE_DIR/pane_after_send"
 : >"$FAKE_DIR/sent"
 : >"$FAKE_DIR/killed"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --assume-hour \
+if "$TOOL" --root "$REPO" reuse test-reuse --assume-hour \
     --submit-timeout 2 --poll 0.5 \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
@@ -230,7 +230,7 @@ rm -f "$FAKE_DIR/pane_after_send"
 
 G=$(sed -n 's/^generation=\([0-9][0-9]*\)$/\1/p' "$WT_REUSE/.task.md" | tail -n 1)
 ready_reuse
-if bash "$TOOL" --root "$REPO" reuse test-reuse --assume-hour --submit-timeout 5 \
+if "$TOOL" --root "$REPO" reuse test-reuse --assume-hour --submit-timeout 5 \
     --poll 0.5 >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 # Put the task back to the generation the successful send just used, so the
@@ -240,7 +240,7 @@ awk '!/^generation=[0-9][0-9]*$/' "$WT_REUSE/.task.md" >"$WT_REUSE/.task.md.tmp"
 printf 'generation=%s\n' "$G" >>"$WT_REUSE/.task.md"
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --assume-hour \
+if "$TOOL" --root "$REPO" reuse test-reuse --assume-hour \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'refusing a duplicate brief'
@@ -253,7 +253,7 @@ printf 'generation=%s\n' "$((G + 1))" >>"$WT_REUSE/.task.md"
 # ---- --json carries the same fields ---- #
 
 ready_reuse
-if bash "$TOOL" --root "$REPO" reuse test-reuse --assume-hour --json \
+if "$TOOL" --root "$REPO" reuse test-reuse --assume-hour --json \
     --submit-timeout 5 --poll 0.5 >"$TMP/reuse.out" 2>"$TMP/reuse.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check json_ok "$(cat "$TMP/reuse.out")"
@@ -267,7 +267,7 @@ check contains "$(cat "$TMP/reuse.out")" '"previous_result": '
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 NOW=$(date +%s)
 set_hour test-reuse "$((NOW - 3700))" "$((NOW - 100))"
-if bash "$TOOL" --root "$REPO" reuse test-reuse --json \
+if "$TOOL" --root "$REPO" reuse test-reuse --json \
     >"$TMP/reuse.out" 2>"$TMP/reuse.err"; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check json_ok "$(cat "$TMP/reuse.out")"
@@ -298,7 +298,7 @@ WT_WARM="$REPO/.worktrees/test-warm-reuse"
 check test -f "$WT_WARM/.supervisor-warm"
 printf 'state=done\n' >"$WT_WARM/.agent-result"
 ready_reuse
-if bash "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2201 \
+if "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2201 \
     --branch test/test-warm-reuse --submit-timeout 5 --ready-poll 0.5 --no-gh \
     >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -312,19 +312,19 @@ check test -f "$WT_WARM/.supervisor-warm"
 # shortcut across issues or across a branch it never had.
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2202 \
+if "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2202 \
     --branch test/test-warm-reuse >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'belongs to issue #2201, not #2202'
 check test ! -s "$FAKE_DIR/sent"
 
-if bash "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2201 \
+if "$TOOL" --root "$REPO" start --reuse test-warm-reuse --issue 2201 \
     --branch test/other >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'is on branch test/test-warm-reuse, not test/other'
 check test ! -s "$FAKE_DIR/sent"
 
-if bash "$TOOL" --root "$REPO" start --reuse test-reuse --issue 2001 \
+if "$TOOL" --root "$REPO" start --reuse test-reuse --issue 2001 \
     --branch test/test-reuse >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'is not warm'
@@ -332,7 +332,7 @@ check test ! -s "$FAKE_DIR/sent"
 
 # ---- the help names the verb and the alias ---- #
 
-out=$(bash "$TOOL" --help 2>&1)
+out=$("$TOOL" --help 2>&1)
 check contains "$out" 'spawn-freebuff-agent reuse NAME'
 check contains "$out" 'alias for reuse'
 check contains "$out" '--allow-issue-change'

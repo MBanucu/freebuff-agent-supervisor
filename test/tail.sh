@@ -33,7 +33,7 @@ tail_follow() {
     # tail_follow ARGS... -> the follow loop's stdout; the exit status is the
     # caller's `$?`. stderr goes to $TMP/tail.err so a timeout message can be
     # read without polluting the comparison.
-    bash "$TOOL" --root "$REPO" tail "$@" 2>"$TMP/tail.err"
+    "$TOOL" --root "$REPO" tail "$@" 2>"$TMP/tail.err"
 }
 
 tail_done() {
@@ -46,7 +46,7 @@ tail_done() {
 
 # ---- without --follow: the pane tail, then exit ----
 fake_session test-tail "$BASE"
-if out=$(bash "$TOOL" --root "$REPO" tail test-tail); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" tail test-tail); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$out" = "$BASE"
 
@@ -134,7 +134,7 @@ tail_frames "$BASE"
 rm -rf "$REPO/.worktrees/test-tail"
 mkdir -p "$REPO/.worktrees/test-tail"
 start=$(date +%s)
-bash "$TOOL" --root "$REPO" tail test-tail --follow --until done \
+"$TOOL" --root "$REPO" tail test-tail --follow --until done \
     --interval 0.1 --timeout 10 >"$TMP/tail-until.out" 2>"$TMP/tail-until.err" &
 until_pid=$!
 sleep 1
@@ -151,7 +151,7 @@ rm -rf "$REPO/.worktrees/test-tail"
 
 # ---- a missing session is exit 5, not an empty success ----
 fake_clear
-if out=$(bash "$TOOL" --root "$REPO" tail test-gone 2>"$TMP/tail.err"); then
+if out=$("$TOOL" --root "$REPO" tail test-gone 2>"$TMP/tail.err"); then
     rc=0
 else
     rc=$?
@@ -165,41 +165,41 @@ check test "$rc" -eq 5
 
 # ---- the flags are validated before anything is printed ----
 fake_session test-tail "$BASE"
-if out=$(bash "$TOOL" --root "$REPO" tail 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" tail 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: NAME is required'
-if out=$(bash "$TOOL" --root "$REPO" tail bad/name 2>&1); then rc=0; else rc=$?; fi
+if out=$("$TOOL" --root "$REPO" tail bad/name 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: invalid name'
-if out=$(bash "$TOOL" --root "$REPO" tail test-tail --until done 2>&1); then
+if out=$("$TOOL" --root "$REPO" tail test-tail --until done 2>&1); then
     rc=0
 else
     rc=$?
 fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: --until needs --follow'
-if out=$(bash "$TOOL" --root "$REPO" tail test-tail --follow --until later 2>&1); then
+if out=$("$TOOL" --root "$REPO" tail test-tail --follow --until later 2>&1); then
     rc=0
 else
     rc=$?
 fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: --until only knows done'
-if out=$(bash "$TOOL" --root "$REPO" tail test-tail --lines 0 2>&1); then
+if out=$("$TOOL" --root "$REPO" tail test-tail --lines 0 2>&1); then
     rc=0
 else
     rc=$?
 fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: --lines must be at least 1'
-if out=$(bash "$TOOL" --root "$REPO" tail test-tail --interval 0 2>&1); then
+if out=$("$TOOL" --root "$REPO" tail test-tail --interval 0 2>&1); then
     rc=0
 else
     rc=$?
 fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: --interval must be a positive number of seconds'
-if out=$(bash "$TOOL" --root "$REPO" tail test-tail --bogus 2>&1); then
+if out=$("$TOOL" --root "$REPO" tail test-tail --bogus 2>&1); then
     rc=0
 else
     rc=$?
@@ -209,7 +209,7 @@ check contains "$out" 'tail: unsupported argument: --bogus'
 
 # ---- the command is in the help text ----
 # One launch, two checks: the usage text is static (#221).
-help=$(bash "$TOOL" --help 2>&1)
+help=$("$TOOL" --help 2>&1)
 check contains "$help" 'tail NAME [--lines N] [--follow]'
 check contains "$help" '--until done'
 

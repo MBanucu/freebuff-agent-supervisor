@@ -108,7 +108,7 @@ queue_setup() {
 reset_ledger
 queue_setup
 rc=0
-out=$(bash "$TOOL" --root "$REPO" send test-999 'continue the fixture work' \
+out=$("$TOOL" --root "$REPO" send test-999 'continue the fixture work' \
     --queue-wait 120 --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check test "$rc" -eq 0
 check contains "$out" 'queue=left'
@@ -147,7 +147,7 @@ check contains "$(cat "$REPO/.supervisor-models")" \
 
 queue_setup
 rc=0
-out=$(bash "$TOOL" --root "$REPO" send test-999 'second' --queue-wait 0 \
+out=$("$TOOL" --root "$REPO" send test-999 'second' --queue-wait 0 \
     --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check test "$rc" -eq 0
 check contains "$out" 'queue=left'
@@ -156,7 +156,7 @@ check test "$(grep -c '"to":"model-switch"' "$(ledger)")" -eq 2
 
 queue_setup
 rc=0
-out=$(bash "$TOOL" --root "$REPO" send test-999 'third' --queue-wait 0 \
+out=$("$TOOL" --root "$REPO" send test-999 'third' --queue-wait 0 \
     --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check test "$rc" -eq 2
 check contains "$out" 'queue=exhausted'
@@ -181,7 +181,7 @@ rc=0
 # The idle window is zero so the watch ends on the halted turn the switch
 # left, not on the deadline; the timeout is only a backstop against a watcher
 # that never sees the pane again.
-out=$(bash "$TOOL" --root "$REPO" watch test-999 --queue-wait 120 \
+out=$("$TOOL" --root "$REPO" watch test-999 --queue-wait 120 \
     --idle-seconds 0 --timeout 10 --poll 1 2>&1) || rc=$?
 check test "$rc" -eq 0
 check contains "$out" 'state=queueing'
@@ -210,7 +210,7 @@ reset_ledger
 queue_setup
 seed_switches 2
 rc=0
-out=$(bash "$TOOL" --root "$REPO" watch test-999 --queue-wait 120 \
+out=$("$TOOL" --root "$REPO" watch test-999 --queue-wait 120 \
     --timeout 1 --poll 1 2>&1) || rc=$?
 check test "$rc" -eq 1
 check contains "$out" 'queue=exhausted'
@@ -232,7 +232,7 @@ fake_session test-999 "$BUSY_PANE"
 # No queued row here: the Enter leaves the pane on the agent's own slow turn.
 rm -f "$FAKE_DIR/pane_after_send"
 rc=0
-out=$(bash "$TOOL" --root "$REPO" send test-999 'a follow-up' --queue-wait 120 \
+out=$("$TOOL" --root "$REPO" send test-999 'a follow-up' --queue-wait 120 \
     --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check test "$rc" -eq 0
 check contains "$out" 'queued=yes'
@@ -255,7 +255,7 @@ reset_ledger
 queue_setup
 printf '%s\n' "$PAID_ONLY_PICKER_PANE" >"$FAKE_DIR/picker_pane"
 rc=0
-out=$(bash "$TOOL" --root "$REPO" send test-999 'x' --queue-wait 0 \
+out=$("$TOOL" --root "$REPO" send test-999 'x' --queue-wait 0 \
     --submit-timeout 2 --poll 0.5 2>&1) || rc=$?
 check contains "$out" 'reason=no-target'
 check contains "$out" 'switched=no'
@@ -270,13 +270,13 @@ check test "$(grep -c '"to":"model-switch"' "$(ledger)" || true)" -eq 0
 fake_clear
 printf '%s\tBeam 1.0\tqueued\t-\t%s\n' "$(date -u '+%Y-%m-%d')" "$(date +%s)" \
     >"$REPO/.supervisor-models"
-out=$(bash "$TOOL" --root "$REPO" start --issue 2690 --name test-q \
+out=$("$TOOL" --root "$REPO" start --issue 2690 --name test-q \
     --branch test/q --title T --url U --dry-run 2>&1) || true
 check contains "$out" 'model=auto prefer=clean-zero-hour'
 check contains "$out" 'queue_wait=120s'
 
 rm -f "$REPO/.supervisor-models"
-out=$(bash "$TOOL" --root "$REPO" start --issue 2691 --name test-q2 \
+out=$("$TOOL" --root "$REPO" start --issue 2691 --name test-q2 \
     --branch test/q2 --title T --url U --dry-run 2>&1) || true
 # With nothing remembered the plan names no preference: the client's own model
 # is the launch, and a preference must not become a gate.
@@ -286,7 +286,7 @@ check contains "$out" 'queue_wait=120s'
 # ---- the flag refuses a non-number instead of quietly using the default ----
 
 rc=0
-out=$(bash "$TOOL" --root "$REPO" send test-999 'x' --queue-wait nope 2>&1) ||
+out=$("$TOOL" --root "$REPO" send test-999 'x' --queue-wait nope 2>&1) ||
     rc=$?
 check test "$rc" -eq 1
 check contains "$out" '--queue-wait must be a number'

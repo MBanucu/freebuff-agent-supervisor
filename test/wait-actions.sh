@@ -38,7 +38,7 @@ wait_listening() {
     done
 }
 
-[ -d "$WT" ] || bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+[ -d "$WT" ] || "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
     --url 'https://example.test/issues/999' --no-start >/dev/null
 rm -f "$WT/.agent-result" "$WT/.refusal"
@@ -79,7 +79,7 @@ check contains "$slow_reason" 'python3: no such file or directory'
 if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     : >"$TMP/gui.out"
     : >"$TMP/gui.err"
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
+    "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
         >"$TMP/gui.out" 2>"$TMP/gui.err" &
     gui_pid=$!
     base=$(wait_listening "$TMP/gui.out" "$TMP/gui.err" "$gui_pid") || base=''
@@ -101,7 +101,7 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     api_names=$(python3 -c 'import json,sys
 print("\n".join(s["name"] for s in json.load(sys.stdin)))' \
         <"$TMP/gui.body")
-    cli_names=$(bash "$TOOL" --root "$REPO" sessions --json |
+    cli_names=$("$TOOL" --root "$REPO" sessions --json |
         python3 -c 'import json,sys
 print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     check test "$api_names" = "$cli_names"
@@ -224,7 +224,7 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     # expired and the 429 never came (#188). A user still gets the 5 s default.
     : >"$TMP/send.out"
     : >"$TMP/send.err"
-    FB_GUI_SEND_INTERVAL=600 bash "$TOOL" --root "$REPO" gui --serve --port 0 \
+    FB_GUI_SEND_INTERVAL=600 "$TOOL" --root "$REPO" gui --serve --port 0 \
         --token s3cret --send-max 200 >"$TMP/send.out" 2>"$TMP/send.err" &
     send_pid=$!
     send_base=$(wait_listening "$TMP/send.out" "$TMP/send.err" "$send_pid") ||
@@ -369,7 +369,7 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
 
     # --read-only answers every POST with 403 and leaves GET alone
     : >"$TMP/gui-ro.out"
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
+    "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret \
         --read-only >"$TMP/gui-ro.out" 2>"$TMP/gui-ro.err" &
     ro_pid=$!
     ro_base=$(wait_listening "$TMP/gui-ro.out" "$TMP/gui-ro.err" "$ro_pid") ||
@@ -403,7 +403,7 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     # a generated token is printed once on startup and works
     : >"$TMP/gui-gen.out"
     : >"$TMP/gui-gen.err"
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 \
+    "$TOOL" --root "$REPO" gui --serve --port 0 \
         >"$TMP/gui-gen.out" 2>"$TMP/gui-gen.err" &
     gen_pid=$!
     gen_base=$(wait_listening "$TMP/gui-gen.out" "$TMP/gui-gen.err" "$gen_pid") ||
@@ -435,7 +435,7 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
 
     # off-loopback without an explicit token is refused before anything binds
     gui_port=$((20000 + $$ % 20000))
-    if bash "$TOOL" --root "$REPO" gui --serve --host 0.0.0.0 \
+    if "$TOOL" --root "$REPO" gui --serve --host 0.0.0.0 \
         --port "$gui_port" >"$TMP/gui.refuse" 2>&1; then refused=0; else refused=$?; fi
     check test "$refused" -ne 0
     check contains "$(cat "$TMP/gui.refuse")" 'refusing to bind'
@@ -491,7 +491,7 @@ FAKE_TTYD
     : >"$TTYD_DIR/ttyd_pid"
     fake_session test-999 "$IDLE_PANE"
 
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret --ttyd \
+    "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret --ttyd \
         >"$TMP/ttyd.out" 2>"$TMP/ttyd.err" &
     ttyd_gui=$!
     ttyd_base=$(wait_listening "$TMP/ttyd.out" "$TMP/ttyd.err" "$ttyd_gui") ||
@@ -568,7 +568,7 @@ FAKE_TTYD
     # --interactive drops ttyd's read-only default and adds -W
     : >"$TTYD_DIR/ttyd_argv"
     fake_session test-999 "$IDLE_PANE"
-    bash "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret --ttyd \
+    "$TOOL" --root "$REPO" gui --serve --port 0 --token s3cret --ttyd \
         --interactive >"$TMP/ttyd-i.out" 2>&1 &
     ttyd_i=$!
     # This server's stdout and stderr are one file, so the reason to print is
@@ -585,14 +585,14 @@ FAKE_TTYD
     wait "$ttyd_i" 2>/dev/null || true
 
     # --read-only plus --interactive is refused, not silently downgraded
-    if FREEBUFF_TTYD="$TMP/bin/ttyd" bash "$TOOL" --root "$REPO" gui \
+    if FREEBUFF_TTYD="$TMP/bin/ttyd" "$TOOL" --root "$REPO" gui \
         --serve --port 0 --token s3cret --read-only --ttyd --interactive \
         >"$TMP/ttyd-ro.out" 2>&1; then ro_int=0; else ro_int=$?; fi
     check test "$ro_int" -ne 0
     check contains "$(cat "$TMP/ttyd-ro.out")" 'read-only'
 
     # --interactive alone is a usage error
-    if bash "$TOOL" --root "$REPO" gui --serve --port 0 --interactive \
+    if "$TOOL" --root "$REPO" gui --serve --port 0 --interactive \
         >"$TMP/ttyd-need.out" 2>&1; then need_rc=0; else need_rc=$?; fi
     check test "$need_rc" -ne 0
     check contains "$(cat "$TMP/ttyd-need.out")" 'needs --ttyd'
@@ -600,7 +600,7 @@ FAKE_TTYD
     # without --ttyd the page says the feature is off, so a page with no
     # terminal links cannot read as a broken one (#254). ttyd is installed
     # here on purpose: the flag, not the binary, is what the line reports.
-    FREEBUFF_TTYD="$TMP/bin/ttyd" bash "$TOOL" --root "$REPO" gui \
+    FREEBUFF_TTYD="$TMP/bin/ttyd" "$TOOL" --root "$REPO" gui \
         --serve --port 0 --token s3cret \
         >"$TMP/ttyd-off.out" 2>"$TMP/ttyd-off.err" &
     ttyd_off=$!
@@ -617,7 +617,7 @@ FAKE_TTYD
     wait "$ttyd_off" 2>/dev/null || true
 
     # no ttyd: the server still runs, the dashboard has no links and says why
-    FREEBUFF_TTYD="$TMP/not-a-ttyd" bash "$TOOL" --root "$REPO" gui \
+    FREEBUFF_TTYD="$TMP/not-a-ttyd" "$TOOL" --root "$REPO" gui \
         --serve --port 0 --token s3cret --ttyd \
         >"$TMP/ttyd-miss.out" 2>"$TMP/ttyd-miss.err" &
     ttyd_miss=$!
@@ -642,7 +642,7 @@ FAKE_TTYD
     # probe is per render, not a verdict taken once at startup (#254).
     late_ttyd="$TMP/bin/ttyd-late"
     rm -f "$late_ttyd"
-    FREEBUFF_TTYD="$late_ttyd" bash "$TOOL" --root "$REPO" gui \
+    FREEBUFF_TTYD="$late_ttyd" "$TOOL" --root "$REPO" gui \
         --serve --port 0 --token s3cret --ttyd \
         >"$TMP/ttyd-late.out" 2>"$TMP/ttyd-late.err" &
     ttyd_late=$!

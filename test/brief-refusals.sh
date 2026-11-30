@@ -51,7 +51,7 @@ auto_pid=$(sed -n 's/^autostop=pid:\([0-9]*\)$/\1/p' \
     "$AUTO_WT/.supervisor.log" | tail -n 1)
 check test -n "$auto_pid"
 check kill -0 "$auto_pid"
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-auto-pid" { print $4 }')" = "pid:$auto_pid"
 kill "$auto_pid" 2>/dev/null || true
 i=0
@@ -59,7 +59,7 @@ while [ "$i" -lt 100 ] && kill -0 "$auto_pid" 2>/dev/null; do
     sleep 0.05
     i=$((i + 1))
 done
-out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-auto-pid" { print $4 }')" = dead
 
 # A watcher survives the process group that launched it when setsid is
@@ -73,7 +73,7 @@ if command -v setsid >/dev/null 2>&1 && setsid -w true 2>/dev/null; then
     # gate short, and report the start's own output when it does fail.
     printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
     if setsid -w bash -c 'echo $$ >"$1"; shift; exec "$@"' _ \
-        "$TMP/survive.pgid" bash "$TOOL" --root "$REPO" start --issue 1016 \
+        "$TMP/survive.pgid" "$TOOL" --root "$REPO" start --issue 1016 \
         --name test-auto-survive --branch test/auto-survive --title T --url U \
         --auto-stop --idle-seconds 3600 --poll 60 --ready-timeout 10 \
         >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
@@ -116,7 +116,7 @@ check test ! -e "$REPO/.worktrees/test-brief-d"
 check test "$(grep -c 'fb-test-brief-d' "$FAKE_DIR/session" || true)" = 0
 
 # Several allowed slots jitter the send; the dry run names the bound only.
-out=$(bash "$TOOL" --root "$REPO" start --issue 1006 --name test-brief-j \
+out=$("$TOOL" --root "$REPO" start --issue 1006 --name test-brief-j \
     --branch test/brief-j --title T --url U --max-sessions 2 --dry-run)
 check contains "$out" 'jitter_max=4s'
 check contains "$out" 'brief_hash='
@@ -144,12 +144,12 @@ check test -z "$(grep -F 'pane:' "$REFUSE_WT/.supervisor.log" || true)"
 
 # the session is gone, but status keeps the refusal until stop clears it
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-refuse-overlay)
+out=$("$TOOL" --root "$REPO" status --no-gh test-refuse-overlay)
 check contains "$out" 'session_state=refused'
-out=$(bash "$TOOL" --root "$REPO" stop test-refuse-overlay)
+out=$("$TOOL" --root "$REPO" stop test-refuse-overlay)
 check contains "$out" 'stopped=no'
 check test ! -f "$REFUSE_WT/.refusal"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-refuse-overlay)
+out=$("$TOOL" --root "$REPO" status --no-gh test-refuse-overlay)
 check test -z "$(printf '%s\n' "$out" | grep 'session_state=refused' || true)"
 
 # The per-model overlay (#304): a second launch on a model that is already
@@ -172,7 +172,7 @@ check test -z "$(grep -F 'pane:' "$REPO/.worktrees/test-refuse-model-busy/.super
 # the other session here.
 fake_session test-refuse-model-send "$MODEL_BUSY_PANE"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-refuse-model-send 'hello' \
+if "$TOOL" --root "$REPO" send test-refuse-model-send 'hello' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/start.out")" 'concurrent-session overlay'
@@ -199,7 +199,7 @@ check test -z "$(grep -F 'pane:' "$TURN_WT/.supervisor.log" || true)"
 
 # the pane is back at the resting prompt, but the refusal survives it
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
-out=$(bash "$TOOL" --root "$REPO" status --no-gh test-refuse-turn)
+out=$("$TOOL" --root "$REPO" status --no-gh test-refuse-turn)
 check contains "$out" 'session_state=refused'
 
 # A refused brief is kept in the #48 ledger past the 20-entry window, so a
@@ -223,7 +223,7 @@ check test ! -e "$REPO/.worktrees/test-refuse-retry"
 # send never types into the overlay either
 fake_session test-refuse-send "$REFUSED_PANE"
 : >"$FAKE_DIR/sent"
-if bash "$TOOL" --root "$REPO" send test-refuse-send 'hello' \
+if "$TOOL" --root "$REPO" send test-refuse-send 'hello' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/start.out")" 'concurrent-session overlay'
@@ -346,7 +346,7 @@ check contains "$(cat "$REPO/.supervisor-models")" 'DeepSeek V4.1 Flash'
 # to the zero-hour model, and types the follow-up there.
 hours_setup
 fake_session test-refuse-hours-send "$HOURS_PANE"
-if bash "$TOOL" --root "$REPO" send test-refuse-hours-send 'hello' \
+if "$TOOL" --root "$REPO" send test-refuse-hours-send 'hello' \
     --submit-timeout 2 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/start.out")" 'hours=left'

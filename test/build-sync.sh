@@ -19,6 +19,9 @@ if bash "$ROOT/build.sh" --out "$TMP/artifact" >"$TMP/build.out" 2>&1; then rc=0
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/build.out")" 'build=ok out='
 check cmp -s "$TMP/artifact" "$ROOT/spawn-freebuff-agent"
+# The one deliberately bash-specific check in the suite: the artifact's syntax
+# is bash's, and it is worth asking even though every area runs it as an
+# executable. A non-bash phase gates this instead of running it (#352).
 check bash -n "$TMP/artifact"
 
 # The parts are the source of truth, and the map in the artifact names them.
