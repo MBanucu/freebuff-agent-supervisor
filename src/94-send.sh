@@ -414,6 +414,415 @@ queue_policy() {
     done
 }
 
+# ---- the lifecycle actor (#258) ----
+# One transition table for every state the TUI draws, and one actor that drives
+# the key that state accepts. `send`, `watch --retry-released` and `reuse` all
+# call `pane_advance` instead of each deciding again what Enter means.
+#
+# The classifier's states stay the public enum (#257): `released` is still one
+# row for `session_state` and `status`. This table is keyed by the lifecycle
+# row derived from that state plus its rule, so the two released frames get the
+# two different actions they accept (#258):
+#
+#   row                accepts                proof    on failure
+#   idle               message                 turn     sent=no reason=no-turn
+#   released-retry     Enter, then message     turn     retry, then exhausted
+#   released-model     Enter for a recovery    leave    a message waits for a model
+#   picker             navigation only         none     escalate to model-choice
+#   queueing           nothing                 none     the queue policy waits
+#   working            nothing                 none     the agent's own turn
+#   hours-refused      nothing                 none     escalate to model-choice
+#   concurrent-refused nothing                 none     a human decision
+#   refused            nothing                 none     a human decision
+#   unknown/missing    nothing                 none     never guessed at
+#
+# The rule the actor never breaks: it sends no key for `queueing`, `working` or
+# `hours-refused`, and it never presses Enter on a picker whose selected entry
+# costs hours. A deliberate message to a working turn is not the actor's row:
+# send's queue path owns that, and it keeps its own proof.
+
+pane_row_name() {
+    # pane_row_name STATE RULE MATCHED -> the transition table's row name. This
+    # is the vocabulary #255 uses, and it is what the actor reports; it is not
+    # the public `session_state` enum, which keeps `released` for both frames.
+    case "${1-}" in
+        released)
+            if [ "${2-}" = released-retry ]; then
+                printf 'released-retry'
+            else
+                printf 'released-model'
+            fi
+            ;;
+        refused)
+            if printf '%s\n' "${3-}" | grep -qiE "$HOURS_OVERLAY_RE"; then
+                printf 'hours-refused'
+            elif printf '%s\n' "${3-}" | grep -qiE "$REFUSAL_OVERLAY_RE"; then
+                printf 'concurrent-refused'
+            else
+                printf 'refused'
+            fi
+            ;;
+        ''|unknown) printf 'unknown' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+pane_transition() {
+    # pane_transition ROW -> set the row's action. TR_KEYS is the key sequence
+    # the state accepts (message, enter, enter,message, nav or empty), TR_PROOF
+    # is what a caller must see before it may call the action done, TR_REASON
+    # is the word to report when it takes no key, and TR_ESCALATE names the
+    # child state that owns the only way out (the model choice).
+    TR_KEYS=''
+    TR_PROOF=none
+    TR_REASON=''
+    TR_ESCALATE=''
+    case "${1-}" in
+        idle)
+            TR_KEYS=message
+            TR_PROOF=turn
+            ;;
+        released-retry)
+            # The mid-run release puts the composer back: Enter re-admits the
+            # session, then the same message starts the turn.
+            TR_KEYS=enter,message
+            TR_PROOF=turn
+            ;;
+        released-model)
+            # The chooser needs a model; one Enter is a recovery with no text,
+            # and a message has to wait for the model choice (#259).
+            TR_KEYS=enter
+            TR_PROOF=leave
+            TR_REASON=model-choice
+            TR_ESCALATE=model-choice
+            ;;
+        picker)
+            TR_KEYS=nav
+            TR_REASON=model-choice
+            TR_ESCALATE=model-choice
+            ;;
+        queueing)
+            TR_REASON=queue
+            ;;
+        working)
+            TR_REASON=agent-turn
+            ;;
+        hours-refused)
+            TR_REASON=hours-refused
+            TR_ESCALATE=model-choice
+            ;;
+        concurrent-refused)
+            TR_REASON=concurrent-session
+            ;;
+        refused)
+            TR_REASON=refused
+            ;;
+        missing)
+            TR_REASON=no-session
+            ;;
+        *)
+            # A pane no rule claims is never guessed at: typing there can land
+            # in chrome the tool cannot read.
+            TR_REASON=unclassified
+            ;;
+    esac
+}
+
+pane_live_state() {
+    # pane_live_state TMUX SESSION -> classify the pane alone, setting the
+    # PANE_* globals. Deliberately not classify_state: the actor drives what
+    # the terminal shows, and a result file that already says done must not
+    # hide a released composer or an open picker.
+    local tmux="$1" session="$2" pane chrome
+    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+    chrome=$(printf '%s\n' "$pane" | tail -n 12)
+    PANE_PANE=$pane
+    classify_chrome "$pane" "$chrome"
+}
+
+picker_paid_entry() {
+    # picker_paid_entry PANE -> 0 when the marked picker entry costs hours.
+    # Enter on this frame would start a paid session, so the actor refuses
+    # before any key: the issue's hard rule is checked here, not left to prose.
+    local pane="${1-}" name price cost
+    picker_frame "$pane" || return 1
+    name=$(picker_selected "$pane")
+    [ -n "$name" ] || return 1
+    price=$(picker_price "$pane" "$name")
+    cost=$(model_hours_cost "$price")
+    [ "$cost" != free ]
+}
+
+pane_released_proof() {
+    # pane_released_proof TMUX SESSION BEFORE_TITLE POLL -> 0 left the overlay
+    # for a state that accepts the next action, 1 still released (or a frame no
+    # rule claims), 2 landed on a refusal. Sets PANE_REACHED and its pane in
+    # PANE_REACHED_PANE, plus PANE_PROOF. No key is sent: the caller already
+    # pressed the one Enter this attempt is allowed, so a picker that opened is
+    # reported and never pressed again.
+    local tmux="$1" session="$2" before_title="$3" poll="$4"
+    local i=0 pane chrome title state
+    PANE_REACHED=''
+    PANE_REACHED_PANE=''
+    PANE_PROOF=''
+    while [ "$i" -lt "$RELEASED_RETRY_POLLS" ]; do
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        chrome=$(printf '%s\n' "$pane" | tail -n 12)
+        classify_chrome "$pane" "$chrome"
+        state=$PANE_STATE
+        case "$state" in
+            released)
+                ;; # still the overlay: keep the bounded read going
+            refused)
+                PANE_REACHED=refused
+                PANE_REACHED_PANE=$pane
+                return 2
+                ;;
+            idle)
+                PANE_REACHED=idle
+                PANE_REACHED_PANE=$pane
+                PANE_PROOF=idle-prompt
+                return 0
+                ;;
+            working|queueing)
+                PANE_REACHED=$state
+                PANE_REACHED_PANE=$pane
+                PANE_PROOF=turn-began
+                return 0
+                ;;
+            picker)
+                PANE_REACHED=picker
+                PANE_REACHED_PANE=$pane
+                PANE_PROOF=model-choice
+                return 0
+                ;;
+            *)
+                # A frame no rule claims is not proven and is not pressed
+                # again: retry only a pane the classifier still calls released.
+                title=$(chat_title "$chrome")
+                if composer_cleared "$pane" && [ -n "$title" ] &&
+                    [ "$title" != "$before_title" ]; then
+                    PANE_REACHED=unknown
+                    PANE_REACHED_PANE=$pane
+                    PANE_PROOF=chat-title
+                    return 0
+                fi
+                PANE_REACHED=unknown
+                PANE_REACHED_PANE=$pane
+                return 1
+                ;;
+        esac
+        i=$((i + 1))
+        [ "$i" -ge "$RELEASED_RETRY_POLLS" ] || sleep "$poll"
+    done
+    PANE_REACHED=released
+    return 1
+}
+
+pane_type_message() {
+    # pane_type_message TMUX SESSION TEXT POLL SUBMIT_TIMEOUT -> type TEXT once,
+    # press Enter once, then prove the submission. 0 proven (PANE_PROOF), 1
+    # unproven, 2 refused. Nothing is retyped.
+    local tmux="$1" session="$2" text="$3" poll="$4" submit_timeout="$5"
+    local title rc=0
+    title=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+    "$tmux" send-keys -t "$session" -l "$text"
+    sleep 0.2
+    "$tmux" send-keys -t "$session" C-m
+    await_submission "$tmux" "$session" "$title" "$submit_timeout" "$poll" || rc=$?
+    PANE_PROOF=$SUBMIT_PROOF
+    PANE_ELAPSED=$SUBMIT_ELAPSED
+    case "$rc" in
+        0) PANE_REASON=ok; return 0 ;;
+        2) PANE_REASON=refused; return 2 ;;
+        *) PANE_REASON=no-turn; return 1 ;;
+    esac
+}
+
+pane_advance() {
+    # pane_advance TMUX SESSION NAME WORKTREE TEXT MAX BACKOFF CAP POLL SUBMIT_TIMEOUT
+    # -> 0 the action was proven, 1 the state takes no key (PANE_REASON and
+    # PANE_ESCALATE say which child owns it), 2 the recovery budget is spent
+    # (PANE_VERDICT names the state it never left), 3 the message was typed but
+    # not proven, 4 the retry re-admitted into a turn and TEXT is still pending.
+    #
+    # WORKTREE is only for `watch`'s durable log lines; an empty one keeps the
+    # actor silent on stdout so `send --json` stays one JSON object.
+    local tmux="$1" session="$2" name="$3" wt="$4" text="$5"
+    local max="${6:-$PANE_RETRY_MAX}" backoff="${7:-$RELEASED_RETRY_BACKOFF}"
+    local cap="${8:-$PANE_RETRY_CAP}" poll="${9:-$READY_POLL}"
+    local submit_timeout="${10:-$SUBMIT_TIMEOUT}"
+    local started now attempt=0 row before_title rc
+    PANE_FROM='' PANE_TO='' PANE_PANE='' PANE_ATTEMPTS=0 PANE_BUDGET="$max"
+    PANE_REASON='' PANE_ESCALATE='' PANE_PROOF='' PANE_ELAPSED=0.0
+    PANE_REPORT='' PANE_VERDICT='' PANE_QUEUED=0
+    is_num "$max" || max=1
+    [ "$max" -ge 1 ] || max=1
+    is_num "$cap" || cap=0
+    started=$(date +%s)
+
+    while :; do
+        attempt=$((attempt + 1))
+        PANE_ATTEMPTS=$attempt
+        pane_live_state "$tmux" "$session"
+        row=$(pane_row_name "$PANE_STATE" "$PANE_RULE" "$PANE_MATCHED")
+        PANE_FROM=$row
+        pane_transition "$row"
+
+        case "$TR_KEYS" in
+            message)
+                if [ -z "$text" ]; then
+                    # A watcher named the state but has no message: the action
+                    # is already satisfied at a resting composer.
+                    PANE_TO=$row
+                    PANE_REASON=ok
+                    rc=0
+                    break
+                fi
+                rc=0
+                pane_type_message "$tmux" "$session" "$text" "$poll" "$submit_timeout" || rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    PANE_TO=turn
+                    PANE_REASON=ok
+                    break
+                fi
+                PANE_TO=$row
+                [ "$rc" -eq 2 ] && PANE_REASON=refused || PANE_REASON=no-turn
+                # Typed once and not retyped: report the unproven send as it
+                # is instead of looping and typing a second copy.
+                rc=3
+                break
+                ;;
+            enter|enter,message)
+                if [ -n "$text" ] && [ "$TR_KEYS" = enter ]; then
+                    # A message cannot be admitted from the chooser: its Enter
+                    # only recovers a session and leaves the model choice.
+                    PANE_TO=$row
+                    PANE_REASON=$TR_REASON
+                    rc=1
+                    break
+                fi
+                [ -z "$wt" ] ||
+                    ready_note "$wt" "released=yes retry=$attempt/$max session=$session"
+                before_title=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+                "$tmux" send-keys -t "$session" C-m
+                rc=0
+                pane_released_proof "$tmux" "$session" "$before_title" "$poll" || rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    if [ -n "$wt" ]; then
+                        ready_note "$wt" \
+                            "retried=yes proof=$PANE_PROOF retry=$attempt/$max elapsed=$(ready_elapsed $((attempt - 1)) "$poll")s session=$session"
+                    fi
+                    case "$PANE_REACHED" in
+                        idle)
+                            if [ -n "$text" ]; then
+                                rc=0
+                                pane_type_message "$tmux" "$session" "$text" "$poll" "$submit_timeout" || rc=$?
+                                if [ "$rc" -eq 0 ]; then
+                                    PANE_TO=turn
+                                    PANE_REASON=ok
+                                    rc=0
+                                    break
+                                fi
+                                PANE_TO=$row
+                                [ "$rc" -eq 2 ] && PANE_REASON=refused || PANE_REASON=no-turn
+                                rc=3
+                                break
+                            fi
+                            PANE_TO=idle
+                            PANE_REASON=ok
+                            rc=0
+                            break
+                            ;;
+                        picker)
+                            # Never Enter on a selection that costs hours: the
+                            # frame is navigation only for this actor.
+                            PANE_TO=picker
+                            PANE_REASON=model-choice
+                            picker_paid_entry "$PANE_REACHED_PANE" &&
+                                PANE_REASON=model-choice-paid
+                            rc=1
+                            break
+                            ;;
+                        working|queueing)
+                            PANE_TO=$PANE_REACHED
+                            if [ -n "$text" ]; then
+                                # The retry started its own turn; the caller may
+                                # queue the text behind it, but the actor does
+                                # not type into a working pane.
+                                PANE_QUEUED=1
+                                PANE_REASON=queued
+                                rc=4
+                                break
+                            fi
+                            PANE_REASON=ok
+                            rc=0
+                            break
+                            ;;
+                        *)
+                            PANE_TO=${PANE_REACHED:-unknown}
+                            if [ -n "$text" ]; then
+                                PANE_REASON=unreadable
+                                rc=1
+                                break
+                            fi
+                            PANE_REASON=ok
+                            rc=0
+                            break
+                            ;;
+                    esac
+                fi
+                if [ "$rc" -eq 2 ]; then
+                    # Another overlay took the Enter's place. It is a refusal:
+                    # no further key, and the picker's price is not guessed.
+                    PANE_TO=refused
+                    PANE_REASON=refused
+                    [ -z "$wt" ] ||
+                        ready_note "$wt" "retried=no reason=refused retry=$attempt/$max session=$session"
+                    rc=1
+                    break
+                fi
+                PANE_TO=released
+                PANE_REASON=no-turn
+                now=$(date +%s)
+                if [ "$attempt" -ge "$max" ] || {
+                    [ "$cap" -gt 0 ] && [ $((now - started)) -ge "$cap" ]; }; then
+                    PANE_REASON=exhausted
+                    PANE_ELAPSED=$((now - started))
+                    PANE_VERDICT="state=released-retry attempts=$attempt/$max verdict=exhausted elapsed=${PANE_ELAPSED}s"
+                    [ -z "$wt" ] ||
+                        ready_note "$wt" "retried=no reason=exhausted retry=$attempt/$max sent=no session=$session"
+                    rc=2
+                    break
+                fi
+                [ -z "$wt" ] ||
+                    ready_note "$wt" "retried=no reason=no-turn retry=$attempt/$max session=$session"
+                sleep "$backoff"
+                ;;
+            *)
+                # nav, nothing: no key at queueing, working, a refusal, a
+                # picker or an unclassified frame. The picker's price is read
+                # here too, so the reason says whether Enter would have spent
+                # hours even though the actor never presses it.
+                PANE_TO=$row
+                PANE_REASON=$TR_REASON
+                if [ "$row" = picker ] && picker_paid_entry "$PANE_PANE"; then
+                    PANE_REASON=model-choice-paid
+                fi
+                if [ -n "$TR_ESCALATE" ]; then
+                    PANE_ESCALATE=$TR_ESCALATE
+                fi
+                rc=1
+                break
+                ;;
+        esac
+    done
+
+    PANE_ELAPSED=${PANE_ELAPSED:-0.0}
+    PANE_REPORT="state=${PANE_FROM:-unknown} -> ${PANE_TO:-${PANE_FROM:-unknown}} attempts=$PANE_ATTEMPTS budget=$max reason=${PANE_REASON:-ok}"
+    return "$rc"
+}
+
 send() {
     # send NAME TEXT, or send NAME -- TEXT for text that starts with a dash.
     # `--` was previously taken as the text itself, so a message passed that
@@ -432,7 +841,7 @@ send() {
     # failure, because the turn it waits behind is the agent's own.
     local name='' text='' text_set=0 source='' file='' tmux pane arg line
     local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
-    local title_before sent queued_json refusal queue_rc=0
+    local title_before sent queued_json refusal queue_rc=0 act_rc=0 delivered=0
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
@@ -549,7 +958,8 @@ send() {
     # type into that one. The hours overlay's Enter opens the picker instead,
     # and #259 recovers it: an hours-empty model is left for a zero-hour one
     # and the text is typed onto that model. Nothing is ever typed into the
-    # overlay itself.
+    # overlay itself. The released frames are below: the actor owns both, and
+    # its table says which one accepts the message.
     pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
     if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE"; then
         die "send: $session is on the concurrent-session overlay; no keys were sent (Enter would take over another session; stop it first)"
@@ -569,14 +979,10 @@ send() {
         fi
         return "$hours_rc"
     fi
-    # A released session draws no composer: Enter retries with the model
-    # picker's choice and starts a new session, so the text would be lost.
-    if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
-        die "send: $session is on the released-session overlay; no keys were sent reason=released (press Enter in the pane, or run watch $name --retry-released, then send again)"
-    fi
     # A pane already drawing a turn is a queue, not a refusal: the text joins
     # the composer behind the agent's own turn. Read it from the pane, not from
     # session_state, because a finished result file would otherwise hide it.
+    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
     if turn_began "$pane"; then
         queued=1
     fi
@@ -597,68 +1003,149 @@ send() {
         fi
         return "$queue_rc"
     fi
-    # The chat title before the send is the baseline the proof compares against.
-    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
-    "$tmux" send-keys -t "$session" -l "$text"
-    sleep 0.2
-    "$tmux" send-keys -t "$session" C-m
-
-    await_submission "$tmux" "$session" "$title_before" \
-        "$submit_timeout" "$poll" || submit_rc=$?
-    if [ "$submit_rc" -eq 2 ]; then
-        # The turn was refused after it was typed. An hours refusal is not the
-        # end of the message: leave the charged model for a zero-hour one and
-        # send the same text again, proving the second turn before reporting
-        # it. The switch is guarded like every other picker write. If any step
-        # fails, the refusal below is reported unchanged.
-        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
-        if refusal_is_hours "$(refusal_sentence "$pane")"; then
-            local hours_wt="$ROOT/.worktrees/$name" hours_rc=0
-            if model_key_ensure "$hours_wt"; then
-                hours_leave "$tmux" "$session" "$name" "$text" "$model_want" \
-                    "$submit_timeout" "$poll" || hours_rc=$?
-                model_key_put_back "$hours_wt"
-                case "$hours_rc" in
-                    0)
-                        submit_rc=0
-                        queued=0
-                        ;;
-                    2)
-                        submit_rc=0
-                        queued=1
-                        ;;
-                esac
-            else
-                note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
-            fi
-        fi
-    fi
+    # Not a turn in flight: the pane is at rest, or on an overlay. One actor
+    # reads the transition table and sends only the key that state accepts
+    # (#258). It sends none at queueing, working, a refusal or the picker, and
+    # a released-model message waits for the model choice instead of typing.
     sent=no
     sent_json=false
-    proof=$SUBMIT_PROOF
-    if [ "$submit_rc" -eq 0 ]; then
-        sent=yes
-        sent_json=true
-        # The signal that proved it is the queue, not a turn this send began.
-        [ "$queued" = 0 ] || proof=queued
-        if [ "$queued" = 1 ]; then
-            # A parked turn is not work: apply the bounded queue policy. It
-            # waits without typing, leaves the model, and either proves the
-            # turn on the next one or prints the exhausted verdict (#269).
-            QUEUE_LEFT=0
-            queue_policy "$tmux" "$session" "$name" "$text" \
-                "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
-            if [ "$queue_rc" = 0 ] && [ "$QUEUE_LEFT" = 1 ]; then
-                queued=0
-                proof=turn-began
+    proof=''
+    submit_rc=0
+    delivered=0
+    if [ "$queued" = 0 ]; then
+        act_rc=0
+        pane_advance "$tmux" "$session" "$name" '' "$text" \
+            "$PANE_RETRY_MAX" "$RELEASED_RETRY_BACKOFF" "$PANE_RETRY_CAP" \
+            "$poll" "$submit_timeout" || act_rc=$?
+        case "$act_rc" in
+            0)
+                delivered=1
+                sent=yes
+                sent_json=true
+                proof=$PANE_PROOF
+                SUBMIT_ELAPSED=$PANE_ELAPSED
+                ;;
+            1)
+                case "$PANE_REASON" in
+                    hours-refused)
+                        die "send: $session is on the hours overlay; no keys were sent reason=hours-refused (Enter opens the model picker, which spends hours; choose a zero-hour model first)"
+                        ;;
+                    concurrent-session|refused)
+                        die "send: $session is on the concurrent-session overlay or on a refusal; no keys were sent reason=$PANE_REASON (Enter would take over another session; stop it first)"
+                        ;;
+                    model-choice|model-choice-paid)
+                        if [ "$PANE_FROM" = picker ]; then
+                            die "send: $session is on the model picker; no keys were sent reason=$PANE_REASON (choose a model in the pane or press Esc, then send again)"
+                        fi
+                        die "send: $session is on the released-session overlay; no keys were sent reason=released-model (press Enter in the pane, or run watch $name --retry-released, then send again)"
+                        ;;
+                    *)
+                        die "send: $session is $PANE_FROM ($PANE_REASON); no keys were sent (resolve the pane first)"
+                        ;;
+                esac
+                ;;
+            2)
+                if [ "$json" = 1 ]; then
+                    printf '{"name": %s, "sent": false, "proof": null, "queued": false, "reason": "released-retry", "chars": %s}\n' \
+                        "$(json_str "$name")" "${#text}"
+                else
+                    note "$PANE_VERDICT"
+                fi
+                return 1
+                ;;
+            3)
+                # Typed once and not retyped: the fallback below is only for a
+                # pane the actor sent nothing to. The existing dump and die
+                # report the pane exactly as a plain send failure does.
+                delivered=1
+                SUBMIT_ELAPSED=$PANE_ELAPSED
+                if [ "$PANE_REASON" = refused ]; then
+                    submit_rc=2
+                    reason=refused
+                else
+                    submit_rc=1
+                    reason=no-turn
+                fi
+                if [ "$submit_rc" -eq 2 ]; then
+                    # An hours refusal is not the end of the message: leave
+                    # the charged model for a zero-hour one and send the same
+                    # text again, proving the second turn before reporting it
+                    # (#259). The switch is guarded like every other picker
+                    # write; if any step fails, the refusal below is reported
+                    # unchanged.
+                    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+                    if refusal_is_hours "$(refusal_sentence "$pane")"; then
+                        local hours_wt="$ROOT/.worktrees/$name" hours_rc=0
+                        if model_key_ensure "$hours_wt"; then
+                            hours_leave "$tmux" "$session" "$name" "$text" \
+                                "$model_want" "$submit_timeout" "$poll" || hours_rc=$?
+                            model_key_put_back "$hours_wt"
+                            case "$hours_rc" in
+                                0)
+                                    submit_rc=0
+                                    reason=''
+                                    sent=yes
+                                    sent_json=true
+                                    queued=0
+                                    proof=$SUBMIT_PROOF
+                                    ;;
+                                2)
+                                    submit_rc=0
+                                    reason=''
+                                    sent=yes
+                                    sent_json=true
+                                    queued=1
+                                    proof=queued
+                                    ;;
+                            esac
+                        else
+                            note "hours=left session=$session model=none switched=no sent=no reason=key-locked detail=$MODEL_KEY_ERROR"
+                        fi
+                    fi
+                fi
+                ;;
+            4)
+                # The retry started a turn of its own; queue behind it below.
+                queued=1
+                ;;
+        esac
+    fi
+    if [ "$delivered" = 0 ]; then
+        # The chat title before the send is the baseline the proof compares
+        # against.
+        title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
+        "$tmux" send-keys -t "$session" -l "$text"
+        sleep 0.2
+        "$tmux" send-keys -t "$session" C-m
+
+        await_submission "$tmux" "$session" "$title_before" \
+            "$submit_timeout" "$poll" || submit_rc=$?
+        proof=$SUBMIT_PROOF
+        if [ "$submit_rc" -eq 0 ]; then
+            sent=yes
+            sent_json=true
+            # The signal that proved it is the queue, not a turn this send
+            # began.
+            [ "$queued" = 0 ] || proof=queued
+            if [ "$queued" = 1 ]; then
+                # A parked turn is not work: apply the bounded queue policy. It
+                # waits without typing, leaves the model, and either proves the
+                # turn on the next one or prints the exhausted verdict (#269).
+                QUEUE_LEFT=0
+                queue_policy "$tmux" "$session" "$name" "$text" \
+                    "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
+                if [ "$queue_rc" = 0 ] && [ "$QUEUE_LEFT" = 1 ]; then
+                    queued=0
+                    proof=turn-began
+                fi
             fi
+        elif [ "$submit_rc" -eq 2 ]; then
+            reason=refused
+            proof=''
+        else
+            reason=no-turn
+            proof=''
         fi
-    elif [ "$submit_rc" -eq 2 ]; then
-        reason=refused
-        proof=''
-    else
-        reason=no-turn
-        proof=''
     fi
     queued_json=false
     if [ "$sent" = yes ] && [ "$queued" = 1 ]; then
@@ -767,7 +1254,7 @@ reuse() {
 
     local tmux wt session state pane current_issue generation previous_result
     local branch brief brief_hash_value hour_state reason refusal
-    local jitter_max jitter title_before submit_rc slug title url base
+    local jitter_max jitter submit_rc slug title url base act_rc=0
     tmux=$(tmux_bin) || die "reuse: tmux not found"
     session="fb-$name"
     "$tmux" has-session -t "$session" 2>/dev/null || {
@@ -777,24 +1264,21 @@ reuse() {
     wt="$ROOT/.worktrees/$name"
     [ -d "$wt" ] || die "reuse: no worktree at $wt (start launched no run for $name)"
 
-    # The overlay's Enter takes over a sibling or opens the model picker, and
-    # a released session has no composer at all. Nothing is typed into any of
-    # them; /new is worth no sibling and no lost text. The overlay is checked
-    # before the state so the refusal names the overlay, not just `refused`.
-    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
-    if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
-        die "reuse: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
-    fi
-    if printf '%s\n' "$pane" | grep -qiE "$RELEASED_OVERLAY_RE"; then
-        die "reuse: $session is on the released-session overlay; no keys were sent (it has no composer; start a new session instead)"
-    fi
-
-    # Only a pane with nothing in flight can take /new. `working` is send's
-    # job, and `unknown` is unreadable: typing there could interrupt a turn or
-    # land in chrome the tool cannot see. `refused` is left for stop.
-    state=$(session_state "$name")
+    # Read the pane with the same transition table send and watch use (#258).
+    # Only a row whose action is `/new` may pass: an idle composer, or a
+    # mid-run release that one Enter re-admits first. The chooser, the picker,
+    # a refusal and a working/unknown frame take no key, and the overlay is
+    # named before the generic state so the refusal reads as the overlay.
+    pane_live_state "$tmux" "$session"
+    state=$(pane_row_name "$PANE_STATE" "$PANE_RULE" "$PANE_MATCHED")
     case "$state" in
-        idle|done|blocked|failed) ;;
+        idle|released-retry) ;;
+        released-model|picker)
+            die "reuse: $session is on the released-session overlay; no keys were sent (it has no composer; choose a model first, or start a new session instead)"
+            ;;
+        hours-refused|concurrent-refused)
+            die "reuse: $session is on the concurrent-session overlay or the hours overlay; no keys were sent (Enter would take over another session or open the model picker; stop it first)"
+            ;;
         *)
             die "reuse: $session is $state, not idle/done/blocked/failed; no keys were sent (use send for a working turn, and resolve an unknown pane first)"
             ;;
@@ -884,16 +1368,34 @@ reuse() {
         sleep "$jitter"
     fi
 
-    # The chat title before the send is the baseline the submission proof
-    # compares against; the brief is one literal argv with its /new prefix.
-    title_before=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
-    "$tmux" send-keys -t "$session" -l "/new $brief"
-    sleep 0.5
-    "$tmux" send-keys -t "$session" C-m
-
+    # One actor, the same row table send and watch read (#258). An idle pane
+    # takes the /new brief directly; a mid-run release takes one Enter first and
+    # the message after it. Anything else was refused above, so this is only the
+    # row's own key sequence, never a guess.
     submit_rc=0
-    await_submission "$tmux" "$session" "$title_before" \
-        "$submit_timeout" "$poll" || submit_rc=$?
+    act_rc=0
+    pane_advance "$tmux" "$session" "$name" "$wt" "/new $brief" \
+        "$PANE_RETRY_MAX" "$RELEASED_RETRY_BACKOFF" "$PANE_RETRY_CAP" \
+        "$poll" "$submit_timeout" || act_rc=$?
+    case "$act_rc" in
+        0) ;;
+        3)
+            # Typed once; the existing refusal/unproven blocks below report it.
+            [ "$PANE_REASON" = refused ] && submit_rc=2 || submit_rc=1
+            ;;
+        2)
+            # The released frame never left: the verdict is the answer and /new
+            # was never typed, so the tree is untouched.
+            [ "$json" = 1 ] || note "$PANE_VERDICT"
+            die "reuse: $session stayed on the released-session overlay for $PANE_ATTEMPTS attempts; /new was not typed (choose a model, then reuse again)"
+            ;;
+        4)
+            die "reuse: the released retry started a turn before /new could be typed; no keys were sent for the brief (use send $name ... instead)"
+            ;;
+        *)
+            die "reuse: $session is $PANE_FROM ($PANE_REASON); /new was not typed (resolve the pane first)"
+            ;;
+    esac
     if [ "$submit_rc" -eq 2 ]; then
         pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
         reason=refused

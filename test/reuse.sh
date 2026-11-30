@@ -138,6 +138,25 @@ check test "$rc" -eq 1
 check contains "$(cat "$TMP/reuse.out")" 'concurrent-session overlay or the hours overlay'
 check test ! -s "$FAKE_DIR/sent"
 
+# ---- a mid-run release retries before /new ---- #
+
+# The same actor send and watch use drives the released-retry row (#258): one
+# Enter re-admits the session, the pane returns to its composer, and only then
+# is the /new brief typed. The hour is still the one the launch bought.
+printf '%s\n' "$(pane_corpus_fixture released-retry)" >"$FAKE_DIR/pane"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_send"
+printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" reuse test-reuse --submit-timeout 5 \
+    --poll 0.5 >"$TMP/reuse.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$(awk -F'\t' 'NR == 1 { print $(NF - 1) }' "$FAKE_DIR/sent")" = C-m
+check test "$(awk -F'\t' 'NR == 2 { print $(NF - 1) }' "$FAKE_DIR/sent" | cut -c1-5)" = '/new '
+check test "$(awk -F'\t' 'NR == 3 { print $(NF - 1) }' "$FAKE_DIR/sent")" = C-m
+check test "$(grep -c . "$FAKE_DIR/sent")" = 3
+check contains "$(cat "$TMP/reuse.out")" 'sent=yes'
+rm -f "$FAKE_DIR/pane_after_send"
+
 # ---- a different issue needs --allow-issue-change ---- #
 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"

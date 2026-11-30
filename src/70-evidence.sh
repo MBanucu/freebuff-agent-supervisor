@@ -146,7 +146,9 @@ classify_chrome() {
     #   1. refused   the vendor declined: refusal prose or an overlay
     #   2. queueing  capacity queue, with the model, position and ETA it draws
     #   3. working   a busy marker is on screen
-    #   4. released  the vendor released the session; Enter re-admits it
+    #   4. released  the vendor released the session; one Enter re-admits it
+    #                (the rule names the frame: released-retry has a composer,
+    #                released-overlay is the model chooser)
     #   5. picker    the model picker frame is open (navigation keys only)
     #   6. idle      the resting composer: the last turn finished
     #   7. working   the protected approval/rate-limit window
@@ -233,7 +235,15 @@ classify_chrome() {
     PANE_CHECKS+=$'\n'"check: released-overlay pattern=\"$RELEASED_OVERLAY_RE\": $([ -n "$matched" ] && printf yes || printf no)"
     if [ -n "$matched" ]; then
         PANE_STATE=released
-        PANE_RULE=released-overlay
+        # The chooser is checked over the whole window, not just the matched
+        # line: the released-model frame draws the retry sentence first and the
+        # chooser below it, and a message cannot be admitted while the chooser
+        # is open (#258).
+        if [ -n "$(first_match "$RELEASED_CHOOSER_RE" "$chrome")" ]; then
+            PANE_RULE=released-overlay
+        else
+            PANE_RULE=released-retry
+        fi
         PANE_MATCHED=$matched
         return 0
     fi

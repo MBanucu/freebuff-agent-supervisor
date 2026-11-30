@@ -54,7 +54,10 @@ check test "$(fixture_state idle)" = idle
 check test "$(fixture_state working)" = working
 check test "$(fixture_state queueing)" = queueing
 check test "$(fixture_state released-model)" = released
-check test "$(fixture_state released-retry)" = idle
+# The mid-run release is not idle: the message cannot be admitted until the
+# retry's Enter, so the classifier names it released and the rule names the
+# frame (#258).
+check test "$(fixture_state released-retry)" = released
 check test "$(fixture_state released-before-start)" = idle
 check test "$(fixture_state picker)" = picker
 
@@ -80,6 +83,13 @@ drive released-model || rc=$?
 check test "$rc" -eq 1
 check test "$(enters)" = 0
 check contains "$(cat "$TMP/watch.out")" 'state=released'
+
+# status reads the same row for its reuse hint: the chooser is reuse=no, but
+# the re-admitting frame takes a /new after its Enter (#258).
+fake_session test-999 "$(pane_corpus_fixture released-retry)"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=released'
+check test -z "$(printf '%s\n' "$out" | grep -F 'reuse=no reason=released' || true)"
 
 # ---- a released session recovers on the retry, and the verdict says so ----
 
@@ -107,5 +117,108 @@ mv "$FAKE_DIR/turn_pane.off" "$FAKE_DIR/turn_pane"
 check test "$rc" -eq 1
 check test "$(enters)" = 1
 check contains "$out" 'state=released-retry attempts=1/1 verdict=exhausted'
+
+# ---- the actor's key sequence per row ---- #
+
+# send_fixture NAME TEXT -> run send over a corpus fixture, leaving the output
+# in $TMP/send.out and the fake's key log for the exact-sequence assertions.
+send_fixture() {
+    fake_session test-999 "$(pane_corpus_fixture "$1")"
+    : >"$FAKE_DIR/sent"
+    : >"$FAKE_DIR/escaped"
+    bash "$TOOL" --root "$REPO" send test-999 "$2" --poll 0.1 \
+        --submit-timeout 2 >"$TMP/send.out" 2>&1
+}
+
+key_arg() {
+    # key_arg N -> the last argument of the Nth send-keys call (the key or the
+    # literal text), with the fake's trailing tab removed by NF-1.
+    awk -F'\t' -v n="$1" 'NR == n { print $(NF - 1) }' "$FAKE_DIR/sent"
+}
+
+# idle accepts the message as it is: one literal argv, then Enter.
+printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
+if send_fixture idle 'continue the task'; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$(key_arg 1)" = 'continue the task'
+check test "$(key_arg 2)" = C-m
+check test "$(grep -c . "$FAKE_DIR/sent")" = 2
+check contains "$(cat "$TMP/send.out")" 'sent=yes proof=turn-began'
+
+# The mid-run release accepts Enter first, then the same message: the Enter
+# re-admits the session and the second Enter starts the turn. No text is typed
+# while the overlay is still drawn.
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane_after_send"
+if send_fixture released-retry 'continue the task'; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$(key_arg 1)" = C-m
+check test "$(key_arg 2)" = 'continue the task'
+check test "$(key_arg 3)" = C-m
+check test "$(grep -c . "$FAKE_DIR/sent")" = 3
+check contains "$(cat "$TMP/send.out")" 'sent=yes proof=turn-began'
+rm -f "$FAKE_DIR/pane_after_send"
+
+# The pre-start release is a resting composer under an informational line: it
+# accepts the message directly, no Enter first (#262).
+printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/turn_pane"
+if send_fixture released-before-start 'try again'; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test "$(key_arg 1)" = 'try again'
+check test "$(key_arg 2)" = C-m
+check test "$(grep -c . "$FAKE_DIR/sent")" = 2
+
+# ---- the rows that take no key ---- #
+
+# The chooser needs a model; a message there is refused before any key, and
+# the reason names the state so the caller knows to retry the session first.
+if send_fixture released-model 'continue the task'; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/send.out")" 'reason=released-model'
+check contains "$(cat "$TMP/send.out")" 'press Enter in the pane'
+check test ! -s "$FAKE_DIR/sent"
+
+# An open picker is navigation only: the actor never presses Enter on a free
+# selection, and names the paid one when the marker sits on it.
+if send_fixture picker 'continue the task'; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/send.out")" 'reason=model-choice'
+check test ! -s "$FAKE_DIR/sent"
+
+fake_session test-999 "$MODEL_PICKER_SCROLLED_PANE"
+: >"$FAKE_DIR/sent"
+if bash "$TOOL" --root "$REPO" send test-999 'continue the task' \
+    --poll 0.1 --submit-timeout 2 >"$TMP/send.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/send.out")" 'reason=model-choice-paid'
+check test ! -s "$FAKE_DIR/sent"
+
+# The concurrent-session overlay takes no key: its Enter takes over a sibling,
+# which is a human's decision and stops another session. The hours overlay is
+# not pressed either, but send leaves it for a zero-hour model and resends the
+# message (#259), which test/brief-refusals.sh proves.
+for name in concurrent-refused; do
+    if send_fixture "$name" 'continue the task'; then rc=0; else rc=$?; fi
+    check test "$rc" -eq 1
+    check contains "$(cat "$TMP/send.out")" 'no keys were sent'
+    check test ! -s "$FAKE_DIR/sent"
+done
+
+# ---- an endless release spends exactly its budget ---- #
+
+# The pane never leaves the overlay no matter how many Enters it gets. Two
+# attempts, two Enters, then the verdict names the state it never left; no
+# text is typed and the actor stops instead of pressing Enter forever.
+mv "$FAKE_DIR/turn_pane" "$FAKE_DIR/turn_pane.off"
+rc=0
+drive released-retry --retry-released --max-retries 2 --timeout 30 || rc=$?
+out=$(cat "$TMP/watch.out")
+mv "$FAKE_DIR/turn_pane.off" "$FAKE_DIR/turn_pane"
+check test "$rc" -eq 1
+check test "$(enters)" = 2
+check test -z "$(typed_text)"
+check contains "$out" 'released=yes retry=1/2'
+check contains "$out" 'retried=no reason=no-turn retry=1/2'
+check contains "$out" 'retried=no reason=exhausted retry=2/2 sent=no'
+check contains "$out" 'state=released-retry attempts=2/2 verdict=exhausted'
 
 fake_clear

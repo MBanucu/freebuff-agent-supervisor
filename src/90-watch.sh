@@ -95,66 +95,6 @@ reap() {
 $extra}"
 }
 
-released_frame() {
-    # released_frame PANE -> 0 when the pane still draws the released-session
-    # overlay. Only that pair is safe to retry: the hours and concurrent-session
-    # overlays are refusals, and their Enter takes over a session or opens the
-    # model picker instead of starting this one (#121, #177).
-    printf '%s\n' "${1-}" | grep -qiE "$RELEASED_OVERLAY_RE"
-}
-
-released_retry_once() {
-    # released_retry_once TMUX SESSION POLL -> 0 proved, 1 no proof, 2 another
-    # overlay appeared. One Enter is sent, then the pane is read for at most
-    # RELEASED_RETRY_POLLS polls: it must leave the released frame and show a
-    # turn in flight, a renamed chat, or the fresh resting prompt the retry
-    # starts. Sets RELEASED_RETRY_PROOF, RELEASED_RETRY_REASON and
-    # RELEASED_RETRY_ELAPSED for the caller's log line.
-    local tmux="$1" session="$2" poll="$3"
-    local before_title pane chrome title i=0
-    RELEASED_RETRY_PROOF=''
-    RELEASED_RETRY_REASON=''
-    RELEASED_RETRY_ELAPSED=0.0
-    before_title=$(chat_title "$("$tmux" capture-pane -p -t "$session" -S -12 2>/dev/null || true)")
-    "$tmux" send-keys -t "$session" C-m
-
-    while [ "$i" -lt "$RELEASED_RETRY_POLLS" ]; do
-        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
-        if ! released_frame "$pane"; then
-            if printf '%s\n' "$pane" | grep -qiE "$REFUSAL_OVERLAY_RE|$HOURS_OVERLAY_RE"; then
-                # The retry landed on a refusal instead of a new session. Do
-                # not type into it: that is the #121 failure this path exists
-                # not to repeat.
-                RELEASED_RETRY_REASON=refused
-                RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
-                return 2
-            fi
-            if turn_began "$pane"; then
-                RELEASED_RETRY_PROOF=turn-began
-            else
-                chrome=$(printf '%s\n' "$pane" | tail -n 12)
-                title=$(chat_title "$chrome")
-                if composer_cleared "$pane" && [ -n "$title" ] &&
-                    [ "$title" != "$before_title" ]; then
-                    RELEASED_RETRY_PROOF=chat-title
-                elif composer_cleared "$pane" &&
-                    printf '%s\n' "$chrome" | grep -qF 'Enter a coding task'; then
-                    RELEASED_RETRY_PROOF=idle-prompt
-                fi
-            fi
-            if [ -n "$RELEASED_RETRY_PROOF" ]; then
-                RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
-                return 0
-            fi
-        fi
-        i=$((i + 1))
-        [ "$i" -ge "$RELEASED_RETRY_POLLS" ] || sleep "$poll"
-    done
-    RELEASED_RETRY_REASON=no-turn
-    RELEASED_RETRY_ELAPSED=$(ready_elapsed "$i" "$poll")
-    return 1
-}
-
 retries_from_log() {
     # retries_from_log WORKTREE -> the highest retry attempt recorded in its
     # .supervisor.log, 0 when there is none. The log is the run's durable
@@ -200,7 +140,7 @@ watch_run() {
     local retry_max="${5:-0}" retry_backoff="${6:-$RELEASED_RETRY_BACKOFF}"
     local queue_wait="${7:-$QUEUE_WAIT}"
     local tmux session start now state last_state="" pane hash last_hash=""
-    local idle_since="" elapsed wt retries=0 retry_exhausted=0 retry_rc=0
+    local idle_since="" elapsed wt retries=0 retry_rc=0 cap=0
     local queue_done=0 queue_rc=0
     is_num "$retry_max" || retry_max=0
     tmux=$(tmux_bin) || die "watch: tmux not found"
@@ -261,51 +201,57 @@ watch_run() {
                 note 'queue=clear'
             fi
         fi
-        if [ "$state" = released ] && [ "$retry_max" -gt 0 ] &&
-            [ "$retry_exhausted" = 0 ]; then
-            while [ "$retries" -lt "$retry_max" ]; do
-                # The first attempt always happens: a timeout that expires as
-                # the released frame is seen must not turn the retry off.
+        if [ "$state" = released ] && [ "$retry_max" -gt "$retries" ]; then
+            # The same actor send and reuse call drives the released frame
+            # (#258). The first attempt always happens; the remaining
+            # --timeout is its wall-clock cap, and the attempt budget is the
+            # run's, not one per sighting. Backoff between attempts is the
+            # actor's.
+            cap=$PANE_RETRY_CAP
+            if [ "$timeout" -gt 0 ]; then
                 now=$(date +%s)
-                if [ "$retries" -gt 0 ] && [ "$timeout" -gt 0 ] &&
-                    [ $((now - start)) -ge "$timeout" ]; then
-                    break
-                fi
-                retries=$((retries + 1))
-                ready_note "$wt" \
-                    "released=yes retry=$retries/$retry_max session=$session"
-                retry_rc=0
-                released_retry_once "$tmux" "$session" "$poll" || retry_rc=$?
-                if [ "$retry_rc" -eq 0 ]; then
-                    ready_note "$wt" \
-                        "retried=yes proof=$RELEASED_RETRY_PROOF retry=$retries/$retry_max elapsed=${RELEASED_RETRY_ELAPSED}s session=$session"
+                cap=$((timeout - (now - start)))
+                [ "$cap" -gt 0 ] || cap=0
+            fi
+            retry_rc=0
+            pane_advance "$tmux" "$session" "$name" "$wt" '' \
+                "$((retry_max - retries))" "$retry_backoff" "$cap" "$poll" \
+                "$SUBMIT_TIMEOUT" || retry_rc=$?
+            [ -z "$PANE_REPORT" ] || note "$PANE_REPORT"
+            retries=$((retries + PANE_ATTEMPTS))
+            case "$retry_rc" in
+                0)
                     result_record_retries "$wt" "$retries"
-                    break
-                fi
-                if [ "$retry_rc" -eq 2 ]; then
-                    ready_note "$wt" \
-                        "retried=no reason=$RELEASED_RETRY_REASON retry=$retries/$retry_max sent=no session=$session"
-                    retry_exhausted=1
-                    break
-                fi
-                if [ "$retries" -ge "$retry_max" ]; then
-                    ready_note "$wt" \
-                        "retried=no reason=exhausted retry=$retries/$retry_max sent=no session=$session"
-                    retry_exhausted=1
-                else
-                    ready_note "$wt" \
-                        "retried=no reason=$RELEASED_RETRY_REASON retry=$retries/$retry_max session=$session"
-                    sleep "$retry_backoff"
-                fi
-            done
-        fi
-        if [ "$retry_exhausted" = 1 ]; then
-            # The budget is spent and the pane is still released: name the
-            # state it reached and stop once, instead of polling to the
-            # timeout and calling that the outcome (#260).
-            now=$(date +%s)
-            note "state=released-retry attempts=$retries/$retry_max verdict=exhausted elapsed=$((now - start))s"
-            return 1
+                    # The actor just read the pane, so report the state it
+                    # reached now: a slow first poll must not leave the
+                    # verdict naming the released frame the retry already
+                    # left.
+                    state=$PANE_TO
+                    if [ "$state" != "$last_state" ]; then
+                        note "state=$state"
+                        last_state=$state
+                    fi
+                    ;;
+                2)
+                    # The budget is spent and the pane is still released: name
+                    # the state it never left and stop once, instead of
+                    # polling to the timeout and calling that the outcome.
+                    [ -z "$PANE_VERDICT" ] || note "$PANE_VERDICT"
+                    return 1
+                    ;;
+                3)
+                    # watch has no message to type, so this cannot be reached;
+                    # report it rather than retrying a typed frame.
+                    note "state=${PANE_FROM:-released} verdict=unproven"
+                    return 1
+                    ;;
+                *)
+                    # The retry reached a state that takes no key (picker,
+                    # refusal, unreadable). Keep watching it: the state is the
+                    # answer, and pressing Enter again is the failure #258
+                    # exists to prevent.
+                    ;;
+            esac
         fi
         if [ "$state" = idle ]; then
             pane=$("$tmux" capture-pane -p -t "$session" 2>/dev/null || true)

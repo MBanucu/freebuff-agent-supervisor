@@ -612,14 +612,18 @@ appears or the session is gone.
 exits `0` when the result file says `done` or the pane has been idle past the
 window, `1` on `--timeout`, `2` when the session is gone, `3` when the result
 file says `blocked` and `4` when it says `failed`. It never stops anything.
-`released` is the client's released-session overlay: the model slot is gone
-and the pane offers `Enter: retry`, which the hours and concurrent-session
-refusals do not. `--retry-released` makes the watcher press that Enter: one
-key per attempt, then a bounded proof that the overlay is gone and a turn (or
-the fresh idle prompt) is back. `--max-retries N` bounds the attempts
-(default 2), and each is recorded as `released=yes retry=1/2` followed by
-`retried=yes` or `retried=no reason=…` in `.supervisor.log`; an exhausted set
-prints `retried=no reason=exhausted` with `sent=no`. The retry never types into the
+`released` is the client's released-session overlay, in two frames: the
+chooser (`This session was released. Choose a model…`) needs a model, and the
+re-admitting frame (`Your free session ended… Send a message`) takes one
+Enter and then a message, which the hours and concurrent-session refusals do
+not. `--retry-released` makes the watcher press that Enter: one key per
+attempt, then a bounded proof that the overlay is gone and a turn (or the
+fresh idle prompt) is back. `--max-retries N` bounds the attempts (default 2),
+and each is recorded as `released=yes retry=1/2` followed by `retried=yes` or
+`retried=no reason=…` in `.supervisor.log`; an exhausted set prints
+`retried=no reason=exhausted` with `sent=no` and the final
+`state=released-retry attempts=N/M verdict=exhausted`. A message for the
+chooser is not typed: it waits for the model choice. The retry never types into the
 hours, concurrent-session or other refusal frames, and a run it salvaged
 carries `retries=N` in `.agent-result` so it is not read as a clean first
 attempt. A capacity queue gets the same policy once per run (`--queue-wait`),
@@ -735,9 +739,12 @@ source=account|local` while the window the first message bought is open,
 record. `reuse=yes remaining=1234s`, `reuse=no reason=expired` and
 `reuse=unknown reason=no-record` are that window as the one question a `/new`
 asks: a message inside the hour is admitted without another charge, and after
-`expiresAt` it is a new admission. A live pane on the released-session overlay
-is `reuse=no reason=released` with the `--retry-released` hint, because no
-new message can be admitted until that session is retried. The window is written to
+`expiresAt` it is a new admission. A live pane on the released chooser is
+`reuse=no reason=released` with the `--retry-released` hint, because no new
+message can be admitted until that session is retried. The re-admitting
+released frame is a different row: its Enter is the retry, so `reuse` presses
+it and then sends the `/new` brief, and `status` reports that frame under the
+same `hour`/`reuse` verdicts as an idle pane. The window is written to
 `.worktrees/<name>/.supervisor-hour` once `start` proves the first
 submission; the account API's `admittedAt`/`expiresAt` is preferred for a live
 session when it answers, and a disagreement beyond a minute is printed as
@@ -858,12 +865,14 @@ the wait, the text is re-sent on the next model, and an exhausted budget exits
 2 with the verdict and the text still parked. `--submit-timeout` and `--poll`
 bound the submission wait, and `--json` emits
 `name`, `sent`, `proof`, `queued`, `reason` and `chars`. It refuses to type
-into a pane showing the concurrent-session, hours or released-session overlay,
-where Enter takes over another session, opens the model picker or retries a
-released one instead of submitting the text, and says which overlay it saw. A
-released pane is refused with `reason=released` and a hint naming `watch NAME
---retry-released`; `status` says `reuse=no reason=released` for the same pane
-instead of claiming the paid hour can take a `/new`.
+into a pane showing the concurrent-session, hours or released chooser overlay,
+or the model picker, where Enter takes over another session, opens the model
+picker or only recovers a model instead of submitting the text, and says which
+frame it saw. The released chooser is refused with `reason=released-model` and
+a hint naming `watch NAME --retry-released`; `status` says `reuse=no
+reason=released` for that chooser. The re-admitting released frame is not a
+refusal: `send` presses its Enter, then types the message, exactly as `watch
+--retry-released` does, and reports the turn it started.
 
 `send NAME --resume TEXT` follows up a finished run: the session is relaunched
 in its existing worktree and branch, and TEXT is typed as its first message
@@ -885,9 +894,11 @@ assignment with a launch's flags, for consuming a session kept with
 requires the same issue and branch the worktree was launched with. Use it for a review fix, a retry
 after a failed test, or a follow-up on the same issue, where the previous
 transcript is the problem rather than the task. It works only on an `idle`,
-`done`, `blocked` or `failed` pane: a `working` turn is `send`'s job and an
-`unknown` pane is unreadable. It refuses the same overlays `send` refuses, and
-refuses a different issue unless `--allow-issue-change` is given, because the
+`done`, `blocked` or `failed` pane, or on the re-admitting released frame
+where one Enter comes first: a `working` turn is `send`'s job and an `unknown`
+pane is unreadable. It refuses the released chooser and the picker, which have
+no composer to receive `/new`, and refuses a different issue unless
+`--allow-issue-change` is given, because the
 branch and worktree belong to the first issue. The brief names
 `generation=N`, the previous `.agent-result` is archived as
 `.agent-result.<generation>` and `.task.md` gets the new generation, so the old

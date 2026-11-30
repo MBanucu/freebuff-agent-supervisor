@@ -88,7 +88,17 @@ HOURS_OVERLAY_RE='Not enough hours'
 # overlay and is lost. send refuses it instead of typing (#121), and the
 # classifier names it `released` so a stuck wave is visible without reading
 # the pane (#177).
-RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session'
+#
+# Two frames draw it, and they accept different actions (#258). The chooser
+# (`This session was released` / `Choose a model to start a new session`) spends
+# one Enter on the model picker; the mid-run release
+# (`Your free session ended, so the agent stopped here`) puts the composer back
+# under that sentence, so its Enter re-admits the session and the message that
+# follows starts the turn. Both stay `released`; the rule name says which.
+RELEASED_OVERLAY_RE='This session was released|Choose a model to start a new session|Your free session ended, so the agent stopped here'
+# The chooser sentences, tested before the retry sentence so a frame that draws
+# both (`released-model`) is never read as the re-admitting one.
+RELEASED_CHOOSER_RE='This session was released|Choose a model to start a new session'
 # The model picker is a full-screen frame with its own aid line. No composer
 # and no busy marker is drawn behind it, so a rule that only knows those two
 # calls an open picker `unknown`; it accepts navigation keys and nothing else
@@ -101,6 +111,12 @@ PICKER_RE='↑↓ choose model'
 RELEASED_RETRY_MAX=2
 RELEASED_RETRY_POLLS=3
 RELEASED_RETRY_BACKOFF=2
+# The actor's own bounds (#258): no state is driven more than PANE_RETRY_MAX
+# times in one run, and a run that keeps coming back to the state it started
+# from stops after PANE_RETRY_CAP seconds even if its attempt budget is larger.
+# watch passes the remaining --timeout as the cap, so its two budgets agree.
+PANE_RETRY_MAX=2
+PANE_RETRY_CAP=60
 # Freebuff's trust gate runs in the plain terminal before the TUI mounts: a
 # worktree with .agents/ (or an mcp.json) prints this and waits. The resting
 # prompt cannot appear while it is open, so the readiness wait must name it

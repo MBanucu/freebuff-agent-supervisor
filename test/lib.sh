@@ -270,9 +270,9 @@ suite_area_src() {
         80-mirror.sh) printf 'snapshot-gui\n' ;;
         85-start.sh) printf 'lifecycle-sessions readiness-submission record model-choice replay\n' ;;
         88-views.sh) printf 'cli-json state-evidence lifecycle-sessions hours model-choice replay\n' ;;
-        90-watch.sh) printf 'released monitor state-evidence lifecycle-sessions\n' ;;
+        90-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
-        94-send.sh) printf 'reuse lifecycle-sessions send-model queue tail\n' ;;
+        94-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;
         95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
         99-dispatch.sh) printf 'cli-json\n' ;;
