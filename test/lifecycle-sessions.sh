@@ -200,8 +200,9 @@ out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
 check contains "$out" '"result_check": "ok"'
 check contains "$out" '"result_check_reason": null'
 out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
-check contains "$out" 'result_check=ok'
-check test -z "$(printf '%s\n' "$out" | grep -F 'reason=' || true)"
+# an ok is the whole line: no reason= suffix, and reason= elsewhere in the
+# status (a reuse source, a refuted claim) is not this line's
+check test "$(printf '%s\n' "$out" | grep -c '^result_check=ok$')" = 1
 
 # A commit another branch owns resolves in the repo but not in this branch's
 # history, so the result names work the reviewer will never find here.
