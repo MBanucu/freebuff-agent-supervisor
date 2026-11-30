@@ -85,7 +85,9 @@
 #     print_explanation, launch_branch, launch_base, launch_pr_base,
 #     worktree_branch, status, list_agents,
 #     watcher_state, live_sessions, live_session_count, booting_session_count,
-#     finished_live, finished_live_names, phase_set, sessions, hours, models
+#     finished_live, finished_live_names, phase_set, sessions_table,
+#     sessions_hours_ledger, sessions_hours, sessions_hour_window, sessions,
+#     hours, models
 #   watch, autostop, notify, reap and gc:
 #     reap, watch_run, watch, autostop, warm_wait, notify, warm_evict_one, gc
 #   the state monitor:
