@@ -17,6 +17,11 @@ change.
   changed the artifact and no part and names the part the edit belongs in, so a
   hand edit is told to move into `src/` rather than to run the build. A new part
   goes into `PARTS` in `build.sh`.
+- The function map at the top of `src/00-head.sh` and the part table in
+  `docs/development.md` are generated: `scripts/map.sh` derives both from the
+  `# ---- <area> ----` banners and `./build.sh` rewrites them between the
+  markers, so `--check` fails when either is stale. Never edit between the
+  markers; name the area in a banner.
 - Keep it one file: it must not `source` a part or anything else it does not
   ship, and it may not gain a runtime dependency, a JSON helper or `jq`.
 - The tests are not shipped, so `test/lib.sh` may be shared by both suites.

@@ -28,27 +28,80 @@ check contains "$(cat "$ROOT/src/10-argv.sh")" '# ---- argv and usage ----'
 check test -s "$ROOT/src/85-start.sh"
 check test -s "$ROOT/src/99-dispatch.sh"
 
+# The map block and the docs part table are generated from the banners (#139),
+# so a function added to a part shows up in the index with no second edit. The
+# artifact carries exactly what scripts/map.sh derives now: a hand-written map
+# would drift, which is what the check below refuses.
+map_parts=$(sed -n '/^PARTS=(/,/^)/p' "$ROOT/build.sh" |
+    sed -n 's/^[[:space:]]*\([^[:space:])]*\.sh\)[[:space:]]*$/\1/p')
+# Every part under src/ is in PARTS, so a new one cannot be left unshipped.
+check test "$(printf '%s\n' "$map_parts" | grep -c .)" \
+    -eq "$(find "$ROOT/src" -name '*.sh' | wc -l)"
+if bash "$ROOT/scripts/map.sh" --block $map_parts >"$TMP/map.block" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/map.block")" '# map:begin'
+check contains "$(cat "$TMP/map.block")" '#   argv and usage [src/10-argv.sh]'
+check contains "$(cat "$TMP/map.block")" \
+    'usage, die, note, is_num, is_duration, valid_name, source_arg'
+check test "$(sed -n '/^# map:begin$/,/^# map:end$/p' "$ROOT/spawn-freebuff-agent")" = \
+    "$(cat "$TMP/map.block")"
+# The docs table comes from the same pass, so it names every part as well.
+if bash "$ROOT/scripts/map.sh" --docs $map_parts >"$TMP/map.docs" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/map.docs")" '| `85-start.sh` | the session cast; claims; start; resume |'
+check test "$(sed -n '/^<!-- map:begin -->$/,/^<!-- map:end -->$/p' "$ROOT/docs/development.md")" = \
+    "$(cat "$TMP/map.docs")"
+check bash -n "$ROOT/scripts/map.sh"
+
 # A stale artifact is a hard error, so the check must fail when it is stale.
 # Copy one part with a trailing edit, point the check at a scratch copy of the
 # tree, and prove it refuses: the check is only useful if it can fail.
-mkdir -p "$TMP/stale/src"
+mkdir -p "$TMP/stale/src" "$TMP/stale/docs"
 cp "$ROOT/build.sh" "$TMP/stale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/stale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/stale/src/"
+cp -R "$ROOT/scripts" "$TMP/stale/scripts"
+cp "$ROOT/docs/development.md" "$TMP/stale/docs/"
 printf '\n# stale marker\n' >>"$TMP/stale/src/99-dispatch.sh"
 if bash "$TMP/stale/build.sh" --check >"$TMP/stale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/stale.out")" 'build=stale'
 check contains "$(cat "$TMP/stale.out")" 'run ./build.sh'
 
+# A new function without a map entry is the failure the generated index exists
+# to catch (#139): add one to a part, leave the map alone, and the check names
+# the stale region instead of shipping an index that does not list it.
+mkdir -p "$TMP/mapstale/src" "$TMP/mapstale/docs" "$TMP/mapstale/scripts"
+cp "$ROOT/build.sh" "$TMP/mapstale/build.sh"
+cp "$ROOT/spawn-freebuff-agent" "$TMP/mapstale/spawn-freebuff-agent"
+cp "$ROOT/src/"*.sh "$TMP/mapstale/src/"
+cp "$ROOT/scripts/map.sh" "$TMP/mapstale/scripts/"
+cp "$ROOT/docs/development.md" "$TMP/mapstale/docs/"
+printf '\nmap_new_function() {\n    :\n}\n' >>"$TMP/mapstale/src/50-refusal.sh"
+if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/mapstale.out")" 'stale=map file=src/00-head.sh'
+check contains "$(cat "$TMP/mapstale.out")" 'build=stale'
+check contains "$(cat "$TMP/mapstale.out")" 'run ./build.sh'
+# One rebuild names it, and the check passes again: the map is current after a
+# build rather than needing an entry of its own.
+if bash "$TMP/mapstale/build.sh" >"$TMP/mapstale.build" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/mapstale.build")" 'map=updated file=src/00-head.sh'
+check contains "$(cat "$TMP/mapstale/spawn-freebuff-agent")" 'map_new_function'
+if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+
 # A commit may not hand-edit the generated file (#140). `--check` only says the
 # artifact is stale, which reads as "run ./build.sh" -- the wrong fix when the
 # edit was in the artifact. The rule needs history, so it runs on a scratch
 # repo and never touches this tree.
-mkdir -p "$TMP/edited/src"
+mkdir -p "$TMP/edited/src" "$TMP/edited/docs"
 cp "$ROOT/build.sh" "$TMP/edited/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/edited/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/edited/src/"
+cp -R "$ROOT/scripts" "$TMP/edited/scripts"
+cp "$ROOT/docs/development.md" "$TMP/edited/docs/"
 git init -q "$TMP/edited"
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com commit -qm init
