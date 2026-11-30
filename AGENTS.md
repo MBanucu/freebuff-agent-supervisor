@@ -56,7 +56,9 @@ Run both suites before you commit:
   (`source=pair`) for shared code; the whole pair is for the commit. Each run
   also prints one `area=<name> checks=N seconds=S` line per area on stderr, so
   a slow run names its area; `--jobs 4` runs four of them at once, one process
-  per area, which is what CI does (#218, #222). CI runs `--changed` on a pull
+  per area, which is what CI does (#218, #222). Every area runs in such a
+  process with its own temp repo, serial included, so a listing means what it
+  says and no area may rely on another's leftovers (#200). CI runs `--changed` on a pull
   request, so only the areas the diff touches are checked there; a push to
   `main` and a manual run check every area (#220).
 - The check counts must not drop. A pure move keeps the count identical; an

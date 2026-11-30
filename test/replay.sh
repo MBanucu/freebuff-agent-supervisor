@@ -90,11 +90,10 @@ check contains "$out" \
 check contains "$out" 'events=3 result=-'
 check contains "$out" 'name=test-replay-new branch=test/test-replay-new issue=2202'
 check contains "$out" 'events=0 result=-'
-# Newest first, read among this area's own casts: every area shares lib.sh's
-# temp repo, so a cast an earlier area left is listed too and an unfiltered
-# first line only holds when this file runs alone.
+# Newest first. This area's temp repo holds only the casts made here (#200),
+# so the first row is the newest one and needs no name filter.
 check test "$(printf '%s\n' "$out" |
-    sed -n 's/^name=\(test-replay[^ ]*\).*/\1/p' | head -n 1)" = test-replay-new
+    sed -n 's/^name=\([^ ]*\).*/\1/p' | head -n 1)" = test-replay-new
 
 out=$(bash "$TOOL" --root "$REPO" recordings --json)
 check json_ok "$out"
@@ -104,7 +103,7 @@ check contains "$out" '"events": 3'
 check contains "$out" '"cast": "session.cast"'
 check contains "$out" "\"bytes\": $MAIN_BYTES"
 check test "$(printf '%s\n' "$out" |
-    sed -n 's/^    "name": "\(test-replay[^"]*\)",$/\1/p' | head -n 1)" = test-replay-new
+    sed -n 's/^    "name": "\([^"]*\)",$/\1/p' | head -n 1)" = test-replay-new
 # status reads the same sidecar, so its three cast fields are the index's.
 st=$(bash "$TOOL" --root "$REPO" status test-replay --no-gh --json)
 check json_ok "$st"
@@ -123,9 +122,10 @@ check json_ok "$out"
 check contains "$out" '"name": "test-replay"'
 check test -z "$(grep -F 'test-replay-new' <<<"$out" || true)"
 out=$(bash "$TOOL" --root "$REPO" recordings --stale --older-than 20)
-# Nothing of this area's survives the 20-day cutoff. The output may still name
-# another area's cast, so the check is about this area's names, not the line.
-check test -z "$(grep -F 'test-replay' <<<"$out" || true)"
+# Nothing survives the 20-day cutoff, and this repo holds only this area's
+# casts (#200): the empty listing is the whole answer, not just this area's
+# names missing from it.
+check contains "$out" 'casts=0 '
 if bash "$TOOL" --root "$REPO" recordings --older-than 0 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 
