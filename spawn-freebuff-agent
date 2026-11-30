@@ -24,12 +24,16 @@
 #   argv and usage [src/10-argv.sh]
 #     usage, die, note, is_num, is_duration, valid_name, source_arg
 #   completion [src/11-completion.sh]
-#     completion_table, completion_self, completion_bash
+#     completion_table, completion_self, completion_table_var, completion_bash
 #     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
 #     _spawn_freebuff_agent_reply, _spawn_freebuff_agent_files
 #     _spawn_freebuff_agent_root, _spawn_freebuff_agent_dynamic
 #     _spawn_freebuff_agent_positions, _spawn_freebuff_agent_value_reply
-#     _spawn_freebuff_agent_complete, completion
+#     _spawn_freebuff_agent_complete, completion_zsh
+#     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
+#     _spawn_freebuff_agent_root, _spawn_freebuff_agent_dynamic
+#     _spawn_freebuff_agent_positions, _spawn_freebuff_agent_value
+#     _spawn_freebuff_agent, completion_fish, completion
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes
@@ -1354,19 +1358,26 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       the command. Worktrees and branches are never removed. --all is still
       accepted, but a worktree-less session is stopped by plain gc now.
 
-  spawn-freebuff-agent completion bash [--command PATH]
-      Print a self-contained bash completion script and the registrations for
+  spawn-freebuff-agent completion bash|zsh|fish [--command PATH]
+      Print a self-contained completion script for one shell, all three from
+      the same table: the command words, each command's flags with the kind of
+      value they take, the NAME a command takes and the values a kind offers.
+      Tab at the command position lists the commands and the global --root;
+      after a command it lists that command's flags, never another command's,
+      and add|assign|status after pool. A value-taking flag offers its own
+      values (the source, format, record, seal, until, fail-on and phases
+      lists); any other value, and a flag already used, falls back to file
+      completion or no list. A `--` ends the flags. It needs no repository and
+      no Freebuff install, and it answers before the git lookup like --help.
+      bash and zsh match the word as typed, so each script registers
       spawn-freebuff-agent, ./spawn-freebuff-agent and the absolute path this
-      file was run from (`complete` matches literally, so each spelling needs
-      its own line). Tab at the command position lists the commands and the
-      global --root; after a command it lists that command's flags, never
-      another command's, and add|assign|status after pool. A value-taking flag
-      offers its own values (the source, format, record, seal, until, fail-on
-      and phases lists); any other value, and a flag already used, falls back
-      to file completion or no list. A `--` ends the flags. It needs no
-      repository and no Freebuff install, and it answers before the git
-      lookup like --help. Source it once from ~/.bashrc:
-        source <(./spawn-freebuff-agent completion bash)
+      file was run from. Source it once:
+        source <(./spawn-freebuff-agent completion bash)   # ~/.bashrc
+        source <(./spawn-freebuff-agent completion zsh)    # ~/.zshrc, after compinit
+      fish matches a command by its name, so one registration covers a path
+      invocation; write the script to its completions directory:
+        ./spawn-freebuff-agent completion fish > \
+            ~/.config/fish/completions/spawn-freebuff-agent.fish
       --command PATH  also register another invocation's word, for a wrapper
                       or a copy installed under a different name; repeat it
                       for more than one
@@ -1852,6 +1863,15 @@ completion_self() {
     esac
 }
 
+completion_table_var() {
+    # completion_table_var -> the table as the one assignment every emitted
+    # script carries. bash and zsh both read it verbatim, so a row added for one
+    # shell is a row the other one gets too, and neither can drift.
+    printf "_SPAWN_FREEBUFF_AGENT_TABLE='\n"
+    completion_table
+    printf "'\n"
+}
+
 completion_bash() {
     # completion_bash [COMMAND...] -> the completion script, then one
     # `complete` line per word bash matches literally: the PATH name, `./`
@@ -1868,11 +1888,9 @@ completion_bash() {
 # value-taking flag offers its own values, the worktree, slot and ref kinds
 # read the checkout with local reads only, and anything else falls back to
 # file completion.
-_SPAWN_FREEBUFF_AGENT_TABLE='
 HEAD
-    completion_table
+    completion_table_var
     cat <<'BODY'
-'
 
 # The rows under one table prefix, without the prefix: `cmd` is every command
 # word, `flag|start` that command's flags, `value|source` a kind's values.
@@ -2212,15 +2230,432 @@ BODY
     done
 }
 
+completion_zsh() {
+    # completion_zsh [COMMAND...] -> a zsh script: the same table, a function
+    # that walks the line the way the bash one does (a zsh completion cannot
+    # call bash's COMPREPLY one), and a compdef for every spelling. zsh picks a
+    # completion by the word in front of the cursor, so `./spawn-freebuff-agent`
+    # and the absolute path need an entry of their own, exactly like `complete`.
+    local word seen=' ' words=''
+    cat <<'ZSHHEAD'
+#compdef spawn-freebuff-agent
+# zsh completion for spawn-freebuff-agent (#348).
+# Generated by `spawn-freebuff-agent completion zsh`. Source it once, after
+# compinit has run, from ~/.zshrc:
+#   source <(spawn-freebuff-agent completion zsh)
+# The script carries the table below and nothing else: the command words at the
+# command position, each command's own flags, the NAME the command takes, and
+# the values a value-taking flag offers. It reads the checkout at Tab time
+# (worktrees, sessions, refs, areas) with local reads only, and a value with
+# nothing to offer falls back to zsh's own file completion.
+ZSHHEAD
+    completion_table_var
+    cat <<'ZSHBODY'
+
+autoload -Uz _files
+
+# The rows under one table prefix, without the prefix: `cmd` is every command
+# word, `flag|start` that command's flags, `value|source` a kind's values.
+_spawn_freebuff_agent_rows() {
+    local prefix=$1 line
+    for line in "${(@f)_SPAWN_FREEBUFF_AGENT_TABLE}"; do
+        [[ $line == ${prefix}\|* ]] && print -r -- "${line#"$prefix"|}"
+    done
+    return 0
+}
+
+# What FLAG is for KEY: nothing for a switch, `:KIND` when it takes a value,
+# `=KIND` when it is a switch that also accepts `--flag=VALUE`.
+_spawn_freebuff_agent_spec() {
+    local key=$1 flag=$2 row
+    for row in "${(@f)$(_spawn_freebuff_agent_rows "flag|$key")}"; do
+        case $row in
+            ($flag|$flag:*) print -r -- "${row#"$flag"}"; return 0 ;;
+            ($flag=*) print -r -- "${row#"$flag"}"; return 0 ;;
+        esac
+    done
+    return 0
+}
+
+# The checkout the line is about: --root DIR when it is already typed, else the
+# repository of the current directory. Empty outside a repo, never an error.
+_spawn_freebuff_agent_root() {
+    local i=2 word
+    while (( i < CURRENT )); do
+        word=$words[i]
+        case $word in
+            (--root) print -r -- "${words[i+1]-}"; return 0 ;;
+            (--root=*) print -r -- "${word#--root=}"; return 0 ;;
+        esac
+        (( i++ ))
+    done
+    command git rev-parse --show-toplevel 2>/dev/null
+    return 0
+}
+
+# The kinds read at Tab time, one candidate per line, from local reads only:
+# the worktree directory, one tmux list-sessions, one git for-each-ref, the
+# test areas. A missing source is silence, never an error in a command line.
+_spawn_freebuff_agent_dynamic() {
+    local kind=$1 root
+    local -a names
+    case $kind in
+        (worktree|slot|ref|branch|area) ;;
+        (*) return 1 ;;
+    esac
+    root=$(_spawn_freebuff_agent_root)
+    [[ -n $root ]] || return 0
+    case $kind in
+        (worktree)
+            names=("$root"/.worktrees/*(N/:t))
+            (( ${#names} )) && print -rl -- "${names[@]}"
+            if (( $+commands[tmux] )); then
+                names=("${(@f)$(command tmux list-sessions -F '#{session_name}' 2>/dev/null)}")
+                names=("${(@)names:#}")
+                names=("${(@)names:#fb-*}")
+                names=("${(@)names#fb-}")
+                (( ${#names} )) && print -rl -- "${names[@]}"
+            fi
+            ;;
+        (slot)
+            names=("$root"/.worktrees/slot-*(N/:t))
+            (( ${#names} )) && print -rl -- "${names[@]}"
+            ;;
+        (ref)
+            names=("${(@f)$(command git -C "$root" for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags 2>/dev/null)}")
+            names=("${(@)names:#}")
+            (( ${#names} )) && print -rl -- "${names[@]}"
+            ;;
+        (branch)
+            names=("${(@f)$(command git -C "$root" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)}")
+            names=("${(@)names:#}")
+            (( ${#names} )) && print -rl -- "${names[@]}"
+            ;;
+        (area)
+            names=("$root"/test/*.sh(N:t:r))
+            (( ${#names} )) && print -rl -- "${names[@]}"
+            ;;
+    esac
+    return 0
+}
+
+# What a command's NAME positionals offer, one candidate per line.
+_spawn_freebuff_agent_positions() {
+    local key=$1 kind
+    local -a kinds
+    kinds=("${(@f)$(_spawn_freebuff_agent_rows "pos|$key")}")
+    for kind in "${(@)kinds:#}"; do
+        _spawn_freebuff_agent_dynamic "$kind"
+    done
+    return 0
+}
+
+# One value: its own list first (a per-command row wins over the shared one),
+# then the kind read at Tab time, then the files zsh completes by itself.
+_spawn_freebuff_agent_value() {
+    local kind=$1 key=$2
+    local -a vals
+    if [[ -z $kind ]]; then
+        _files
+        return 0
+    fi
+    # A value row is one candidate per word, so the split is on the row's
+    # spaces, not on the newlines between rows.
+    vals=(${(z)$(_spawn_freebuff_agent_rows "value|$kind@$key")})
+    vals=("${(@)vals:#}")
+    if (( ! ${#vals} )); then
+        vals=(${(z)$(_spawn_freebuff_agent_rows "value|$kind")})
+        vals=("${(@)vals:#}")
+    fi
+    if (( ${#vals} )); then
+        compadd -- "${vals[@]}"
+        return 0
+    fi
+    vals=("${(@f)$(_spawn_freebuff_agent_dynamic "$kind")}")
+    vals=("${(@)vals:#}")
+    if (( ${#vals} )); then
+        compadd -- "${vals[@]}"
+        return 0
+    fi
+    case $kind in
+        (worktree|slot|ref|branch|area) return 0 ;;
+    esac
+    _files
+    return 0
+}
+
+_spawn_freebuff_agent() {
+    local key='' sub='' i=2 j=2 word flag suffix value_flag='' used=' ' ddash=0
+    local repeatable=0 row
+    local -a cands kinds
+    if (( CURRENT > 1 )) && [[ $words[CURRENT-1] == --root ]]; then
+        _files
+        return 0
+    fi
+    while (( i < CURRENT )); do
+        case $words[i] in
+            (--root) (( i += 2 )) ;;
+            (-*) (( i += 1 )) ;;
+            (*) key=$words[i]; break ;;
+        esac
+    done
+    if [[ -z $key ]]; then
+        kinds=("${(@f)$(_spawn_freebuff_agent_rows cmd)}")
+        kinds=("${(@)kinds:#}")
+        (( ${#kinds} )) || kinds=()
+        compadd -- --root -h --help "${kinds[@]}"
+        return 0
+    fi
+    case $key in
+        (ls) key=list ;;
+        (ps) key=sessions ;;
+    esac
+    (( j = i + 1 ))
+    if [[ $key == pool ]]; then
+        while (( j < CURRENT )); do
+            case $words[j] in
+                (-*) ;;
+                (*) sub=$words[j]; break ;;
+            esac
+            (( j += 1 ))
+        done
+        if [[ -z $sub ]]; then
+            compadd -- add assign status -h --help
+            return 0
+        fi
+        key="pool $sub"
+        (( j += 1 ))
+    fi
+    # Walk the words before CUR: which flags were used, which value is due, and
+    # whether a `--` has ended the flags.
+    while (( j < CURRENT )); do
+        word=$words[j]
+        if (( ddash )); then
+            (( j += 1 ))
+            continue
+        fi
+        case $word in
+            (--) ddash=1; (( j += 1 )) ;;
+            (--*=*) used="$used${word%%=*} "; (( j += 1 )) ;;
+            (-*)
+                suffix=$(_spawn_freebuff_agent_spec "$key" "$word")
+                if [[ $suffix == :* ]]; then
+                    if (( j + 1 < CURRENT )); then
+                        used="$used$word "
+                        (( j += 2 ))
+                    else
+                        value_flag=$word
+                        (( j += 1 ))
+                    fi
+                else
+                    used="$used$word "
+                    (( j += 1 ))
+                fi
+                ;;
+            (*) (( j += 1 )) ;;
+        esac
+    done
+    # After `--` the words are the command's text, not flags.
+    (( ddash )) && return 0
+    if [[ -n $value_flag ]]; then
+        suffix=$(_spawn_freebuff_agent_spec "$key" "$value_flag")
+        _spawn_freebuff_agent_value "${suffix#:}" "$key"
+        return 0
+    fi
+    # --flag=VALUE completes from the value side.
+    if [[ $words[CURRENT] == --*=* ]]; then
+        flag=${words[CURRENT]%%=*}
+        suffix=$(_spawn_freebuff_agent_spec "$key" "$flag")
+        suffix=${suffix#:}
+        suffix=${suffix#=}
+        compset -P '*='
+        _spawn_freebuff_agent_value "$suffix" "$key"
+        return 0
+    fi
+    # Otherwise this command's own flags, without the ones already used, plus
+    # the help pair every parser accepts and the `--` terminator. The NAME the
+    # command takes comes with them, unless the word being completed is a flag.
+    cands=()
+    if [[ $words[CURRENT] != -* ]]; then
+        kinds=("${(@f)$(_spawn_freebuff_agent_positions "$key")}")
+        cands+=("${(@)kinds:#}")
+    fi
+    for row in "${(@f)$(_spawn_freebuff_agent_rows "flag|$key")}"; do
+        repeatable=0
+        if [[ $row == *+ ]]; then
+            repeatable=1
+            row=${row%+}
+        fi
+        flag=${row%%:*}
+        flag=${flag%%=*}
+        if (( ! repeatable )) && [[ $used == *" $flag "* ]]; then
+            continue
+        fi
+        cands+=("$flag")
+    done
+    compadd -- "${cands[@]}" -h --help --
+    return 0
+}
+ZSHBODY
+    for word in spawn-freebuff-agent ./spawn-freebuff-agent \
+        "$(completion_self)" ${1+"$@"}; do
+        [ -n "$word" ] || continue
+        case "$seen" in
+            *" $word "*) continue ;;
+        esac
+        seen="$seen$word "
+        words="$words${words:+ }$(printf '%q' "$word")"
+    done
+    cat <<'ZSHEND'
+
+# zsh picks a completion by the word in front of the cursor, so each spelling
+# is registered: the PATH name, `./` and the absolute path this file was run
+# from. compinit is what runs compdef; without it the rest of the script is
+# still harmless, so say what is missing instead of failing silently.
+ZSHEND
+    printf 'if (( $+functions[compdef] )); then\n'
+    printf '    compdef _spawn_freebuff_agent %s\n' "$words"
+    printf 'else\n'
+    printf "    print -u2 -- 'spawn-freebuff-agent: completion zsh needs compinit: run autoload -Uz compinit and compinit before sourcing it'\n"
+    printf 'fi\n'
+}
+
+completion_fish() {
+    # completion_fish [COMMAND...] -> `complete` lines generated from the same
+    # table. fish matches a command by its name rather than by the path typed,
+    # so one registration covers `spawn-freebuff-agent`, `./spawn-freebuff-agent`
+    # and an absolute path (checked with `complete -C`). fish has no depth, so
+    # `pool add` is matched by both of its words.
+    local key cond spec flag kind values args word names=' ' cmds='' table
+    table=$(completion_table)
+    printf '%s\n' \
+        '# fish completion for spawn-freebuff-agent (#348).' \
+        '# Generated by `spawn-freebuff-agent completion fish`. Install once:' \
+        '#   spawn-freebuff-agent completion fish > ~/.config/fish/completions/spawn-freebuff-agent.fish' \
+        '# fish matches the name of the command, so `./spawn-freebuff-agent` completes too.'
+    cat <<'FISHDOC'
+
+# The reads behind the kinds fish cannot do itself: the worktree directory, one
+# tmux list-sessions, one git for-each-ref, the areas under test/. Each one is
+# silent when it has nothing to say, and none of them calls gh or the tool.
+function __spawn_freebuff_agent_worktrees
+    for name in (command ls -1 .worktrees 2>/dev/null)
+        test -d .worktrees/$name
+        and echo $name
+    end
+    command tmux list-sessions -F '#{session_name}' 2>/dev/null | string replace -r '^fb-(.*)$' '$1'
+    return 0
+end
+
+function __spawn_freebuff_agent_slots
+    for name in (command ls -1 .worktrees 2>/dev/null)
+        string match -qr '^slot-' -- $name
+        and echo $name
+    end
+    return 0
+end
+
+function __spawn_freebuff_agent_refs
+    command git for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags 2>/dev/null
+    return 0
+end
+
+function __spawn_freebuff_agent_branches
+    command git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null
+    return 0
+end
+
+function __spawn_freebuff_agent_areas
+    for file in (command ls -1 test 2>/dev/null)
+        string match -qr '\.sh$' -- $file
+        and string replace -r '\.sh$' '' -- $file
+    end
+    return 0
+end
+FISHDOC
+    for word in spawn-freebuff-agent ${1+"$@"}; do
+        [ -n "$word" ] || continue
+        case "$names" in
+            *" $word "*) continue ;;
+        esac
+        names="$names$word "
+        cmds="$cmds${cmds:+ }$word"
+    done
+    printf 'for cmd in %s\n' "$cmds"
+    printf "    complete -c \$cmd -f -n __fish_use_subcommand -a '%s'\n" \
+        "$(printf '%s' "$table" | sed -n 's/^cmd|//p' | tr '\n' ' ')"
+    printf "    complete -c \$cmd -f -n '__fish_seen_subcommand_from pool' -a 'add assign status'\n"
+    while IFS= read -r key; do
+        case $key in
+            *' '*)
+                cond="__fish_seen_subcommand_from ${key%% *}; and __fish_seen_subcommand_from ${key#* }"
+                ;;
+            *) cond="__fish_seen_subcommand_from $key" ;;
+        esac
+        while IFS= read -r spec; do
+            [ -n "$spec" ] || continue
+            spec=${spec%+}
+            case $spec in
+                *:*) flag=${spec%%:*}; kind=${spec#*:} ;;
+                *=*) flag=${spec%%=*}; kind=${spec#*=} ;;
+                *) flag=$spec; kind='' ;;
+            esac
+            values=''
+            if [ -n "$kind" ]; then
+                values=$(printf '%s\n' "$table" |
+                    sed -n "s/^value|$kind@$key|//p" | head -n 1)
+                [ -n "$values" ] || values=$(printf '%s\n' "$table" |
+                    sed -n "s/^value|$kind|//p" | head -n 1)
+            fi
+            case $kind in
+                worktree) args='(__spawn_freebuff_agent_worktrees)' ;;
+                slot) args='(__spawn_freebuff_agent_slots)' ;;
+                ref) args='(__spawn_freebuff_agent_refs)' ;;
+                branch) args='(__spawn_freebuff_agent_branches)' ;;
+                area) args='(__spawn_freebuff_agent_areas)' ;;
+                *) args='' ;;
+            esac
+            if [ -n "$values" ]; then
+                printf "    complete -c \$cmd -n '%s' -l %s -x -a '%s'\n" \
+                    "$cond" "${flag#--}" "$values"
+            elif [ -n "$args" ]; then
+                printf "    complete -c \$cmd -n '%s' -l %s -x -a '%s'\n" \
+                    "$cond" "${flag#--}" "$args"
+            elif [ -n "$kind" ]; then
+                printf "    complete -c \$cmd -n '%s' -l %s -r\n" \
+                    "$cond" "${flag#--}"
+            else
+                printf "    complete -c \$cmd -n '%s' -l %s\n" \
+                    "$cond" "${flag#--}"
+            fi
+        done <<<"$(printf '%s\n' "$table" | sed -n "s/^flag|$key|//p")"
+        while IFS= read -r kind; do
+            case $kind in
+                worktree) args='(__spawn_freebuff_agent_worktrees)' ;;
+                slot) args='(__spawn_freebuff_agent_slots)' ;;
+                ref) args='(__spawn_freebuff_agent_refs)' ;;
+                branch) args='(__spawn_freebuff_agent_branches)' ;;
+                area) args='(__spawn_freebuff_agent_areas)' ;;
+                *) continue ;;
+            esac
+            printf "    complete -c \$cmd -f -n '%s' -a '%s'\n" "$cond" "$args"
+        done <<<"$(printf '%s\n' "$table" | sed -n "s/^pos|$key|//p")"
+    done <<<"$(printf '%s\n' "$table" | sed -n 's/^cmd|//p'
+        printf '%s\n' "$table" | sed -n 's/^flag|//; s/|.*//p' | grep ' ' | sort -u)"
+    printf 'end\n'
+}
+
 completion() {
-    # completion bash [--command PATH] -> the completion script and its
-    # registrations. It describes the tool, not a checkout, so the dispatch
-    # answers it before the git lookup, exactly like --help.
+    # completion bash|zsh|fish [--command PATH] -> the script and the words it
+    # registers. It describes the tool, not a checkout, so the dispatch answers
+    # it before the git lookup, exactly like --help. Naming no shell, or one it
+    # does not write, is an error like an unknown command: exit 2 with the three
+    # names it does write.
     local shell='' word=''
     local extra=()
     while [ $# -gt 0 ]; do
-        case "$1" in
-            bash) shell=bash; shift ;;
+        case $1 in
+            bash|zsh|fish) shell=$1; shift ;;
             --command)
                 word=${2:-}
                 [ -n "$word" ] || die 'completion: --command needs a word'
@@ -2237,13 +2672,15 @@ completion() {
             *) die "completion: unsupported argument: $1" ;;
         esac
     done
-    [ -n "$shell" ] ||
-        die 'completion: name the shell to write a script for (bash)'
-    if [ ${#extra[@]} -gt 0 ]; then
-        completion_bash "${extra[@]}"
-    else
-        completion_bash
+    if [ -z "$shell" ]; then
+        printf 'spawn-freebuff-agent: completion: name the shell: bash, zsh or fish\n' >&2
+        exit 2
     fi
+    case $shell in
+        bash) completion_bash ${extra[@]+"${extra[@]}"} ;;
+        zsh) completion_zsh ${extra[@]+"${extra[@]}"} ;;
+        fish) completion_fish ${extra[@]+"${extra[@]}"} ;;
+    esac
 }
 # ---- tmux, freebuff and git discovery ----
 # Where tmux, freebuff, the repository slug and the worktree excludes come
