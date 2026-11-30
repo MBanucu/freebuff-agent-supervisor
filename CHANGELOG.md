@@ -177,6 +177,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a row per session from the file-only fields, a patch per slow field as it is
   read, then a summary — so a reader can paint before the slow reads finish;
   `--phases 1|2|3` selects which reads run (#240).
+- The README documents Concord as a second local store (#71): what
+  `.concord/` holds, that it is local but not private, the `.gitignore` and
+  `.git/info/exclude` rules that keep it out of commits, the telemetry that is
+  on by default and the environment variables that turn it off, why prompting
+  through Concord stays disabled, and what the `curl | sh` installer writes so
+  it can be removed.
 
 ### Changed
 

@@ -17,6 +17,7 @@ git checkout, or point it at one with `--root`.
 - [Machine-readable output](#machine-readable-output)
 - [Static snapshot and browser GUI](#static-snapshot-and-browser-gui)
 - [Threat model and deployment](#threat-model-and-deployment)
+- [Concord: a second local store](#concord-a-second-local-store)
 - [The 180x55 rule](#the-180x55-rule)
 - [Vendor policy](#vendor-policy)
 - [Safety](#safety)
@@ -601,7 +602,9 @@ source. `--source auto` uses Concord when it has a verdict and the pane
 otherwise, printing `concord=missing|corrupt|no-task|unknown-status` (and the
 rule in `--explain` or the `evidence` object) so a fallback is never silent.
 `--source pane` is the default. The export is read, never written, and
-reading it adds no dependency: `status` works without Concord installed.
+reading it adds no dependency: `status` works without Concord installed. What
+the workspace stores, what its installer writes and what its telemetry sends
+are in [Concord: a second local store](#concord-a-second-local-store).
 
 When both a live pane and Concord have a verdict and disagree, `--explain`
 names the source that won and the loser's verdict (`explain: source=concord`,
@@ -1163,6 +1166,146 @@ the token is not encryption and leaks through URLs, a `0.0.0.0` bind exposes
 every pane, the response headers and the CSP, Host validation and DNS
 rebinding — and how to put TLS and auth in a proxy in front.
 
+## Concord: a second local store
+
+[Concord](https://github.com/Get-Concord-AI/concord-mcp) is an optional
+coordination layer whose state lives in the repository, under `.concord/`. This
+tool neither installs nor drives it: `start --claims` and `claims` run
+`concord check` when the binary is there, `status --source concord` reads
+`.concord/WORK_STATE.json`, and without the binary both paths skip by name.
+What follows is what the second store costs when it is there, and how to turn
+each part off.
+
+### What `.concord/` holds, and why it stays out of git
+
+`concord setup` creates `.concord/` at the repository root: `concord.db` (the
+SQLite store of agents, tasks, claims and messages), `HANDOFF.md` and
+`REVIEW_PACKET.md` (the latest handoff and review packet as markdown),
+`WORK_STATE.json` and `events.jsonl` (a snapshot and an append-only log of the
+work state), and `.gitignore` — Concord's local-mode file table lists its entry
+as `*`. Linked git worktrees share the primary checkout's store, so one
+repository has one `.concord/` however many `fb-*` sessions run in it, and
+`status` picks the run by the worktree's branch.
+
+It is local: `concord setup` writes nothing else and `concord cloud login` does
+not upload the store. Local is not private, though. The files are plaintext,
+owned by your user and readable by any process running as you, and
+`concord.db`, the handoff and the review packet hold messages, task text and
+whatever an agent put there, exactly as the pane and `export` do; most of it is
+another agent's view of this repository's work. The files outside the
+repository are `~/.concord/global.db` (global mode), `~/.concord/config.json`,
+`~/.concord/credentials.json` (mode `0600`, Cloud only), `~/.concord/machine.json`
+and the telemetry identity below.
+
+Concord's own setup writes `.concord/.gitignore`, so a setup tree commits none
+of it. This tool does not rely on that: `start`, `resume`, `watch`, `finish`
+and `pool` append `.concord/` to `.git/info/exclude` in the repository's common
+git dir (#154), so every linked worktree inherits the exclusion and a session
+that used its work-state tools is never reported dirty or committed by
+`finish`. Verify the rule in your own checkout:
+
+```bash
+git check-ignore -v .concord/concord.db
+```
+
+If it prints nothing, no rule matches: add `.concord/` to `.gitignore` before
+the next commit. A committed database is the whole coordination history, not a
+file an agent meant to share.
+
+### Telemetry is on by default; turn it off in the environment
+
+Every `concord` and `concord-mcp` process sends product telemetry to
+`getconcord.ai/api/telemetry/v2` and prints a one-time notice the first time it
+runs. It sends random installation and invocation ids; irreversible per-install
+pseudonyms for workspaces and task flows; Concord, Node and platform versions;
+normalized client metadata; operation names, outcomes and durations; aggregate
+overlap and edit-guard results; message delivery stages and latencies; task
+lifecycle transitions and elapsed time; and any acceptance, integration,
+human-intervention or rework outcome that was reported. It never sends code,
+file or repository paths, remotes, usernames, raw task or agent ids, message
+ids or content, command arguments, tool inputs or outputs, or task content. The
+receiving server records the request's IP address and a derived country code,
+with no automatic expiry. `concord cloud` commands send no telemetry, and
+neither does a machine linked to Cloud.
+
+Off is one variable, inherited by every child:
+
+```bash
+export CONCORD_TELEMETRY_DISABLED=1   # or: export DO_NOT_TRACK=1
+export CONCORD_NO_UPDATE_CHECK=1      # the daily update check is its own request
+```
+
+Put it in your shell profile rather than on one command line: `start --claims`
+and `claims` run `concord check` as a child of this tool and pass the
+environment they inherit, so a variable exported in the shell that launched
+`spawn-freebuff-agent` reaches the check. The installer above is the exception
+— it only downloads the archive — so the variable matters from the first
+`concord` command on. The identity lives in `~/.config/concord/telemetry.json`
+(`$XDG_CONFIG_HOME/concord/` when set); deleting it resets the installation
+id, it does not disable anything. To confirm the setting took, point
+`CONCORD_TELEMETRY_URL` at a listener you control on a first run: the notice is
+printed once, so its absence alone is not proof.
+
+### Prompting stays disabled
+
+Concord can prompt an agent: a reachable session can be sent a direct prompt or
+reply, and its OpenCode adapter queues a prompt that starts a turn while the
+session is idle. Freebuff is an MCP client, not a Concord-reachable host (the
+open question in #64), so this tool cannot wire that path up — and it does not
+try. Nothing here sends a message *through* Concord: `--claims` only runs
+`concord check`, `--source concord` only reads an export, and both are absent
+whenever the binary is. That is deliberate. A brief reaches a session through
+this tool's hashed brief ledger (#48) and its refusal vocabulary (#47), which
+see every character this tool types and refuse a duplicate before Enter; a
+prompt Concord types into a TUI bypasses both. Prompting therefore stays off:
+do not run `concord message` or a Concord adapter harness against an `fb-*`
+session. If it is ever wanted, the prompt has to go through the same ledger
+first — that is #48's work — rather than around it.
+
+### What the installer puts on disk, and how to remove it
+
+This tool has no Concord installer and never runs one. The documented one is
+`curl -fsSL https://getconcord.ai/install.sh | sh`, which redirects to the
+latest GitHub Release's `install.sh`, downloads `concord-<os>-<arch>.tar.gz`
+plus a `.sha256` from the same release, verifies the checksum, and unpacks a
+build that bundles its own Node runtime. It writes:
+
+- `~/.concord/standalone/versions/<version>/` — the release, including
+  `node/bin/node`, and a `lib/standalone.json` marker naming the install and
+  bin directories;
+- `~/.concord/standalone/current` — a symlink to that version; the previous
+  version is kept for an MCP server that is still running;
+- `~/.local/bin/concord` and `~/.local/bin/concord-mcp` — two-line `sh`
+  launchers that `exec` the bundled node.
+
+`CONCORD_INSTALL_DIR`, `CONCORD_BIN_DIR` and `CONCORD_VERSION` move or pin
+those locations. The script needs `curl` and `tar`, refuses musl Linux (such as
+Alpine) and any OS or architecture it has no build for, and is a pipe to `sh`
+with no signature: the only integrity check is a checksum fetched from the same
+origin, so it trusts getconcord.ai and GitHub Releases, not this repository.
+Read it first if that matters:
+
+```bash
+curl -fsSL https://getconcord.ai/install.sh | less
+```
+
+Remove what it created, then what `concord setup` added:
+
+```bash
+rm -rf ~/.concord/standalone                        # or $CONCORD_INSTALL_DIR
+rm -f ~/.local/bin/concord ~/.local/bin/concord-mcp # or $CONCORD_BIN_DIR
+rm -rf <repo>/.concord ~/.concord/global.db ~/.config/concord
+```
+
+`concord setup` also merges an MCP entry into the client configs it finds
+(`.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, `.grok/config.toml`,
+`~/.codex/config.toml`) and a Concord block into `CLAUDE.md`; `concord setup
+--global` writes user-level instruction files too, and `--no-global` removes
+what it added. Review those with `git diff` and your client's config after
+setup, and remove the block by hand if you uninstall. `~/.concord/config.json`,
+`machine.json` and `credentials.json` are left by global mode and Cloud login
+and can go with the rest once Concord is gone.
+
 ## The 180x55 rule
 
 At 120x40 the Freebuff TUI stays in canonical mode and silently ignores the
@@ -1195,9 +1338,13 @@ policy](docs/vendor-policy.md).
   with its evidence and attempt, rotated to `.supervisor-transitions.jsonl.1`),
   `.supervisor-record`, `session.cast`,
   `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
-  `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
-  redacted chrome window is sent to `gh`, which is the only other thing that
-  leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
+  `.state-monitor-ignore`, `.concord/` (the work-state export a Concord
+  workspace writes) and `local.properties`. With `--file-issues` the redacted
+  chrome window is sent to `gh`. `--claims` and `claims` run `concord check`,
+  the only other process this tool starts that talks to the network; see
+  [Concord: a second local store](#concord-a-second-local-store) for what it
+  sends and how to turn it off. A refusal also writes
+  `.worktrees/<name>/.refusal`,
   which `stop` removes. The session cast is the pane's own bytes, so it stays
   local like `.supervisor.log`. `replay` and `recordings` read it; a cast is
   never attached to an issue.
@@ -1217,7 +1364,9 @@ This is a TUI supervisor, not a headless API: status is a pane capture by
 default, the markers are tied to the Freebuff release, and a session throttled
 mid-run reads as `idle`. The Concord source is opt-in and reads only an export
 another tool wrote; it does not install or drive Concord, and its `unknown`
-map means the pane stays the fallback. What the deviceless suite covers, and
+map means the pane stays the fallback. The store that export comes from, its
+telemetry and its installer are in
+[Concord: a second local store](#concord-a-second-local-store). What the deviceless suite covers, and
 the rest of the known limits, are in
 [limitations](docs/tui-constraints.md#limitations).
 
