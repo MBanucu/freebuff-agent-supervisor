@@ -59,6 +59,7 @@ case "$cmd" in
     gc) gc "$@" ;;
     stop) stop "$@" ;;
     finish) finish "$@" ;;
+    rebase) rebase "$@" ;;
     pool) pool "$@" ;;
     -h|--help|help) usage ;;
     '') usage; exit 2 ;;

@@ -605,6 +605,8 @@ spawn-freebuff-agent stop 103-example            # hard kill
 spawn-freebuff-agent stop 103-example --graceful # end the turn first
 spawn-freebuff-agent finish 103-example --dry-run  # print the recipe
 spawn-freebuff-agent finish 103-example          # commit, merge, check, push, PR
+spawn-freebuff-agent rebase 103-example          # replay the branch onto main
+spawn-freebuff-agent rebase 103-example --no-build
 spawn-freebuff-agent pool add --slots 2
 spawn-freebuff-agent pool assign slot-1 --issue 104
 spawn-freebuff-agent pool status --json
@@ -996,6 +998,23 @@ pushed, `.agent-result` records `state=done`, the PR URL, the commit and the
 checks, so `status` reads the finished run afterwards; the brief, the result,
 the refusal and the other run evidence are excluded from git and never
 committed. Like every other subcommand, run it from the main checkout.
+
+`rebase NAME [--base REF] [--no-build] [--json]` replays a worktree's branch
+onto its base (the brief's base, default `main`, and `origin/` first when it
+resolves) without a vendor session, for `git rebase` by hand. The generated
+artifact is dropped when it is the only dirty path: it is what `src/` builds,
+not work, and a dirty copy is exactly what makes `git rebase --continue`
+refuse a tree whose conflicts are already resolved — and say so with a message
+about merge conflicts. Anything else dirty is named in `reason=dirty
+files=…` and left alone. A replay that conflicts stops with `rebase=no
+reason=conflict files=…` and leaves the conflict in place; resolve the files,
+`git add` them and run `rebase NAME` again to continue, which is safe because
+the artifact in the way is dropped first. After a clean replay it runs
+`./build.sh` and `./build.sh --check`, commits a changed artifact as
+`chore: rebuild the artifact (#N)`, and reports `build=ok` itself instead of
+leaving the stale artifact to CI. `--no-build` skips the rebuild and its
+check, and `--json` emits the same fields as one object. A worktree with a
+live session is refused (`reason=live`): finish or stop the turn first.
 
 ## Exporting a conversation
 

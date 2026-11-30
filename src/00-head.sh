@@ -116,6 +116,10 @@
 #   finishing a dead worktree:
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref,
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
+#   updating a branch onto its base:
+#     rebase_reset, rebase_dirty_paths, rebase_unmerged, rebase_running,
+#     rebase_artifact_path, rebase_clear_artifact, rebase_issue, rebase_emit,
+#     rebase
 #   the slot pool:
 #     slot_record_path, slot_is, slot_field, slot_task_name,
 #     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner,

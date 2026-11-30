@@ -37,7 +37,7 @@ starts a real agent.
 | `test/record.sh` | Area: the session cast (#180, #182) — `start --record`, the builtin writer's asciicast output and replay, the vendor recorder and its fallback, the byte cap, stop's gzip, the reuse marker, the fields status and `.agent-result` carry, redaction on read after `--unredacted`, and `recordings` pruning. |
 | `test/replay.sh` | Area: the cast index and seek (#181, #206) — `recordings` rows, sorting and the stale cutoff, and `replay`'s seek, clip, skew, stripped text and no-player fallback. |
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
-| `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`. |
+| `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`; also `rebase` — the replay onto the base, the artifact it drops, the conflict it leaves and the rebuild it commits. |
 | `test/pool.sh` | Area: the slot pool (#131) — `pool add`, the in-place branch swap, the seal gate, the per-task review worktree and its evidence, the generation bump, the finish gate and `pool status`. |
 | `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
 | `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
@@ -108,6 +108,7 @@ Find the area that owns the behaviour:
 | Recovery from every corpus state, and the passive states typing nothing | `test/recovery.sh` |
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | Finishing a dead worktree, its merge/conflict and the PR | `test/finish.sh` |
+| Replaying a branch onto its base, the artifact and the stopped rebase | `test/finish.sh` |
 | Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |
 | `reuse` / `send --new`, generations and the hour guard | `test/reuse.sh` |
 | Session cast, `--record`, the writer's output and the byte cap | `test/record.sh` |

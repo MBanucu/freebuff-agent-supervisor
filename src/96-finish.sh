@@ -610,3 +610,353 @@ finish() {
     finish_emit "$json" "$name" "$branch" "$base_name"
     return 0
 }
+
+# ---- rebase ----
+# Updating a worktree's branch onto its base (#325). `git rebase` refuses to
+# continue while a tracked file is modified, and the sentence it refuses with
+# is "You must edit all merge conflicts and then mark them as resolved", which
+# names a conflict that is already resolved. The file in the way is the
+# generated artifact a rebuild leaves behind: it is not work, it is what
+# src/ builds, so rebase drops it before the replay, rebuilds it afterwards and
+# commits it, and names any other dirty path instead of blaming a conflict.
+#
+# A stopped rebase is continued by running it again, so the one command covers
+# both halves of the loop the issue describes: the conflict and the tree that
+# is left once the reviewer resolved it.
+REBASE_ARTIFACT='spawn-freebuff-agent'
+REBASE_RESULT=''
+REBASE_REASON=''
+REBASE_FILES=''
+REBASE_BUILD=''
+REBASE_ARTIFACT_STATE=''
+REBASE_COMMIT=''
+
+rebase_reset() {
+    # rebase_reset -> the empty result, so a function that runs twice in one
+    # process (a test sourcing the tool) cannot inherit a previous verdict.
+    REBASE_RESULT=''
+    REBASE_REASON=''
+    REBASE_FILES=''
+    REBASE_BUILD=''
+    REBASE_ARTIFACT_STATE=''
+    REBASE_COMMIT=''
+}
+
+rebase_dirty_paths() {
+    # rebase_dirty_paths WORKTREE -> every path git reports as changed, one
+    # per line, with the porcelain status columns dropped. A rename keeps the
+    # `old -> new` form: the names are what a reviewer needs, not a pair.
+    git -C "$1" status --porcelain 2>/dev/null | sed 's/^...//' || true
+}
+
+rebase_unmerged() {
+    # rebase_unmerged WORKTREE -> the conflicted paths, one per line.
+    git -C "$1" diff --name-only --diff-filter=U 2>/dev/null || true
+}
+
+rebase_running() {
+    # rebase_running WORKTREE -> 0 while a rebase has stopped part-way. The
+    # gitdir is a file read, not a process (#230): the same `.git` file
+    # worktree_branch reads names the directory git writes rebase-merge/ into.
+    local wt=$1 gitdir=''
+    if [ -f "$wt/.git" ]; then
+        read -r gitdir <"$wt/.git" 2>/dev/null || true
+        gitdir=${gitdir#gitdir: }
+    elif [ -d "$wt/.git" ]; then
+        gitdir="$wt/.git"
+    fi
+    [ -n "$gitdir" ] || return 1
+    case $gitdir in
+        /*) ;;
+        *) gitdir="$wt/$gitdir" ;;
+    esac
+    [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]
+}
+
+rebase_artifact_path() {
+    # rebase_artifact_path WORKTREE -> the generated file a build writes, or
+    # nothing when this checkout has no build step. Only with a build.sh is a
+    # dirty copy of it a rebuild rather than work, so only then is it dropped.
+    if [ -f "${1:-}/build.sh" ]; then
+        printf '%s' "$REBASE_ARTIFACT"
+    fi
+    return 0
+}
+
+rebase_clear_artifact() {
+    # rebase_clear_artifact WORKTREE -> 0 when every dirty path is the built
+    # artifact, which is then put back to the index's copy; 1 with the other
+    # paths in $REBASE_FILES. Dropping it costs nothing, because the rebuild
+    # after the replay writes it from src/ again; keeping it is what made
+    # `git rebase --continue` refuse a tree with no conflict left (#325).
+    local wt=$1 artifact path rest=''
+    artifact=$(rebase_artifact_path "$wt")
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        if [ -n "$artifact" ] && [ "$path" = "$artifact" ]; then
+            continue
+        fi
+        rest+="${rest:+$'\n'}$path"
+    done <<<"$(rebase_dirty_paths "$wt")"
+    if [ -n "$rest" ]; then
+        REBASE_FILES=$rest
+        return 1
+    fi
+    if [ -z "$artifact" ]; then
+        return 0
+    fi
+    [ -n "$(rebase_dirty_paths "$wt")" ] || return 0
+    if git -C "$wt" ls-files --error-unmatch -- "$artifact" >/dev/null 2>&1; then
+        git -C "$wt" checkout -- "$artifact" 2>/dev/null || true
+    else
+        rm -f "$wt/$artifact"
+    fi
+    REBASE_ARTIFACT_STATE=discarded
+    return 0
+}
+
+rebase_issue() {
+    # rebase_issue WORKTREE BRANCH -> the issue the rebuild commit names: the
+    # brief's, else the branch's trailing number, else nothing.
+    local wt=$1 branch=$2 issue=''
+    issue=$(worktree_issue "$wt")
+    if [ -z "$issue" ]; then
+        issue=${branch##*/}
+        is_num "$issue" || issue=''
+    fi
+    printf '%s' "$issue"
+}
+
+rebase_emit() {
+    # rebase_emit JSON NAME BRANCH BASE SESSION -> the result as one key=value
+    # line or one JSON object. Both carry the same fields, so a reviewer and a
+    # script read the same verdict.
+    local json=$1 name=$2 branch=$3 base=$4 session=$5
+    local files='[]' joined='' f line
+    if [ "$json" = 1 ]; then
+        if [ -n "$REBASE_FILES" ]; then
+            joined=''
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                joined+="${joined:+, }$(json_str "$f")"
+            done <<<"$REBASE_FILES"
+            files="[$joined]"
+        fi
+        printf '{\n'
+        printf '  "rebase": %s,\n' "$(json_str "$REBASE_RESULT")"
+        printf '  "name": %s,\n' "$(json_str "$name")"
+        printf '  "branch": %s,\n' "$(json_str "$branch")"
+        printf '  "base": %s,\n' "$(json_str "$base")"
+        printf '  "commit": %s,\n' "$(json_nullable_str "$REBASE_COMMIT")"
+        printf '  "build": %s,\n' "$(json_nullable_str "$REBASE_BUILD")"
+        printf '  "artifact": %s,\n' "$(json_str "$REBASE_ARTIFACT_STATE")"
+        printf '  "reason": %s,\n' "$(json_nullable_str "$REBASE_REASON")"
+        printf '  "files": %s\n' "$files"
+        printf '}\n'
+        return 0
+    fi
+    printf 'rebase=%s' "$REBASE_RESULT"
+    [ -z "$REBASE_REASON" ] || printf ' reason=%s' "$REBASE_REASON"
+    if [ -n "$REBASE_FILES" ]; then
+        line=$(printf '%s\n' "$REBASE_FILES" | tr '\n' ',' | sed 's/,$//')
+        printf ' files=%s' "$line"
+    fi
+    printf ' name=%s branch=%s base=%s commit=%s' \
+        "$name" "$branch" "$base" "${REBASE_COMMIT:--}"
+    [ -z "$REBASE_BUILD" ] || printf ' build=%s' "$REBASE_BUILD"
+    [ -z "$REBASE_ARTIFACT_STATE" ] || printf ' artifact=%s' "$REBASE_ARTIFACT_STATE"
+    [ -z "$session" ] || printf ' session=%s' "$session"
+    printf '\n'
+}
+
+rebase() {
+    local name='' base_arg='' no_build=0 json=0
+    local wt='' branch='' base_name='' base_ref='' tmux=''
+    local out='' files='' running=0 issue='' subject='' artifact=''
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --base) base_arg=${2:-}; shift 2 ;;
+            --no-build) no_build=1; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "rebase: unsupported argument: $1" ;;
+            *)
+                [ -z "$name" ] || die "rebase: unexpected argument: $1 (quote a name with spaces)"
+                name=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$name" ] || die "rebase: NAME is required"
+    valid_name "$name" || die "rebase: invalid name"
+
+    rebase_reset
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || die "rebase: no worktree at $wt"
+    # The run evidence (.task.md, .agent-result, ...) is never project
+    # content, so it cannot be what the replay calls a dirty path.
+    ensure_excludes
+
+    branch=$(worktree_branch "$wt")
+    base_name=${base_arg#origin/}
+    if [ -z "$base_name" ]; then
+        base_name=$(finish_base_name "$wt")
+    fi
+    base_ref=$(finish_base_ref "$wt" "$base_name" || true)
+    if rebase_running "$wt"; then
+        running=1
+    fi
+
+    # A live session writes the same tree: replaying under it would rewrite
+    # the index a turn is still reading. Only a worktree whose turn ended.
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
+        REBASE_RESULT=no
+        REBASE_REASON=live
+        rebase_emit "$json" "$name" "$branch" "$base_name" "fb-$name"
+        [ "$json" = 1 ] ||
+            note "hint=use send $name or stop $name first; rebase only takes a worktree whose turn ended"
+        return 2
+    fi
+
+    if [ "$running" = 0 ] && [ "$branch" = '?' ]; then
+        die "rebase: cannot read the branch of $wt"
+    fi
+    # The base is only needed to start a replay; a stopped one already knows
+    # the commit list it is walking.
+    if [ "$running" = 0 ] && [ -z "$base_ref" ]; then
+        REBASE_RESULT=no
+        REBASE_REASON=no-base
+        rebase_emit "$json" "$name" "$branch" "$base_name" ''
+        [ "$json" = 1 ] || note "hint=fetch the base (git fetch origin), or pass --base REF"
+        return 2
+    fi
+
+    if [ "$running" = 1 ]; then
+        # A stopped rebase is continued, not restarted: the conflicts the
+        # reviewer resolved are staged and the remaining commits still wait.
+        files=$(rebase_unmerged "$wt")
+        if [ -n "$files" ]; then
+            REBASE_RESULT=no
+            REBASE_REASON=conflict
+            REBASE_FILES=$files
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] ||
+                note "hint=resolve the conflict in $wt, git add the files, then run rebase $name again"
+            return 2
+        fi
+        if ! rebase_clear_artifact "$wt"; then
+            REBASE_RESULT=no
+            REBASE_REASON=dirty
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] ||
+                note "hint=commit or stash the paths above, then run rebase $name again"
+            return 2
+        fi
+        if ! out=$(cd "$wt" && GIT_EDITOR=true git rebase --continue 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            files=$(rebase_unmerged "$wt")
+            REBASE_RESULT=no
+            if [ -n "$files" ]; then
+                REBASE_REASON=conflict
+                REBASE_FILES=$files
+            else
+                REBASE_REASON=rebase
+            fi
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] ||
+                note "hint=the rebase is still in progress in $wt; fix it and run rebase $name again"
+            return 2
+        fi
+    else
+        # The artifact is the one thing a rebase may drop on its own; anything
+        # else dirty is real work and is named rather than overwritten.
+        if ! rebase_clear_artifact "$wt"; then
+            REBASE_RESULT=no
+            REBASE_REASON=dirty
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] || note "hint=commit or stash the paths above before rebasing"
+            return 2
+        fi
+        if ! out=$(cd "$wt" && git rebase "$base_ref" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            files=$(rebase_unmerged "$wt")
+            REBASE_RESULT=no
+            if [ -n "$files" ]; then
+                REBASE_REASON=conflict
+                REBASE_FILES=$files
+            else
+                REBASE_REASON=rebase
+            fi
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] ||
+                note "hint=resolve the conflict in $wt, git add the files, then run rebase $name again"
+            return 2
+        fi
+    fi
+
+    # The replay landed, so the artifact is rebuilt from the replayed src/ and
+    # `./build.sh --check` is the gate that reports it, not the next CI run.
+    if [ "$no_build" = 1 ]; then
+        REBASE_BUILD=skipped
+    elif [ ! -f "$wt/build.sh" ]; then
+        REBASE_BUILD=absent
+    else
+        if ! out=$(cd "$wt" && bash ./build.sh 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            REBASE_BUILD=failed
+            REBASE_RESULT=no
+            REBASE_REASON=build
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            return 2
+        fi
+        if ! out=$(cd "$wt" && bash ./build.sh --check 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            REBASE_BUILD=stale
+            REBASE_RESULT=no
+            REBASE_REASON=build
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] ||
+                note "hint=run ./build.sh in $wt and commit the artifact"
+            return 2
+        fi
+        REBASE_BUILD=ok
+    fi
+
+    # A rebuilt artifact is a commit, not a dirty file: CI reads commits, and
+    # the branch is pushable as it stands without a manual stash.
+    artifact=$(rebase_artifact_path "$wt")
+    if [ "$REBASE_BUILD" = ok ] && [ -n "$artifact" ] &&
+        [ -n "$(git -C "$wt" status --porcelain -- "$artifact" 2>/dev/null || true)" ]; then
+        issue=$(rebase_issue "$wt" "$branch")
+        subject='chore: rebuild the artifact'
+        [ -z "$issue" ] || subject="$subject (#$issue)"
+        if ! out=$(git -C "$wt" add -- "$artifact" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            REBASE_RESULT=no
+            REBASE_REASON=build
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            return 2
+        fi
+        if ! out=$(git -C "$wt" commit -q -m "$subject" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            REBASE_RESULT=no
+            REBASE_REASON=build
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            return 2
+        fi
+        REBASE_ARTIFACT_STATE=committed
+    fi
+
+    REBASE_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+    # Whatever a skipped build or a build step left behind is named, so a caller
+    # never has to run git status to learn why the branch is not clean.
+    files=$(rebase_dirty_paths "$wt")
+    if [ -n "$files" ]; then
+        REBASE_FILES=$files
+    fi
+    REBASE_RESULT=ok
+    rebase_emit "$json" "$name" "$branch" "$base_name" ''
+    return 0
+}
