@@ -24,6 +24,7 @@ set -euo pipefail
 PARTS=(
     00-head.sh
     10-argv.sh
+    11-completion.sh
     20-discovery.sh
     30-preflight.sh
     40-wakelock.sh

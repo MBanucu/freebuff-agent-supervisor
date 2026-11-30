@@ -75,6 +75,27 @@ chmod +x spawn-freebuff-agent spawn-freebuff-agent-test.sh
 The scripts need no build step and have no runtime dependencies beyond bash,
 git, tmux and Freebuff.
 
+### Bash completion
+
+`completion bash` prints a self-contained script and the registrations for the
+spellings bash will actually see — `spawn-freebuff-agent`,
+`./spawn-freebuff-agent` and the absolute path it was run from, because
+`complete` matches the word literally. Source it once in `~/.bashrc`:
+
+```bash
+source <(./spawn-freebuff-agent completion bash)
+```
+
+Tab at the command position lists every command and `--root`; after a command
+it lists that command's own flags, never another command's (and
+`add|assign|status` after `pool`); a value-taking flag offers its values
+(`--source pane|log|concord|auto`, `--format md|json|txt`, `--seal
+refuse|commit|stash`), and any other value — or a flag already used, unless
+the table marks it repeatable like `--allow-host` — falls back to file
+completion. A `--` ends the flags. Nothing is parsed out of `--help`, so the
+print needs no repository and no Freebuff install, and `--command PATH`
+registers one more word for a wrapper or a copy installed under another name.
+
 ## Usage
 
 Run it from the target repository:

@@ -21,6 +21,7 @@ starts a real agent.
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/lib.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
+| `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `--help` documents. |
 | `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
@@ -63,6 +64,7 @@ shebang, the map and the constants and has no banner of its own).
 | --- | --- |
 | `00-head.sh` | — |
 | `10-argv.sh` | argv and usage |
+| `11-completion.sh` | completion |
 | `20-discovery.sh` | tmux, freebuff and git discovery |
 | `30-preflight.sh` | the preflight |
 | `40-wakelock.sh` | the wake lock |
@@ -129,6 +131,7 @@ Find the area that owns the behaviour:
 | Behaviour | Area file |
 | --- | --- |
 | CLI flags, exclude list, `--json` shape | `test/cli-json.sh` |
+| `completion bash`, its script, registrations and table | `test/completion.sh` |
 | Reading a chat from the store, export formats and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
@@ -249,6 +252,7 @@ change this table too. A part the table does not name is `pair`.
 | --- | --- |
 | `00-head.sh` | pair (every area reads it) |
 | `10-argv.sh` | `cli-json` |
+| `11-completion.sh` | `completion` |
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |

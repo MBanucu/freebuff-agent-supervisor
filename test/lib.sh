@@ -248,7 +248,7 @@ suite_lock_release() {
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
     released tail brief-refusals readiness-submission wait-actions hours
     model-choice monitor reuse record replay export finish pool suite-lock
-    runner-areas send-model queue recovery)
+    runner-areas send-model queue recovery completion)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -267,6 +267,7 @@ suite_area_src() {
     case ${1#src/} in
         00-head.sh) printf 'pair\n' ;;
         10-argv.sh) printf 'cli-json\n' ;;
+        11-completion.sh) printf 'completion\n' ;;
         20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
         30-preflight.sh) printf 'cli-json\n' ;;
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;

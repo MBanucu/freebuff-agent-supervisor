@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `completion bash [--command PATH]` prints a self-contained bash completion
+  script and registers the spellings bash matches literally —
+  `spawn-freebuff-agent`, `./spawn-freebuff-agent` and the absolute path it
+  was run from — so `source <(./spawn-freebuff-agent completion bash)` in
+  `~/.bashrc` completes the commands at the command position and only that
+  command's flags after it, with `add|assign|status` after `pool`, enum
+  values for a value-taking flag and file completion for anything else. One
+  table in the new `src/11-completion.sh` is the single list it reads; a suite
+  area checks it against the dispatch case and the flags `--help` documents,
+  and it answers before the git lookup like `--help` (#346).
+
 - `land NAME [--wait SECONDS] [--base REF] [--json]` lands a green PR without
   the seven hand steps: stop a live session, rebase, push, wait for the
   checks, ready a draft, squash-merge with the `(#issue) (#PR)` subject,
