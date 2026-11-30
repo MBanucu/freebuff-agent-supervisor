@@ -34,6 +34,16 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/freebuff"
           printf '%s\n' "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
 
+      # The completion area checks the emitted zsh and fish scripts with the
+      # real shells (#372). Without them it prints `skip` lines and still
+      # passes, so a broken emitter would merge green.
+      - name: Install zsh and fish
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zsh fish
+          zsh --version
+          fish --version
+
       # The suite's own harness puts a recording gh stub first on PATH and
       # points GH_BIN at it (#45). This stub is the backstop: a call that
       # escapes the harness fails the run instead of reaching GitHub, so the
@@ -69,10 +79,26 @@ jobs:
         # the signal that an area-only pull request missed something. A
         # docs-only diff prints `areas=none` and the job is green having run
         # nothing, which is intended and visible in the log.
+        # tee keeps the log for the check below; pipefail keeps the suite's
+        # exit status, which the pipe would otherwise hide.
         run: |
+          set -o pipefail
           if [ -n "${GITHUB_BASE_REF:-}" ]; then
             ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 \
-              --changed "origin/$GITHUB_BASE_REF"
+              --changed "origin/$GITHUB_BASE_REF" 2>&1 |
+              tee "$RUNNER_TEMP/suite.log"
           else
-            ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
+            ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 2>&1 |
+              tee "$RUNNER_TEMP/suite.log"
+          fi
+
+      # A missing shell is a skipped check, and a skipped check is not a pass:
+      # the two lines this refuses are the only ones that mean the completion
+      # area never ran its zsh or fish assertions (#372). An area-only run that
+      # did not select the completion area has no such line and passes.
+      - name: The completion checks must not skip
+        run: |
+          if grep -E '^skip (zsh|fish)' "$RUNNER_TEMP/suite.log"; then
+            printf 'the completion area skipped its shell checks\n' >&2
+            exit 1
           fi

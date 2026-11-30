@@ -172,6 +172,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI runs the completion area's shell checks instead of skipping them: the
+  `deviceless` job installs `zsh` and `fish` and fails when the area prints a
+  `skip` line, so an emitter that stopped parsing merges red (#372).
+
 - `wait NAME [NAME...]` blocks until the named sessions are over instead of
   guessing from a pane: `done` is 0, `blocked` 3, `failed` 4, a session that is
   gone 5, a `--timeout` 2 and a usage error 1, with `--any` returning on the
