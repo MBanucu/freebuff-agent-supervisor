@@ -34,8 +34,9 @@ result_checks() {
 }
 
 result_check() {
-    # result_check WORKTREE [BASE] -> ok, no-commit, commit-not-on-branch or
-    # commit-is-base in RESULT_CHECK, with RESULT_CHECK_REASON saying why, for
+    # result_check WORKTREE [BASE] -> ok, no-commit, commit-not-on-branch,
+    # commit-is-base, no-own-commits or commit-already-merged in RESULT_CHECK,
+    # with RESULT_CHECK_REASON saying why, for
     # a result that claims `done`. Any other state, or no result file, leaves
     # both empty: nothing claimed a finish, so there is nothing to check. The
     # result file is prose the agent wrote and nothing cross-checks it, while
@@ -46,7 +47,7 @@ result_check() {
     # look, not handed a different lifecycle state. BASE is the brief's base
     # branch, and an empty one is read from the brief, so `sessions` can pass
     # the answer its table already read.
-    local wt=${1:?} base=${2:-} commit ref base_sha
+    local wt=${1:?} base=${2:-} commit ref base_sha base_ref='' line plus=0 total=0
     RESULT_CHECK=''
     RESULT_CHECK_REASON=''
     [ "$(result_state "$wt")" = done ] || return 0
@@ -73,6 +74,7 @@ result_check() {
     base_sha=''
     for ref in "origin/$base" "$base"; do
         if base_sha=$(git -C "$wt" merge-base HEAD "$ref" 2>/dev/null); then
+            base_ref=$ref
             break
         fi
         base_sha=''
@@ -85,6 +87,31 @@ result_check() {
             return 0
             ;;
     esac
+    # Existing and on the branch is not the same as adding something: a
+    # replayed commit whose patch is already upstream, or a branch that never
+    # left its base, would merge nothing, and one run reset its branch and
+    # amended an already-merged commit while its result read done (#360).
+    # `git cherry` answers both in one call: `+` is a commit the base lacks,
+    # `-` is a patch the base already has, and no line is no work at all.
+    if [ -n "$base_ref" ]; then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            total=$((total + 1))
+            case "$line" in
+                '+ '*) plus=$((plus + 1)) ;;
+            esac
+        done < <(git -C "$wt" cherry "$base_ref" HEAD 2>/dev/null || true)
+        if [ "$total" -eq 0 ]; then
+            RESULT_CHECK=no-own-commits
+            RESULT_CHECK_REASON="the branch has no commits of its own on top of $base_ref"
+            return 0
+        fi
+        if [ "$plus" -eq 0 ]; then
+            RESULT_CHECK=commit-already-merged
+            RESULT_CHECK_REASON="$total commit(s) in this branch are already in $base_ref (patch-equivalent); the PR would merge nothing"
+            return 0
+        fi
+    fi
     RESULT_CHECK=ok
 }
 
