@@ -256,6 +256,56 @@ check json_ok "$(cat "$TMP/pane.json")"
 check contains "$(cat "$TMP/pane.json")" '"pane":'
 check contains "$(cat "$TMP/pane.json")" 'Enter a coding task'
 
+# ---- /live: the skeleton, its patcher, and the one script allowance (#242) ----
+# `/` is one full `sessions` read; `/live` paints from the file-only read and
+# leaves every slow value as a data-field cell, and it is the only route that
+# carries a script.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/live.html" \
+    -D "$TMP/live.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$base/live" || true)
+check test "$code" = 200
+live_page=$(cat "$TMP/live.html")
+check contains "$live_page" 'data-name="test-999"'
+check contains "$live_page" 'data-field="test-999:state"'
+check contains "$live_page" 'data-field="test-999:idle"'
+check contains "$live_page" 'data-field="test-999:branch"'
+check contains "$live_page" 'data-field="test-999:pr"'
+# One script, and it is this server's patcher; the policy allows same-origin
+# script and nothing else, and a live page does not add a meta reload that
+# would restart the stream.
+check test "$(printf '%s' "$live_page" | grep -cF '<script src="/live.js"></script>')" = 1
+check test "$(printf '%s' "$live_page" | grep -cF '<script')" = 1
+check header_is "$TMP/live.headers" Content-Security-Policy \
+    "$CSP; script-src 'self'"
+check header_is "$TMP/live.headers" X-Content-Type-Options nosniff
+check header_is "$TMP/live.headers" X-Frame-Options DENY
+check header_is "$TMP/live.headers" Referrer-Policy no-referrer
+check test "$(grep -c 'http-equiv="refresh"' "$TMP/live.html" || true)" = 0
+
+# `/` keeps today's headers and stays script-free, so the strict policy is
+# still the default and the live page is the exception.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/plain.html" \
+    -D "$TMP/plain.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$base/" || true)
+check test "$code" = 200
+check header_is "$TMP/plain.headers" Content-Security-Policy "$CSP"
+check test "$(grep -cF 'data-name=' "$TMP/plain.html" || true)" = 0
+check test "$(grep -cF '<script' "$TMP/plain.html" || true)" = 0
+
+# The patcher itself: this origin, text/javascript, and no caching surprise.
+code=$(curl -sS --max-time 10 -o "$TMP/live.js" -D "$TMP/livejs.headers" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$base/live.js" || true)
+check test "$code" = 200
+check header_is "$TMP/livejs.headers" Content-Type \
+    'text/javascript; charset=utf-8'
+check header_is "$TMP/livejs.headers" Cache-Control no-store
+check contains "$(cat "$TMP/live.js")" 'data-field'
+# It is a GET like every other route, so the token still gates it.
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+    "$base/live.js" || true)
+check test "$code" = 401
+
 # 401 without a token, and with the wrong one.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
     "$base/api/sessions" || true)
@@ -705,6 +755,16 @@ check contains "$(cat "$TMP/ro-view.html")" 'Enter a coding task'
 check test "$(grep -cF '<form' "$TMP/ro-view.html" || true)" = 0
 check contains "$(cat "$TMP/ro-view.html")" \
     '<meta http-equiv="refresh" content="2">'
+# /live is a GET, so --read-only keeps its meaning: the skeleton is served
+# unchanged, and it has no form to begin with.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/ro-live.html" \
+    -D "$TMP/ro-live.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$ro_base/live" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/ro-live.html")" '<script src="/live.js"></script>'
+check header_is "$TMP/ro-live.headers" Content-Security-Policy \
+    "$CSP; script-src 'self'"
+check test "$(grep -cF '<form' "$TMP/ro-live.html" || true)" = 0
 # --allow-host adds a proxy's own name, and only that name: it is how a
 # proxy that keeps its Host keeps working with the 421 check.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
@@ -1077,6 +1137,94 @@ check test "$(grep -cE '(^| )sessions( |$)' "$TMP/fail.log" || true)" = 0
 check test "$(grep -cE '(^| )status test-999( |$)' "$TMP/fail.log" || true)" \
     -ge 1
 check stop_server "$SERVER_PID" "$fail_base"
+
+# ---- /api/live streams: the first line arrives before the child exits ----
+# A guarded copy of the tool whose `sessions` prints one line, pauses, prints
+# another: a server that collected the read first could not start its answer
+# before the pause ended. The copy is what keeps the server's own call on the
+# guard, because it derives the tool from its own path.
+stream_tool="$TMP/stream-tool"
+mkdir -p "$stream_tool"
+ln -sfn "$ROOT/gui" "$stream_tool/gui"
+cat >"$stream_tool/stream" <<'STREAM'
+#!/usr/bin/env bash
+printf '%s\n' '{"type": "patch", "name": "test-999", "phase": 2, "field": "branch", "value": "test/999"}'
+sleep 1
+printf '%s\n' '{"type": "patch", "name": "test-999", "phase": 2, "field": "state", "value": "idle"}'
+sleep 1
+printf '%s\n' '{"type": "done", "sessions": 1, "seconds": 2}'
+STREAM
+chmod +x "$stream_tool/stream"
+{
+    printf '#!/usr/bin/env bash\n'
+    printf 'for arg in "$@"; do\n'
+    printf '    case "$arg" in\n'
+    printf '        sessions) exec "%s" "$@" ;;\n' "$stream_tool/stream"
+    printf '    esac\n'
+    printf 'done\n'
+    tail -n +2 "$TOOL"
+} >"$stream_tool/spawn-freebuff-agent"
+chmod +x "$stream_tool/spawn-freebuff-agent"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+START_TOOL="$stream_tool/spawn-freebuff-agent"
+start_server stream || true
+START_TOOL="$TOOL"
+stream_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+read -r live_ttfb live_secs <<<"$(curl -sS --max-time 30 \
+    -o "$TMP/stream.ndjson" -D "$TMP/stream.headers" \
+    -w '%{time_starttransfer} %{time_total}' \
+    -H "Authorization: Bearer $TOKEN" "$stream_base/api/live" || true)"
+check header_is "$TMP/stream.headers" Content-Type application/x-ndjson
+check header_is "$TMP/stream.headers" Cache-Control no-store
+# Three lines, in the order the child wrote them: the rows they patch are
+# already in the page /live served before this stream began.
+check test "$(wc -l <"$TMP/stream.ndjson" | tr -d ' ')" = 3
+check contains "$(sed -n '1p' "$TMP/stream.ndjson")" '"field": "branch"'
+check contains "$(sed -n '2p' "$TMP/stream.ndjson")" '"field": "state"'
+check contains "$(sed -n '3p' "$TMP/stream.ndjson")" '"type": "done"'
+check test "$(awk -v first="$live_ttfb" -v all="$live_secs" \
+    'BEGIN { print (first + 0.5 < all) ? 1 : 0 }')" = 1
+check stop_server "$SERVER_PID" "$stream_base"
+
+# A stream that overruns RENDER_TIMEOUT ends with the error line the page can
+# show: the headers are already out, so a status code is not an option, and
+# the CLI's action cap is not this read's bound.
+SERVER_ENV=('FB_GUI_RENDER_TIMEOUT=0.5')
+START_TOOL="$stream_tool/spawn-freebuff-agent"
+start_server streamtimeout || true
+START_TOOL="$TOOL"
+SERVER_ENV=()
+timeout_live_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 30 -o "$TMP/stream-timeout.ndjson" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$timeout_live_base/api/live" || true)
+check test "$code" = 200
+check json_ok "$(tail -n 1 "$TMP/stream-timeout.ndjson")"
+check contains "$(tail -n 1 "$TMP/stream-timeout.ndjson")" '"type": "error"'
+check contains "$(cat "$TMP/stream-timeout.ndjson")" 'timed out after 0.5s'
+check stop_server "$SERVER_PID" "$timeout_live_base"
+
+# A missing patcher is a 500 that names the path, never an empty 200: a page
+# whose script silently did not load would stay a skeleton with a clean
+# console. A copy of the server without the file is the cheap way to ask.
+nolive_tool="$TMP/nolive-tool"
+mkdir -p "$nolive_tool/gui"
+cp "$ROOT/gui/server.py" "$nolive_tool/gui/server.py"
+cp "$ROOT/gui/page.css" "$nolive_tool/gui/page.css"
+ln -sfn "$TOOL" "$nolive_tool/spawn-freebuff-agent"
+START_TOOL="$nolive_tool/spawn-freebuff-agent"
+start_server nolive || true
+START_TOOL="$TOOL"
+nolive_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/nolive.json" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$nolive_base/live.js" || true)
+check test "$code" = 500
+check json_ok "$(cat "$TMP/nolive.json")"
+check contains "$(cat "$TMP/nolive.json")" "$nolive_tool/gui/live.js"
+check stop_server "$SERVER_PID" "$nolive_base"
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2

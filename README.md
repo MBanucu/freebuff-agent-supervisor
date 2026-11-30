@@ -1021,8 +1021,13 @@ says otherwise (`0` off), and takes at most `?lines=` (55 by default, 300 at
 most) lines from one `capture-pane`; once the session ends the view keeps its
 last frame, or its result file's evidence, and says so instead of reloading. `--source` is forwarded to `sessions` and to the pane route's `status`,
 so the cards, `/api/sessions` and `/api/session/<name>/pane` name the same
-source and the same loser. Headers, the nonce and `Origin` rules, ttyd and the
-routes are in [static snapshot and browser GUI](docs/browser-gui.md).
+source and the same loser. `GET /live` is the progressive page: it paints the
+same cards from the file-only `sessions --json-lines --phases 1` read and
+streams the slow fields from `/api/live` into them, one flushed ndjson line per
+field, through `/live.js`; it is the only route that carries a script and a
+`script-src 'self'` policy, and `/` keeps the strict policy and no script.
+Headers, the nonce and `Origin` rules, ttyd and the routes are in
+[static snapshot and browser GUI](docs/browser-gui.md).
 
 ## Threat model and deployment
 

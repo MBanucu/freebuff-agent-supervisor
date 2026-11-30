@@ -9,6 +9,13 @@ and the JSON API read the same source as the CLI. Standard library only
 
 Routes:
   GET  /                       the page `gui --snapshot` writes
+  GET  /live                   the same cards from the phase-1 read, as the
+                               skeletons `gui --snapshot --progressive`
+                               leaves for a patch to fill; the one route with
+                               a script and a `script-src 'self'` policy
+  GET  /live.js                that route's patcher, from gui/live.js
+  GET  /api/live               the phase-2/3 patches as a stream of ndjson
+                               lines, one per field as the CLI reads it
   GET  /api/sessions           `sessions --json`, verbatim
   GET  /tty/N                  302 to a ttyd viewing `tmux attach -t fb-N`
   GET  /session/N              a read-only pane view from one capture-pane
@@ -49,6 +56,21 @@ view rendered, or its result file's evidence, and a `session ended` banner:
 no refresh tag and no forms, because there is nothing left to reload or act
 on (#249).
 
+The live page (`GET /live`, #242) is the progressive half of the dashboard:
+`/` is one `sessions` read over every worktree, and on a phone that is 95 s,
+so `/live` paints from `sessions --json-lines --phases 1` (files only, no
+git, gh or tmux) through `gui --snapshot --progressive`, which leaves every
+slow value as an empty cell carrying `data-field="NAME:FIELD"`. The page
+carries one `<script src="/live.js"></script>`, and `GET /api/live` runs
+`--phases 2,3` and writes each line to the response as it arrives, so the
+cells fill in place and nothing is collected first. Both reads are bounded by
+RENDER_TIMEOUT: they are inventory reads, not actions. A stream that overruns
+its bound is killed and ends with one `{"type": "error"}` line the script
+can show, because the headers are already sent. No state lives here: `/live`
+is a GET, so `--read-only` and the nonce rules on the forms are unchanged,
+and every other route — `/` included — keeps the strict policy below without
+`script-src` and serves no script.
+
 Auth: every request needs the token, compared in constant time. It is
 accepted as `Authorization: Bearer ...`, as the `fb_token` cookie, or as
 `?token=...` on GET so a browser can bootstrap the cookie. Without --token
@@ -76,6 +98,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -183,18 +206,25 @@ def _render_timeout():
 SEND_INTERVAL = _send_interval()
 RENDER_TIMEOUT = _render_timeout()
 TRUTHY = ("1", "true", "yes", "on")
-# Constant strings, set on every response: the page has inline CSS and no
-# script, so it needs no allowance beyond style-src. `frame-ancestors` and
-# `form-action` are ignored in a `<meta>` CSP, which is why the server sends
-# the policy as a header and `gui --snapshot` keeps its narrower meta for a
-# file:// snapshot. connect-src 'self' stays for Chrome DevTools' own
-# `/.well-known` probe, which the meta has carried since the dashboard had
-# no server; without it default-src 'none' fills the console with violations.
+# Constant strings, set on every response: the page has inline CSS and, on
+# every route but /live, no script, so it needs no allowance beyond style-src.
+# `frame-ancestors` and `form-action` are ignored in a `<meta>` CSP, which is
+# why the server sends the policy as a header and `gui --snapshot` keeps its
+# narrower meta for a file:// snapshot. connect-src 'self' stays for Chrome
+# DevTools' own `/.well-known` probe, which the meta has carried since the
+# dashboard had no server; without it default-src 'none' fills the console
+# with violations.
+CSP_BASE = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; "
+    "base-uri 'none'")
+# /live is the one route that carries a script (#242): the patcher next to
+# this file, from this server's own origin and nowhere else. `'self'` is the
+# same origin the cookie is scoped to, so a foreign page cannot load it and
+# the page still has no inline script and no eval.
+CSP_LIVE = CSP_BASE + "; script-src 'self'"
 SECURITY_HEADERS = (
-    ("Content-Security-Policy",
-     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
-     "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; "
-     "base-uri 'none'"),
+    ("Content-Security-Policy", CSP_BASE),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
@@ -218,6 +248,16 @@ TOOL = os.path.join(
 # snapshot carries a narrow <meta> and this server sends headers.
 STYLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "page.css")
+# The progressive page's patcher (#242), served at /live.js. A missing file is
+# answered 500 with this path in it, never as an empty 200: a page whose
+# script silently did not load would stay a skeleton with a clean console.
+LIVE_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live.js")
+# The one tag /live adds to the rendered page; the renderer stays script-free,
+# so a `gui --snapshot` file keeps the bytes it always had.
+LIVE_TAG = b'<script src="/live.js"></script>\n'
+# One JSON object per line, flushed as it arrives: the page fills a cell
+# without waiting for the last slow field.
+NDJSON = "application/x-ndjson"
 # ttyd is read-only by default: `-W` is the flag that lets a client type, so a
 # viewer is read-only exactly when `-W` is absent. ttyd 1.7.x has no `-R`.
 TTYD_USER = "fb"
@@ -647,6 +687,9 @@ class Handler(BaseHTTPRequestHandler):
     # The body is read at most once: a form POST and a JSON body both go
     # through it, and the stream cannot be rewound.
     _body_cache = None
+    # The CSP this request answered with: None is the strict dashboard policy,
+    # and only `/live` sets the one with `script-src 'self'` (#242).
+    _csp = None
 
     # ---- transport helpers ------------------------------------------------
 
@@ -655,9 +698,12 @@ class Handler(BaseHTTPRequestHandler):
 
         Placed here rather than in `_send` so the error paths this handler
         does not build (a malformed request line answered by the base class)
-        carry them too, and so a new `_send` caller cannot forget one.
+        carry them too, and so a new `_send` caller cannot forget one. The
+        policy is per request: only `/live` swaps in the script allowance.
         """
         for key, value in SECURITY_HEADERS:
+            if key == "Content-Security-Policy" and self._csp is not None:
+                value = self._csp
             self.send_header(key, value)
         super().end_headers()
 
@@ -767,6 +813,14 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def _handle(self, method):
+        # The script allowance belongs to the one route that serves a script,
+        # so it is decided from the path before any route runs, and reset on
+        # every request because one handler instance can answer more than one.
+        try:
+            path = urlsplit(self.path).path
+        except ValueError:
+            path = ""
+        self._csp = CSP_LIVE if path == "/live" else None
         try:
             self._route(method)
         except subprocess.TimeoutExpired as exc:
@@ -867,6 +921,14 @@ class Handler(BaseHTTPRequestHandler):
                 key = (query.get("gc") or [""])[0]
                 return self._dashboard(
                     extra, self.server.take_flash(key) if key else "")
+            # The progressive half (#242): the skeleton painted from the
+            # phase-1 read, its patcher, and the stream of slow fields.
+            if segments == ["live"]:
+                return self._live(extra)
+            if segments == ["live.js"]:
+                return self._live_script(extra)
+            if segments == ["api", "live"]:
+                return self._live_stream(extra)
             if segments == ["api", "sessions"]:
                 return self._proxy(
                     ["sessions", "--json", "--source", self.server.source],
@@ -1394,10 +1456,166 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, result.stdout, "application/json", extra)
 
+    def _live_stream(self, extra):
+        """GET /api/live: the phase-2/3 patches, one JSON line at a time.
+
+        `/live` paints the rows from the file-only read, so this is the
+        fill-in: every patch names the row it belongs to, and a patch for a
+        row always arrives after that row exists in the page because the
+        page was already served when this call started. The bound is
+        RENDER_TIMEOUT, the one on an inventory read (#237), not the action
+        cap: this read is `sessions` over every worktree too.
+        """
+        self._stream(["sessions", "--json-lines", "--phases", "2,3",
+                      "--source", self.server.source], extra)
+
+    def _stream(self, argv, extra, timeout=None):
+        """Stream one CLI call's stdout as `application/x-ndjson` (#242).
+
+        Headers first, then every complete line as the child prints it, each
+        one flushed: a reader sees the first patch while the slow reads are
+        still running. There is no Content-Length, so the response ends by
+        closing the connection (this server speaks HTTP/1.0). A failure after
+        the headers cannot become a status code, so it is one final
+        `{"type": "error", "error": ...}` line the page can show.
+        """
+        limit = RENDER_TIMEOUT if timeout is None else timeout
+        self.send_response(200)
+        self.send_header("Content-Type", NDJSON)
+        self.send_header("Cache-Control", "no-store")
+        # A proxy in front must not buffer a stream, or the page waits for the
+        # last line and the streaming is only on paper.
+        self.send_header("X-Accel-Buffering", "no")
+        for key, value in extra:
+            self.send_header(key, value)
+        self.close_connection = True
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        cmd = ["bash", TOOL, "--root", self.server.root] + argv
+        # stderr goes to a file, not a pipe: an error text nobody reads must
+        # not fill a pipe and stall the child before its last patch.
+        try:
+            errors = tempfile.TemporaryFile()
+        except OSError as exc:
+            self._stream_error("cannot buffer the read's errors: %s" % exc)
+            return
+        with errors:
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                        stderr=errors, bufsize=0)
+            except OSError as exc:
+                self._stream_error("cannot start the read: %s" % exc)
+                return
+            try:
+                timed_out = self._pump(proc, limit)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+            if timed_out:
+                self._stream_error("timed out after %ss" % (limit,))
+            elif proc.returncode:
+                message = self._stream_message(errors)
+                self._stream_error(message or "the read exited %d"
+                                   % proc.returncode)
+
+    def _pump(self, proc, limit):
+        """Copy PROC's stdout to the response line by line; True on the bound.
+
+        A line is written as soon as its newline arrives, so one slow field
+        never holds back the ones read before it. A client that disconnected
+        ends the copy, and the caller kills the child.
+        """
+        deadline = time.monotonic() + limit
+        pending = b""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            try:
+                ready, _, _ = select.select([proc.stdout], [], [], remaining)
+            except (OSError, ValueError):
+                return False
+            if not ready:
+                return True
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            pending += chunk
+            while b"\n" in pending:
+                line, pending = pending.split(b"\n", 1)
+                if not self._write_line(line):
+                    return False
+        if pending.strip():
+            self._write_line(pending)
+        return False
+
+    def _write_line(self, line):
+        """Write one ndjson line and flush it; False if the client is gone."""
+        try:
+            self.wfile.write(line + b"\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return False
+        return True
+
+    def _stream_error(self, message):
+        """End a stream that already sent its headers with one error line."""
+        self._write_line(json.dumps(
+            {"type": "error", "error": message}).encode("utf-8"))
+
+    @staticmethod
+    def _stream_message(errors):
+        """The last line the streamed child wrote to stderr, or ""."""
+        try:
+            errors.seek(0)
+            text = errors.read().decode("utf-8", "replace").strip()
+        except (OSError, ValueError):
+            return ""
+        return text.splitlines()[-1].strip() if text else ""
+
+    def _live_script(self, extra):
+        """GET /live.js: the progressive page's patcher (#242).
+
+        One file read from next to this server, so the page and the script
+        ship together. A missing file names its path in a 500 instead of
+        answering an empty 200: the page would be a skeleton forever, and the
+        browser console would be the only place that said so.
+        """
+        try:
+            with open(LIVE_JS, "rb") as handle:
+                body = handle.read()
+        except OSError as exc:
+            self._json(
+                500,
+                {"error": "live.js: cannot read %s: %s" % (LIVE_JS, exc)},
+                extra=extra)
+            return
+        self._send(200, body, "text/javascript; charset=utf-8", extra)
+
     def _dashboard(self, extra, flash_text=""):
         # Reuse the snapshot renderer instead of keeping a second markup: the
         # page the browser gets is the markup `gui --snapshot` writes, plus the
         # per-tile live-view links a file has nowhere to point at (#248).
+        return self._render(extra, flash_text=flash_text)
+
+    def _live(self, extra):
+        """GET /live: the cards from the phase-1 read (#242).
+
+        The renderer paints one card per session from `sessions --json-lines
+        --phases 1` and leaves every slow value as an empty cell carrying
+        `data-field="NAME:FIELD"`; this route adds the one script tag that
+        fills them from /api/live, and nothing else about the page changes.
+        """
+        return self._render(extra, progressive=True)
+
+    def _render(self, extra, progressive=False, flash_text=""):
+        """Render the dashboard through `gui --snapshot` and send it.
+
+        PROGRESSIVE asks for the skeleton the phased page patches (#241),
+        which is the only mode that carries the /live.js tag.
+        """
         with tempfile.TemporaryDirectory(prefix="freebuff-gui-") as tmp:
             path = os.path.join(tmp, "dashboard.html")
             argv = ["gui", "--snapshot", path,
@@ -1424,7 +1642,12 @@ class Handler(BaseHTTPRequestHandler):
             # Every tile's heading opens its live view here; a `--snapshot`
             # file has no /session route, so it keeps the plain heading (#248).
             argv.append("--session-links")
-            if self.server.refresh:
+            if progressive:
+                # The skeleton: phase-1 rows and the empty cells the stream
+                # fills (#241, #242). No meta refresh: a reload would restart
+                # the stream, and this page updates itself.
+                argv.append("--progressive")
+            elif self.server.refresh:
                 argv += ["--meta-refresh", str(self.server.refresh)]
             if flash_text:
                 flash_path = os.path.join(tmp, "flash.txt")
@@ -1443,6 +1666,15 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._json(500, {"error": "dashboard: %s" % exc}, extra=extra)
                 return
+            if progressive:
+                # The renderer stays script-free, so a snapshot's bytes cannot
+                # change; the route that serves the skeleton adds its patcher.
+                if b"</body>" not in page:
+                    self._json(
+                        500, {"error": "live: the page has no </body>"},
+                        extra=extra)
+                    return
+                page = page.replace(b"</body>", LIVE_TAG + b"</body>", 1)
         self._send(200, page, "text/html; charset=utf-8", extra)
 
 

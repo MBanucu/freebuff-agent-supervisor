@@ -77,8 +77,9 @@ phase-1 `result` guess until the `state` patch arrives and moves the class and
 the badge. Rows a live card only gains from the slow read — `idle`, the ledger
 `state` row, `model` — are emitted empty even when the full card would leave
 them out, so every card has the same cells and a reader can tell "not read
-yet" from "no such row". `--progressive` needs `--snapshot`: the served
-routes keep their own headers and behaviour.
+yet" from "no such row". `--progressive` needs `--snapshot`: the flag renders
+a file, its bytes carry no `<script>` and no `script-src` allowance, and the
+served half is `/live` below, which adds the patcher itself.
 
 ## Browser GUI
 
@@ -100,6 +101,12 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
   `capture-pane`, never `sessions`. Its bounds, refresh and read-only rules are
   in [the live pane view](#the-live-pane-view) below.
 - `GET /tty/<name>` redirects to a ttyd viewer for that session, with `--ttyd`.
+- `GET /live` is the progressive dashboard: the same cards painted from
+  `sessions --json-lines --phases 1`, the one route with a script. See
+  [the live page](#the-live-page).
+- `GET /live.js` is that page's patcher, read from `gui/live.js`.
+- `GET /api/live` is the stream it reads: the phase-2 and phase-3 patches as
+  `application/x-ndjson`.
 - `GET /api/sessions` returns `sessions --json` verbatim, with the server's
   `--source`.
 - `GET /api/session/<name>/pane` returns `status NAME --json` with the same
@@ -123,6 +130,38 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
   session is not live; 413 for a body over 64 KiB or a send text over
   `--send-max`; 429 for a send inside the per-session cooldown; 303 after a
   successful form action.
+
+### The live page
+
+`GET /live` is the progressive half of the dashboard (#242). `/` is one
+`sessions` read over every worktree, which on a phone measured 95 s, so this
+route renders `gui --snapshot --progressive` instead: `sessions --json-lines
+--phases 1` — files only, no git, `gh` or tmux — with every slow value left
+as an empty `data-field="NAME:FIELD"` cell in a `data-name="NAME"` article.
+The served page is that skeleton plus exactly one
+`<script src="/live.js"></script>`, and `/live` is the only route that
+carries a script: its CSP appends `script-src 'self'`, while `/` and every
+other response keep the policy above and no script at all.
+
+`GET /live.js` serves `gui/live.js`, the patcher next to `gui/server.py`, as
+`text/javascript` with `no-store`. It holds no state and fetches nothing but
+`/api/live`: a patch fills the cell it names, `state` moves the badge text and
+the card's colour together (the same mapping as `state_class` in the CLI), and
+`pr` becomes a link when its value is one. A file that cannot be read is a
+`500` naming the path, not an empty `200`, because a page whose script did not
+load would stay a skeleton with a clean console.
+
+`GET /api/live` runs `sessions --json-lines --phases 2,3` and writes each line
+to the response as it arrives, flushed: `application/x-ndjson`, no
+`Content-Length`, no collect-then-send, and the response ends when the child
+exits. A patch for a row always comes after that row exists in the page,
+because `/live` was already served when this call began. Both reads are bounded
+by `RENDER_TIMEOUT`, the inventory bound from #237 rather than the 30 s action
+cap. A stream that overruns it is killed and ends with one
+`{"type": "error", "error": "timed out after Ns"}` line: the headers are
+already sent, so the script shows that line instead of the page failing.
+`/live` is a GET, so `--read-only` keeps its meaning, and the nonce and
+`Origin` rules still apply to any form a page renders.
 
 ### Forms, the nonce and Origin
 
