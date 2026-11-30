@@ -4,6 +4,16 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
+# One commit on main before the branch exists, so the branch point has a
+# generation behind it. The done check must name only the best common ancestor
+# the branch and main share, and an older commit they also share is what tells
+# the two apart (#229).
+if [ ! -d "$WT" ]; then
+    printf 'earlier\n' >"$REPO/earlier.txt"
+    git -C "$REPO" add earlier.txt
+    git -C "$REPO" commit -qm 'test: earlier main work'
+fi
+
 # No session, no result and no readiness opt-in: a launch that cannot take
 # input fails fast instead of polling the whole readiness window.
 [ -d "$WT" ] || bash "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
@@ -203,6 +213,46 @@ out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
 # an ok is the whole line: no reason= suffix, and reason= elsewhere in the
 # status (a reuse source, a refuted claim) is not this line's
 check test "$(printf '%s\n' "$out" | grep -c '^result_check=ok$')" = 1
+
+# Only the best common ancestor is the fabricated done. Once main moves on,
+# the branch point is still where the branch left it, and an older commit both
+# sides share is this branch's own history: a check that asked only "is it an
+# ancestor of main too" would call it the branch point and lose the row. The
+# short form is deliberate: the result file may name a prefix.
+git -C "$REPO" checkout -q main
+printf 'moved\n' >"$REPO/moved.txt"
+git -C "$REPO" add moved.txt
+git -C "$REPO" commit -qm 'test: main moved on'
+root_sha=$(git -C "$REPO" rev-list --max-parents=0 main)
+printf 'state=done\ncommit=%s\n' "${root_sha:0:7}" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = ok
+out=$(bash "$TOOL" --root "$REPO" sessions --json --no-gh)
+check contains "$out" '"result_check": "ok"'
+# The commit main moved to is not on the branch at all.
+main_sha=$(git -C "$REPO" rev-parse --short main)
+printf 'state=done\ncommit=%s\n' "$main_sha" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-not-on-branch
+# The branch point main moved away from is still the branch point.
+base_sha=$(git -C "$WT" merge-base HEAD main)
+printf 'state=done\ncommit=%s\n' "${base_sha:0:7}" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')" = commit-is-base
+
+# The check reads a working tree's tip from its gitdir, and falls back to the
+# per-row check for a worktree it cannot read that way: a HEAD naming a ref
+# that does not exist still answers, and answers what status says.
+own_sha=$(git -C "$WT" rev-parse --short HEAD)
+WT_GITDIR=$(sed -n 's/^gitdir: //p' "$WT/.git")
+printf 'ref: refs/heads/test/from-gitdir\n' >"$WT_GITDIR/HEAD"
+printf 'state=done\ncommit=%s\n' "$own_sha" >"$WT/.agent-result"
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh)
+row_check=$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $7 }')
+check test -n "$row_check"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" "result_check=$row_check"
+git -C "$WT" checkout -q test/999
 
 # A commit another branch owns resolves in the repo but not in this branch's
 # history, so the result names work the reviewer will never find here.

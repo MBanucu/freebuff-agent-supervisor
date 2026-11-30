@@ -43,9 +43,10 @@
 #     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
 #     warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
-#     json_str, json_nullable_str, json_nullable_num, html_escape
-#     json_unescape, json_scalar, state_class, action_form, send_form
-#     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
+#     json_str_into, json_str, json_nullable_str_into, json_nullable_str
+#     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
+#     json_scalar, state_class, action_form, send_form, stylesheet_file
+#     pr_json_array, hour_window_json_into, hour_window_json, hour_reuse_json
 #   state classification and evidence [src/70-evidence.sh]
 #     sha256_hex, normalise_window, first_match, refusal_verdict
 #     evidence_field, queue_names_agree, classify_chrome, freebuff_config_dir
@@ -54,7 +55,8 @@
 #     concord_map_state, concord_evidence, emit_evidence, classify_state
 #     session_state, transition_ledger_file, transition_day, transition_append
 #     transition_count, transition_summary, transition_observe
-#     transition_phrase, transition_tail_json, session_activity, idle_seconds
+#     transition_phrase_into, transition_phrase, transition_tail_json_into
+#     transition_tail_json, session_activity, idle_seconds
 #   the brief [src/75-brief.sh]
 #     write_task, ready_polls, ready_elapsed, ready_note, ready_pane_dump
 #     wait_ready, composer_line, chat_title, composer_cleared, turn_began
@@ -96,7 +98,8 @@
 #     launch_branch, launch_base, launch_pr_base, worktree_branch
 #     print_explanation, status, list_agents, watcher_state, live_sessions
 #     live_session_count, booting_session_count, finished_live
-#     finished_live_names, phase_set, sessions_table, sessions_hours_ledger
+#     finished_live_names, phase_set, refs_load, ref_sha, ref_resolve
+#     sessions_done_checks, sessions_table, sessions_hours_ledger
 #     sessions_hours, sessions_hour_window, sessions, hours, models
 #   export [src/89-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
@@ -104,13 +107,14 @@
 #     export_raw, export_chat
 #   watch, autostop, notify, reap and gc [src/90-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
-#     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field
-#     monitor_history, monitor_record, monitor_print, monitor_append
-#     monitor_first_seen, monitor_window, monitor_evidence, redact_escape
-#     redact_text, redact_window, state_issue_note, state_issue_ledger
-#     state_issue_known, state_issue_record, state_issue_ignored
-#     state_issue_ignore_add, state_issue_known_fps, state_issue_version
-#     state_issue_body, state_issue_file, monitor_scan, monitor
+#     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field_into
+#     monitor_field, monitor_history, monitor_record, monitor_print
+#     monitor_append, monitor_first_seen, monitor_window, monitor_evidence
+#     redact_escape, redact_text, redact_window, state_issue_note
+#     state_issue_ledger, state_issue_known, state_issue_record
+#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps
+#     state_issue_version, state_issue_body, state_issue_file, monitor_scan
+#     monitor
 #   the GUI [src/92-gui.sh]
 #     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
 #   attach, tail, send and stop [src/94-send.sh]

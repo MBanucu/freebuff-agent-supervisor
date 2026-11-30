@@ -632,28 +632,33 @@ gc() {
     done
 }
 
+monitor_field_into() {
+    # monitor_field_into VAR LINE KEY -> VAR gets the value of KEY in one
+    # ledger line, no awk and no pipe. The file ships no JSON parser, so this
+    # reads back only the shape its own writer produces: a quoted string or a
+    # bare number, each key once per line, and values that need no escape
+    # because every field is a word or a digit. A caller that reads the same
+    # cached line back field by field pays one fork per field through
+    # monitor_field, which is a row's transitions on a large inventory (#229).
+    local __dest=${1:?} line=${2-} key=${3-} pat value
+    printf -v "$__dest" '%s' ''
+    pat="\"$key\":"
+    [[ $line == *"$pat"* ]] || return 0
+    value=${line#*"$pat"}
+    if [[ $value == \"* ]]; then
+        value=${value:1}
+        value=${value%%\"*}
+    else
+        value=${value%%[!0-9]*}
+    fi
+    printf -v "$__dest" '%s' "$value"
+}
+
 monitor_field() {
-    # monitor_field LINE KEY -> the value of KEY in one ledger line. The file
-    # ships no JSON parser, so this reads back only the shape its own writer
-    # produces: a quoted string or a bare number, each key once per line, and
-    # values that need no escape because every field is a word or a digit.
-    local line="$1" key="$2"
-    printf '%s' "$line" | awk -v key="$key" '
-        {
-            pat = "\"" key "\":"
-            at = index($0, pat)
-            if (!at) exit
-            v = substr($0, at + length(pat))
-            if (substr(v, 1, 1) == "\"") {
-                v = substr(v, 2)
-                q = index(v, "\"")
-                if (q) v = substr(v, 1, q - 1)
-            } else {
-                sub(/[^0-9].*/, "", v)
-            }
-            printf "%s", v
-        }
-    '
+    # monitor_field LINE KEY -> the value of KEY in one ledger line
+    local out
+    monitor_field_into out "${1-}" "${2-}"
+    printf '%s' "$out"
 }
 
 monitor_history() {

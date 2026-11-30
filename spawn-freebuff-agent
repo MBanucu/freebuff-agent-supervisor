@@ -43,9 +43,10 @@
 #     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
 #     warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
-#     json_str, json_nullable_str, json_nullable_num, html_escape
-#     json_unescape, json_scalar, state_class, action_form, send_form
-#     stylesheet_file, pr_json_array, hour_window_json, hour_reuse_json
+#     json_str_into, json_str, json_nullable_str_into, json_nullable_str
+#     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
+#     json_scalar, state_class, action_form, send_form, stylesheet_file
+#     pr_json_array, hour_window_json_into, hour_window_json, hour_reuse_json
 #   state classification and evidence [src/70-evidence.sh]
 #     sha256_hex, normalise_window, first_match, refusal_verdict
 #     evidence_field, queue_names_agree, classify_chrome, freebuff_config_dir
@@ -54,7 +55,8 @@
 #     concord_map_state, concord_evidence, emit_evidence, classify_state
 #     session_state, transition_ledger_file, transition_day, transition_append
 #     transition_count, transition_summary, transition_observe
-#     transition_phrase, transition_tail_json, session_activity, idle_seconds
+#     transition_phrase_into, transition_phrase, transition_tail_json_into
+#     transition_tail_json, session_activity, idle_seconds
 #   the brief [src/75-brief.sh]
 #     write_task, ready_polls, ready_elapsed, ready_note, ready_pane_dump
 #     wait_ready, composer_line, chat_title, composer_cleared, turn_began
@@ -96,7 +98,8 @@
 #     launch_branch, launch_base, launch_pr_base, worktree_branch
 #     print_explanation, status, list_agents, watcher_state, live_sessions
 #     live_session_count, booting_session_count, finished_live
-#     finished_live_names, phase_set, sessions_table, sessions_hours_ledger
+#     finished_live_names, phase_set, refs_load, ref_sha, ref_resolve
+#     sessions_done_checks, sessions_table, sessions_hours_ledger
 #     sessions_hours, sessions_hour_window, sessions, hours, models
 #   export [src/89-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
@@ -104,13 +107,14 @@
 #     export_raw, export_chat
 #   watch, autostop, notify, reap and gc [src/90-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
-#     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field
-#     monitor_history, monitor_record, monitor_print, monitor_append
-#     monitor_first_seen, monitor_window, monitor_evidence, redact_escape
-#     redact_text, redact_window, state_issue_note, state_issue_ledger
-#     state_issue_known, state_issue_record, state_issue_ignored
-#     state_issue_ignore_add, state_issue_known_fps, state_issue_version
-#     state_issue_body, state_issue_file, monitor_scan, monitor
+#     autostop, warm_wait, notify, warm_evict_one, gc, monitor_field_into
+#     monitor_field, monitor_history, monitor_record, monitor_print
+#     monitor_append, monitor_first_seen, monitor_window, monitor_evidence
+#     redact_escape, redact_text, redact_window, state_issue_note
+#     state_issue_ledger, state_issue_known, state_issue_record
+#     state_issue_ignored, state_issue_ignore_add, state_issue_known_fps
+#     state_issue_version, state_issue_body, state_issue_file, monitor_scan
+#     monitor
 #   the GUI [src/92-gui.sh]
 #     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
 #   attach, tail, send and stop [src/94-send.sh]
@@ -2818,52 +2822,84 @@ refusal_notes() {
 # ---- escaping and JSON ----
 # The escapers and emitters: JSON strings and numbers, HTML text, page
 # classes, action forms and the JSON PR array.
-json_str() {
-    # json_str STRING -> a quoted JSON string. Session names are already
+json_str_into() {
+    # json_str_into VAR STRING -> VAR gets the quoted JSON string json_str
+    # returns, without the subshell `$(json_str ...)` costs. The row loops
+    # escape every field of every row, and on a large worktree set one fork
+    # per field is the whole cost of a read (#229). Session names are already
     # restricted by valid_name, so only values need escaping: a pane carries
     # tabs, newlines and CR from tmux, and prose may carry quotes and
     # backslashes. This is not a general JSON writer, only a string escaper for
     # values this tool produces. Byte-wise in the C locale so a multibyte glyph
     # is re-emitted unchanged instead of being split.
-    local s=${1-} out='' c i
+    local __dest=${1:?} s=${2-} buf='' c i
     local LC_ALL=C
     for ((i = 0; i < ${#s}; i++)); do
         c=${s:i:1}
         case "$c" in
-            '\') out+='\\' ;;
-            '"') out+='\"' ;;
-            $'\n') out+='\n' ;;
-            $'\r') out+='\r' ;;
-            $'\t') out+='\t' ;;
-            $'\b') out+='\b' ;;
-            $'\f') out+='\f' ;;
+            '\') buf+='\\' ;;
+            '"') buf+='\"' ;;
+            $'\n') buf+='\n' ;;
+            $'\r') buf+='\r' ;;
+            $'\t') buf+='\t' ;;
+            $'\b') buf+='\b' ;;
+            $'\f') buf+='\f' ;;
             [[:cntrl:]])
                 printf -v c '\\u%04x' "'$c"
-                out+=$c
+                buf+=$c
                 ;;
-            *) out+=$c ;;
+            *) buf+=$c ;;
         esac
     done
-    printf '"%s"' "$out"
+    # The buffer is not named after the destination: a wrapper that passes its
+    # own `out` must not have it shadowed by this function's local (#229).
+    printf -v "$__dest" '"%s"' "$buf"
+}
+
+json_str() {
+    # json_str STRING -> a quoted JSON string (json_str_into VAR STRING sets a
+    # variable without a subshell, which is how a row loop calls it).
+    local out
+    json_str_into out "${1-}"
+    printf '%s' "$out"
+}
+
+json_nullable_str_into() {
+    # json_nullable_str_into VAR VALUE -> VAR gets `"value"`, or null for
+    # empty and for the `-` placeholder the human views print for "not
+    # applicable".
+    local __dest=${1:?} value=${2-}
+    if [ -n "$value" ] && [ "$value" != '-' ]; then
+        json_str_into "$__dest" "$value"
+    else
+        printf -v "$__dest" '%s' null
+    fi
 }
 
 json_nullable_str() {
     # json_nullable_str VALUE -> "value", or null for empty and for the `-`
     # placeholder the human views print for "not applicable"
-    if [ -n "${1:-}" ] && [ "$1" != '-' ]; then
-        json_str "$1"
+    local out
+    json_nullable_str_into out "${1-}"
+    printf '%s' "$out"
+}
+
+json_nullable_num_into() {
+    # json_nullable_num_into VAR VALUE -> VAR gets a bare number, or null when
+    # it is not one.
+    local __dest=${1:?} value=${2-}
+    if is_num "$value"; then
+        printf -v "$__dest" '%s' "$value"
     else
-        printf 'null'
+        printf -v "$__dest" '%s' null
     fi
 }
 
 json_nullable_num() {
     # json_nullable_num VALUE -> a bare number, or null when it is not one
-    if is_num "${1:-}"; then
-        printf '%s' "$1"
-    else
-        printf 'null'
-    fi
+    local out
+    json_nullable_num_into out "${1-}"
+    printf '%s' "$out"
 }
 
 html_escape() {
@@ -2997,24 +3033,37 @@ pr_json_array() {
     printf ']'
 }
 
-hour_window_json() {
-    # hour_window_json -> the `hour` object sessions and status share (#129).
-    # `local` is the tool's own record when there is one, so an account window
-    # that disagrees with it is visible beside it instead of replacing it.
-    local local_json=null disagree=false
+hour_window_json_into() {
+    # hour_window_json_into VAR -> VAR gets the `hour` object sessions and
+    # status share (#129). `local` is the tool's own record when there is one,
+    # so an account window that disagrees with it is visible beside it instead
+    # of replacing it. The fields are escaped into variables: a row loop that
+    # asked for this object through `$(hour_window_json)` paid a fork per row
+    # for it (#229).
+    local __dest=${1:?} local_json=null disagree=false
+    local start_json ends_json remaining_json state_json source_json
     if [ -n "$HOUR_LOCAL_ENDS_AT" ]; then
-        local_json=$(printf '{"started_at": %s, "ends_at": %s}' \
-            "$(json_nullable_str "$HOUR_LOCAL_STARTED_AT")" \
-            "$(json_nullable_str "$HOUR_LOCAL_ENDS_AT")")
+        json_nullable_str_into start_json "$HOUR_LOCAL_STARTED_AT"
+        json_nullable_str_into ends_json "$HOUR_LOCAL_ENDS_AT"
+        printf -v local_json '{"started_at": %s, "ends_at": %s}' \
+            "$start_json" "$ends_json"
     fi
     [ "$HOUR_DISAGREE" = 0 ] || disagree=true
-    printf '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
-        "$(json_nullable_str "$HOUR_STARTED_AT")" \
-        "$(json_nullable_str "$HOUR_ENDS_AT")" \
-        "$(json_nullable_num "$HOUR_REMAINING")" \
-        "$(json_str "$HOUR_STATE")" \
-        "$(json_nullable_str "$HOUR_SOURCE")" \
-        "$local_json" "$disagree"
+    json_nullable_str_into start_json "$HOUR_STARTED_AT"
+    json_nullable_str_into ends_json "$HOUR_ENDS_AT"
+    json_nullable_num_into remaining_json "$HOUR_REMAINING"
+    json_str_into state_json "$HOUR_STATE"
+    json_nullable_str_into source_json "$HOUR_SOURCE"
+    printf -v "$__dest" '{"started_at": %s, "ends_at": %s, "remaining_seconds": %s, "state": %s, "source": %s, "local": %s, "disagree": %s}' \
+        "$start_json" "$ends_json" "$remaining_json" "$state_json" \
+        "$source_json" "$local_json" "$disagree"
+}
+
+hour_window_json() {
+    # hour_window_json -> the `hour` object sessions and status share (#129).
+    local out
+    hour_window_json_into out
+    printf '%s' "$out"
 }
 
 hour_reuse_json() {
@@ -4034,43 +4083,56 @@ transition_observe() {
         "$evidence" '' '' "$((attempt + 1))" observe
 }
 
-transition_phrase() {
-    # transition_phrase STATE -> the dashboard's short phrase for that state,
-    # `released, 3 retries, since 17:31`, or nothing when the ledger's last
-    # state is not the one asked for. The clock is the ledger's UTC stamp, so
-    # the card needs no second pane read to say what happened. Entering a state
-    # for the first time is not a retry, so that run reads `released, since
-    # 17:31`: the count starts where the word does, at two.
-    local state=${1-} when
+transition_phrase_into() {
+    # transition_phrase_into VAR STATE -> VAR gets the dashboard's short phrase
+    # for that state, `released, 3 retries, since 17:31`, or nothing when the
+    # ledger's last state is not the one asked for. The clock is the ledger's
+    # UTC stamp, so the card needs no second pane read to say what happened.
+    # Entering a state for the first time is not a retry, so that run reads
+    # `released, since 17:31`: the count starts where the word does, at two.
+    # It writes into the caller's variable rather than through `$(...)`, so a
+    # row loop pays no fork per row (#229).
+    local __dest=${1:?} state=${2-} when
+    printf -v "$__dest" '%s' ''
     [ -n "$state" ] && [ "$TRANSITION_LAST" = "$state" ] || return 0
     [ -n "$TRANSITION_SINCE" ] || return 0
     when=${TRANSITION_SINCE:11:5}
     if is_num "$TRANSITION_ATTEMPTS" && [ "$TRANSITION_ATTEMPTS" -gt 1 ]; then
-        printf '%s, %s retries, since %s' \
+        printf -v "$__dest" '%s, %s retries, since %s' \
             "$state" "$TRANSITION_ATTEMPTS" "$when"
     else
-        printf '%s, since %s' "$state" "$when"
+        printf -v "$__dest" '%s, since %s' "$state" "$when"
     fi
 }
 
-transition_tail_json() {
-    # transition_tail_json NAME [LIMIT] [LINES] -> the last LIMIT ledger entries
-    # for a session as one JSON array, oldest first. It is the same line the
-    # writer appended, read back field by field, so a caller sees the
-    # transition, its evidence and the attempt without a JSON parser. LINES,
-    # when passed, is the already-read tail (`sessions` keeps it in its table);
-    # an empty one means the ledger has no entry for this name.
-    local name=${1-} limit=${2:-3} lines='' cached=0 file='' line first=1
-    local at from to evidence attempt action
-    if [ $# -ge 3 ]; then
-        lines=${3-}
+transition_phrase() {
+    # transition_phrase STATE -> the phrase
+    local out
+    transition_phrase_into out "${1-}"
+    printf '%s' "$out"
+}
+
+transition_tail_json_into() {
+    # transition_tail_json_into VAR NAME [LIMIT] [LINES] -> VAR gets the last
+    # LIMIT ledger entries for a session as one JSON array, oldest first. It is
+    # the same line the writer appended, read back field by field, so a caller
+    # sees the transition, its evidence and the attempt without a JSON parser.
+    # LINES, when passed, is the already-read tail (`sessions` keeps it in its
+    # table); an empty one means the ledger has no entry for this name. The
+    # fields are escaped into variables rather than through `$(json_str ...)`,
+    # so a row loop pays no fork per field (#229).
+    local __dest=${1:?} name=${2-} limit=${3:-3} lines='' cached=0 file='' line first=1
+    local at from to evidence attempt action json='' object=''
+    local at_json from_json to_json evidence_json action_json
+    if [ $# -ge 4 ]; then
+        lines=${4-}
         cached=1
     else
         file=$(transition_ledger_file)
     fi
-    printf '['
+    json='['
     if [ "$cached" = 0 ] && [ ! -f "$file" ]; then
-        printf ']'
+        printf -v "$__dest" '%s' '[]'
         return 0
     fi
     if [ "$cached" = 0 ]; then
@@ -4079,22 +4141,35 @@ transition_tail_json() {
     fi
     while IFS= read -r line; do
         [ -n "$line" ] || continue
-        at=$(monitor_field "$line" at)
-        from=$(monitor_field "$line" from)
-        to=$(monitor_field "$line" to)
-        evidence=$(monitor_field "$line" evidence)
-        attempt=$(monitor_field "$line" attempt)
-        action=$(monitor_field "$line" action)
+        monitor_field_into at "$line" at
+        monitor_field_into from "$line" from
+        monitor_field_into to "$line" to
+        monitor_field_into evidence "$line" evidence
+        monitor_field_into attempt "$line" attempt
+        monitor_field_into action "$line" action
         is_num "$attempt" || attempt=0
-        [ "$first" = 1 ] || printf ', '
+        [ "$first" = 1 ] || json+=', '
         first=0
-        printf '{"at": %s, "from": %s, "to": %s, "evidence": %s, "attempt": %s, "action": %s}' \
-            "$(json_nullable_str "$at")" "$(json_str "$from")" \
-            "$(json_str "$to")" "$(json_nullable_str "$evidence")" \
-            "$attempt" "$(json_str "$action")"
+        json_nullable_str_into at_json "$at"
+        json_str_into from_json "$from"
+        json_str_into to_json "$to"
+        json_nullable_str_into evidence_json "$evidence"
+        json_str_into action_json "$action"
+        printf -v object '{"at": %s, "from": %s, "to": %s, "evidence": %s, "attempt": %s, "action": %s}' \
+            "$at_json" "$from_json" "$to_json" "$evidence_json" \
+            "$attempt" "$action_json"
+        json+=$object
     done <<<"$lines"
-    printf ']'
+    printf -v "$__dest" '%s]' "$json"
 }
+
+transition_tail_json() {
+    # transition_tail_json NAME [LIMIT] [LINES] -> the JSON array
+    local out
+    transition_tail_json_into out "$@"
+    printf '%s' "$out"
+}
+
 
 session_activity() {
     # session_activity NAME -> epoch of last tmux activity; fails when unknown
@@ -8440,6 +8515,245 @@ phase_set() {
     printf '%s' "$out"
 }
 
+# The refs a done row's check reads without git (#229): the common git dir
+# and its packed refs, filled by refs_load. A worktree's branch tip and the
+# base it left are refs, so the check asks the files, not a git process per
+# row.
+REF_COMMON=''
+declare -A REFS=()
+
+refs_load() {
+    # refs_load COMMON -> REFS[] from COMMON/packed-refs. A loose ref is read
+    # when it is asked for, because a branch made since the last pack is not in
+    # this file yet, and a loose ref wins over its packed copy.
+    local line sha ref
+    REF_COMMON=${1:?}
+    declare -gA REFS=()
+    [ -f "$REF_COMMON/packed-refs" ] || return 0
+    while IFS= read -r line; do
+        case "$line" in
+            ''|'#'*|'^'*) continue ;;
+        esac
+        sha=${line%% *}
+        ref=${line#* }
+        [ "$sha" != "$ref" ] || continue
+        REFS[$ref]=$sha
+    done <"$REF_COMMON/packed-refs"
+}
+
+ref_sha() {
+    # ref_sha REF -> REF's commit, empty when it is not there
+    local ref=${1-} value=''
+    [ -n "$ref" ] || return 0
+    if [ -f "$REF_COMMON/$ref" ]; then
+        read -r value <"$REF_COMMON/$ref" 2>/dev/null || true
+        printf '%s' "$value"
+        return 0
+    fi
+    printf '%s' "${REFS[$ref]-}"
+}
+
+ref_resolve() {
+    # ref_resolve NAME -> the commit git's ref lookup would use for NAME:
+    # refs/tags, refs/heads, then refs/remotes, in that order. Empty when none
+    # of them has it.
+    local name=${1-} ref value
+    [ -n "$name" ] || return 0
+    for ref in "refs/tags/$name" "refs/heads/$name" "refs/remotes/$name"; do
+        value=$(ref_sha "$ref")
+        if [ -n "$value" ]; then
+            printf '%s' "$value"
+            return 0
+        fi
+    done
+}
+
+sessions_done_checks() {
+    # sessions_done_checks -> fill SESS_CHECK_VERDICT, SESS_CHECK_REASON and
+    # SESS_CHECKED for every row whose result claims `done`, from one git pass
+    # for the whole table. The row loop used to call result_check per row: a
+    # grep and a cut for the state, another pair for the commit, and up to
+    # three merge-base calls, which is the cost that still scaled with the
+    # worktree count after the table landed (#229). A tip and a base are refs,
+    # so they come from the files; `git rev-list --parents` hands the commit
+    # graph to one awk, which answers ancestry and the branch point in memory.
+    # A row whose refs cannot be read that way is left to result_check, so a
+    # detached or unusual worktree answers exactly as it did.
+    local name wt gitdir head tip base base_sha commit common line ref
+    local status=0 rows='' graph='' sep=$'\x1f'
+    local -a revs=()
+
+    declare -gA SESS_CHECK_VERDICT=() SESS_CHECK_REASON=() SESS_CHECKED=()
+    common=$ROOT/.git
+    if [ -f "$common" ]; then
+        # ROOT is itself a linked worktree: its .git is a file naming the
+        # gitdir, which names the common dir that holds the refs.
+        read -r line <"$common" 2>/dev/null || true
+        case "$line" in
+            'gitdir: '*) common=${line#gitdir: } ;;
+        esac
+        if [ -f "$common/commondir" ]; then
+            read -r line <"$common/commondir" 2>/dev/null || true
+            [ -z "$line" ] || common=$common/$line
+        fi
+    fi
+    [ -d "$common" ] || return 0
+    refs_load "$common"
+
+    for name in "${!SESS_RESULT[@]}"; do
+        [ "${SESS_RESULT[$name]-}" = done ] || continue
+        commit=${SESS_COMMIT[$name]-}
+        if [ -z "$commit" ] || [ "$commit" = none ]; then
+            SESS_CHECKED[$name]=1
+            SESS_CHECK_VERDICT[$name]=no-commit
+            SESS_CHECK_REASON[$name]='the result names no commit'
+            continue
+        fi
+        wt="$ROOT/.worktrees/$name"
+        gitdir=''
+        tip=''
+        if [ -f "$wt/.git" ]; then
+            read -r gitdir <"$wt/.git" 2>/dev/null || true
+            gitdir=${gitdir#gitdir: }
+        elif [ -d "$wt/.git" ]; then
+            gitdir="$wt/.git"
+        fi
+        if [ -n "$gitdir" ] && [ -f "$gitdir/HEAD" ]; then
+            read -r head <"$gitdir/HEAD" 2>/dev/null || true
+            case "$head" in
+                'ref: '*) tip=$(ref_sha "${head#ref: }") ;;
+                *) tip=$head ;;
+            esac
+        fi
+        tip=${tip%$'\r'}
+        case "$tip" in
+            ''|*[!0-9a-f]*) tip='' ;;
+        esac
+        [ ${#tip} -ge 40 ] || tip=''
+        [ -n "$tip" ] || continue
+        base=${SESS_BASE[$name]-}
+        [ -n "$base" ] || base=main
+        base_sha=''
+        for ref in "origin/$base" "$base"; do
+            base_sha=$(ref_resolve "$ref")
+            [ -n "$base_sha" ] && break
+        done
+        rows+="$name$sep$tip$sep$commit$sep$base$sep${base_sha:--}"$'\n'
+        revs+=("$tip")
+        [ -z "$base_sha" ] || revs+=("$base_sha")
+    done
+    [ -n "$rows" ] || return 0
+    graph=$(git -C "$ROOT" rev-list --parents "${revs[@]}" 2>/dev/null) || status=$?
+    if [ "$status" != 0 ] || [ -z "$graph" ]; then
+        # No graph, no verdicts: every row keeps the per-row check.
+        return 0
+    fi
+    while IFS=$'\x1f' read -r name verdict reason; do
+        [ -n "$name" ] || continue
+        SESS_CHECKED[$name]=1
+        SESS_CHECK_VERDICT[$name]=$verdict
+        SESS_CHECK_REASON[$name]=$reason
+    done < <(awk -v sep="$sep" '
+        FNR == NR {
+            n = split($0, f, sep)
+            if (n < 5) next
+            rows++
+            nm[rows] = f[1]
+            tip[rows] = f[2]
+            com[rows] = f[3]
+            bas[rows] = f[4]
+            bsha[rows] = (f[5] == "-" ? "" : f[5])
+            next
+        }
+        {
+            c = $1
+            if (!(c in known)) {
+                known[c] = 1
+                all[++nc] = c
+            }
+            cnt[c] = NF - 1
+            for (i = 2; i <= NF; i++) {
+                par[c, i - 1] = $i
+                kid[$i, ++nk[$i]] = c
+            }
+        }
+        function resolve(pre,    i, hit, hits) {
+            pre = tolower(pre)
+            if (pre !~ /^[0-9a-f]+$/) return ""
+            if (pre in known) return pre
+            hits = 0
+            for (i = 1; i <= nc; i++) {
+                if (index(all[i], pre) == 1) {
+                    hit = all[i]
+                    if (++hits > 1) return ""
+                }
+            }
+            return (hits == 1 ? hit : "")
+        }
+        function reach(from, to,    stack, top, seen, c, i, p) {
+            if (from == to) return 1
+            delete seen
+            top = 0
+            stack[++top] = from
+            while (top > 0) {
+                c = stack[top--]
+                if (seen[c]) continue
+                seen[c] = 1
+                if (c == to) return 1
+                for (i = 1; i <= cnt[c]; i++) {
+                    p = par[c, i]
+                    if (!seen[p]) stack[++top] = p
+                }
+            }
+            return 0
+        }
+        function ancestors(from, set,    stack, top, c, i, p) {
+            delete set
+            top = 0
+            stack[++top] = from
+            while (top > 0) {
+                c = stack[top--]
+                if (set[c]) continue
+                set[c] = 1
+                for (i = 1; i <= cnt[c]; i++) {
+                    p = par[c, i]
+                    if (!set[p]) stack[++top] = p
+                }
+            }
+        }
+        END {
+            for (r = 1; r <= rows; r++) {
+                c = resolve(com[r])
+                if (c == "" || !reach(tip[r], c)) {
+                    printf "%s%s%s%scommit %s is not an ancestor of the branch tip\n", \
+                        nm[r], sep, "commit-not-on-branch", sep, com[r]
+                    continue
+                }
+                if (bsha[r] != "") {
+                    ancestors(tip[r], atip)
+                    ancestors(bsha[r], abase)
+                    if ((c in atip) && (c in abase)) {
+                        best = 1
+                        for (i = 1; i <= nk[c]; i++) {
+                            k = kid[c, i]
+                            if ((k in atip) && (k in abase)) {
+                                best = 0
+                                break
+                            }
+                        }
+                        if (best) {
+                            printf "%s%s%s%scommit %s is the branch point with %s, not a commit of its own\n", \
+                                nm[r], sep, "commit-is-base", sep, com[r], bas[r]
+                            continue
+                        }
+                    }
+                }
+                printf "%s%s%s%s\n", nm[r], sep, "ok", sep
+            }
+        }
+    ' <(printf '%s' "$rows") - <<<"$graph")
+}
+
 sessions_table() {
     # sessions_table -> fill the per-row table from one pass over the files a
     # row reports. `sessions` asks one question per column, and a helper per
@@ -8454,7 +8768,7 @@ sessions_table() {
     # `git status` a stalled row needs stays in phase 3, gated by the stop line
     # this pass found.
     local wt name line head gitdir value branch task generation
-    local check_value check_job_value
+    local check_value check_job_value commit_value commit_seen
     local model price pid wake stop kind a b c d e
     local task_seen gen_seen started_seen ends_seen
     local started_epoch_seen ends_epoch_seen
@@ -8465,7 +8779,7 @@ sessions_table() {
 
     declare -gA SESS_BRANCH=() SESS_RESULT=() SESS_REFUSAL=() SESS_STOP=()
     declare -gA SESS_CHECKS=() SESS_CHECKS_JOB=()
-    declare -gA SESS_BASE=()
+    declare -gA SESS_BASE=() SESS_COMMIT=()
     declare -gA SESS_TASK=() SESS_GEN=() SESS_WATCHER=() SESS_WAKE=()
     declare -gA SESS_MODEL=() SESS_MODEL_HOURS=()
     declare -gA SESS_HOUR_STARTED=() SESS_HOUR_ENDS=()
@@ -8758,10 +9072,14 @@ sessions_table() {
         value=''
         check_value=''
         check_job_value=''
+        commit_value=''
+        commit_seen=0
         if [ "$has_result" = 1 ]; then
             # The state and the PR's check verdict (#320) in one read: the
             # loop no longer stops at state= because the checks line sits
-            # after it. A value the tool does not know reads as no line.
+            # after it. A value the tool does not know reads as no line. The
+            # commit is read here too, first line wins like `grep -m1`, so the
+            # done check needs no second pass over the file (#229).
             while IFS= read -r line || [ -n "$line" ]; do
                 case "$line" in
                     state=*)
@@ -8775,6 +9093,12 @@ sessions_table() {
                     checks_job=*)
                         check_job_value=${line#checks_job=}
                         check_job_value=${check_job_value%$'\r'}
+                        ;;
+                    commit=*)
+                        if [ "$commit_seen" = 0 ]; then
+                            commit_value=${line#commit=}
+                            commit_seen=1
+                        fi
                         ;;
                 esac
             done <"$wt/$RESULT_FILE"
@@ -8792,6 +9116,8 @@ sessions_table() {
         SESS_RESULT[$name]=$value
         SESS_CHECKS[$name]=$check_value
         SESS_CHECKS_JOB[$name]=$check_job_value
+        SESS_COMMIT[$name]=$commit_value
+        SESS_COMMIT[$name]=$commit_value
 
         value=''
         if [ "$has_refusal" = 1 ]; then
@@ -8985,7 +9311,11 @@ sessions() {
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row
-    local names=() x first=1 started
+    local names=() x first=1 started done_checks=0
+    local j_name j_source j_worktree j_result j_checks j_job j_task j_gen
+    local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
+    local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
+    local j_verdict j_reason j_pr b
     local -A live_set=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -9114,6 +9444,9 @@ sessions() {
         tr_phrase=''
         tr_json='[]'
         [ -d "$wt" ] && tree=yes
+        if [ "$json" = 1 ] || [ "$json_lines" = 1 ]; then
+            json_str_into j_name "$name"
+        fi
         check_state=''
         check_job=''
         if [ "$tree" = yes ]; then
@@ -9149,17 +9482,22 @@ sessions() {
                 hours=-
             fi
             if [ "$json_lines" = 1 ]; then
+                json_str_into j_source "$source"
+                json_str_into j_worktree "$worktree"
+                json_nullable_str_into j_result "$result"
+                json_nullable_str_into j_checks "$check_state"
+                json_nullable_str_into j_job "$check_job"
+                b=false
+                [ "$slot_row" = yes ] && b=true
+                json_nullable_str_into j_task "$task_row"
+                json_nullable_num_into j_gen "$gen_row"
+                json_nullable_str_into j_hours "$HOURS_VALUE"
+                json_nullable_num_into j_age "$HOURS_AGE"
+                json_nullable_str_into j_hsrc "$HOURS_SOURCE"
                 printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "checks": %s, "checks_job": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
-                    "$(json_str "$name")" "$(json_str "$source")" \
-                    "$(json_str "$worktree")" "$(json_nullable_str "$result")" \
-                    "$(json_nullable_str "$check_state")" \
-                    "$(json_nullable_str "$check_job")" \
-                    "$([ "$slot_row" = yes ] && printf true || printf false)" \
-                    "$(json_nullable_str "$task_row")" \
-                    "$(json_nullable_num "$gen_row")" \
-                    "$(json_nullable_str "$HOURS_VALUE")" \
-                    "$(json_nullable_num "$HOURS_AGE")" \
-                    "$(json_nullable_str "$HOURS_SOURCE")"
+                    "$j_name" "$j_source" "$j_worktree" "$j_result" \
+                    "$j_checks" "$j_job" "$b" "$j_task" "$j_gen" \
+                    "$j_hours" "$j_age" "$j_hsrc"
             fi
         fi
 
@@ -9256,34 +9594,43 @@ sessions() {
                 hours=-
             fi
             if [ "$json_lines" = 1 ]; then
+                json_nullable_str_into j_branch "$branch"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "branch", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$branch")"
+                    "$j_name" "$j_branch"
                 if [ "$task_row" != "$task_p1" ]; then
+                    json_nullable_str_into j_task "$task_row"
                     printf '{"type": "patch", "name": %s, "phase": 2, "field": "task", "value": %s}\n' \
-                        "$(json_str "$name")" "$(json_nullable_str "$task_row")"
+                        "$j_name" "$j_task"
                 fi
+                json_nullable_str_into j_mname "$model_name"
+                json_nullable_str_into j_mhours "$model_hours"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "model", "value": {"name": %s, "hours": %s}}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$model_name")" \
-                    "$(json_nullable_str "$model_hours")"
+                    "$j_name" "$j_mname" "$j_mhours"
+                json_nullable_str_into j_watcher "$watcher"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "watcher", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$watcher")"
+                    "$j_name" "$j_watcher"
+                json_nullable_str_into j_wake "$wake_lock"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "wake_lock", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$wake_lock")"
+                    "$j_name" "$j_wake"
+                json_nullable_str_into j_state "$state"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "state", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$state")"
+                    "$j_name" "$j_state"
+                json_nullable_num_into j_idle "$idle_secs"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "idle_seconds", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_num "$idle_secs")"
+                    "$j_name" "$j_idle"
+                b=false
+                [ "$finished" = yes ] && b=true
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "finished", "value": %s}\n' \
-                    "$(json_str "$name")" \
-                    "$([ "$finished" = yes ] && printf true || printf false)"
+                    "$j_name" "$b"
+                b=false
+                [ "$warm" = yes ] && b=true
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "warm", "value": %s}\n' \
-                    "$(json_str "$name")" \
-                    "$([ "$warm" = yes ] && printf true || printf false)"
+                    "$j_name" "$b"
+                json_nullable_str_into j_hours "$HOURS_VALUE"
+                json_nullable_num_into j_age "$HOURS_AGE"
+                json_nullable_str_into j_hsrc "$HOURS_SOURCE"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "hours", "value": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
-                    "$(json_str "$name")" \
-                    "$(json_nullable_str "$HOURS_VALUE")" \
-                    "$(json_nullable_num "$HOURS_AGE")" \
-                    "$(json_nullable_str "$HOURS_SOURCE")"
+                    "$j_name" "$j_hours" "$j_age" "$j_hsrc"
             fi
         fi
 
@@ -9306,26 +9653,29 @@ sessions() {
                 # one pass, tail lines included.
                 if [ "$running" = yes ]; then
                     transition_summary "$name"
-                    tr_json=$(transition_tail_json "$name" 3)
+                    transition_tail_json_into tr_json "$name" 3
                 else
                     TRANSITION_LAST=${SESS_TRANS_LAST[$name]-}
                     TRANSITION_SINCE=${SESS_TRANS_SINCE[$name]-}
                     TRANSITION_ATTEMPTS=${SESS_TRANS_ATTEMPTS[$name]-}
                     TRANSITION_EVIDENCE=${SESS_TRANS_EVIDENCE[$name]-}
-                    tr_json=$(transition_tail_json "$name" 3 \
-                        "${SESS_TRANS_LINES[$name]-}")
+                    transition_tail_json_into tr_json "$name" 3 \
+                        "${SESS_TRANS_LINES[$name]-}"
                 fi
-                tr_phrase=$(transition_phrase "$state")
+                transition_phrase_into tr_phrase "$state"
             fi
             if [ "$json_lines" = 1 ]; then
+                json_nullable_str_into j_since "$TRANSITION_SINCE"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "since", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$TRANSITION_SINCE")"
+                    "$j_name" "$j_since"
+                json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "attempts", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+                    "$j_name" "$j_attempts"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "transitions", "value": %s}\n' \
-                    "$(json_str "$name")" "$tr_json"
+                    "$j_name" "$tr_json"
+                json_nullable_str_into j_phrase "$tr_phrase"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "phrase", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$tr_phrase")"
+                    "$j_name" "$j_phrase"
             fi
         fi
 
@@ -9352,20 +9702,34 @@ sessions() {
                 branch=${SESS_BRANCH[$name]:-?}
             fi
             # The done check (#310), in the phase that already pays git: only
-            # a row whose result claims done runs one ancestry test against
-            # the worktree's HEAD, so the fabrication the issue found is named
-            # on the row instead of read as a finish. The base is the brief's
-            # own answer from the table pass; a brief that names none leaves
-            # it to the worktree's default.
+            # a row whose result claims done gets an ancestry test against the
+            # worktree's HEAD, so the fabrication the issue found is named on
+            # the row instead of read as a finish. The base is the brief's own
+            # answer from the table pass; a brief that names none leaves it to
+            # the worktree's default. The whole table's checks are one git
+            # pass (#229), asked here at the first row that needs one so the
+            # phase-1 and phase-2 rows are already printed; a row the pass
+            # could not answer keeps the per-row check.
+            if [ "$done_checks" = 0 ]; then
+                done_checks=1
+                sessions_done_checks
+            fi
             if [ "$tree" = yes ] && [ "${SESS_RESULT[$name]-}" = done ]; then
-                result_check "$wt" "${SESS_BASE[$name]-}"
-                check_val=$RESULT_CHECK
-                check_reason=$RESULT_CHECK_REASON
+                if [ "${SESS_CHECKED[$name]-}" = 1 ]; then
+                    check_val=${SESS_CHECK_VERDICT[$name]-}
+                    check_reason=${SESS_CHECK_REASON[$name]-}
+                else
+                    result_check "$wt" "${SESS_BASE[$name]-}"
+                    check_val=$RESULT_CHECK
+                    check_reason=$RESULT_CHECK_REASON
+                fi
                 if [ "$json_lines" = 1 ]; then
+                    json_nullable_str_into j_verdict "$check_val"
+                    json_nullable_str_into j_reason "$check_reason"
                     printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
-                        "$(json_str "$name")" "$(json_nullable_str "$check_val")"
+                        "$j_name" "$j_verdict"
                     printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check_reason", "value": %s}\n' \
-                        "$(json_str "$name")" "$(json_nullable_str "$check_reason")"
+                        "$j_name" "$j_reason"
                 fi
             fi
             # worktree_stalled's stop line is in the table, so only a row it
@@ -9379,8 +9743,9 @@ sessions() {
                         if [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]; then
                             state=stalled
                             if [ "$json_lines" = 1 ]; then
+                                json_nullable_str_into j_state "$state"
                                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
-                                    "$(json_str "$name")" "$(json_nullable_str "$state")"
+                                    "$j_name" "$j_state"
                             fi
                         fi
                         ;;
@@ -9399,10 +9764,12 @@ sessions() {
                     awk -v b="$branch" '$1 == b { print $2; exit }')
             fi
             if [ "$json_lines" = 1 ]; then
+                json_nullable_str_into j_pr "$pr"
+                hour_window_json_into j_hour
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
-                    "$(json_str "$name")" "$(json_nullable_str "$pr")"
+                    "$j_name" "$j_pr"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "hour", "value": %s}\n' \
-                    "$(json_str "$name")" "$(hour_window_json)"
+                    "$j_name" "$j_hour"
             fi
         fi
 
@@ -9418,51 +9785,76 @@ sessions() {
         if [ "$json" = 1 ]; then
             [ "$first" = 1 ] || printf ',\n'
             first=0
+            # Every value below is emitted in place: a `$(json_str ...)` per
+            # field is a subshell per field, which is what made this the
+            # slowest read on a hundred worktrees (#229).
+            json_nullable_str_into j_state "$state"
+            json_str_into j_source "$source"
+            json_nullable_num_into j_idle "$idle_secs"
+            json_nullable_str_into j_task "$task_row"
+            json_nullable_num_into j_gen "$gen_row"
+            json_nullable_str_into j_watcher "$watcher"
+            json_nullable_str_into j_wake "$wake_lock"
+            json_nullable_str_into j_mname "$model_name"
+            json_nullable_str_into j_mhours "$model_hours"
+            json_str_into j_worktree "$worktree"
+            json_nullable_str_into j_result "$result"
+            json_nullable_str_into j_checks "$check_state"
+            json_nullable_str_into j_job "$check_job"
+            json_nullable_str_into j_verdict "$check_val"
+            json_nullable_str_into j_reason "$check_reason"
+            json_nullable_str_into j_branch "$branch"
+            json_nullable_str_into j_pr "$pr"
+            json_nullable_str_into j_hours "$HOURS_VALUE"
+            json_nullable_num_into j_age "$HOURS_AGE"
+            json_nullable_str_into j_hsrc "$HOURS_SOURCE"
+            hour_window_json_into j_hour
+            json_nullable_str_into j_since "$TRANSITION_SINCE"
+            json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
+            json_nullable_str_into j_phrase "$tr_phrase"
+            b=false
+            [ "$finished" = yes ] && b=true
             printf '  {\n'
-            printf '    "name": %s,\n' "$(json_str "$name")"
-            printf '    "state": %s,\n' "$(json_nullable_str "$state")"
-            printf '    "source": %s,\n' "$(json_str "$source")"
-            printf '    "idle_seconds": %s,\n' "$(json_nullable_num "$idle_secs")"
-            if [ "$finished" = yes ]; then
-                printf '    "finished": true,\n'
-            else
-                printf '    "finished": false,\n'
-            fi
-            if [ "$warm" = yes ]; then
-                printf '    "warm": true,\n'
-            else
-                printf '    "warm": false,\n'
-            fi
-            printf '    "slot": %s,\n' "$([ "$slot_row" = yes ] && printf true || printf false)"
-            printf '    "task": %s,\n' "$(json_nullable_str "$task_row")"
-            printf '    "generation": %s,\n' "$(json_nullable_num "$gen_row")"
-            printf '    "watcher": %s,\n' "$(json_nullable_str "$watcher")"
-            printf '    "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
+            printf '    "name": %s,\n' "$j_name"
+            printf '    "state": %s,\n' "$j_state"
+            printf '    "source": %s,\n' "$j_source"
+            printf '    "idle_seconds": %s,\n' "$j_idle"
+            printf '    "finished": %s,\n' "$b"
+            b=false
+            [ "$warm" = yes ] && b=true
+            printf '    "warm": %s,\n' "$b"
+            b=false
+            [ "$slot_row" = yes ] && b=true
+            printf '    "slot": %s,\n' "$b"
+            printf '    "task": %s,\n' "$j_task"
+            printf '    "generation": %s,\n' "$j_gen"
+            printf '    "watcher": %s,\n' "$j_watcher"
+            printf '    "wake_lock": %s,\n' "$j_wake"
             printf '    "model": {\n'
-            printf '      "name": %s,\n' "$(json_nullable_str "$model_name")"
-            printf '      "hours": %s\n' "$(json_nullable_str "$model_hours")"
+            printf '      "name": %s,\n' "$j_mname"
+            printf '      "hours": %s\n' "$j_mhours"
             printf '    },\n'
-            printf '    "worktree": %s,\n' "$(json_str "$worktree")"
-            printf '    "result": %s,\n' "$(json_nullable_str "$result")"
-            printf '    "checks": %s,\n' "$(json_nullable_str "$check_state")"
-            printf '    "checks_job": %s,\n' "$(json_nullable_str "$check_job")"
-            printf '    "result_check": %s,\n' "$(json_nullable_str "$check_val")"
-            printf '    "result_check_reason": %s,\n' "$(json_nullable_str "$check_reason")"
-            printf '    "branch": %s,\n' "$(json_nullable_str "$branch")"
-            printf '    "pr": %s,\n' "$(json_nullable_str "$pr")"
+            printf '    "worktree": %s,\n' "$j_worktree"
+            printf '    "result": %s,\n' "$j_result"
+            printf '    "checks": %s,\n' "$j_checks"
+            printf '    "checks_job": %s,\n' "$j_job"
+            printf '    "result_check": %s,\n' "$j_verdict"
+            printf '    "result_check_reason": %s,\n' "$j_reason"
+            printf '    "branch": %s,\n' "$j_branch"
+            printf '    "pr": %s,\n' "$j_pr"
             printf '    "hours": {\n'
-            printf '      "value": %s,\n' "$(json_nullable_str "$HOURS_VALUE")"
-            printf '      "age_seconds": %s,\n' "$(json_nullable_num "$HOURS_AGE")"
-            printf '      "source": %s\n' "$(json_nullable_str "$HOURS_SOURCE")"
+            printf '      "value": %s,\n' "$j_hours"
+            printf '      "age_seconds": %s,\n' "$j_age"
+            printf '      "source": %s\n' "$j_hsrc"
             printf '    },\n'
-            printf '    "hour": %s,\n' "$(hour_window_json)"
+            printf '    "hour": %s,\n' "$j_hour"
             # The transition ledger's view (#261), additive like status's:
             # the last state, its start, its attempt count, the last three
             # entries and the dashboard's phrase.
-            printf '    "since": %s,\n' "$(json_nullable_str "$TRANSITION_SINCE")"
-            printf '    "attempts": %s,\n' "$(json_nullable_num "$TRANSITION_ATTEMPTS")"
+            printf '    "since": %s,\n' "$j_since"
+            printf '    "attempts": %s,\n' "$j_attempts"
             printf '    "transitions": %s,\n' "$tr_json"
-            printf '    "phrase": %s\n' "$(json_nullable_str "$tr_phrase")"
+            printf '    "phrase": %s\n' "$j_phrase"
             printf '  }'
         elif [ "$json_lines" = 0 ]; then
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
@@ -11035,28 +11427,33 @@ gc() {
     done
 }
 
+monitor_field_into() {
+    # monitor_field_into VAR LINE KEY -> VAR gets the value of KEY in one
+    # ledger line, no awk and no pipe. The file ships no JSON parser, so this
+    # reads back only the shape its own writer produces: a quoted string or a
+    # bare number, each key once per line, and values that need no escape
+    # because every field is a word or a digit. A caller that reads the same
+    # cached line back field by field pays one fork per field through
+    # monitor_field, which is a row's transitions on a large inventory (#229).
+    local __dest=${1:?} line=${2-} key=${3-} pat value
+    printf -v "$__dest" '%s' ''
+    pat="\"$key\":"
+    [[ $line == *"$pat"* ]] || return 0
+    value=${line#*"$pat"}
+    if [[ $value == \"* ]]; then
+        value=${value:1}
+        value=${value%%\"*}
+    else
+        value=${value%%[!0-9]*}
+    fi
+    printf -v "$__dest" '%s' "$value"
+}
+
 monitor_field() {
-    # monitor_field LINE KEY -> the value of KEY in one ledger line. The file
-    # ships no JSON parser, so this reads back only the shape its own writer
-    # produces: a quoted string or a bare number, each key once per line, and
-    # values that need no escape because every field is a word or a digit.
-    local line="$1" key="$2"
-    printf '%s' "$line" | awk -v key="$key" '
-        {
-            pat = "\"" key "\":"
-            at = index($0, pat)
-            if (!at) exit
-            v = substr($0, at + length(pat))
-            if (substr(v, 1, 1) == "\"") {
-                v = substr(v, 2)
-                q = index(v, "\"")
-                if (q) v = substr(v, 1, q - 1)
-            } else {
-                sub(/[^0-9].*/, "", v)
-            }
-            printf "%s", v
-        }
-    '
+    # monitor_field LINE KEY -> the value of KEY in one ledger line
+    local out
+    monitor_field_into out "${1-}" "${2-}"
+    printf '%s' "$out"
 }
 
 monitor_history() {
