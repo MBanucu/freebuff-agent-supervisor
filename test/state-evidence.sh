@@ -269,6 +269,33 @@ for name in working idle released-retry released-model released-before-start \
     check contains "$corpus_names" "fixture=$name"
 done
 
+# ---- the picker is its own state (#257) ----
+# The picker frame draws no composer and no busy marker, so before this rule
+# the corpus fixture classified `unknown`. It accepts navigation keys only,
+# which is why the enum names it rather than calling the open frame idle.
+fake_session test-999 "$(pane_corpus_fixture picker)"
+out=$(bash "$TOOL" --root "$REPO" status --json --no-gh test-999)
+check json_ok "$out"
+check contains "$out" '"session_state": "picker"'
+check contains "$out" '"rule": "picker"'
+check contains "$out" 'choose model'
+# status prints the rule as the evidence for the word, without --json.
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=picker'
+check contains "$out" 'evidence=picker'
+# sessions reports the same word from the same classifier.
+out=$(bash "$TOOL" --root "$REPO" sessions --no-gh 2>/dev/null || true)
+check contains "$out" 'picker'
+
+# A turn in flight outranks the picker: an agent quoting the aid line is
+# working, not waiting for a model to be chosen.
+fake_session test-999 "$(printf '%s\n%s' \
+    'The frame says Enter select · Esc cancel (choose model · Tab reasoning)' \
+    "$BUSY_PANE")"
+out=$(bash "$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'session_state=working'
+check contains "$out" 'evidence=busy-marker'
+
 # watch: an approval prompt is not idle
 fake_session test-999 "$APPROVAL_PANE"
 if bash "$TOOL" --root "$REPO" watch test-999 --timeout 1 --poll 1 \
