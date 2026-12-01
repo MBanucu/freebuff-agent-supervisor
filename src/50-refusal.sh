@@ -864,6 +864,23 @@ hours_read() {
     return 0
 }
 
+hours_read_cell() {
+    # hours_read_cell -> the one-line reading a caller prints, from what the
+    # last hours_read set. A figure the pane drew this run stands alone, while
+    # a ledger line carries its age and the source it was drawn from: one
+    # pane's own drawing of a refused launch is not the account's daily pool,
+    # and a bare `0/21 age=1d` reads as one (#393). Empty when hours_read found
+    # nothing.
+    [ -n "${HOURS_VALUE:-}" ] || return 0
+    if [ "${HOURS_FRESH:-0}" = 1 ]; then
+        printf '%s' "$HOURS_VALUE"
+    else
+        printf '%s age=%s' "$HOURS_VALUE" \
+            "$(hours_age_label "${HOURS_AGE:-0}")"
+        [ -z "${HOURS_SOURCE:-}" ] || printf ' source=%s' "$HOURS_SOURCE"
+    fi
+}
+
 hours_note() {
     # hours_note SESSION PANE -> 0 when the pane's own fraction was appended
     # to the ledger, 1 when the pane draws none. The launch path is the one

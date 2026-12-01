@@ -938,8 +938,11 @@ open PR for the branch. A run launched with `--model` also prints
 `model=<name> hours=<free|Nx|paid|daily>`, the choice `start` recorded, and
 omits the line when the run chose none. It also prints `hours=N/M`, the account usage the TUI
 draws, from a live pane when there is one. When the pane carries no fraction,
-the last line of `.supervisor-hours` is used and labelled `age=47m`; a repo
-with no history prints `hours=-` instead of dressing a guess as a reading.
+the last line of `.supervisor-hours` is used and labelled `age=47m
+source=panel|footer|account`: a ledger reading is one session's observation,
+not the account's daily pool, so it is never printed as a bare figure a live
+read would be. A repo with no history prints `hours=-` instead of dressing a
+guess as a reading.
 `--window N` sets the scrollback the classifier reads (default 40) and
 `--explain` adds the decision trail described in
 [machine-readable output](docs/machine-readable-output.md). `--source` selects
@@ -1045,8 +1048,10 @@ column (`Name (free)`, `Name (2x)`, `Name (paid)`, `Name (daily)` or `-` for a
 run that chose none), the WAKE column (`acquired`, `unavailable`, `failed` or
 `-` for a run that did not ask for the lock), the WARM column (`yes
 until=<hour.ends_at>` for a live hold, `no` otherwise) and the HOURS column
-(`N/M` for a reading made this run, `N/M age=47m` for the `.supervisor-hours`
-ledger, `-` with neither). CHECK is the result check (#310): a `done` names a
+(`N/M` for a reading made this run, `N/M age=47m source=panel|footer|account`
+for the `.supervisor-hours` ledger, `-` with neither: the source is named
+exactly when the reading came from the ledger, so one pane's own drawing of a
+refused launch is not read as the account's budget). CHECK is the result check (#310): a `done` names a
 commit that must exist, be an ancestor of the branch tip and not be the branch
 point it left its base, so the row reads `ok`, `no-commit`,
 `commit-not-on-branch` or `commit-is-base`; every other state leaves `-`, and

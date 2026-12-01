@@ -581,7 +581,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       the run was launched with, absent when it chose none. hours=N/M is
       this run's reading of the account usage;
       when the pane carries none, the last ledger line is shown with its age
-      (hours=N/M age=47m), and no history at all is hours=-.
+      and the source it came from (hours=N/M age=47m source=footer), and no
+      history at all is hours=-.
       hour=active|expired|unknown is the paid hour the session bought at its
       first message, and reuse=yes|no|unknown is that window as a verdict for
       /new: yes while it is open (remaining=1234s), no with reason=expired
@@ -639,7 +640,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       the branch, the open PR, the model the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
       warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
-      hours reading (N/M for a live read, N/M age=47m for the
+      hours reading (N/M for a live read, N/M age=47m source=footer for the
       .supervisor-hours ledger, - when there is neither).
       A worktree the watcher stopped on its idle window, with no result file
       and uncommitted work, reads `stalled` rather than `done` or `stopped`:

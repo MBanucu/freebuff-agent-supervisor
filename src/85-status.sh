@@ -448,18 +448,16 @@ status() {
     fi
 
     # The hours reading is the live pane when it carries one, otherwise the
-    # ledger's last line with its age. A live read is what this run observed;
-    # a cached one is never printed without that age (#108).
+    # ledger's last line with its age and the source it came from. A live read
+    # is what this run observed; a cached one is never printed without that
+    # age, and a pane's own drawing is never printed as the account's pool
+    # (#108, #393).
     if hours_read "$session" "$pane"; then
-        if [ "$HOURS_FRESH" = 1 ]; then
-            hours="hours=$HOURS_VALUE"
-        else
-            hours="hours=$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
-            # A figure from before the window moved is named, not printed as
-            # the budget there is (#384).
-            if [ "${HOURS_STALE:-0}" = 1 ]; then
-                hours+=" stale=yes"
-            fi
+        hours="hours=$(hours_read_cell)"
+        # A figure from before the window moved is named, not printed as
+        # the budget there is (#384).
+        if [ "${HOURS_FRESH:-0}" != 1 ] && [ "${HOURS_STALE:-0}" = 1 ]; then
+            hours+=" stale=yes"
         fi
     else
         hours='hours=-'

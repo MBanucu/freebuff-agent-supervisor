@@ -302,6 +302,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The HOURS cell and `status` name the source of a ledger reading (#393):
+  `hours=0/21 age=1d source=footer` instead of a bare `0/21 age=1d`, so one
+  pane's own drawing of a refused launch no longer reads as the account having
+  no hours left. A reading made from a live pane this run is still printed
+  without a source, `source=account` keeps the account's figure when that is
+  what the ledger holds, and `stale=yes` keeps its #384 meaning.
+
 - One vendor strike no longer becomes a streak (#388): the refusal was visible
   in `session_state=refused` but nothing acted on it, so the next issue was
   dispatched into the same automated-use detector. `.supervisor-strike` is one

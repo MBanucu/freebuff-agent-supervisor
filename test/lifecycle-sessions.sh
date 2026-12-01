@@ -141,18 +141,27 @@ check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $3 }')" = -
 check test "$(printf '%s\n' "$out" | awk '$1 == "ghost" { print $3 }')" != -
 check contains "$out" 'sessions=2 running=2 worktrees=1 orphans=1'
 
-# the HOURS column: a live reading, then the ledger with its age, then - (#108)
+# the HOURS column: a live reading, then the ledger with its age and source,
+# then - (#108, #393)
 check contains "$out" 'HOURS'
 rm -f "$REPO/.supervisor-hours"
 fake_session test-999 "$HOURS_FOOTER_PANE"
 out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $NF }')" = 3/4
+# A reading made from the pane this run gives no source, because it is not a
+# cached observation of some other moment.
+check test -z "$(printf '%s\n' "$out" | grep -F 'source=' || true)"
 printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
     "$(($(date +%s) - 2820))" >"$REPO/.supervisor-hours"
 fake_clear
 out=$("$TOOL" --root "$REPO" sessions --no-gh)
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-1) }')" = 1/2
-check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $NF }')" = age=47m
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-2), $(NF-1), $NF }')" = '1/2 age=47m source=panel'
+# An account line in the ledger is the account's own figure, labelled with the
+# source the ledger recorded.
+printf 'ts=%s hours=21/21 source=account session=-\n' \
+    "$(($(date +%s) - 120))" >"$REPO/.supervisor-hours"
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $(NF-2), $(NF-1), $NF }')" = '21/21 age=2m source=account'
 rm -f "$REPO/.supervisor-hours"
 # restore the inventory the next checks read
 fake_session test-999 "$IDLE_PANE"
