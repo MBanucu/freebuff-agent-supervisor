@@ -127,6 +127,9 @@ check contains "$(cat "$WT/.task.md")" 'issue #999'
 check contains "$(cat "$WT/.task.md")" 'test/999'
 check contains "$(cat "$WT/.task.md")" '.agent-result'
 check contains "$(cat "$WT/.task.md")" 'state=blocked'
+# The closing keyword is what closes the issue on merge (#420): a brief that
+# only links the issue leaves it open, and a wave re-dispatches it as undone.
+check contains "$(cat "$WT/.task.md")" 'Closes #999'
 check test -f "$WT/local.properties"
 check contains "$(cat "$WT/local.properties")" "sdk.dir=$TMP/sdk"
 check test "$(git -C "$WT" branch --show-current)" = test/999

@@ -44,8 +44,10 @@ of saturating the machine. Report exactly what was run, and where.
 ## Finish
 
 Commit with a conventional message, push \`$branch\`, and open a PR against
-\`$pr_base\` with \`gh pr create\`. The PR body must link #$issue and list what
-was tested. Report the PR URL, branch, commit and tests in your final message.
+\`$pr_base\` with \`gh pr create\`. The PR body must end with \`Closes #$issue\`
+and list what was tested: that line is what closes the issue when the PR is
+merged, and an issue left open reads as work still to do. Report the PR URL,
+branch, commit and tests in your final message.
 
 Then read the PR's checks with \`gh pr checks NAME --watch\` before you write
 the result: a green run is \`checks=pass\`, a failed job is \`checks=fail\` with
