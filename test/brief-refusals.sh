@@ -265,7 +265,7 @@ check test ! -e "$REPO/.worktrees/slot-3"
 check test ! -s "$FAKE_DIR/sent"
 strike_ready
 if launch_brief test-strike-slot 1022 --slot 3 --force \
-    --submit-timeout 5 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+    --submit-timeout 5 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/start.out")" 'assigned=slot-3 task=test-strike-slot issue=1022'
 check grep -qF 'Issue #1022' "$FAKE_DIR/sent"
@@ -282,7 +282,7 @@ check contains "$(cat "$TMP/start.out")" 'strike=1 today'
 check test ! -s "$FAKE_DIR/sent"
 strike_ready
 if "$TOOL" --root "$REPO" start --reuse test-refuse-next --issue 1010 \
-    --branch test/test-refuse-next --force --submit-timeout 5 --poll 0.5 \
+    --branch test/test-refuse-next --force --submit-timeout 5 --ready-poll 0.5 \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/start.out")" 'reuse=fb-test-refuse-next'
@@ -324,7 +324,7 @@ check test ! -s "$FAKE_DIR/sent"
 check test -z "$(grep 'resume=start' "$RESUME_WT/.supervisor.log" || true)"
 strike_ready
 if "$TOOL" --root "$REPO" resume test-refuse-turn --assume-hour --force \
-    --submit-timeout 5 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+    --submit-timeout 5 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/start.out")" 'resumed=yes'
 check test -s "$FAKE_DIR/sent"
