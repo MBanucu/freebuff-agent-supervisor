@@ -1596,5 +1596,66 @@ then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/pr-merged.out")" 'takes no NAME'
 
+# ---- a conflicting PR is named instead of waited on (#406) ----
+# GitHub creates no pull_request run for a PR whose merge commit it cannot
+# build, so `gh pr checks` answers "no checks reported" and exits 0 forever.
+# The merge state comes back with the `gh pr list` the table already pays for:
+# CHECK names the conflict, and an UNKNOWN state (GitHub still computing) is
+# not a conflict and keeps reading `-`.
+CX="$MREPO/.worktrees/conflict-x"
+git -C "$MREPO" worktree add -q "$CX" -b issue/406-x
+printf 'conflict\n' >"$CX/x.txt"
+git -C "$CX" add x.txt
+git -C "$CX" commit -qm 'feat: conflicting work'
+CY="$MREPO/.worktrees/conflict-y"
+git -C "$MREPO" worktree add -q "$CY" -b issue/406-y
+printf 'unknown\n' >"$CY/y.txt"
+git -C "$CY" add y.txt
+git -C "$CY" commit -qm 'feat: uncomputed work'
+
+# gh's own shape: head, number, url, state, title, mergeable, mergeStateStatus.
+printf 'issue/406-x\t406\thttps://example.test/pr/406\tOPEN\tfeat: conflicting work (#406)\tCONFLICTING\tDIRTY\nissue/406-y\t407\thttps://example.test/pr/407\tOPEN\tfeat: uncomputed work (#406)\tUNKNOWN\tUNKNOWN\nissue/398-b\t402\thttps://example.test/pr/402\tOPEN\tfeat: open work (#398)\tMERGEABLE\tCLEAN\n' \
+    >"$FAKE_GH_PR_LIST"
+fake_session conflict-x "$BUSY_PANE"
+fake_add_session conflict-y
+
+# One `gh pr list` answers every row: the merge state asks for no second call.
+: >"$GH_LOG"
+out=$("$TOOL" --root "$MREPO" sessions)
+check test "$(grep -c 'pr list' "$GH_LOG")" -eq 1
+check test "$(printf '%s\n' "$out" | awk '$1 == "conflict-x" { print $7 }')" = conflict
+check test "$(printf '%s\n' "$out" | awk '$1 == "conflict-y" { print $7 }')" = -
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-b" { print $7 }')" = -
+
+out=$("$TOOL" --root "$MREPO" sessions --json)
+check json_ok "$out"
+check contains "$out" '"pr_mergeable": "conflicting"'
+check contains "$out" '"pr_mergeable": null'
+check contains "$out" '"pr_state": "open"'
+
+# status names the merge state beside the PR line and in --json; the row's
+# own state is untouched, because a conflict is a thing to rebase, not an end.
+out=$("$TOOL" --root "$MREPO" status conflict-x)
+check contains "$out" 'pr=#406 https://example.test/pr/406 feat: conflicting work (#406)'
+check contains "$out" 'pr_state=open'
+check contains "$out" 'pr_mergeable=conflicting'
+# The state is the agent's result, not the PR's: a conflict changes no state.
+check contains "$out" 'state=unknown'
+out=$("$TOOL" --root "$MREPO" status --json conflict-x)
+check json_ok "$out"
+check contains "$out" '"pr_mergeable": "conflicting"'
+check contains "$out" '"pr_state": "open"'
+out=$("$TOOL" --root "$MREPO" status conflict-y)
+check test -z "$(printf '%s\n' "$out" | grep '^pr_mergeable=' || true)"
+out=$("$TOOL" --root "$MREPO" status --json conflict-y)
+check contains "$out" '"pr_mergeable": null'
+
+# --no-gh leaves the field empty rather than guessing a merge state it never
+# read, the same way it leaves the PR column empty.
+out=$("$TOOL" --root "$MREPO" sessions --no-gh --json)
+check contains "$out" '"pr_mergeable": null'
+out=$("$TOOL" --root "$MREPO" status --no-gh conflict-x)
+check test -z "$(printf '%s\n' "$out" | grep '^pr_mergeable=' || true)"
+
 : >"$FAKE_GH_PR_LIST"
 fake_clear

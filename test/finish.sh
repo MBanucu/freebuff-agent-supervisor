@@ -661,6 +661,33 @@ check contains "$out" 'land=no reason=checks'
 check test "$(cat "$FAKE_GH_CHECKS_LEFT")" -lt 99
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
+# ---- land: a conflicting PR is refused before the checks loop (#406) ----
+
+# GitHub creates no pull_request run for a PR whose merge commit it cannot
+# build, so `gh pr checks` would answer "no checks reported" until --wait
+# expired. The merge state is read with the `pr view` land already makes, and
+# the refusal is named on the first poll, with no `pr checks` call at all.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'false\tDIRTY\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_run t178-finish --wait 30
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=conflict'
+check contains "$out" 'pr=7'
+check test -z "$(grep 'pr checks' "$GH_LOG" || true)"
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# CONFLICTING is the same PR named the other way the API answers it.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'false\tCONFLICTING\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_run t178-finish --wait 30
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=conflict'
+check test -z "$(grep 'pr checks' "$GH_LOG" || true)"
+
 # ---- land: a failing check refuses with the count ----
 
 land_setup

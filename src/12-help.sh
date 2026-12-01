@@ -561,7 +561,12 @@ HELP
       A PR that already merged ends the run (#398): state reads done the way
       `sessions` reads it, and pr_state=merged names the evidence beside the
       PR line. A closed, unmerged PR prints pr_state=closed and changes
-      nothing else. The newest PR is read with `--state all`, so a merged one
+      nothing else. A PR whose merge state GitHub answers CONFLICTING or
+      DIRTY prints pr_mergeable=conflicting beside the PR line and carries
+      `pr_mergeable` in --json: no pull_request run is created for it, so
+      waiting on its checks waits forever. An UNKNOWN merge state prints
+      nothing, and --no-gh leaves the field null. The newest PR is read with
+      `--state all`, so a merged one
       no longer reads as `pr=none`; --no-gh still answers pr_state=merged from
       the local ancestry, a branch tip already in origin/<base> that moved
       past the point its worktree was created at.
@@ -592,10 +597,10 @@ HELP
   spawn-freebuff-agent sessions [--no-gh] [--json | --json-lines]
                                 [--phases 1,2,3] [--source S]
       One table over every fb-* session and every worktree: live state, idle
-      time, attached autostop watcher, whether a worktree exists, the result
-      state, what that result claims (CHECK: `ok`, `no-commit`,
+      time, attached autostop watcher, whether a worktree exists,       the result state, what that result claims (CHECK: `ok`, `no-commit`,
       `commit-not-on-branch`, `commit-is-base`, `no-own-commits` or
-      `commit-already-merged` for a `done`, `-` otherwise),
+      `commit-already-merged` for a `done`, `conflict` for an open PR whose
+      merge state GitHub answers CONFLICTING or DIRTY, `-` otherwise),
       the branch, the branch's newest PR (open, merged or closed), the model
       the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
@@ -621,7 +626,12 @@ HELP
       state comes back with the `gh pr list` the row already paid for, and
       --no-gh falls back to the local answer: a branch tip already in
       origin/<base> that has moved past the point its worktree was created
-      at, so a branch merely behind main is not called merged. --json also
+      at, so a branch merely behind main is not called merged. A PR GitHub
+      cannot build a merge commit for never gets a pull_request run, so its
+      checks never start; the merge state rides in the same `gh pr list`,
+      CHECK names `conflict`, and --json carries `pr_mergeable`. An UNKNOWN
+      merge state is GitHub still computing and prints nothing, and --no-gh
+      leaves `pr_mergeable` null instead of guessing. --json also
       carries each row's `hour`
       object, the paid-hour window with its state and source; the table keeps
       its width and does not gain an HOUR column. The last line counts `finished=`
@@ -1136,7 +1146,10 @@ HELP
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
       `checks-failed`, `checks-pending`, `conflict`, `push`, `merge`) and
-      `pr=N`. A failure after the merge is `land=partial` with the step that
+      `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is refused as
+      `reason=conflict` before the checks loop: GitHub creates no
+      pull_request run for it, so waiting would never end. A failure after
+      the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
       --wait SECONDS  how long to wait for pending checks (default: 1800)
       --base REF      the ref to replay onto (default: the brief's base, main)

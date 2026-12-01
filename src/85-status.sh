@@ -187,7 +187,7 @@ status() {
     local result_pr="" result_commit="" result_tests="" result_checks=""
     local result_check_job="" prs="" pr_json=null
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
-    local pr_state="" pr_asked=0 slug=""
+    local pr_state="" pr_asked=0 slug="" pr_mergeable=""
     local check_val="" check_reason=""
     local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
@@ -257,6 +257,7 @@ status() {
             pr_asked=1
             pr_state_gh "$branch"
             pr_state=$PR_STATE
+            pr_mergeable=$PR_MERGEABLE
             if [ -n "$PR_NUMBER" ]; then
                 prs="pr=#$PR_NUMBER $PR_URL $PR_TITLE"
                 pr_json=$(pr_json_array "$prs")
@@ -575,6 +576,14 @@ status() {
     if [ "$json" = 0 ] && [ -n "$pr_state" ]; then
         printf 'pr_state=%s\n' "$pr_state"
     fi
+    # A PR GitHub cannot build a merge commit for (#406) prints its merge
+    # state beside the PR line: no pull_request run is created for it, so
+    # `gh pr checks` would answer "no checks reported" forever. UNKNOWN is
+    # GitHub still computing the merge, which is not a conflict and prints
+    # nothing, and --no-gh leaves the field empty rather than guessing.
+    if [ "$json" = 0 ] && [ -n "$pr_mergeable" ]; then
+        printf 'pr_mergeable=%s\n' "$pr_mergeable"
+    fi
 
     if [ "$json" = 0 ]; then
         # --explain already dumped the classified window, so the tail is not
@@ -654,6 +663,7 @@ status() {
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
     printf '  "pr_state": %s,\n' "$(json_nullable_str "$pr_state")"
+    printf '  "pr_mergeable": %s,\n' "$(json_nullable_str "$pr_mergeable")"
     printf '  "evidence": {\n'
     printf '    "source": %s,\n' "$(json_nullable_str "$ev_source")"
     printf '    "rule": %s,\n' "$(json_nullable_str "$ev_rule")"

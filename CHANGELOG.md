@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A PR GitHub cannot build a merge commit for is named instead of waited on
+  (#406). No `pull_request` workflow is created for such a PR, so
+  `gh pr checks` answers "no checks reported" and exits 0 forever; the merge
+  state now comes back with the `gh pr list` the row already pays for.
+  `sessions` reads CHECK `conflict` for an open `CONFLICTING`/`DIRTY` PR and
+  `--json` carries `pr_mergeable`, `status` prints `pr_mergeable=conflicting`
+  beside the PR line and in `--json`, and `land` refuses with
+  `reason=conflict` before its checks loop instead of after the `--wait`
+  deadline. An `UNKNOWN` merge state is GitHub still computing, not a
+  conflict, and prints nothing; `--no-gh` leaves the field null.
+
 - `spawn-freebuff-agent help <Tab>` lists the help topics, so the per-command
   sections are reachable from the shell without reading the index first
   (#414). The topics are one `value|topic` row beside the command rows in the

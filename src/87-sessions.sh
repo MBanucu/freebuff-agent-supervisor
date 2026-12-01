@@ -904,6 +904,21 @@ pr_state_name() {
     esac
 }
 
+pr_mergeable_name() {
+    # pr_mergeable_name MERGEABLE MERGE_STATE -> `conflicting` when GitHub
+    # cannot build the PR's merge commit, and nothing otherwise (#406). The
+    # API says it twice: `mergeable` answers CONFLICTING, and
+    # `mergeStateStatus` answers DIRTY for the same PR. UNKNOWN is GitHub
+    # still computing the merge, which is not a conflict: a row that named it
+    # would refuse a rebase that may not be needed, so it says nothing.
+    case "${1:-}" in
+        CONFLICTING|conflicting) printf 'conflicting'; return 0 ;;
+    esac
+    case "${2:-}" in
+        DIRTY|dirty) printf 'conflicting' ;;
+    esac
+}
+
 pr_merged_local() {
     # pr_merged_local WORKTREE BASE -> 0 when the branch tip is already in
     # origin/BASE and the branch has moved past the point the worktree was
@@ -944,27 +959,30 @@ pr_merged_local() {
 
 pr_state_gh() {
     # pr_state_gh BRANCH -> PR_STATE (open, merged or closed) for the newest
-    # PR whose head is BRANCH, with PR_NUMBER, PR_URL and PR_TITLE beside it;
-    # all four empty when gh cannot answer or the branch has no PR. One `gh pr
-    # list --state all` is the read the row already paid for, and the states
-    # `--state open` used to hide are exactly the ones that say a run is over
-    # (#398). A stub that ignores --head answers every branch, so the branch
-    # gh filters on is filtered here too: the wrong PR never labels a row.
-    local branch=${1-} slug line head number url state title
+    # PR whose head is BRANCH, with PR_NUMBER, PR_URL, PR_TITLE and
+    # PR_MERGEABLE beside it; all five empty when gh cannot answer or the
+    # branch has no PR. One `gh pr list --state all` is the read the row
+    # already paid for, and the states `--state open` used to hide are exactly
+    # the ones that say a run is over (#398). The merge state rides in that
+    # same read (#406), so a conflicting PR costs no second call. A stub that
+    # ignores --head answers every branch, so the branch gh filters on is
+    # filtered here too: the wrong PR never labels a row.
+    local branch=${1-} slug line head number url state title mergeable merge_state
     PR_STATE=''
     PR_NUMBER=''
     PR_URL=''
     PR_TITLE=''
+    PR_MERGEABLE=''
     [ -n "$branch" ] || return 0
     case "$branch" in '-'|'?'|HEAD) return 0 ;; esac
     slug=$(repo_slug || true)
     [ -n "$slug" ] || return 0
     command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
     line=$("${GH_BIN:-gh}" pr list -R "$slug" --head "$branch" --state all \
-        --limit 20 --json headRefName,number,url,state,title \
-        --jq '(.[0] // empty) | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)"' \
+        --limit 20 --json headRefName,number,url,state,title,mergeable,mergeStateStatus \
+        --jq '(.[0] // empty) | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)\t\(.mergeable)\t\(.mergeStateStatus)"' \
         2>/dev/null || true)
-    while IFS=$'\t' read -r head number url state title; do
+    while IFS=$'\t' read -r head number url state title mergeable merge_state; do
         [ "$head" = "$branch" ] || continue
         case "$number" in ''|*[!0-9]*) continue ;; esac
         state=$(pr_state_name "$state")
@@ -973,6 +991,7 @@ pr_state_gh() {
         PR_NUMBER=$number
         PR_URL=$url
         PR_TITLE=$title
+        PR_MERGEABLE=$(pr_mergeable_name "$mergeable" "$merge_state")
         return 0
     done <<<"$line"
 }
@@ -988,7 +1007,8 @@ sessions() {
     # paints the rows before the slow reads finish (#240).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
     local name wt tree worktree running state idle activity now idle_secs pid
-    local watcher wake_lock result branch pr pr_state prs="" slug="" tmux total=0 live=0 trees=0
+    local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
+    local prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
     local check_state check_job
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
@@ -998,7 +1018,7 @@ sessions() {
     local j_name j_source j_worktree j_result j_checks j_job j_task j_gen
     local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
     local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
-    local j_verdict j_reason j_pr j_prstate j_result b
+    local j_verdict j_reason j_pr j_prstate j_prmerge j_result b
     local j_root='null' j_root_behind='null'
     local root='' root_word='' root_behind='' root_known=0
     local -A live_set=()
@@ -1101,9 +1121,12 @@ sessions() {
             # Every state, not only the open ones (#398): a merged PR is
             # what says the run is over, and the row already pays for this
             # one read.
+            # The merge state rides in this same read (#406): a PR GitHub
+            # cannot build a merge commit for never gets a pull_request run,
+            # so the row names the conflict with no second call.
             prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state all \
-                --json headRefName,number,url,state,title \
-                --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)"' \
+                --json headRefName,number,url,state,title,mergeable,mergeStateStatus \
+                --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)\t\(.mergeable)\t\(.mergeStateStatus)"' \
                 2>/dev/null || true)
         fi
     fi
@@ -1126,7 +1149,11 @@ sessions() {
         idle_secs=""
         pr=""
         pr_state=""
+        pr_mergeable=""
+        mergeable=""
+        merge_state=""
         j_prstate=null
+        j_prmerge=null
         wake_lock=""
         pane=""
         hours=""
@@ -1466,11 +1493,29 @@ sessions() {
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 # The state comes back with the same read, so a merged or
-                # closed PR names itself on the row (#398).
-                read -r pr pr_state < <(printf '%s\n' "$prs" |
-                    awk -v b="$branch" '$1 == b { print $3, $4; exit }') || true
+                # closed PR names itself on the row (#398), and the merge
+                # state says whether GitHub can build it at all (#406). The
+                # fields are tab separated: a title carries spaces, so the
+                # split cannot be on whitespace.
+                read -r pr pr_state mergeable merge_state < <(printf '%s\n' "$prs" |
+                    awk -F'\t' -v b="$branch" -v OFS='\t' \
+                        '$1 == b { print $3, $4, $6, $7; exit }') || true
             fi
             pr_state=$(pr_state_name "$pr_state")
+            pr_mergeable=$(pr_mergeable_name "$mergeable" "$merge_state")
+            # A conflicting PR is a row that needs a human, not one to wait
+            # on: GitHub creates no pull_request run for a merge commit it
+            # cannot build, so `gh pr checks` answers "no checks reported"
+            # and exits 0 forever (#406). The CHECK column says so instead of
+            # leaving `-` beside a run that will never move.
+            if [ "$pr_state" = open ] && [ "$pr_mergeable" = conflicting ]; then
+                check_val=conflict
+                if [ "$json_lines" = 1 ]; then
+                    json_nullable_str_into j_verdict "$check_val"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
+                        "$j_name" "$j_verdict"
+                fi
+            fi
             # gh has no PR to read, so the branch tip's place in origin/<base>
             # is the local answer: --no-gh, a merged-and-deleted PR and a
             # branch with no PR at all all read the same way. Only a live row
@@ -1534,6 +1579,7 @@ sessions() {
             if [ "$json_lines" = 1 ]; then
                 json_nullable_str_into j_pr "$pr"
                 json_nullable_str_into j_prstate "$pr_state"
+                json_nullable_str_into j_prmerge "$pr_mergeable"
                 hour_window_json_into j_hour
                 # The root checkout is read once for the whole table, but the
                 # stream carries --json's fields per row, so it is patched
@@ -1546,6 +1592,8 @@ sessions() {
                     "$j_name" "$j_pr"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_state", "value": %s}\n' \
                     "$j_name" "$j_prstate"
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_mergeable", "value": %s}\n' \
+                    "$j_name" "$j_prmerge"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "hour", "value": %s}\n' \
                     "$j_name" "$j_hour"
             fi
@@ -1627,6 +1675,7 @@ sessions() {
             printf '    "branch": %s,\n' "$j_branch"
             printf '    "pr": %s,\n' "$j_pr"
             printf '    "pr_state": %s,\n' "$j_prstate"
+            printf '    "pr_mergeable": %s,\n' "$j_prmerge"
             printf '    "hours": {\n'
             printf '      "value": %s,\n' "$j_hours"
             printf '      "age_seconds": %s,\n' "$j_age"
