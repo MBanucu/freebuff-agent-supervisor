@@ -153,7 +153,7 @@ places:
    `flag_spec()` in `src/13-flags.sh`:
 
    ```text
-   flag|SECTION|--flag[:KIND|=KIND][+]|DEFAULT|LEAD
+   flag|SECTION|--flag[:KIND|=KIND][+]|DEFAULT|LABEL|LEAD
      the paragraph, two spaces in
    ```
 
@@ -162,7 +162,11 @@ places:
    vocabulary, and the indented lines are the entry's paragraph. That row is
    the one place a flag is spelled: completion renders its `flag|` rows from
    it, `help SECTION` renders its option line and paragraph from it, and
-   `help --json` emits it (#409). Then add the section's synopsis and prose to
+   `help --json` emits it (#409). `LABEL` is the argument word the manual and
+   `help --json` print beside the flag (`--claims PATHS`); `-` leaves it to the
+   kind, which is what a row wants unless the kind reads wrong there, because
+   a kind answers for completion first (#430). The section `*` holds the row
+   every section prints last, `--help`; it has no completion row. Then add the section's synopsis and prose to
    `help_block()` in `src/12-help.sh` as a `cat <<'HELP'` heredoc followed by
    `help_flags 'SECTION'`, a fresh command to `HELP_ORDER` and `HELP_NAMES`,
    and a group line in `usage()` naming the task the command serves. The
