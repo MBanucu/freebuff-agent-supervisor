@@ -250,7 +250,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--allow-host TEXT` | - | also accept this Host name, repeatable |
 | `--ttyd` | off | add a terminal link per session; GET /tty/<name> starts one loopback ttyd of `tmux attach -t fb-<name>` on demand and redirects to it. Read-only unless --interactive, which adds ttyd's -W. |
 | `--interactive` | off | let the browser type into the agent; refused with --read-only |
-| `--refresh N` | 0 | reload the page itself every N seconds |
+| `--refresh N` | 0 | reload /full, the frozen page, every N seconds (the progressive / patches itself and never reloads) |
 | `--session-refresh N` | 2 | reload GET /session/<name> every N seconds |
 | `--send-max N` | 2000 | longest text the Send form accepts (default 2000); a longer POST is 413 and types nothing |
 | `--help` | off | this text |

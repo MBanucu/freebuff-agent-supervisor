@@ -8,12 +8,18 @@ and the JSON API read the same source as the CLI. Standard library only
 (`http.server`), no third-party packages.
 
 Routes:
-  GET  /                       the page `gui --snapshot` writes
-  GET  /live                   the same cards from the phase-1 read, as the
-                               skeletons `gui --snapshot --progressive`
-                               leaves for a patch to fill; the one route with
-                               a script and a `script-src 'self'` policy
-  GET  /live.js                that route's patcher, from gui/live.js
+  GET  /                       the progressive page: the cards from the
+                               phase-1 read, as the skeletons
+                               `gui --snapshot --progressive` leaves for a
+                               patch to fill (#242, #442), and one of the
+                               two routes with a script and a
+                               `script-src 'self'` policy
+  GET  /full                   the frozen page `gui --snapshot` writes: one
+                               full `sessions` read, the action forms and
+                               the gc report, with no script
+  GET  /live                   the progressive page, kept as an alias
+  GET  /live.js                the patcher both progressive routes carry,
+                               from gui/live.js
   GET  /api/live               the phase-2/3 patches as a stream of ndjson
                                lines, one per field as the CLI reads it
   GET  /api/sessions           `sessions --json`, verbatim
@@ -40,9 +46,11 @@ needs no nonce, which is why curl and the CLI keep working, and
 
 The page is a snapshot: its header carries the UTC time its data was
 captured and how old that data was at render, and a Refresh link that
-reloads `/` through the cookie. `--refresh N` (default 0, off, at least 5 s)
-also emits a meta refresh for a kiosk view; the same tag is emitted in
-read-only mode, where no form can lose text to the reload.
+reloads the page it is on through the cookie. `--refresh N` (default 0, off,
+at least 5 s) also emits a meta refresh on `/full`, the frozen page, for a
+kiosk view; `/` patches itself and carries no reload tag, which `gui
+--serve` says at startup. The same tag is emitted in read-only mode, where
+no form can lose text to the reload.
 
 The live view (`GET /session/N`) is one `tmux capture-pane`: 64-131 ms
 measured on the phone, against 140 s for `sessions` with four agents live,
@@ -56,20 +64,30 @@ view rendered, or its result file's evidence, and a `session ended` banner:
 no refresh tag and no forms, because there is nothing left to reload or act
 on (#249).
 
-The live page (`GET /live`, #242) is the progressive half of the dashboard:
-`/` is one `sessions` read over every worktree, and on a phone that is 95 s,
-so `/live` paints from `sessions --json-lines --phases 1` (files only, no
-git, gh or tmux) through `gui --snapshot --progressive`, which leaves every
-slow value as an empty cell carrying `data-field="NAME:FIELD"`. The page
-carries one `<script src="/live.js"></script>`, and `GET /api/live` runs
-`--phases 2,3` and writes each line to the response as it arrives, so the
-cells fill in place and nothing is collected first. Both reads are bounded by
+`GET /` is the progressive page (#242, #442). The dashboard was one
+`sessions` read over every worktree, and on a phone that measured minutes, so
+the route a reader lands on paints from `sessions --json-lines --phases 1`
+(files only, no git, gh or tmux) through `gui --snapshot --progressive`,
+which leaves every slow value as an empty cell carrying
+`data-field="NAME:FIELD"`. The page carries one
+`<script src="/live.js"></script>`, and `GET /api/live` runs `--phases 2,3`
+and writes each line to the response as it arrives, so the cells fill in
+place and nothing is collected first. Both reads are bounded by
 RENDER_TIMEOUT: they are inventory reads, not actions. A stream that overruns
 its bound is killed and ends with one `{"type": "error"}` line the script
-can show, because the headers are already sent. No state lives here: `/live`
-is a GET, so `--read-only` and the nonce rules on the forms are unchanged,
-and every other route — `/` included — keeps the strict policy below without
-`script-src` and serves no script.
+can show, because the headers are already sent. `GET /live` is the same page
+under its old name, so a link or a doc written before #442 still opens the
+patched dashboard.
+
+The frozen page is `GET /full` (#442): one full `sessions` read, the action
+forms, `?gc=<key>` and `--refresh`. It is what `/` used to serve, what
+`gui --snapshot` writes as a file, and what a reader asks for when the whole
+picture in one body is worth the wait. The two pages name each other in the
+header — `frozen copy` from `/`, `live` from `/full` — and only `/full`
+reloads itself: `/` patches in place, so a meta reload would restart its
+stream. No state lives here: both are GETs, so `--read-only` and the nonce
+rules on the forms are unchanged, and `/full` keeps the strict policy below
+without `script-src` and serves no script.
 
 Auth: every request needs the token, compared in constant time. It is
 accepted as `Authorization: Bearer ...`, as the `fb_token` cookie, or as
@@ -207,7 +225,8 @@ SEND_INTERVAL = _send_interval()
 RENDER_TIMEOUT = _render_timeout()
 TRUTHY = ("1", "true", "yes", "on")
 # Constant strings, set on every response: the page has inline CSS and, on
-# every route but /live, no script, so it needs no allowance beyond style-src.
+# every route but `/` and `/live`, no script, so it needs no allowance beyond
+# style-src.
 # `frame-ancestors` and `form-action` are ignored in a `<meta>` CSP, which is
 # why the server sends the policy as a header and `gui --snapshot` keeps its
 # narrower meta for a file:// snapshot. connect-src 'self' stays for Chrome
@@ -218,11 +237,18 @@ CSP_BASE = (
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
     "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; "
     "base-uri 'none'")
-# /live is the one route that carries a script (#242): the patcher next to
-# this file, from this server's own origin and nowhere else. `'self'` is the
-# same origin the cookie is scoped to, so a foreign page cannot load it and
-# the page still has no inline script and no eval.
+# The progressive page is the one that carries a script (#242): the patcher
+# next to this file, from this server's own origin and nowhere else, and both
+# of its routes get the allowance (#442). `'self'` is the same origin the
+# cookie is scoped to, so a foreign page cannot load it and the page still has
+# no inline script and no eval.
 CSP_LIVE = CSP_BASE + "; script-src 'self'"
+# The dashboard's two routes (#442): `/` is the progressive page a reader
+# lands on and `/live` is its old name, kept so a link written before the
+# rename still opens the patched page. Only these carry the script and its
+# allowance; `/full`, the frozen page, carries neither.
+PROGRESSIVE_PATHS = ("/", "/live")
+FULL_PATH = "/full"
 SECURITY_HEADERS = (
     ("Content-Security-Policy", CSP_BASE),
     ("X-Content-Type-Options", "nosniff"),
@@ -252,9 +278,19 @@ STYLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # answered 500 with this path in it, never as an empty 200: a page whose
 # script silently did not load would stay a skeleton with a clean console.
 LIVE_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live.js")
-# The one tag /live adds to the rendered page; the renderer stays script-free,
-# so a `gui --snapshot` file keeps the bytes it always had.
+# The one tag the progressive page adds to the rendered page; the renderer
+# stays script-free, so a `gui --snapshot` file keeps the bytes it always had.
 LIVE_TAG = b'<script src="/live.js"></script>\n'
+# `/` and `/full` are one renderer (#442) — the renderer also writes a file
+# beside no server, so it knows no route. The server inserts the way to the
+# other copy after the page's `<h1>` and, on the frozen page, points the
+# Refresh link at itself instead of at `/`. Both literals come from
+# `snapshot_html`; a missing anchor is a 500 rather than a page that silently
+# has no way back.
+HEAD_ANCHOR = b"<h1>freebuff agents</h1>\n"
+REFRESH_LINK = b'<a href="/">Refresh</a>'
+LIVE_NAV = b'<p class="nav"><a href="/full">frozen copy</a></p>\n'
+FROZEN_NAV = b'<p class="nav"><a href="/">live</a></p>\n'
 # One JSON object per line, flushed as it arrives: the page fills a cell
 # without waiting for the last slow field.
 NDJSON = "application/x-ndjson"
@@ -687,8 +723,9 @@ class Handler(BaseHTTPRequestHandler):
     # The body is read at most once: a form POST and a JSON body both go
     # through it, and the stream cannot be rewound.
     _body_cache = None
-    # The CSP this request answered with: None is the strict dashboard policy,
-    # and only `/live` sets the one with `script-src 'self'` (#242).
+    # The CSP this request answered with: None is the strict policy every
+    # page but the progressive one gets, and only `/` and `/live` set the one
+    # with `script-src 'self'` (#242, #442).
     _csp = None
 
     # ---- transport helpers ------------------------------------------------
@@ -699,7 +736,8 @@ class Handler(BaseHTTPRequestHandler):
         Placed here rather than in `_send` so the error paths this handler
         does not build (a malformed request line answered by the base class)
         carry them too, and so a new `_send` caller cannot forget one. The
-        policy is per request: only `/live` swaps in the script allowance.
+        policy is per request: only the progressive page swaps in the script
+        allowance.
         """
         for key, value in SECURITY_HEADERS:
             if key == "Content-Security-Policy" and self._csp is not None:
@@ -813,14 +851,14 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def _handle(self, method):
-        # The script allowance belongs to the one route that serves a script,
-        # so it is decided from the path before any route runs, and reset on
+        # The script allowance belongs to the routes that serve a script, so
+        # it is decided from the path before any route runs, and reset on
         # every request because one handler instance can answer more than one.
         try:
             path = urlsplit(self.path).path
         except ValueError:
             path = ""
-        self._csp = CSP_LIVE if path == "/live" else None
+        self._csp = CSP_LIVE if path in PROGRESSIVE_PATHS else None
         try:
             self._route(method)
         except subprocess.TimeoutExpired as exc:
@@ -916,13 +954,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "GET":
             if not segments:
-                # The gc report from a redirect is taken once, so a refresh
-                # shows the plain dashboard instead of replaying it.
+                # `/` is the progressive page (#442): first paint from the
+                # phase-1 read, then one patch per slow field. It is the URL
+                # `gui --serve` prints, so the cheap read is the one a reader
+                # waits for.
+                return self._live(extra)
+            # The frozen page (#442): one full `sessions` read, the forms and
+            # the gc report, which is what `/` used to serve. The report from
+            # a redirect is taken once, so a refresh shows the plain page
+            # instead of replaying it.
+            if segments == ["full"]:
                 key = (query.get("gc") or [""])[0]
                 return self._dashboard(
                     extra, self.server.take_flash(key) if key else "")
-            # The progressive half (#242): the skeleton painted from the
-            # phase-1 read, its patcher, and the stream of slow fields.
+            # The progressive page under its old name (#242), so a link and
+            # the docs written before #442 keep working.
             if segments == ["live"]:
                 return self._live(extra)
             if segments == ["live.js"]:
@@ -1421,7 +1467,9 @@ class Handler(BaseHTTPRequestHandler):
             if flash:
                 key = self.server.remember_flash(
                     result.stdout.decode("utf-8", "replace"))
-                self._redirect("/?gc=" + key, extra)
+                # The report belongs to the page that carries the gc form
+                # (#442): `/full`, not the patched `/`.
+                self._redirect(FULL_PATH + "?gc=" + key, extra)
                 return
             if form:
                 self._redirect("/", extra)
@@ -1595,26 +1643,41 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, "text/javascript; charset=utf-8", extra)
 
     def _dashboard(self, extra, flash_text=""):
-        # Reuse the snapshot renderer instead of keeping a second markup: the
-        # page the browser gets is the markup `gui --snapshot` writes, plus the
-        # per-tile live-view links a file has nowhere to point at (#248).
-        return self._render(extra, flash_text=flash_text)
+        """GET /full: the frozen page `gui --snapshot` writes (#442).
+
+        One full `sessions` read, with the action forms and the gc report: the
+        page `/` served before it became the progressive one, kept because
+        `--snapshot` writes the same markup, the curl checks read it and a
+        reader may want the whole picture in one body. It carries the link
+        back to the progressive page and its own Refresh link, so a reload
+        stays frozen. Reuse the snapshot renderer instead of keeping a second
+        markup: the page the browser gets is the markup `gui --snapshot`
+        writes, plus the per-tile live-view links a file has nowhere to point
+        at (#248).
+        """
+        return self._render(extra, flash_text=flash_text,
+                            nav=FROZEN_NAV, refresh_href=FULL_PATH)
 
     def _live(self, extra):
-        """GET /live: the cards from the phase-1 read (#242).
+        """The progressive page, at `/` and its `/live` alias (#242, #442).
 
         The renderer paints one card per session from `sessions --json-lines
         --phases 1` and leaves every slow value as an empty cell carrying
         `data-field="NAME:FIELD"`; this route adds the one script tag that
-        fills them from /api/live, and nothing else about the page changes.
+        fills them from /api/live and the link to the frozen copy, and
+        nothing else about the page changes.
         """
-        return self._render(extra, progressive=True)
+        return self._render(extra, progressive=True, nav=LIVE_NAV)
 
-    def _render(self, extra, progressive=False, flash_text=""):
-        """Render the dashboard through `gui --snapshot` and send it.
+    def _render(self, extra, progressive=False, flash_text="", nav=b"",
+                refresh_href=None):
+        """Render a dashboard page through `gui --snapshot` and send it.
 
         PROGRESSIVE asks for the skeleton the phased page patches (#241),
-        which is the only mode that carries the /live.js tag.
+        which is the only mode that carries the /live.js tag. NAV is the link
+        to the other dashboard page (#442; empty when nobody serves this
+        markup) and REFRESH_HREF makes the Refresh link reload that page
+        instead of `/`.
         """
         with tempfile.TemporaryDirectory(prefix="freebuff-gui-") as tmp:
             path = os.path.join(tmp, "dashboard.html")
@@ -1666,6 +1729,22 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._json(500, {"error": "dashboard: %s" % exc}, extra=extra)
                 return
+            if nav:
+                # The two routes share one markup (#442), so the way to the
+                # other copy is inserted here rather than in the renderer,
+                # which also writes a file beside no server.
+                if HEAD_ANCHOR not in page:
+                    self._json(
+                        500,
+                        {"error": "dashboard: the page has no header"},
+                        extra=extra)
+                    return
+                page = page.replace(HEAD_ANCHOR, HEAD_ANCHOR + nav, 1)
+                if refresh_href:
+                    page = page.replace(
+                        REFRESH_LINK,
+                        ('<a href="%s">Refresh</a>'
+                         % refresh_href).encode("utf-8"), 1)
             if progressive:
                 # The renderer stays script-free, so a snapshot's bytes cannot
                 # change; the route that serves the skeleton adds its patcher.
@@ -1698,8 +1777,9 @@ def parse_args(argv):
     parser.add_argument("--read-only", action="store_true",
                         help="refuse every POST with 403")
     parser.add_argument("--refresh", type=int, default=0, metavar="N",
-                        help="reload the page every N seconds; 0 (default) "
-                             "is off and N must be at least 5")
+                        help="reload /full, the frozen page, every N "
+                             "seconds; 0 (default) is off and N must be at "
+                             "least 5 (/ patches itself and never reloads)")
     parser.add_argument("--session-refresh", type=int,
                         default=DEFAULT_SESSION_REFRESH, metavar="N",
                         help="reload the live session view every N seconds; "
@@ -1808,6 +1888,11 @@ def main(argv=None):
     print("read_only=%s" % ("yes" if args.read_only else "no"), flush=True)
     print("source=%s" % args.source, flush=True)
     print("refresh=%d" % args.refresh, flush=True)
+    if args.refresh:
+        # Which page the reload belongs to (#442): `/` patches itself in
+        # place, so a flag that changed nothing there says so here instead of
+        # being quietly ignored.
+        print("refresh_page=%s" % FULL_PATH, flush=True)
     print("session_refresh=%d" % args.session_refresh, flush=True)
     if args.ttyd:
         print("ttyd=%s" % ("yes" if ttyd else "missing"), flush=True)

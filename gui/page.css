@@ -17,6 +17,9 @@ body { margin: 0; padding: 1.25rem; background: var(--bg); color: var(--fg);
 .meta { margin: 0 0 1.25rem; color: var(--muted); font-size: .85rem;
   overflow-wrap: anywhere; }
 .note { margin: -0.9rem 0 1.25rem; color: var(--working); font-size: .85rem; }
+/* The way between the two dashboard pages (#442): `/` is the progressive one
+   and `/full` the frozen copy, so each names the other under its heading. */
+.nav { margin: 0 0 1rem; color: var(--muted); font-size: .85rem; }
 .grid { display: grid; gap: .9rem;
   grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
 .card { background: var(--card); border: 1px solid var(--line);

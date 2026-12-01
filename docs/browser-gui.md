@@ -57,11 +57,14 @@ below), because only a server can check the nonce back.
 
 ### The phases
 
-`/` runs one `sessions` read over every worktree, so on a phone it waits for
-the slowest field of the last row: 95 s idle and 140.5 s with four agents
-running at 86 worktrees. The phased page splits that same read by what a field
-costs, not by how the card looks (#239): phase 1 is file reads only, phase 2 is
-the local runtime, and phase 3 is the network plus the one expensive git call.
+`/full` runs one `sessions` read over every worktree, so on a phone it waits
+for the slowest field of the last row: 95 s idle and 140.5 s with four agents
+running at 86 worktrees, and minutes on a tree with 200 worktrees. That is why
+`/`, the page `gui --serve` prints, is the progressive one: it paints from
+phase 1 and patches the rest in. The phased page splits that same read by what
+a field costs, not by how the card looks (#239): phase 1 is file reads only,
+phase 2 is the local runtime, and phase 3 is the network plus the one expensive
+git call.
 
 | field | phase | where it comes from | cost measured on the phone |
 | --- | --- | --- | --- |
@@ -89,8 +92,8 @@ phase-2/3 value as an empty cell so a patch can fill it without a reload: the
 `<article>` carries `data-name="NAME"` and each slow cell carries
 `data-field="NAME:FIELD"`. The default path is untouched — without the flag
 the page is byte for byte the one above, and no snapshot ever carries a
-`<script>` or a `script-src` allowance; only the `/live` route (see
-[the live page](#the-live-page)) may serve a script.
+`<script>` or a `script-src` allowance; only the progressive page (see
+[the progressive page](#the-progressive-page)) may serve a script.
 
 | cell | field | phase | source |
 | --- | --- | --- | --- |
@@ -112,14 +115,15 @@ the badge. Rows a live card only gains from the slow read — `idle`, the ledger
 them out, so every card has the same cells and a reader can tell "not read
 yet" from "no such row". `--progressive` needs `--snapshot`: the flag renders
 a file, its bytes carry no `<script>` and no `script-src` allowance, and the
-served half is `/live` below, which adds the patcher itself.
+served half is `/` below, which adds the patcher itself.
 
 ## Browser GUI
 
 `gui --serve` serves that page over HTTP from python3's standard library, with
-no third-party packages. `GET /` runs the same `gui --snapshot` renderer into a
-temporary file, so the server owns no second markup, and `/api/sessions` is
-`sessions --json` verbatim — the CLI stays the only source of state.
+no third-party packages. `GET /` is the progressive page and `GET /full` the
+frozen one, and both run the same `gui --snapshot` renderer into a temporary
+file, so the server owns no second markup; `/api/sessions` is `sessions --json`
+verbatim — the CLI stays the only source of state.
 
 ```bash
 spawn-freebuff-agent gui --serve                    # http://127.0.0.1:7788
@@ -129,14 +133,20 @@ spawn-freebuff-agent gui --serve --ttyd             # terminal link per card
 spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallback
 ```
 
-- `GET /` renders one card per session, including `worktree=missing` orphans.
+- `GET /` is the progressive dashboard: one card per session from the
+  file-only `sessions --json-lines --phases 1` read, every slow value left as
+  a cell for `/api/live` to fill. It is the page `gui --serve` prints and it
+  links to the frozen copy. See [the progressive page](#the-progressive-page).
+- `GET /full` is the frozen dashboard: the same cards from one full `sessions`
+  read, including `worktree=missing` orphans, with the action forms, the `gc`
+  report under `?gc=<key>` and `--refresh`. No script and no `script-src`.
+- `GET /live` is the progressive dashboard under its old name, kept as an
+  alias so existing links and docs work; it is one of the two routes with a
+  script.
 - `GET /session/<name>` is the read-only pane view a card's heading opens: one
   `capture-pane`, never `sessions`. Its bounds, refresh and read-only rules are
   in [the live pane view](#the-live-pane-view) below.
 - `GET /tty/<name>` redirects to a ttyd viewer for that session, with `--ttyd`.
-- `GET /live` is the progressive dashboard: the same cards painted from
-  `sessions --json-lines --phases 1`, the one route with a script. See
-  [the live page](#the-live-page).
 - `GET /live.js` is that page's patcher, read from `gui/live.js`.
 - `GET /api/live` is the stream it reads: the phase-2 and phase-3 patches as
   `application/x-ndjson`.
@@ -164,21 +174,32 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
   `--send-max`; 429 for a send inside the per-session cooldown; 303 after a
   successful form action.
 
-### The live page
+### The progressive page
 
-`GET /live` is the progressive half of the dashboard (#242). `/` is one
-`sessions` read over every worktree, which on a phone measured 95 s, so this
-route renders `gui --snapshot --progressive` instead: `sessions --json-lines
---phases 1` — files only, no git, `gh` or tmux — with every slow value left
-as an empty `data-field="NAME:FIELD"` cell in a `data-name="NAME"` article.
-The promise is **first paint from phase 1**: every card is on screen once the
-file-only read lands (about 2 s at 86 worktrees on the phone), and each slow
-field then appears in its own cell as its patch arrives — no reload, no
-second page and no second source of state. The served page is that skeleton
-plus exactly one `<script src="/live.js"></script>`, and `/live` is the only
-route that carries a script: its CSP appends `script-src 'self'`, while `/`
-and every other response keep the policy above, no `script-src` and no script
-at all.
+`GET /` is the progressive dashboard (#242, #442). One full `sessions` read
+over every worktree measured 95 s on a phone with 86 of them, and minutes on a
+tree with 200, so the URL `gui --serve` prints renders `gui --snapshot
+--progressive` instead: `sessions --json-lines --phases 1` — files only, no
+git, `gh` or tmux — with every slow value left as an empty
+`data-field="NAME:FIELD"` cell in a `data-name="NAME"` article. The promise
+is **first paint from phase 1**: every card is on screen once the file-only
+read lands (about 2 s at 86 worktrees on the phone), and each slow field then
+appears in its own cell as its patch arrives — no reload, no second page and
+no second source of state. The served page is that skeleton plus exactly one
+`<script src="/live.js"></script>`, and `/` and its `/live` alias are the only
+routes that carry a script: their CSP appends `script-src 'self'`, while
+`/full` and every other response keep the policy above, no `script-src` and no
+script at all. `/live` is the same page under its old name, so a link or a doc
+written before #442 still opens the patched dashboard.
+
+The frozen page is `GET /full` (#442): the page `/` used to serve, one full
+`sessions` read with the action forms, the `?gc=<key>` report and `--refresh`.
+It is kept because it is what `gui --snapshot` writes and what the curl checks
+read, and because a reader may want the whole picture in one body rather than
+a skeleton and a stream. Each page names the other in its header — `frozen
+copy` from `/`, `live` from `/full` — so the choice is one link away and no
+reader has to know the routes in advance. A reload is the frozen page's only:
+`/` patches itself, so a meta refresh there would restart the stream.
 
 The page shows no `filled N/M` counter: the skeleton does not know how many
 patches are still coming, and a cell that is still empty simply has not been
@@ -201,18 +222,18 @@ load would stay a skeleton with a clean console.
 to the response as it arrives, flushed: `application/x-ndjson`, no
 `Content-Length`, no collect-then-send, and the response ends when the child
 exits. A patch for a row always comes after that row exists in the page,
-because `/live` was already served when this call began. Both reads are bounded
+because the page was already served when this call began. Both reads are bounded
 by `RENDER_TIMEOUT`, the inventory bound from #237 rather than the 30 s action
 cap. A stream that overruns it is killed and ends with one
 `{"type": "error", "error": "timed out after Ns"}` line: the headers are
 already sent, so the script shows that line instead of the page failing.
-`/live` is a GET, so `--read-only` keeps its meaning, and the nonce and
+Both pages are GETs, so `--read-only` keeps its meaning, and the nonce and
 `Origin` rules still apply to any form a page renders.
 
 ### Forms, the nonce and Origin
 
-`GET /` renders the actions as plain `<form method="post">` elements, so the
-page works with JavaScript disabled and is testable with curl:
+`GET /full` renders the actions as plain `<form method="post">` elements, so
+the page works with JavaScript disabled and is testable with curl:
 
 - a `gc --dry-run` form above the cards, only when something is live;
 - `Stop` and `Stop (graceful)` on a running session's card, but not on one
@@ -234,8 +255,8 @@ CLI tests use. The nonce and Origin checks are for the cookie path only.
 A successful form action **redirects, never re-renders**: `303 See Other` to
 `/`, so a refresh is a GET and cannot replay the stop. The gc report cannot fit
 in a redirect body, so `gc --dry-run` stashes its output under a one-shot key
-and redirects to `/?gc=<key>`; that GET shows it once, and a refresh shows the
-plain dashboard. `--read-only` renders a page with zero `<form>` elements and
+and redirects to `/full?gc=<key>`; that GET shows it once, and a refresh shows
+the plain frozen page. `--read-only` renders a page with zero `<form>` elements and
 still answers every POST `403`, so a reader is never offered a button whose
 only outcome is a refusal.
 
@@ -243,20 +264,23 @@ only outcome is a refusal.
 
 The dashboard is one render per request, so it is fresh when it loads and
 frozen afterwards. Its header carries the UTC time its data was captured and
-how old that data was at render, plus a `Refresh` link that reloads `/`. The
-page sets the `fb_token` cookie when it is first reached with `?token=`, and
-the cookie's path is `/`, so the link carries the auth without putting the
-token back in the URL — with an explicit `--token` and with a generated one
-alike.
+how old that data was at render, plus a `Refresh` link that reloads the page it
+is on — `/` for the progressive page, `/full` for the frozen one. The page sets
+the `fb_token` cookie when it is first reached with `?token=`, and the cookie's
+path is `/`, so the link carries the auth without putting the token back in the
+URL — with an explicit `--token` and with a generated one alike.
 
 `gui --serve --refresh N` (default `0`, off) additionally emits
-`<meta http-equiv="refresh" content="N">`, so a kiosk tab reloads itself with
-no script. `N` under 5 is refused with exit 2: every reload shells out to
-`sessions`, and polling a phone faster than that is self-inflicted load. When
-the page has forms, it warns above the cards that a reload discards unsaved
-form text (#53, #54). In `--read-only` mode the tag is emitted too and there
-is no warning: that page has no form, so a reload costs only the `sessions`
-read.
+`<meta http-equiv="refresh" content="N">` on `/full`, the frozen page — the
+one with the forms and the full read — so a kiosk tab reloads itself with no
+script. `/` never carries the tag: it patches itself in place, and a reload
+would restart its stream, so the server prints `refresh_page=/full` at startup
+instead of the flag being quietly ignored. `N` under 5 is refused with exit 2:
+every reload shells out to `sessions`, and polling a phone faster than that is
+self-inflicted load. When the page has forms, it warns above the cards that a
+reload discards unsaved form text (#53, #54). In `--read-only` mode the tag is
+emitted too and there is no warning: that page has no form, so a reload costs
+only the `sessions` read.
 
 ### The send form
 

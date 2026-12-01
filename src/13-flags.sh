@@ -376,7 +376,8 @@ flag|gui serve|--ttyd|off|-|add a terminal link per session; GET /tty/<name> sta
   --interactive, which adds ttyd's -W.
 flag|gui serve|--interactive|off|-|let the browser type into the agent; refused with
   --read-only
-flag|gui serve|--refresh:num|0|-|reload the page itself every N seconds
+flag|gui serve|--refresh:num|0|-|reload /full, the frozen page, every N seconds
+  (the progressive / patches itself and never reloads)
 flag|gui serve|--session-refresh:num|2|-|reload GET /session/<name> every N seconds
 flag|gui serve|--send-max:num|2000|-|longest text the Send form accepts (default 2000); a
   longer POST is 413 and types nothing

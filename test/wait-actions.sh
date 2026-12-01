@@ -106,10 +106,12 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))' \
 print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     check test "$api_names" = "$cli_names"
 
-    # the dashboard is one page, escaped, with the orphan visibly worktree-less;
-    # it shells out to `sessions` too, so it gets the same bound
+    # The frozen dashboard is one page, escaped, with the orphan visibly
+    # worktree-less: `/` is the progressive page now (#442) and only paints
+    # what the file-only read knows, so the whole page lives at `/full`. It
+    # shells out to `sessions` too, so it gets the same bound.
     code=$(curl -sS --max-time "$slow_max" -o "$TMP/gui.body" -w '%{http_code}' \
-        -H 'Authorization: Bearer s3cret' "$base/" || true)
+        -H 'Authorization: Bearer s3cret' "$base/full" || true)
     check test "$code" = 200
     check contains "$(cat "$TMP/gui.body")" 'freebuff agents'
     check contains "$(cat "$TMP/gui.body")" 'no worktree'
@@ -231,8 +233,10 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         send_base=''
     check test -n "$send_base"
     send_jar="$TMP/send-jar"
+    # the forms are on the frozen page (#442): `/` paints the phase-1 skeleton
+    # and carries no button and no nonce
     code=$(curl -sS --max-time 10 -c "$send_jar" -o "$TMP/send-page.html" \
-        -w '%{http_code}' "$send_base/?token=s3cret" || true)
+        -w '%{http_code}' "$send_base/full?token=s3cret" || true)
     check test "$code" = 200
     send_page=$(cat "$TMP/send-page.html")
     check contains "$send_page" '<details class="send">'

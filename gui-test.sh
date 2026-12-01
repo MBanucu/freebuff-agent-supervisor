@@ -335,13 +335,14 @@ check json_ok "$(cat "$TMP/pane.json")"
 check contains "$(cat "$TMP/pane.json")" '"pane":'
 check contains "$(cat "$TMP/pane.json")" 'Enter a coding task'
 
-# ---- /live: the skeleton, its patcher, and the one script allowance (#242) ----
-# `/` is one full `sessions` read; `/live` paints from the file-only read and
-# leaves every slow value as a data-field cell, and it is the only route that
-# carries a script.
+# ---- /: the skeleton, its patcher, and the one script allowance (#242, #442) ----
+# `/` paints from the file-only read and leaves every slow value as a
+# data-field cell, so the URL `gui --serve` prints is the page that paints
+# first. `/live` is its old name and stays an alias; those two are the only
+# routes that carry a script.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/live.html" \
     -D "$TMP/live.headers" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$base/live" || true)
+    -H "Authorization: Bearer $TOKEN" "$base/" || true)
 check test "$code" = 200
 live_page=$(cat "$TMP/live.html")
 check contains "$live_page" 'data-name="test-999"'
@@ -363,16 +364,40 @@ check header_is "$TMP/live.headers" X-Content-Type-Options nosniff
 check header_is "$TMP/live.headers" X-Frame-Options DENY
 check header_is "$TMP/live.headers" Referrer-Policy no-referrer
 check test "$(grep -c 'http-equiv="refresh"' "$TMP/live.html" || true)" = 0
+# The header names the frozen copy (#442), so a reader who wants the whole
+# read in one body has a link from the page that paints first.
+check contains "$live_page" '<a href="/full">frozen copy</a>'
 
-# `/` keeps today's headers and stays script-free, so the strict policy is
-# still the default and the live page is the exception.
+# /live is the same page under its old name (#442): a link or a doc written
+# before the rename still opens the patched dashboard.
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/live-alias.html" \
+    -D "$TMP/live-alias.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$base/live" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/live-alias.html")" \
+    '<script src="/live.js"></script>'
+check header_is "$TMP/live-alias.headers" Content-Security-Policy \
+    "$CSP; script-src 'self'"
+
+# /full is the frozen page (#442): one full read, no script and the strict
+# policy every page but the progressive one keeps. It is where the orphan is,
+# because only the read that asks tmux sees a session with no worktree.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/plain.html" \
     -D "$TMP/plain.headers" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$base/" || true)
+    -H "Authorization: Bearer $TOKEN" "$base/full" || true)
 check test "$code" = 200
+plain_page=$(cat "$TMP/plain.html")
 check header_is "$TMP/plain.headers" Content-Security-Policy "$CSP"
 check test "$(grep -cF 'data-name=' "$TMP/plain.html" || true)" = 0
+check test "$(grep -cF 'data-field=' "$TMP/plain.html" || true)" = 0
 check test "$(grep -cF '<script' "$TMP/plain.html" || true)" = 0
+check contains "$plain_page" '<a href="/">live</a>'
+check contains "$plain_page" '<a href="/full">Refresh</a>'
+check contains "$plain_page" '<h2>ghost</h2>'
+# The frozen page is the whole document a reader can save, not a fragment:
+# its first line is the doctype the renderer writes for `--snapshot`.
+check test "$(head -n 1 "$TMP/plain.html")" = '<!DOCTYPE html>'
+check test "$(tail -n 1 "$TMP/plain.html")" = '</html>'
 
 # The patcher itself: this origin, text/javascript, and no caching surprise.
 code=$(curl -sS --max-time 10 -o "$TMP/live.js" -D "$TMP/livejs.headers" \
@@ -415,14 +440,14 @@ check test "$code" = 404
 
 # ---- the phased contract: phase 1 is silent, the cells are empty, and the
 # ---- stream only fills rows the page already carries (#242, #245) ----
-# `/live` is `sessions --json-lines --phases 1` through the skeleton renderer,
-# so the read behind the first paint may reach neither tmux nor gh. A full
-# read of the same inventory does both, so two empty logs are the contract and
-# not a coincidence of this fixture.
+# `/` is `sessions --json-lines --phases 1` through the skeleton renderer, so
+# the read behind the first paint may reach neither tmux nor gh. A full read
+# of the same inventory does both, so two empty logs are the contract and not
+# a coincidence of this fixture.
 : >"$GH_LOG"
 : >"$FAKE_DIR/tmux.log"
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/phase1.html" \
-    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$base/live" || true)
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$base/" || true)
 check test "$code" = 200
 check test ! -s "$GH_LOG"
 check test ! -s "$FAKE_DIR/tmux.log"
@@ -434,18 +459,18 @@ check test "$(grep -c '<article' "$TMP/phase1.html" || true)" = 1
 # worktree value, so the split is the phase and not a missing field.
 check skeleton_ok "$TMP/phase1.html"
 check contains "$(cat "$TMP/phase1.html")" '<dt>worktree</dt><dd>yes</dd>'
-# The same inventory, fully read: the values are written and no cell is left
-# for a patch, because this page is not the one that gets patched.
+# The same inventory, fully read at /full: the values are written and no cell
+# is left for a patch, because the frozen page is not the one that is patched.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/phase3.html" \
-    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$base/" || true)
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$base/full" || true)
 check test "$code" = 200
 check test "$(grep -cF 'data-field=' "$TMP/phase3.html" || true)" = 0
 check contains "$(cat "$TMP/phase3.html")" \
     '<dt>branch</dt><dd><code>test/999</code></dd>'
 check contains "$(cat "$TMP/phase3.html")" '<dt>worktree</dt><dd>yes</dd>'
 # A snapshot of the same inventory is a file, not a route: its renderer never
-# emits a script and its meta policy never allows one, so the strict page is
-# still the default and `/live` is the only exception.
+# emits a script and its meta policy never allows one, so `/full` is that page
+# and the two progressive routes are the only exception.
 if "$TOOL" --root "$REPO" gui --snapshot "$TMP/fence.html" --no-gh \
     >"$TMP/fence.out" 2>&1; then fence_rc=0; else fence_rc=$?; fi
 check test "$fence_rc" = 0
@@ -458,7 +483,7 @@ check test "$(grep -c 'script-src' "$TMP/fence.html" || true)" = 0
 # including the ones that exist only to say no.
 port=${base##*:}
 code=$(curl -sS --max-time "$SLOW_MAX" -o /dev/null -D "$TMP/h200" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$base/" || true)
+    -H "Authorization: Bearer $TOKEN" "$base/full" || true)
 check test "$code" = 200
 check_security_headers "$TMP/h200"
 
@@ -524,11 +549,13 @@ check test "$code" = 400
 
 # ---- the served page's forms, nonce and Origin checks ----
 # A browser gets the cookie from ?token= once and then posts the page's own
-# forms. The nonce is per server, the Origin is this server's, and a stop
-# takes two POSTs: the first renders a confirmation and changes nothing.
+# forms. The forms belong to `/full` (#442): the progressive page paints from
+# the phase-1 read and offers no button. The nonce is per server, the Origin is
+# this server's, and a stop takes two POSTs: the first renders a confirmation
+# and changes nothing.
 jar="$TMP/jar"
 code=$(curl -sS --max-time 10 -c "$jar" -o "$TMP/page.html" \
-    -w '%{http_code}' "$base/?token=$TOKEN" || true)
+    -w '%{http_code}' "$base/full?token=$TOKEN" || true)
 check test "$code" = 200
 page=$(cat "$TMP/page.html")
 check contains "$page" '<form method="post"'
@@ -611,7 +638,7 @@ check test "$(grep -cxF 'fb-test-999' "$FAKE_DIR/session" || true)" = 0
 
 # After the redirect the card reads stopped and offers no Stop button.
 code=$(curl -sS --max-time 10 -b "$jar" -o "$TMP/after.html" \
-    -w '%{http_code}' "$base/" || true)
+    -w '%{http_code}' "$base/full" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/after.html")" '<span class="badge">stopped</span>'
 check test "$(grep -cF 'action="/api/session/test-999/stop"' \
@@ -621,7 +648,7 @@ check test "$(grep -cF 'action="/api/session/test-999/stop"' \
 # report is shown once: a refresh is the plain dashboard, not a replay.
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 code=$(curl -sS --max-time 10 -H "Authorization: Bearer $TOKEN" \
-    -o "$TMP/page2.html" -w '%{http_code}' "$base/" || true)
+    -o "$TMP/page2.html" -w '%{http_code}' "$base/full" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/page2.html")" 'action="/api/gc?dry=1"'
 code=$(curl -sS --max-time 30 -o /dev/null -D "$TMP/gc.headers" \
@@ -630,7 +657,7 @@ code=$(curl -sS --max-time 30 -o /dev/null -D "$TMP/gc.headers" \
 check test "$code" = 303
 gc_location=$(sed -n 's/\r$//; s/^[Ll]ocation: //p' "$TMP/gc.headers" |
     head -n 1)
-check contains "$gc_location" '/?gc='
+check contains "$gc_location" '/full?gc='
 code=$(curl -sS --max-time 10 -b "$jar" -o "$TMP/gc.html" \
     -w '%{http_code}' "$base$gc_location" || true)
 check test "$code" = 200
@@ -816,15 +843,30 @@ start_server refresh --refresh 10 || true
 refresh_base=$SERVER_BASE
 check test -n "$SERVER_PID"
 check test "$(sed -n 's/^refresh=//p' "$TMP/refresh.out")" = 10
+# The flag is the frozen page's reload (#442): `/full` carries the meta
+# refresh, warns about the forms a reload would eat, and its Refresh link
+# reloads itself instead of jumping to the progressive page.
 code=$(curl -sS --max-time 10 -o "$TMP/refresh.html" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$refresh_base/" || true)
+    -H "Authorization: Bearer $TOKEN" "$refresh_base/full" || true)
 check test "$code" = 200
 refresh_page=$(cat "$TMP/refresh.html")
 check contains "$refresh_page" '<meta http-equiv="refresh" content="10">'
 # A reload would eat a half-written form, and this page has one, so it says
 # so above the cards.
 check contains "$refresh_page" 'a reload discards unsaved form text'
-check contains "$refresh_page" '<a href="/">Refresh</a>'
+check contains "$refresh_page" '<a href="/full">Refresh</a>'
+# `/` patches itself and never reloads out from under its stream, so the
+# startup line names the page the flag applies to instead of the flag being
+# quietly ignored there.
+check test "$(sed -n 's/^refresh_page=//p' "$TMP/refresh.out")" = /full
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/refresh-live.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$refresh_base/" || true)
+check test "$code" = 200
+check test "$(grep -c 'http-equiv="refresh"' \
+    "$TMP/refresh-live.html" || true)" = 0
+check contains "$(cat "$TMP/refresh-live.html")" \
+    '<script src="/live.js"></script>'
 check stop_server "$SERVER_PID" "$refresh_base"
 
 # A too-short interval is a startup refusal, not a clamped value.
@@ -859,10 +901,10 @@ code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
     -H "Authorization: Bearer $TOKEN" \
     "$ro_base/api/session/test-999/stop" || true)
 check test "$code" = 403
-# The read-only page carries no form at all, so a reader is never offered a
-# button whose only outcome is that 403.
+# The read-only frozen page carries no form at all, so a reader is never
+# offered a button whose only outcome is that 403.
 code=$(curl -sS --max-time 10 -o "$TMP/ro-page.html" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$ro_base/" || true)
+    -H "Authorization: Bearer $TOKEN" "$ro_base/full" || true)
 check test "$code" = 200
 check test "$(grep -cF '<form' "$TMP/ro-page.html" || true)" = 0
 # The tag is emitted in read-only mode too: with no form there is nothing a
@@ -949,17 +991,18 @@ check contains "$(cat "$TMP/concord-pane.json")" '"source": "concord"'
 check contains "$(cat "$TMP/concord-pane.json")" '"concord_status": "blocked"'
 check contains "$(cat "$TMP/concord-pane.json")" '"loser_state": "idle"'
 code=$(curl -sS --max-time 10 -o "$TMP/concord-page.html" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$SERVER_BASE/" || true)
+    -H "Authorization: Bearer $TOKEN" "$SERVER_BASE/full" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/concord-page.html")" '<span class="badge">blocked</span>'
 check stop_server "$SERVER_PID" "$SERVER_BASE"
 rm -rf "$WT/.concord"
 
 # ---- an inventory read that outruns its bound is a 504, not a crash (#237) ----
-# `/` shells out to `gui --snapshot`, which is one full `sessions` read; on a
-# phone that measured 95 s while the cap on an action is 30 s. The read gets its
-# own bound, and a read that outruns it must name the cap instead of falling
-# through to the blanket 500 with a traceback.
+# `/full` shells out to `gui --snapshot`, which is one full `sessions` read; on
+# a phone that measured 95 s while the cap on an action is 30 s. The read gets
+# its own bound, and a read that outruns it must name the cap instead of
+# falling through to the blanket 500 with a traceback. The progressive `/`
+# pays the same bound over its phase-1 read.
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 SERVER_ENV=('FB_GUI_RENDER_TIMEOUT=0.01')
 start_server timeout || true
@@ -967,7 +1010,7 @@ timeout_base=$SERVER_BASE
 SERVER_ENV=()
 check test -n "$SERVER_PID"
 code=$(curl -sS --max-time 30 -o "$TMP/timeout.json" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$timeout_base/" || true)
+    -H "Authorization: Bearer $TOKEN" "$timeout_base/full" || true)
 check test "$code" = 504
 check json_ok "$(cat "$TMP/timeout.json")"
 check contains "$(cat "$TMP/timeout.json")" 'timed out after 0.01s'
@@ -1088,7 +1131,7 @@ check test "$code" = 400
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 fake_add_session ghost
 code=$(curl -sS --max-time 60 -o "$TMP/cards.html" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$paneview_base/" || true)
+    -H "Authorization: Bearer $TOKEN" "$paneview_base/full" || true)
 check test "$code" = 200
 python3 - "$TMP/cards.html" >"$TMP/cards.tsv" <<'PY'
 import re
@@ -1389,11 +1432,11 @@ check test "$code" = 200
 check contains "$(cat "$TMP/markup-live.html")" \
     '<code data-field="test-999:branch"></code>'
 check test "$(grep -cF '<img' "$TMP/markup-live.html" || true)" = 0
-# The full page writes the same value escaped, so the characters are the
+# The frozen page writes the same value escaped, so the characters are the
 # branch and the page has no tag to run.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/markup-page.html" \
     -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
-    "$markup_base/" || true)
+    "$markup_base/full" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/markup-page.html")" \
     '&lt;img src=x onerror=alert(1)&gt;'
@@ -1435,7 +1478,7 @@ conflict_base=$SERVER_BASE
 check test -n "$SERVER_PID"
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/conflict.html" \
     -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
-    "$conflict_base/" || true)
+    "$conflict_base/full" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/conflict.html")" \
     'pr/999</a> <span class="tag">conflicting</span>'

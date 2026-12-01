@@ -1,7 +1,8 @@
 /* The progressive dashboard's patcher (#242).
  *
- * `GET /live` paints one card per session from `sessions --json-lines
- * --phases 1`: every slow value is an empty element carrying
+ * `GET /` (and its `/live` alias) paints one card per session from
+ * `sessions --json-lines --phases 1`: every slow value is an empty element
+ * carrying
  * `data-field="NAME:FIELD"` inside an `<article data-name="NAME">`. This
  * script reads `GET /api/live` — the phase-2 and phase-3 patches, one JSON
  * object per line, streamed as the CLI reads them — and fills each cell the

@@ -1083,13 +1083,16 @@ HELP
                               [--refresh N] [--session-refresh N]
                               [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
-      GET / is the --snapshot page, GET /api/sessions is `sessions --json`
-      verbatim and GET /api/session/<name>/pane is `status --json`.
-      GET /live is the phased page: the same cards painted from the
-      file-only `sessions --json-lines --phases 1` read, with the slow
-      fields streamed in by GET /api/live and /live.js. It is the only
-      route with a script (`script-src 'self'`); / and every snapshot keep
-      no script and no script-src.
+      GET /api/sessions is `sessions --json` verbatim and
+      GET /api/session/<name>/pane is `status --json`.
+      GET / is the progressive page: the cards painted from the file-only
+      `sessions --json-lines --phases 1` read, with the slow fields streamed
+      in by GET /api/live and /live.js. GET /live is its old name. Those two
+      are the only routes with a script (`script-src 'self'`); /full and
+      every snapshot keep no script and no script-src.
+      GET /full is the frozen page: the --snapshot page over one full
+      sessions read, with the action forms, the ?gc=<key> report and
+      --refresh. / and /full link to each other in the header.
       GET /session/<name> is a read-only live view: one tmux capture-pane
       (55 lines by default, ?lines=N capped), escaped as text, with the
       worktree, branch and state in its header and the card's Stop / Stop
@@ -1109,11 +1112,13 @@ HELP
       --token is given. Without --token one is generated and printed once.
       Every POST needs the token even on loopback; --read-only answers them
       403. The page shows when its data was captured in UTC and how old it
-      was at render, plus a Refresh link that reloads / through the cookie.
-      --refresh N reloads the page itself every N seconds with a meta
-      refresh (0, the default, is off; N below 5 is refused, because every
-      reload shells out to sessions). Read-only still emits the tag: no form
-      is there to lose text to a reload.
+      was at render, plus a Refresh link that reloads it through the cookie.
+      --refresh N reloads /full, the frozen page, every N seconds with a
+      meta refresh (0, the default, is off; N below 5 is refused, because
+      every reload shells out to sessions). / patches itself and never
+      reloads, so the server prints refresh_page=/full when the flag is set.
+      Read-only still emits the tag: no form is there to lose text to a
+      reload.
       --session-refresh N reloads GET /session/<name> every N seconds with
       a meta refresh (default 2; 0 is off; N below 1 is refused). One view
       render is one pane capture, so this is not the dashboard's 5 s floor. Only loopback Host names (and
