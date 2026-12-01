@@ -521,9 +521,12 @@ send() {
     [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
     is_num "$launch_gap" ||
         die "send: --launch-gap must be a number of seconds (0 disables the spacing)"
-    # A follow-up is typing, so a wave of sends is spaced like a wave of
-    # launches (#401), before the session or the pane is read.
-    launch_gate send "$launch_gap" "$force"
+    # A follow-up to a live session is not a launch (#412): it creates no slot
+    # and spends no new hour, and it is the one channel a reviewer has to steer
+    # a running agent, so the wave's spacing never refuses it. The gap still
+    # stands between the launches themselves -- start, pool assign, reuse and
+    # the resume below, which begins a new turn on a new hour -- and the value
+    # is forwarded to that resume, which reads it there.
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -791,11 +794,10 @@ send() {
         fi
         die "send: the follow-up did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the composer still holds the text or no turn began. No keys were retyped and the pane is left for inspection."
     fi
-    # A proven follow-up moves the wave's clock: a burst of sends reaches the
-    # same detector a burst of launches does (#401).
-    if [ "$sent" = yes ]; then
-        launch_record "$ROOT/.worktrees/$name" "$name"
-    fi
+    # A plain follow-up is not a launch, so it does not move the wave's clock
+    # either (#412): a reviewer who steers a running agent must still be able
+    # to launch the next one, and only a launch's own proven brief -- or a
+    # resume/reuse that begins a new turn on a new hour -- records one.
     # A switch budget spent on a queue that never opened is the same verdict
     # as `send --model`'s requeue: exit 2, with the verdict already printed.
     [ "$queue_rc" -ne 2 ] || return 2

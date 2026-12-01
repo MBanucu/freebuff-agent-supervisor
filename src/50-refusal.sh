@@ -383,7 +383,7 @@ launch_gate() {
     [ "$force" = 0 ] || return 0
     launch_gap_read "$gap" || return 0
     printf '%s\n' "$(launch_gap_line)"
-    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force."
+    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force. A follow-up to a live session is not spaced: send NAME TEXT steers the running agent now."
 }
 
 launch_record() {
