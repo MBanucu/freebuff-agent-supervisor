@@ -272,6 +272,16 @@ if "$TOOL" --root "$REPO" gui --serve --progressive --port 0 \
     >"$TMP/prog.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" = 1
 check contains "$(cat "$TMP/prog.out")" 'gui: --progressive belongs to --snapshot'
+# the other order is the same slip from the writer's side, so the FILE is
+# named rather than swallowed: without a value, and with a flag where the
+# path belongs (#470)
+if "$TOOL" --root "$REPO" gui --snapshot >"$TMP/nofile.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" = 1
+check contains "$(cat "$TMP/nofile.out")" 'gui: --snapshot needs a FILE'
+if "$TOOL" --root "$REPO" gui --snapshot --progressive >"$TMP/swallow.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" = 1
+check contains "$(cat "$TMP/swallow.out")" 'gui: --snapshot needs a FILE, not --progressive'
+check test "$(grep -c 'unrecognized option' "$TMP/swallow.out" || true)" = 0
 
 # ---- the done check on the card (#310) ----
 # A done that names the branch point it left main is not the green a reviewer

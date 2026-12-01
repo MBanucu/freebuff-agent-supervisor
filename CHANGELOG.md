@@ -497,6 +497,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gui --snapshot` names the FILE it needs instead of swallowing the next flag
+  (#470). `--snapshot --progressive` took `--progressive` as the path and
+  reported `dirname: unrecognized option '--progressive'` from inside the
+  render; a flag-shaped word is now refused with the working spelling, and
+  `--snapshot` with no value refuses too rather than shifting past itself.
+
 - `runner-areas` proves `--areas` on `suite-lock` instead of `build-sync`
   (#452): the nested run repeated `build-sync`'s first check, the manual's
   render in `./build.sh --check`, so one failed render failed two areas of

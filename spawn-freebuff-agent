@@ -16617,7 +16617,18 @@ gui() {
     local passthrough=()
     while [ $# -gt 0 ]; do
         case "$1" in
-            --snapshot) snapshot=${2:-}; shift 2 ;;
+            # --snapshot takes the page's path, so a flag-shaped word here is
+            # a writer's slip (--progressive --snapshot instead of after the
+            # FILE): refuse it with the working spelling rather than mkdir
+            # the flag and let dirname report it (#470).
+            --snapshot)
+                [ $# -ge 2 ] ||
+                    die "gui: --snapshot needs a FILE (try: gui --snapshot /tmp/snap.html)"
+                case "$2" in
+                    -*)
+                        die "gui: --snapshot needs a FILE, not $2 (try: gui --snapshot /tmp/snap.html $2)" ;;
+                esac
+                snapshot=$2; shift 2 ;;
             --watch) watch=${2:-}; shift 2 ;;
             --no-gh) no_gh=1; shift ;;
             --serve) serve=1; shift ;;
