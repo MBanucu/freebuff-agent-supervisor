@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `help --json` is documented (#436): `docs/machine-readable-output.md` now
+  describes the object it emits — `commands` in the manual's order, each
+  section's `flags` with `kind`, `label`, `usage`, `default` and `doc` — and
+  says every field is a string, so a switch's `kind` and `label` are empty and
+  a missing default is `-`. The `help json` topic names it, since that topic is
+  what a reader sees before this file.
 - The generated manual carries its argument labels again, and every section's
   options end with `--help` (#430). An option's argument came from the
   completion kind, and a kind answers for completion first: `--claims` is a

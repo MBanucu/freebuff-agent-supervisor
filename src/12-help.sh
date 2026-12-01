@@ -466,6 +466,11 @@ JSON:
   recordings, replay, wait, monitor, finish, rebase, land and gui. It is
   additive, so no table and no key=value line changes.
 
+  `help --json` is this tool's own spec: every section, its flags with the
+  completion kind, the label and usage the manual prints, the default and the
+  text. It is the same table help, completion and docs/cli.md render, so a GUI
+  reads it instead of parsing the manual.
+
   The shapes, the string escaper and the null rules are in
   docs/machine-readable-output.md. `sessions --json-lines` streams the same
   rows as one object per line instead of one array.
