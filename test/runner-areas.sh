@@ -205,24 +205,32 @@ if run_areas_suite --no-wait --areas nope; then rc=0; else rc=$?; fi
 check test "$rc" -eq 2
 check contains "$areas_err" 'unknown area: nope'
 
-# `--areas build-sync` is the real area from the issue: it runs on its own
-# through the real runner and prints the area-only count, not the suite's. The
-# area does not have to be `monitor`: the proof is "more checks than the
-# three-check fixture", and build-sync is the cheapest real area, so this costs
-# one area instead of a second monitor run (#219). It needs no python3, unlike
-# export. It uses a lock of its own so it does not wait on this suite.
-buildsync_rc=0
-FB_SUITE_LOCK_DIR="$TMP/areas-buildsync-lock" \
-    bash "$ROOT/spawn-freebuff-agent-test.sh" --no-wait --areas build-sync \
-    >"$TMP/areas-buildsync.out" 2>"$TMP/areas-buildsync.err" || buildsync_rc=$?
-buildsync_out=$(cat "$TMP/areas-buildsync.out")
-buildsync_err=$(cat "$TMP/areas-buildsync.err")
-check test "$buildsync_rc" -eq 0
-check contains "$buildsync_err" 'areas=build-sync source=areas'
-check test "$(printf '%s' "$buildsync_out" | grep -c '^ok [0-9][0-9]* checks$')" -eq 1
-# build-sync has 21 checks today, more than the three-check fixture, so this is
+# `--areas suite-lock` is a real area, run on its own through the real
+# runner: the area-only count, not the suite's. The area does not have to be
+# `monitor`: the proof is "more checks than the three-check fixture", so this
+# costs one area instead of a second monitor run (#219). It needs no python3,
+# unlike export, and it uses a lock of its own so it does not wait on this
+# suite. It is not `build-sync` any more (#452): that area's first check is
+# the manual's render, run by `./build.sh --check`, so nesting it made one
+# failed render fail two areas of one job -- the nested run failed on one CI
+# attempt and passed on the next while the same tree passed -- and it ran a
+# whole build inside a test. A render belongs to the run that owns it.
+#
+# The nested run is told the artifact check this run already answered, the way
+# a --jobs child is: it is the same tree, checked before the first area here.
+# Without that it would repeat the render the line above removes.
+nested_rc=0
+FB_ARTIFACT_CHECKED=1 FB_SUITE_LOCK_DIR="$TMP/areas-nested-lock" \
+    bash "$ROOT/spawn-freebuff-agent-test.sh" --no-wait --areas suite-lock \
+    >"$TMP/areas-nested.out" 2>"$TMP/areas-nested.err" || nested_rc=$?
+nested_out=$(cat "$TMP/areas-nested.out")
+nested_err=$(cat "$TMP/areas-nested.err")
+check test "$nested_rc" -eq 0
+check contains "$nested_err" 'areas=suite-lock source=areas'
+check test "$(printf '%s' "$nested_out" | grep -c '^ok [0-9][0-9]* checks$')" -eq 1
+# suite-lock has 39 checks today, more than the three-check fixture, so this is
 # neither the whole suite nor the fixture. A two-check area would fail here.
-check test "$(printf '%s' "$buildsync_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
+check test "$(printf '%s' "$nested_out" | sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p')" \
     -gt 3
 
 # ---- a stale artifact is refused before an area can pass on old code (#283) ----

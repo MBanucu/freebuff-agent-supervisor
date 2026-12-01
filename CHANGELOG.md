@@ -483,6 +483,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `runner-areas` proves `--areas` on `suite-lock` instead of `build-sync`
+  (#452): the nested run repeated `build-sync`'s first check, the manual's
+  render in `./build.sh --check`, so one failed render failed two areas of
+  one job — the nested run failed on one CI attempt and passed on the next
+  while the same tree passed — and a test ran a whole build inside a suite.
+  The proof is the same: a real area, run on its own through the real
+  runner, printing `source=areas` and its own count of 39 checks rather
+  than the suite's. The nested run is now told the artifact check this run
+  already answered, as a `--jobs` child is, so it repeats no render, and
+  the area no longer waits on one.
+
 - `--json` escapes a pane in one pass per character class instead of one bash
   iteration per byte (#441): the loop's `${s:i:1}` is quadratic in the length,
   so `status NAME --json` spent 37 s of user CPU on a 77 KB pane and both
