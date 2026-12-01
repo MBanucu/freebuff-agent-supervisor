@@ -126,6 +126,8 @@ flag|export|--all
 flag|export|--format:format
 flag|export|--out:file
 flag|export|--raw
+flag|export|--from-record
+flag|export|--strip
 flag|export|--tool-output-lines:num
 flag|recordings|--json
 flag|recordings|--stale

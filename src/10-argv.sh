@@ -699,7 +699,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
                                 [--format md|json|txt] [--out FILE] [--raw]
-                                [--tool-output-lines N]
+                                [--tool-output-lines N] [--from-record [--strip]]
       Read a session's conversation from the client's local chat store, which
       is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
       TUI, no network and no gh. NAME is the worktree/session name, and the
@@ -719,12 +719,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                         0600 because a transcript can carry secrets
       --raw             copy chat-messages.json untouched instead of
                         rendering it; needs no python3
+      --from-record     read the recording `start --record` piped from the
+                        pane instead of the chat store, so a session whose
+                        store was pruned, renamed or never written still
+                        exports. ANSI escapes are removed and no python3 is
+                        needed; the raw cast is never rewritten
+      --strip           with --from-record, collapse TUI redraws: a carriage
+                        return replaces the line it overwrote and a repeated
+                        frame prints once, so a spinner settles on its last
+                        frame. Without it every frame keeps its own line
       --tool-output-lines N
                         tool output lines to keep in md and txt (default 40)
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
-      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      and a final chats=N line. Exit 3 when the session has no chat (or has
+      no recording with --from-record), 4 when
       NAME is not one of this repository's worktrees, 5 when the store or
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief
@@ -992,7 +1002,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       is not a failure: the last line names the state the pane was in and a
       `verdict=timeout` (--timeout expired) or `verdict=exhausted` (the
       released-retry budget was spent), so a retry that worked is never
-      reported as a timeout. Never stops anything. A capacity queue gets one bounded attempt per run: wait
+      reported as a timeout. A poll already running finishes before an
+      expired --timeout is honoured, so a short budget never reports a state
+      no scan saw; the same line carries `polls=` and the last evidence
+      block's `rule=` and `window_lines=`. Never stops anything. A capacity queue gets one bounded attempt per run: wait
       --queue-wait seconds, change the model, or print queue=exhausted; the
       ledger's 2-switch budget is shared with send and start, so a watcher
       cannot loop on a queue.

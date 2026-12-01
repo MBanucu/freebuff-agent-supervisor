@@ -91,8 +91,50 @@ export_raw() {
     fi
 }
 
+export_from_record() {
+    # export_from_record NAME STRIP OUT -> render the cast `start --record`
+    # piped from the pane (#36). The vendor's store is authoritative but it
+    # belongs to the vendor: it can be pruned, renamed or absent on another
+    # Freebuff build, while the bytes we recorded ourselves are ours. The raw
+    # cast is never rewritten, so stripping is a rendering concern, not a
+    # storage one; WITHOUT strip every redraw frame keeps its own line, and
+    # with it a carriage return replaces its line and a repeated frame prints
+    # once. The marker a --record-max-bytes cap writes comes through as the
+    # transcript's `# truncated at N bytes` line.
+    local name=${1-} strip=${2:-0} out=${3-} wt file text bytes lines end=0
+    wt="$ROOT/.worktrees/$name"
+    file=$(record_cast_file "$wt" 2>/dev/null || true)
+    [ -n "$file" ] ||
+        export_fail 3 "export: no recording for $name at $wt/$RECORD_FILE (start it with --record)"
+    # The whole cast is the range, so the upper bound is the last event's own
+    # time: a zero would cut every event but the first, and the bound is a
+    # decimal, which is not what is_num counts.
+    record_cast_meta "$file" || true
+    end=${CAST_END:-0}
+    text=$(record_cast_transcript "$file" 0 "$end" "$strip")
+    if [ -z "$text" ]; then
+        export_fail 3 "export: the recording for $name holds no output yet"
+    fi
+    bytes=$(printf '%s\n' "$text" | wc -c | tr -d ' ' || true)
+    is_num "$bytes" || bytes=0
+    lines=$(printf '%s\n' "$text" | wc -l | tr -d ' ' || true)
+    is_num "$lines" || lines=0
+    if [ -n "$out" ]; then
+        (umask 077 && printf '%s\n' "$text" >"$out") ||
+            die "export: cannot write $out"
+        chmod 600 "$out" 2>/dev/null || true
+    else
+        printf '%s\n' "$text" || die 'export: cannot write the transcript'
+    fi
+    printf 'path=%s lines=%s bytes=%s cast=%s name=%s strip=%s\n' \
+        "${out:-stdout}" "$lines" "$bytes" "$(basename -- "$file")" "$name" \
+        "$([ "$strip" = 1 ] && printf yes || printf no)" >&2
+    return 0
+}
+
 export_chat() {
     local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
+    local from_record=0 strip=0
     local tool_lines=40 projects chats d n attempt rc=0 partial=''
     local -a chat_names=() py_args=()
     while [ $# -gt 0 ]; do
@@ -116,6 +158,8 @@ export_chat() {
                 shift 2
                 ;;
             --raw) raw=1; shift ;;
+            --from-record) from_record=1; shift ;;
+            --strip) strip=1; shift ;;
             --tool-output-lines)
                 [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
                 tool_lines=$2
@@ -150,9 +194,24 @@ export_chat() {
     if [ "$raw" = 1 ] && [ "$all" = 1 ]; then
         die 'export: --raw cannot be combined with --all'
     fi
+    if [ "$strip" = 1 ] && [ "$from_record" = 0 ]; then
+        die 'export: --strip needs --from-record'
+    fi
+    if [ "$from_record" = 1 ] &&
+        { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
+            [ "$raw" = 1 ] || [ "$format_set" = 1 ]; }; then
+        die 'export: --from-record cannot be combined with --chat, --latest, --all, --raw or --format'
+    fi
 
     chat_known "$name" ||
         export_fail 4 "export: unknown session: $name (no worktree at $ROOT/.worktrees/$name)"
+
+    # The recording is read before the store is looked for, so a machine with
+    # no vendor store at all still exports a recorded session.
+    if [ "$from_record" = 1 ]; then
+        export_from_record "$name" "$strip" "$out"
+        return 0
+    fi
 
     projects=$(chat_store_dir)
     [ -d "$projects" ] ||

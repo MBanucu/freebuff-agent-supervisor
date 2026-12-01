@@ -160,15 +160,19 @@ record_seek_event() {
 }
 
 record_cast_transcript() {
-    # record_cast_transcript FILE LO HI -> a stripped transcript of the cast
-    # events in [LO,HI]. The asciicast strings are decoded here, ANSI
-    # sequences are dropped, a carriage return redraws the current line and
-    # repeated lines collapse, so a spinner settles on its last frame. Marker
-    # events print as `# text`. No python3 and no jq. This is the replay
-    # reader; record_cast_text stays the excerpt reader status and the index
-    # use.
-    local file=${1-} lo=${2:-0} hi=${3:-0}
-    record_cast_read "$file" 2>/dev/null | awk -v lo="$lo" -v hi="$hi" '
+    # record_cast_transcript FILE LO HI [STRIP] -> a stripped transcript of the
+    # cast events in [LO,HI]. The asciicast strings are decoded here and ANSI
+    # sequences are dropped. With STRIP (the default, and what replay prints)
+    # a carriage return redraws the current line and repeated lines collapse,
+    # so a spinner settles on its last frame; without it every redraw stays on
+    # a line of its own, which is what `export --from-record` shows when the
+    # caller did not ask for the redraw artifacts to be collapsed (#36).
+    # Marker events print as `# text`. No python3 and no jq. This is the
+    # replay reader; record_cast_text stays the excerpt reader status and the
+    # index use.
+    local file=${1-} lo=${2:-0} hi=${3:-0} strip=${4:-1}
+    record_cast_read "$file" 2>/dev/null |
+        awk -v lo="$lo" -v hi="$hi" -v strip="$strip" '
         function hex(h,   i, n, d) {
             n = 0
             h = tolower(h)
@@ -182,7 +186,7 @@ record_cast_transcript() {
         function emit(line) {
             sub(/[ \t]+$/, "", line)
             if (line == "") return
-            if (line == prev) return
+            if (strip + 0 && line == prev) return
             print line
             prev = line
         }
@@ -209,7 +213,15 @@ record_cast_transcript() {
             }
             if (esc == 5) { esc = 0; return }
             if (c == "\033") { esc = 1; return }
-            if (c == "\r") { buf = ""; return }
+            # A redraw replaces its line only when it is asked to be collapsed;
+            # otherwise the frame the terminal drew stays readable on its own
+            # line instead of vanishing into the next one.
+            if (c == "\r") {
+                if (strip + 0) buf = ""
+                else emit(buf)
+                buf = ""
+                return
+            }
             if (c == "\n") { emit(buf); buf = ""; return }
             if (c == "\b") { buf = substr(buf, 1, length(buf) - 1); return }
             if (c == "\t") { buf = buf "\t"; return }
