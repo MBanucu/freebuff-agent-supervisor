@@ -67,7 +67,8 @@ cp "$ROOT/build.sh" "$TMP/stale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/stale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/stale/src/"
 cp -R "$ROOT/scripts" "$TMP/stale/scripts"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/stale/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/stale/docs/"
 printf '\n# stale marker\n' >>"$TMP/stale/src/99-dispatch.sh"
 if bash "$TMP/stale/build.sh" --check >"$TMP/stale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -81,8 +82,9 @@ mkdir -p "$TMP/mapstale/src" "$TMP/mapstale/docs" "$TMP/mapstale/scripts"
 cp "$ROOT/build.sh" "$TMP/mapstale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/mapstale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/mapstale/src/"
-cp "$ROOT/scripts/map.sh" "$TMP/mapstale/scripts/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/mapstale/docs/"
+cp "$ROOT/scripts/map.sh" "$ROOT/scripts/model.sh" "$TMP/mapstale/scripts/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/mapstale/docs/"
 printf '\nmap_new_function() {\n    :\n}\n' >>"$TMP/mapstale/src/50-refusal.sh"
 if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -119,7 +121,8 @@ mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs"
 cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/clistale/"
 cp "$ROOT/src/"*.sh "$TMP/clistale/src/"
 cp -R "$ROOT/scripts" "$TMP/clistale/scripts"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/clistale/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/clistale/docs/"
 if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/clistale.out")" 'build=ok'
@@ -136,6 +139,46 @@ if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; e
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/clistale.out")" 'build=ok'
 
+# ---- docs/vendor-model.md is the model table rendered (#482) --------------
+# The page a human reads and the table the tool classifies by are the same
+# rows: src/15-model.sh holds them, scripts/model.sh renders them, and --check
+# compares the region. A state added to one and not the other is the drift.
+check test -s "$ROOT/docs/vendor-model.md"
+check test -s "$ROOT/scripts/model.sh"
+check contains "$(cat "$ROOT/src/15-model.sh")" \
+    '# ---- the vendor'"'"'s state model ----'
+model_docs=$(cat "$ROOT/docs/vendor-model.md")
+check contains "$model_docs" 'Generated from `src/15-model.sh`'
+check contains "$model_docs" '| `automated-loop` | `refused` | no |'
+check contains "$model_docs" '| `missing` | tmux |'
+check contains "$model_docs" '| `unauthorized` |'
+
+# A row edited without a rebuild is a stale page, and one rebuild writes it.
+mkdir -p "$TMP/modelstale/src" "$TMP/modelstale/docs"
+cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/modelstale/"
+cp "$ROOT/src/"*.sh "$TMP/modelstale/src/"
+cp -R "$ROOT/scripts" "$TMP/modelstale/scripts"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/modelstale/docs/"
+if bash "$TMP/modelstale/build.sh" --check >"$TMP/modelstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/modelstale.out")" 'build=ok'
+sed -i 's/a finished turn in the client log/a finished turn/' \
+    "$TMP/modelstale/src/15-model.sh"
+if bash "$TMP/modelstale/build.sh" --check >"$TMP/modelstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/modelstale.out")" 'stale=docs file=docs/vendor-model.md'
+check contains "$(cat "$TMP/modelstale.out")" 'run ./build.sh'
+if bash "$TMP/modelstale/build.sh" >"$TMP/modelstale.build" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/modelstale.build")" \
+    'docs=updated file=docs/vendor-model.md'
+check contains "$(cat "$TMP/modelstale/docs/vendor-model.md")" \
+    'the resting composer, or a finished turn |'
+if bash "$TMP/modelstale/build.sh" --check >"$TMP/modelstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/modelstale.out")" 'build=ok'
+
 # A commit may not hand-edit the generated file (#140). `--check` only says the
 # artifact is stale, which reads as "run ./build.sh" -- the wrong fix when the
 # edit was in the artifact. The rule needs history, so it runs on a scratch
@@ -145,7 +188,8 @@ cp "$ROOT/build.sh" "$TMP/edited/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/edited/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/edited/src/"
 cp -R "$ROOT/scripts" "$TMP/edited/scripts"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/edited/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/edited/docs/"
 git init -q "$TMP/edited"
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com commit -qm init
@@ -201,7 +245,8 @@ cp "$ROOT/build.sh" "$TMP/behind/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/behind/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/behind/src/"
 cp -R "$ROOT/scripts" "$TMP/behind/scripts"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/behind/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/behind/docs/"
 git init -q "$TMP/behind"
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com commit -qm init

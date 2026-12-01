@@ -117,6 +117,10 @@ print_explanation() {
                 [ -z "${line#queue_model=}" ] ||
                     printf 'explain: queue_model=%s\n' "${line#queue_model=}"
                 ;;
+            refusal_kind=*)
+                [ -z "${line#refusal_kind=}" ] ||
+                    printf 'explain: refusal_kind=%s\n' "${line#refusal_kind=}"
+                ;;
             queue_position=*)
                 [ -z "${line#queue_position=}" ] ||
                     printf 'explain: queue_position=%s\n' "${line#queue_position=}"
@@ -133,6 +137,7 @@ print_explanation() {
                 [ "$rule" != no-rule-matched ] ||
                     printf 'explain: no rule matched the window\n'
                 ;;
+            reason=*) printf 'explain: reason=%s\n' "${line#reason=}" ;;
             matched=*)
                 [ -z "${line#matched=}" ] ||
                     printf 'explain: matched=%s\n' "${line#matched=}"
@@ -190,7 +195,7 @@ status() {
     local pr_state="" pr_asked=0 slug="" pr_mergeable=""
     local check_val="" check_reason=""
     local record_name="" record_duration="" record_bytes=""
-    local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
+    local evidence="" ev_rule="" ev_reason="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
     local conc_block conc_status="" conc_task="" conc_reason=""
@@ -601,6 +606,7 @@ status() {
     # `session_state`.
     ev_source=$(evidence_field "$evidence" source)
     ev_rule=$(evidence_field "$evidence" rule)
+    ev_reason=$(evidence_field "$evidence" reason)
     ev_matched=$(evidence_field "$evidence" matched)
     ev_loser=$(evidence_field "$evidence" loser)
     ev_loser_state=$(evidence_field "$evidence" loser_state)
@@ -669,6 +675,7 @@ status() {
     printf '  "evidence": {\n'
     printf '    "source": %s,\n' "$(json_nullable_str "$ev_source")"
     printf '    "rule": %s,\n' "$(json_nullable_str "$ev_rule")"
+    printf '    "reason": %s,\n' "$(json_nullable_str "$ev_reason")"
     printf '    "matched": %s,\n' "$(json_nullable_str "$ev_matched")"
     printf '    "loser": %s,\n' "$(json_nullable_str "$ev_loser")"
     printf '    "loser_state": %s,\n' "$(json_nullable_str "$ev_loser_state")"

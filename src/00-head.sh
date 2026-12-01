@@ -43,6 +43,9 @@
 #     flag_parts_set, flag_kind_values_set, flag_kind_arg_set, flag_usage_set
 #     flag_usage_line, flag_spec_rows, flag_completion_rows, help_flags
 #     help_json_flag, flag_value_rows, help_json_sections, help_json
+#   the vendor's state model [src/15-model.sh]
+#     refusal_kind_in, refusal_kind_state, refusal_kind_strike
+#     model_state_word, model_account_state
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe

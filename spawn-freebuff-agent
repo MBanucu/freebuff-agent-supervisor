@@ -43,6 +43,9 @@
 #     flag_parts_set, flag_kind_values_set, flag_kind_arg_set, flag_usage_set
 #     flag_usage_line, flag_spec_rows, flag_completion_rows, help_flags
 #     help_json_flag, flag_value_rows, help_json_sections, help_json
+#   the vendor's state model [src/15-model.sh]
+#     refusal_kind_in, refusal_kind_state, refusal_kind_strike
+#     model_state_word, model_account_state
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe
@@ -254,14 +257,10 @@ BRIEF_LEDGER_KEEP=20
 # the spinner glyphs are kept for other builds.
 BUSY_RE='esc to interrupt|thinking\.\.\.|working\.\.\.|■ Esc|[◐◓◑◒]'
 PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|rate limit|Can.t reach Freebuff'
-# A refusal is not only the concurrent-session overlay. The vendor also
-# answers a brief as a finished turn, above the resting prompt: "Freebuff did
-# not send this message to the model ... the same message sent over and over
-# ... counts as strike 1 today", usually with an account budget line. A
-# session that shows that answer is not healthy and idle: the account was
-# penalised. Keep the phrases specific enough that an agent discussing the
-# policy in its own prose does not match them.
-REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+# The refusal vocabulary is not spelled here. `src/15-model.sh` is the one
+# table of the vendor's states and refusal sentences (#482), and the REFUSED_RE
+# every reader greps is derived from its rows, so a sentence nobody modelled is
+# a named `unknown` reason rather than a phrase added to this line.
 # A tmux server that outlived a filesystem drop keeps a dead handle on the
 # mount it was started from, so every shell it spawns dies in getcwd before
 # the client runs and the launch is left with reason=no-session (#396). The
@@ -3918,6 +3917,194 @@ help_json() {
     done
     printf ']}\n'
 }
+# ---- the vendor's state model ----
+# The one definition of what states a session can be in, what evidence proves
+# each one, and which refusal sentence produces which answer (#482). Every
+# reader — the pane classifier, `session_state`, `state_is_terminal`,
+# `state_class`, the refusal recorder, the strike ledger, `models` and `hours` —
+# asks this part instead of spelling a word or a sentence again, and
+# `docs/vendor-model.md` is the same table rendered for a human by
+# `scripts/model.sh`, so a new state is one row here and one rebuild.
+#
+# A row is `~`-separated because no field may contain a `~`:
+#
+#   MODEL_STATES        state~source~css-class~terminal~evidence~leaves on
+#   MODEL_REFUSALS      kind~session-state~strike~sentence pattern
+#   MODEL_ACCOUNT_STATES state~what it means~then
+#
+# `strike` is `yes` when the vendor may count the sentence against the
+# account; `terminal` is `yes` when the run is over and the session can take no
+# more turns. The evidence column is prose for the reader (the page renders
+# it); the code that establishes the state is the source column's reader, and
+# the refusal patterns are the regexes REFUSED_RE is built from.
+MODEL_STATES='
+refused~refusal or pane~refused~no~a recorded `.refusal`, or a refusal sentence the pane accepts (see the refusal table)~stop clears `.refusal`; nothing else leaves it
+done~result file~done~yes~`.agent-result` says `state=done`~stop
+blocked~result file~failed~yes~`.agent-result` says `state=blocked`~stop
+failed~result file~failed~yes~`.agent-result` says `state=failed`~stop
+queueing~pane~other~no~the capacity-queue line above the busy marker~the queue is left, or the line stops naming this model
+working~pane~working~no~a busy marker, or the protected approval window~a queue, a release, or a result written
+released~pane~other~no~the released overlay, or the retry frame and its composer~one Enter re-admits it, or stop
+picker~pane~other~no~the model picker aid line~Enter selects a model, Esc cancels
+idle~pane~idle~no~the resting composer, or a finished turn in the client log~a brief is sent
+stopped~log~idle~yes~the watcher stop, with its reason in `.supervisor.log`~a new launch
+stalled~log~other~no~the idle stop with the work uncommitted and no `.agent-result`~resume
+missing~tmux~other~no~there is no pane to read~a launch
+unknown~none~other~no~no rule matched a stable window, or a refusal sentence no row models~a later scan
+'
+
+# The refusals, in the order a sentence is matched. The order is the
+# precedence: the first matching row names the sentence and sets its strike
+# cost, so a sentence-specific row comes before the frame or the closing line
+# it shares. `Automated loop` sits above `scripted` (same "did not send this
+# message" frame, but the vendor says it was not counted as a strike, #481),
+# and both sit above the budget rows: the scripted answer ends with
+# `Strikes reset at midnight, when your daily hours refill`, which is the
+# budget vocabulary, and the answer is still the scripted one. The wide
+# overlays come last. A sentence no row matches is `unknown` with the sentence
+# attached, never silently the same as a busy pane.
+MODEL_REFUSALS='
+hours~refused~no~Not enough hours
+automated-loop~refused~no~Automated loop
+scripted~refused~yes~Scripted or automated use
+scripted~refused~yes~sent over and over
+scripted~refused~yes~automated account or site farming
+scripted~refused~yes~did not send this message to the model
+strike~refused~yes~counts as strike [0-9]+
+strike~refused~yes~strike [0-9]+ today
+concurrent~refused~no~session limit
+concurrent~refused~no~Take over to stop another session
+concurrent~refused~no~in use elsewhere
+concurrent~refused~no~Take over to move it here
+budget~refused~no~account budget
+budget~refused~no~daily budget
+budget~refused~no~budget (is )?(exhausted|exceeded|reached|remaining|left)
+budget~refused~no~remaining budget
+budget~refused~no~out of (daily )?hours
+budget~refused~no~daily hours (refill|reset)
+'
+
+# The account's own answers, the second half of the same machine: what the
+# API said when it was asked for the day's hours or the model catalog. A state
+# the table does not name cannot be reported, so `models` and `hours` fall back
+# to `request` rather than printing a word nobody defined.
+MODEL_ACCOUNT_STATES='
+unconfigured~there is no token in the client file `credentials.json`~hours falls back to the pane
+nocurl~`curl` is not installed~hours falls back to the pane
+unauthorized~the account answered 401~the token expired; log in again
+request~the request itself failed~hours falls back to the pane
+novalue~the account answered without a usable figure~hours falls back to the pane
+'
+
+# The sentence a pane draws when the vendor refuses a message: the envelope
+# the known sentences sit in. A line that matches it and no refusal row is a
+# sentence the model does not know yet, which is `unknown` with that reason
+# instead of an unclassified pane.
+MODEL_REFUSAL_ENVELOPE_RE='breaks the usage policy|usage policy \(|did not send this message to the model|not counted as a strike'
+
+# Derived once at load, from the rows above, so no caller re-spells either the
+# refusal vocabulary or the words a state may take:
+#   REFUSED_RE              the refusal rows' patterns, joined
+#   MODEL_STATE_WORDS       every state, space-wrapped for a membership test
+#   MODEL_TERMINAL_WORDS    the states that end the run
+#   MODEL_STATE_CLASSES     `state=class` pairs for the markup
+#   MODEL_ACCOUNT_WORDS     every account answer
+REFUSED_RE=''
+MODEL_STATE_WORDS=' '
+MODEL_TERMINAL_WORDS=' '
+MODEL_STATE_CLASSES=' '
+MODEL_ACCOUNT_WORDS=' '
+while IFS='~' read -r _model_state _model_source _model_class _model_terminal \
+    _model_evidence _model_leaves; do
+    [ -n "$_model_state" ] || continue
+    MODEL_STATE_WORDS+="$_model_state "
+    MODEL_STATE_CLASSES+="$_model_state=$_model_class "
+    [ "$_model_terminal" != yes ] || MODEL_TERMINAL_WORDS+="$_model_state "
+done <<<"$MODEL_STATES"
+while IFS='~' read -r _model_kind _model_state _model_strike _model_re; do
+    [ -n "$_model_kind" ] || continue
+    REFUSED_RE+="${REFUSED_RE:+|}$_model_re"
+done <<<"$MODEL_REFUSALS"
+while IFS='~' read -r _model_state _model_means _model_then; do
+    [ -n "$_model_state" ] || continue
+    MODEL_ACCOUNT_WORDS+="$_model_state "
+done <<<"$MODEL_ACCOUNT_STATES"
+unset _model_state _model_source _model_class _model_terminal _model_evidence \
+    _model_leaves _model_kind _model_strike _model_re _model_means _model_then
+
+refusal_kind_in() {
+    # refusal_kind_in TEXT -> the kind of the first refusal row TEXT matches,
+    # empty (status 1) when no row does. This is the only place a refusal
+    # sentence is recognised: `refusal_verdict`, `refusal_sentence`, the send
+    # gate and the strike ledger all read it. The match is case-insensitive
+    # like the grep it replaces, and runs on bash's own ERE so a pane read
+    # pays no fork per row.
+    local text=${1-} kind state strike pattern restore=0
+    [ -n "$text" ] || return 1
+    if shopt -q nocasematch; then
+        restore=1
+    else
+        shopt -s nocasematch
+    fi
+    while IFS='~' read -r kind state strike pattern; do
+        [ -n "$kind" ] || continue
+        if [[ $text =~ $pattern ]]; then
+            [ "$restore" = 1 ] || shopt -u nocasematch
+            printf '%s' "$kind"
+            return 0
+        fi
+    done <<<"$MODEL_REFUSALS"
+    [ "$restore" = 1 ] || shopt -u nocasematch
+    return 1
+}
+
+refusal_kind_state() {
+    # refusal_kind_state KIND -> the session_state the row's refusal produces.
+    local kind=${1-} row_title row_state row_strike row_pattern
+    while IFS='~' read -r row_title row_state row_strike row_pattern; do
+        [ "$row_title" = "$kind" ] || continue
+        printf '%s' "$row_state"
+        return 0
+    done <<<"$MODEL_REFUSALS"
+    printf 'refused'
+}
+
+refusal_kind_strike() {
+    # refusal_kind_strike KIND -> 0 when the row says the vendor may count a
+    # strike for that sentence, 1 otherwise. The `Automated loop` answer is a
+    # refusal that was not counted, so it records none (#481). A sentence's
+    # kind is its first matching row, so this is also the sentence's strike
+    # cost even when a later row (the reset line) would read differently.
+    local kind=${1-} row_title row_state row_strike row_pattern
+    while IFS='~' read -r row_title row_state row_strike row_pattern; do
+        [ "$row_title" = "$kind" ] || continue
+        [ "$row_strike" = yes ]
+        return
+    done <<<"$MODEL_REFUSALS"
+    return 1
+}
+
+model_state_word() {
+    # model_state_word STATE -> STATE when the table names it, `unknown`
+    # otherwise. The words callers see are the table's, not a second list.
+    case $MODEL_STATE_WORDS in
+        *" ${1-} "*) printf '%s' "${1-}" ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+model_account_state() {
+    # model_account_state STATE -> STATE when the table names it, `request`
+    # otherwise, so an account answer nobody modelled cannot be reported.
+    local word
+    for word in $MODEL_ACCOUNT_WORDS; do
+        [ "$word" = "${1-}" ] && {
+            printf '%s' "$word"
+            return 0
+        }
+    done
+    printf 'request'
+}
 # ---- tmux, freebuff and git discovery ----
 # Where tmux, freebuff, the repository slug and the worktree excludes come
 # from: the only places that look outside this file for the environment.
@@ -4456,11 +4643,13 @@ result_check() {
 state_is_terminal() {
     # state_is_terminal STATE -> 0 when the run is over and the session can no
     # longer take a turn. Idle time is meaningless there: a done card reading
-    # `idle 5495s` is a contradiction, not a clock (#57). `refused` is not in
-    # this set: stop clears the refusal and the pane is still live. Neither is
+    # `idle 5495s` is a contradiction, not a clock (#57). The set is the
+    # terminal column of the model's table (src/15-model.sh), so a state that
+    # ends a run is one row there and never a second list here. `refused` is
+    # not in it: stop clears the refusal and the pane is still live. Neither is
     # `stalled`: that run did not finish, it only stopped being driven.
-    case "${1:-}" in
-        done|blocked|failed|stopped) return 0 ;;
+    case $MODEL_TERMINAL_WORDS in
+        *" ${1-} "*) return 0 ;;
     esac
     return 1
 }
@@ -4515,9 +4704,16 @@ refusal_record() {
     # what keeps status at refused until stop clears it.
     local wt="$1" sentence="$2"
     [ -d "$wt" ] || return 0
+    # The kind is the refusal table's name for the sentence (#482), so the
+    # worktree's log says which answer the account gave without the reader
+    # matching phrases again. `.refusal` keeps the bare sentence on line one:
+    # `refusal_recorded` is its reader and a refusal is its sentence.
+    local kind
+    kind=$(refusal_kind_in "$sentence" || true)
     printf '%s\n' "$sentence" >"$wt/$REFUSAL_FILE"
-    printf 'refused at=%s sentence=%s\n' \
-        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$sentence" >>"$wt/.supervisor.log"
+    printf 'refused at=%s kind=%s sentence=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${kind:-unmodelled}" \
+        "$sentence" >>"$wt/.supervisor.log"
     # A refusal that names a strike is the account's and outlives this
     # worktree, so the next launch reads it and stops (#388).
     strike_record "$wt" "$sentence" || true
@@ -4534,8 +4730,14 @@ strike_count_in() {
     # strike_count_in TEXT -> the N of the vendor's `counts as strike N today`,
     # empty for a refusal that names no strike. Only the number after the word
     # counts: `Strikes reset at midnight` is the sentence's next line and names
-    # no strike of its own.
-    printf '%s\n' "${1-}" | grep -oiE 'strike[s]? [0-9]+' |
+    # no strike of its own. A sentence is read against the refusal table first
+    # (src/15-model.sh), and only a row that says the vendor may count a strike
+    # can name one: `Automated loop` says it was not counted, so it records no
+    # strike even if a number follows it (#481).
+    local text=${1-} kind
+    kind=$(refusal_kind_in "$text" || true)
+    [ -z "$kind" ] || refusal_kind_strike "$kind" || return 0
+    printf '%s\n' "$text" | grep -oiE 'strike[s]? [0-9]+' |
         grep -oE '[0-9]+' | head -n 1 || true
 }
 
@@ -4746,8 +4948,10 @@ launch_record() {
 
 refusal_is_hours() {
     # refusal_is_hours SENTENCE -> 0 for the hours overlay, which is a refusal
-    # with its own next step instead of the concurrent-session one.
-    printf '%s\n' "${1-}" | grep -qiE "$HOURS_OVERLAY_RE"
+    # with its own next step instead of the concurrent-session one. It is the
+    # `hours` row of the refusal table, so the overlay's sentence is spelled
+    # there and not again here (#482).
+    [ "$(refusal_kind_in "${1-}" || true)" = hours ]
 }
 
 hours_quota() {
@@ -5833,16 +6037,18 @@ json_scalar() {
 
 state_class_into() {
     # state_class_into VAR STATE -> VAR gets the CSS class state_class
-    # returns, without a subshell per card (#449).
-    local __dest=${1:?}
-    case "${2:-}" in
-        done) printf -v "$__dest" '%s' done ;;
-        working) printf -v "$__dest" '%s' working ;;
-        idle|stopped) printf -v "$__dest" '%s' idle ;;
-        refused) printf -v "$__dest" '%s' refused ;;
-        blocked|failed) printf -v "$__dest" '%s' failed ;;
-        *) printf -v "$__dest" '%s' other ;;
-    esac
+    # returns, without a subshell per card (#449). The class is the state's own
+    # column in the model's table (src/15-model.sh), `other` for a word the
+    # table does not name, so the markup cannot drift from the states (#482).
+    # The found class is `found`, never `cls`: the destination variable is
+    # often named `cls`, and a local by that name would take the write.
+    local __dest=${1:?} state=${2:-} pair found=other
+    for pair in $MODEL_STATE_CLASSES; do
+        [ "${pair%%=*}" = "$state" ] || continue
+        found=${pair#*=}
+        break
+    done
+    printf -v "$__dest" '%s' "$found"
 }
 
 state_class() {
@@ -6081,6 +6287,7 @@ PANE_STATE=''
 PANE_RULE=''
 PANE_MATCHED=''
 PANE_CHECKS=''
+PANE_REASON=''
 
 queue_names_agree() {
     # queue_names_agree FOOTER QUEUE -> 0 when the footer names the model the
@@ -6127,6 +6334,7 @@ classify_chrome() {
     PANE_RULE=''
     PANE_MATCHED=''
     PANE_CHECKS=''
+    PANE_REASON=''
 
     # The refusal can be the turn text above the resting prompt, not just the
     # 12-line chrome window, so scan enough scrollback to see the answer. A
@@ -6134,14 +6342,20 @@ classify_chrome() {
     # has a turn in flight below it and is rejected (#63).
     matched=$(refusal_verdict "$pane" "$chrome")
     if [ -n "$matched" ]; then
-        local refusal_line refusal_why refusal_reason
+        local refusal_line refusal_why refusal_reason refusal_kind
         refusal_line=${matched%%$'\t'*}
         matched=${matched#*$'\t'}
         refusal_why=${matched%%$'\t'*}
         refusal_reason=${matched#*$'\t'}
         PANE_CHECKS+="check: refusal-prose \"$refusal_line\": $refusal_why ($refusal_reason)"
         if [ "$refusal_why" = accepted ]; then
-            PANE_STATE=refused
+            # Which sentence this is comes from the refusal table (#482), and
+            # so does the state it produces: `Scripted or automated use` is the
+            # strike refusal, `Automated loop` one that was not counted.
+            refusal_kind=$(refusal_kind_in "$refusal_line" || true)
+            [ -z "$refusal_kind" ] ||
+                PANE_CHECKS+=$'\n'"refusal_kind=$refusal_kind"
+            PANE_STATE=$(refusal_kind_state "$refusal_kind")
             PANE_RULE=refusal-prose
             PANE_MATCHED=$refusal_line
             return 0
@@ -6248,6 +6462,19 @@ classify_chrome() {
         PANE_RULE=protected-window
         PANE_MATCHED=$matched
         return 0
+    fi
+
+    # No rule claimed the pane. A line in the vendor's refusal envelope that no
+    # row of the refusal table models is a sentence the model does not know yet
+    # (#482): the state stays `unknown`, and the reason says why instead of
+    # leaving the same bucket for a busy pane and an answer nobody modelled.
+    matched=$(first_match "$MODEL_REFUSAL_ENVELOPE_RE" "$pane")
+    if [ -n "$matched" ] && [ -z "$(refusal_kind_in "$matched" || true)" ]; then
+        PANE_REASON=refusal-unmodelled
+        PANE_MATCHED=$matched
+    else
+        PANE_REASON=no-rule-matched
+        PANE_MATCHED=''
     fi
 }
 
@@ -6641,16 +6868,21 @@ EV_LINES=0
 EV_SHA=''
 
 emit_evidence() {
-    # emit_evidence STATE RULE MATCHED SCANS CHECKS [SOURCE] -> the evidence
-    # block. The first line is `state=...` because session_state reads only
-    # that; everything after it is what --explain shows line by line. `source`
-    # names what produced the verdict (pane, log, result-file or refusal) and
-    # is additive: the keys that were already there keep their meaning.
-    # that; everything after it is what --explain shows line by line. SOURCE
-    # names what produced the verdict (pane, result-file or refusal).
-    local state="$1" rule="$2" matched="$3" scans="$4" checks="$5" source="${6:-pane}"
-    printf 'state=%s\nsource=%s\nrule=%s\nmatched=%s\nwindow_lines=%s\nwindow_sha256=%s\nstable_scans=%s\n' \
-        "$state" "$source" "$rule" "${matched:0:200}" "$EV_LINES" "$EV_SHA" "$scans"
+    # emit_evidence STATE RULE MATCHED SCANS CHECKS [SOURCE] [REASON] -> the
+    # evidence block. The first line is `state=...` because session_state reads
+    # only that; everything after it is what --explain shows line by line.
+    # `source` names what produced the verdict (pane, log, result-file or
+    # refusal) and is additive: the keys that were already there keep their
+    # meaning. `reason` is set only for `unknown`, where it says which unknown
+    # this is (`no-rule-matched`, or the refusal sentence shape nobody models);
+    # no other state gained a field, so no caller's word changed (#482).
+    local state="$1" rule="$2" matched="$3" scans="$4" checks="$5" \
+        source="${6:-pane}" reason="${7-}"
+    printf 'state=%s\nsource=%s\nrule=%s\nmatched=%s\n' \
+        "$state" "$source" "$rule" "${matched:0:200}"
+    [ -z "$reason" ] || printf 'reason=%s\n' "$reason"
+    printf 'window_lines=%s\nwindow_sha256=%s\nstable_scans=%s\n' \
+        "$EV_LINES" "$EV_SHA" "$scans"
     [ -z "$checks" ] || printf '%s\n' "$checks"
     printf 'pane_begin\n%s\npane_end\n' "$EV_PANE"
 }
@@ -6783,7 +7015,8 @@ classify_state() {
     if [ -n "$PANE_STATE" ]; then
         emit_evidence "$PANE_STATE" "$PANE_RULE" "$PANE_MATCHED" 2 "$checks"
     elif [ "$norm" = "$norm2" ]; then
-        emit_evidence unknown no-rule-matched '' 2 "$checks"
+        emit_evidence unknown no-rule-matched "$PANE_MATCHED" 2 "$checks" \
+            "" "${PANE_REASON:-no-rule-matched}"
     else
         # Changing but unrecognised: not enough evidence to call it unknown.
         # Keep the old safe failure mode for this scan and look again next poll.
@@ -6794,11 +7027,13 @@ classify_state() {
 session_state() {
     # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|queueing|released|
     # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
-    # its meaning; sessions passes its own --source through.
+    # its meaning; sessions passes its own --source through. The words are the
+    # model's table (src/15-model.sh): a state it does not name reads `unknown`
+    # rather than reaching a caller as a word no one defined (#482).
     local block first
     block=$(classify_state "$1" "$REFUSAL_WINDOW" "${2:-pane}")
     first=${block%%$'\n'*}
-    printf '%s' "${first#state=}"
+    model_state_word "${first#state=}"
 }
 
 transition_ledger_file() {
@@ -10943,6 +11178,10 @@ print_explanation() {
                 [ -z "${line#queue_model=}" ] ||
                     printf 'explain: queue_model=%s\n' "${line#queue_model=}"
                 ;;
+            refusal_kind=*)
+                [ -z "${line#refusal_kind=}" ] ||
+                    printf 'explain: refusal_kind=%s\n' "${line#refusal_kind=}"
+                ;;
             queue_position=*)
                 [ -z "${line#queue_position=}" ] ||
                     printf 'explain: queue_position=%s\n' "${line#queue_position=}"
@@ -10959,6 +11198,7 @@ print_explanation() {
                 [ "$rule" != no-rule-matched ] ||
                     printf 'explain: no rule matched the window\n'
                 ;;
+            reason=*) printf 'explain: reason=%s\n' "${line#reason=}" ;;
             matched=*)
                 [ -z "${line#matched=}" ] ||
                     printf 'explain: matched=%s\n' "${line#matched=}"
@@ -11016,7 +11256,7 @@ status() {
     local pr_state="" pr_asked=0 slug="" pr_mergeable=""
     local check_val="" check_reason=""
     local record_name="" record_duration="" record_bytes=""
-    local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
+    local evidence="" ev_rule="" ev_reason="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
     local conc_block conc_status="" conc_task="" conc_reason=""
@@ -11427,6 +11667,7 @@ status() {
     # `session_state`.
     ev_source=$(evidence_field "$evidence" source)
     ev_rule=$(evidence_field "$evidence" rule)
+    ev_reason=$(evidence_field "$evidence" reason)
     ev_matched=$(evidence_field "$evidence" matched)
     ev_loser=$(evidence_field "$evidence" loser)
     ev_loser_state=$(evidence_field "$evidence" loser_state)
@@ -11495,6 +11736,7 @@ status() {
     printf '  "evidence": {\n'
     printf '    "source": %s,\n' "$(json_nullable_str "$ev_source")"
     printf '    "rule": %s,\n' "$(json_nullable_str "$ev_rule")"
+    printf '    "reason": %s,\n' "$(json_nullable_str "$ev_reason")"
     printf '    "matched": %s,\n' "$(json_nullable_str "$ev_matched")"
     printf '    "loser": %s,\n' "$(json_nullable_str "$ev_loser")"
     printf '    "loser_state": %s,\n' "$(json_nullable_str "$ev_loser_state")"
@@ -13502,7 +13744,7 @@ hours() {
         # No verdict from the server (no token, no curl, a timeout, a body
         # without figures): the pane is still an observation, so name the
         # state and read it as the default source does.
-        note_account=$ACCOUNT_STATE
+        note_account=$(model_account_state "$ACCOUNT_STATE")
     fi
 
     tmux=$(tmux_bin 2>/dev/null || true)
@@ -13665,7 +13907,7 @@ models() {
         # No verdict on the catalog (no token, no curl, a timeout, a body
         # without one): the pane is still an observation, so name the state
         # and read it as the default source does.
-        note_account=$ACCOUNT_STATE
+        note_account=$(model_account_state "$ACCOUNT_STATE")
     fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$name" ]; then

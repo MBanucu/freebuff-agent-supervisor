@@ -143,6 +143,42 @@ fake_session test-999 "$BUDGET_PANE"
 out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'session_state=refused'
 
+# ---- the refusal table names each sentence (#482) ----
+# `Scripted or automated use` and `Automated loop` are two rows of the model's
+# refusal table, not one regex: the first may count a strike, the second says
+# the vendor did not count one. The kind is the evidence the classifier prints,
+# so the answer is distinguishable without matching the pane again.
+fake_session test-999 "$STRIKE_PANE"
+out=$("$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'session_state=refused'
+check contains "$out" 'explain: refusal_kind=scripted'
+fake_session test-999 "$AUTOMATED_LOOP_PANE"
+out=$("$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'session_state=refused'
+check contains "$out" 'explain: rule=refusal-prose'
+check contains "$out" 'explain: refusal_kind=automated-loop'
+check test -z "$(printf '%s\n' "$out" | grep -F 'refusal_kind=scripted' || true)"
+check test -z "$(printf '%s\n' "$out" | grep -E '^strike=' || true)"
+# A sentence in the vendor's envelope that no row models is `unknown` with the
+# reason and the sentence, so the next vendor change is a named gap instead of
+# the same bucket as a busy pane.
+fake_session test-999 "$UNMODELLED_REFUSAL_PANE"
+out=$("$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'session_state=unknown'
+check contains "$out" 'explain: reason=refusal-unmodelled'
+check contains "$out" 'explain: matched=Freebuff did not send this message.'
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
+check json_ok "$out"
+check contains "$out" '"reason": "refusal-unmodelled"'
+# Every other unknown names its own reason, so the state always says why.
+fake_session test-999 "$NOMARKER_PANE"
+out=$("$TOOL" --root "$REPO" status --no-gh --explain test-999)
+check contains "$out" 'session_state=unknown'
+check contains "$out" 'explain: reason=no-rule-matched'
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
+check contains "$out" '"reason": "no-rule-matched"'
+fake_clear
+
 # prose quoting the policy while the turn runs is a mention, not the answer:
 # the busy marker below it keeps the session working (#63)
 fake_session test-999 "$POLICY_PROSE_PANE"

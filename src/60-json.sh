@@ -179,16 +179,18 @@ json_scalar() {
 
 state_class_into() {
     # state_class_into VAR STATE -> VAR gets the CSS class state_class
-    # returns, without a subshell per card (#449).
-    local __dest=${1:?}
-    case "${2:-}" in
-        done) printf -v "$__dest" '%s' done ;;
-        working) printf -v "$__dest" '%s' working ;;
-        idle|stopped) printf -v "$__dest" '%s' idle ;;
-        refused) printf -v "$__dest" '%s' refused ;;
-        blocked|failed) printf -v "$__dest" '%s' failed ;;
-        *) printf -v "$__dest" '%s' other ;;
-    esac
+    # returns, without a subshell per card (#449). The class is the state's own
+    # column in the model's table (src/15-model.sh), `other` for a word the
+    # table does not name, so the markup cannot drift from the states (#482).
+    # The found class is `found`, never `cls`: the destination variable is
+    # often named `cls`, and a local by that name would take the write.
+    local __dest=${1:?} state=${2:-} pair found=other
+    for pair in $MODEL_STATE_CLASSES; do
+        [ "${pair%%=*}" = "$state" ] || continue
+        found=${pair#*=}
+        break
+    done
+    printf -v "$__dest" '%s' "$found"
 }
 
 state_class() {

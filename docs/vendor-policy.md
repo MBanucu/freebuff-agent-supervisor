@@ -36,6 +36,12 @@ today` is recorded once for the account, and every path that types a brief
   `pool assign`, `reuse`, `resume` and `send`. `--force` sends anyway; a batch
   stops at the first refusal instead of taking the next slot.
 
+The sentences this tool recognises, and the state and the strike cost each one
+carries, are the refusal table in [`vendor-model.md`](vendor-model.md); a
+sentence outside it is an `unknown` pane with `reason=refusal-unmodelled`
+rather than a silent guess, which is how a change in the vendor's wording
+becomes visible instead of reading as a busy pane.
+
 If Freebuff refuses a send anyway, the strike is the vendor's decision and the
 account's cost; this tool cannot undo it. Do not add randomised filler or
 prompt churn to get around the filter — that is the behaviour the policy

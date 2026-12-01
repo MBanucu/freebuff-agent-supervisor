@@ -107,7 +107,7 @@ models() {
         # No verdict on the catalog (no token, no curl, a timeout, a body
         # without one): the pane is still an observation, so name the state
         # and read it as the default source does.
-        note_account=$ACCOUNT_STATE
+        note_account=$(model_account_state "$ACCOUNT_STATE")
     fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$name" ]; then

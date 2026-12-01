@@ -16,7 +16,12 @@
 # banners: the artifact this script just built renders `help --markdown`, and
 # --check fails when the committed reference drifts from it.
 #
-#   ./build.sh              rewrite the generated regions, docs/cli.md and the artifact
+# docs/vendor-model.md is the third generated region (#482):
+# scripts/model.sh renders the state table from src/15-model.sh, so the page a
+# human reads and the table the tool classifies by cannot disagree.
+#
+#   ./build.sh              rewrite the generated regions, docs/cli.md, the
+#                           model page and the artifact
 #   ./build.sh --check      fail when any of them is not what src/ builds
 #   ./build.sh --edited REF fail when the artifact changed but no part did
 #   ./build.sh --out FILE   write the build elsewhere (review, tests)
@@ -31,6 +36,7 @@ PARTS=(
     11-completion.sh
     12-help.sh
     13-flags.sh
+    15-model.sh
     20-discovery.sh
     30-preflight.sh
     40-wakelock.sh
@@ -200,10 +206,14 @@ fi
 head_part="$here/src/00-head.sh"
 docs_file="$here/docs/development.md"
 cli_docs="$here/docs/cli.md"
+model_docs="$here/docs/vendor-model.md"
 map_script="$here/scripts/map.sh"
+model_script="$here/scripts/model.sh"
 [ -f "$map_script" ] || die 'missing scripts/map.sh (the map generator)'
+[ -f "$model_script" ] || die 'missing scripts/model.sh (the model renderer)'
 [ -f "$head_part" ] || die 'missing src/00-head.sh'
 [ -f "$docs_file" ] || die 'missing docs/development.md'
+[ -f "$model_docs" ] || die 'missing docs/vendor-model.md'
 
 tmp=$(mktemp) || die 'mktemp failed'
 head_built=$(mktemp) || die 'mktemp failed'
@@ -211,7 +221,9 @@ docs_built=$(mktemp) || die 'mktemp failed'
 cli_built=$(mktemp) || die 'mktemp failed'
 map_block=$(mktemp) || die 'mktemp failed'
 docs_block=$(mktemp) || die 'mktemp failed'
-trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block"' EXIT
+model_built=$(mktemp) || die 'mktemp failed'
+model_block=$(mktemp) || die 'mktemp failed'
+trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block" "$model_built" "$model_block"' EXIT
 
 bash "$map_script" --block "${PARTS[@]}" >"$map_block" ||
     die 'scripts/map.sh could not derive the function map'
@@ -240,6 +252,14 @@ splice() {
 
 splice '# map:begin' '# map:end' "$map_block" "$head_part" "$head_built"
 splice '<!-- map:begin -->' '<!-- map:end -->' "$docs_block" "$docs_file" "$docs_built"
+
+# docs/vendor-model.md is the state model's human half (#482): the table lives
+# in src/15-model.sh, scripts/model.sh renders it, and this splices the page
+# the same way the map is spliced. One table, two readers, no drift.
+bash "$model_script" >"$model_block" ||
+    die 'scripts/model.sh could not render the model table'
+[ -s "$model_block" ] || die 'the model table came out empty'
+splice '<!-- model:begin -->' '<!-- model:end -->' "$model_block" "$model_docs" "$model_built"
 
 # The build always uses the generated head, so --check and --out judge the map
 # a build would produce even when the source file has not been rewritten yet.
@@ -276,6 +296,7 @@ if [ "$mode" = check ]; then
     cmp -s "$head_built" "$head_part" || stale+='stale=map file=src/00-head.sh\n'
     cmp -s "$docs_built" "$docs_file" || stale+='stale=docs file=docs/development.md\n'
     cmp -s "$cli_built" "$cli_docs" || stale+='stale=docs file=docs/cli.md\n'
+    cmp -s "$model_built" "$model_docs" || stale+='stale=docs file=docs/vendor-model.md\n'
     cmp -s "$tmp" "$artifact" || stale+='stale=artifact file=spawn-freebuff-agent\n'
     if [ -z "$stale" ]; then
         printf 'build=ok artifact=%s parts=%s\n' "$(basename "$artifact")" "${#PARTS[@]}"
@@ -302,6 +323,10 @@ if [ "$mode" = build ]; then
     if ! cmp -s "$cli_built" "$cli_docs"; then
         cat "$cli_built" >"$cli_docs"
         printf 'docs=updated file=docs/cli.md\n' >&2
+    fi
+    if ! cmp -s "$model_built" "$model_docs"; then
+        cat "$model_built" >"$model_docs"
+        printf 'docs=updated file=docs/vendor-model.md\n' >&2
     fi
 fi
 
