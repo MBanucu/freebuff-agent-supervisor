@@ -323,12 +323,24 @@ fake_clear
 
 # ---- remaining checks ----
 
+# A worktree nothing ran in is adopted by the same name and branch (#434):
+# the launch says so instead of refusing the name that a failed launch left
+# behind. A worktree with a result of its own is still refused, so the name
+# keeps meaning one session.
+if "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
+    --branch test/999 --no-start >"$TMP/adopt.out" 2>&1; then
+    check contains "$(cat "$TMP/adopt.out")" "adopted=$REPO/.worktrees/test-999"
+else
+    check false
+fi
+printf 'state=done\npr=none\n' >"$REPO/.worktrees/test-999/.agent-result"
 if "$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --no-start >/dev/null 2>&1; then
     check false
 else
     check true
 fi
+rm -f "$REPO/.worktrees/test-999/.agent-result"
 
 out=$("$TOOL" --root "$REPO" stop test-999)
 check contains "$out" 'stopped=no'
