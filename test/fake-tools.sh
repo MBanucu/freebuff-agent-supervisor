@@ -199,7 +199,10 @@ chmod +x "$TMP/concord-bin/concord"
 : >"$FAKE_DIR/escaped"
 : >"$FAKE_DIR/sent"
 : >"$FAKE_DIR/pipe"
+: >"$FAKE_DIR/attached"
+: >"$FAKE_DIR/detached"
 rm -f "$FAKE_DIR/pipe_cmd"
+rm -f "$FAKE_DIR/attached_client"
 : >"$FAKE_DIR/wakeups"
 cat >"$TMP/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
@@ -209,7 +212,43 @@ d=${FAKE_TMUX_DIR:?}
 printf '%s\n' "${1:-}" >>"$d/tmux.log"
 case "${1:-}" in
     has-session)
+        # Opt-in: $d/result_after N writes a done result to the file named in
+        # $d/result_path on the Nth poll, so a watcher that ends when the run
+        # does (#29) can be driven by poll count instead of a sleep race.
+        # $d/has_polls is the counter and the test clears it before the run.
+        if [ -f "$d/result_after" ] && [ -f "$d/result_path" ]; then
+            polls=0
+            [ -f "$d/has_polls" ] && polls=$(cat "$d/has_polls" 2>/dev/null || printf 0)
+            polls=$((polls + 1))
+            printf '%s\n' "$polls" >"$d/has_polls"
+            if [ "$polls" -ge "$(cat "$d/result_after")" ]; then
+                printf 'state=done\npr=none\n' >"$(cat "$d/result_path")"
+            fi
+        fi
         grep -qxF -- "${3:-}" "$d/session" 2>/dev/null
+        ;;
+    attach)
+        # The client `attach` runs (#29): the argv is kept in $d/attached, and
+        # $d/attach_hold N keeps it attached for N tenths of a second, or
+        # until a detach-client arrives, the way a real client blocks until it
+        # is detached or the user leaves. Without the file it returns at once.
+        printf '%s\n' "$*" >>"$d/attached"
+        : >"$d/attached_client"
+        hold=0
+        if [ -f "$d/attach_hold" ]; then
+            hold=$(cat "$d/attach_hold" 2>/dev/null || printf 0)
+            case "$hold" in ''|*[!0-9]*) hold=0 ;; esac
+        fi
+        i=0
+        while [ "$i" -lt "$hold" ] && [ -f "$d/attached_client" ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+        rm -f "$d/attached_client"
+        ;;
+    detach-client)
+        printf '%s\n' "$*" >>"$d/detached"
+        rm -f "$d/attached_client"
         ;;
     capture-pane)
         # The tails captures ask for, in order, so a test can prove the

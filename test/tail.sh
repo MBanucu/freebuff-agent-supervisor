@@ -207,10 +207,155 @@ fi
 check test "$rc" -eq 1
 check contains "$out" 'tail: unsupported argument: --bogus'
 
+# ---- attach: the argv, the working warning and detach-on-done (#29) ----
+# attach is the one action that needs a terminal, so the construction is read
+# through --print and the detach-on-done run is driven on a pty the way a
+# human runs it, against the fake tmux only. Nothing here starts a real
+# Freebuff or a real tmux client.
+fake_session test-attach "$IDLE_PANE"
+ATTACH_WT="$REPO/.worktrees/test-attach"
+rm -rf "$ATTACH_WT"
+: >"$FAKE_DIR/attached"
+: >"$FAKE_DIR/detached"
+: >"$FAKE_DIR/killed"
+rm -f "$FAKE_DIR/attach_hold" "$FAKE_DIR/result_after" "$FAKE_DIR/result_path" \
+    "$FAKE_DIR/has_polls"
+
+# the plain form and the read-only one, one line each
+if out=$("$TOOL" --root "$REPO" attach test-attach --print 2>"$TMP/attach.err")
+then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check test "$(printf '%s\n' "$out" | grep -c .)" -eq 1
+check contains "$out" 'attach -t fb-test-attach'
+check test -z "$(cat "$TMP/attach.err")"
+out=$("$TOOL" --root "$REPO" attach test-attach -r --print)
+check contains "$out" 'attach -r -t fb-test-attach'
+out=$("$TOOL" --root "$REPO" attach test-attach --read-only --print)
+check contains "$out" 'attach -r -t fb-test-attach'
+# --print builds argv; it never starts the client
+check test ! -s "$FAKE_DIR/attached"
+
+# the name is refused before it can reach tmux's argv
+if out=$("$TOOL" --root "$REPO" attach ../x --print 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'attach: invalid name'
+if out=$("$TOOL" --root "$REPO" attach 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'attach: NAME is required'
+if out=$("$TOOL" --root "$REPO" attach test-attach --timeout 5 --print 2>&1)
+then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$out" 'attach: --timeout needs --detach-on-done'
+if out=$("$TOOL" --root "$REPO" attach test-attach --detach-on-done \
+    --timeout soon --print 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'attach: --timeout must be a number'
+if out=$("$TOOL" --root "$REPO" attach test-attach --bogus 2>&1); then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$out" 'attach: unsupported argument: --bogus'
+
+# a working session is warned about on stderr; an idle one is not
+fake_session test-attach "$BUSY_PANE"
+"$TOOL" --root "$REPO" attach test-attach --print \
+    >"$TMP/attach.out" 2>"$TMP/attach.err"
+check contains "$(cat "$TMP/attach.err")" 'attach: test-attach is working'
+check contains "$(cat "$TMP/attach.out")" 'attach -t fb-test-attach'
+fake_session test-attach "$IDLE_PANE"
+"$TOOL" --root "$REPO" attach test-attach --print \
+    >"$TMP/attach.out" 2>"$TMP/attach.err"
+check test -z "$(cat "$TMP/attach.err")"
+
+if command -v script >/dev/null 2>&1; then
+    # detach-on-done: the run's result appears on the second poll, so the
+    # watcher detaches the client once, and nothing kills the session or
+    # touches its worktree.
+    mkdir -p "$ATTACH_WT"
+    rm -f "$ATTACH_WT/.agent-result" "$FAKE_DIR/has_polls"
+    printf '2\n' >"$FAKE_DIR/result_after"
+    printf '%s\n' "$ATTACH_WT/.agent-result" >"$FAKE_DIR/result_path"
+    printf '60\n' >"$FAKE_DIR/attach_hold"
+    : >"$FAKE_DIR/attached"
+    : >"$FAKE_DIR/detached"
+    : >"$FAKE_DIR/killed"
+    fake_session test-attach "$IDLE_PANE"
+    if script -qec "\"$TOOL\" --root \"$REPO\" attach test-attach --detach-on-done" \
+        /dev/null >"$TMP/attach-pty.out" 2>"$TMP/attach-pty.err"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    check test "$rc" -eq 0
+    check contains "$(cat "$FAKE_DIR/attached")" 'attach -t fb-test-attach'
+    check test "$(grep -c . "$FAKE_DIR/detached" || true)" -eq 1
+    check contains "$(cat "$FAKE_DIR/detached")" '-s fb-test-attach'
+    check test -f "$ATTACH_WT/.agent-result"
+    check test ! -s "$FAKE_DIR/killed"
+    check test -d "$ATTACH_WT"
+
+    # Ctrl-b d: the client leaves first, so the watcher leaves with it and
+    # nothing polls a session nobody is watching
+    rm -f "$FAKE_DIR/result_after" "$ATTACH_WT/.agent-result" "$FAKE_DIR/has_polls"
+    : >"$FAKE_DIR/attached"
+    : >"$FAKE_DIR/detached"
+    printf '3\n' >"$FAKE_DIR/attach_hold"
+    fake_session test-attach "$IDLE_PANE"
+    if script -qec "\"$TOOL\" --root \"$REPO\" attach test-attach --detach-on-done" \
+        /dev/null >/dev/null 2>&1; then
+        rc=0
+    else
+        rc=$?
+    fi
+    check test "$rc" -eq 0
+    check test ! -s "$FAKE_DIR/detached"
+    polls_before=$(wc -l <"$FAKE_DIR/tmux.log" | tr -d ' ')
+    sleep 2
+    polls_after=$(wc -l <"$FAKE_DIR/tmux.log" | tr -d ' ')
+    check test "$polls_before" = "$polls_after"
+
+    # --timeout detaches and exits 2, and kills nothing
+    rm -f "$ATTACH_WT/.agent-result" "$FAKE_DIR/has_polls"
+    : >"$FAKE_DIR/attached"
+    : >"$FAKE_DIR/detached"
+    printf '60\n' >"$FAKE_DIR/attach_hold"
+    fake_session test-attach "$IDLE_PANE"
+    start=$(date +%s)
+    if script -qec "\"$TOOL\" --root \"$REPO\" attach test-attach \
+        --detach-on-done --timeout 1" /dev/null >/dev/null 2>&1; then
+        rc=0
+    else
+        rc=$?
+    fi
+    elapsed=$(($(date +%s) - start))
+    check test "$rc" -eq 2
+    check test "$elapsed" -ge 1
+    check test "$elapsed" -le 20
+    check test "$(grep -c . "$FAKE_DIR/detached" || true)" -eq 1
+    check test ! -s "$FAKE_DIR/killed"
+else
+    printf 'skip attach detach-on-done: script(1) not found\n' >&2
+fi
+rm -f "$FAKE_DIR/attach_hold" "$FAKE_DIR/result_after" "$FAKE_DIR/result_path" \
+    "$FAKE_DIR/has_polls"
+rm -rf "$ATTACH_WT"
+
 # ---- the command is in the help text ----
 # One launch, two checks: the usage text is static (#221).
 help=$("$TOOL" --help 2>&1)
 check contains "$help" 'tail NAME [--lines N] [--follow]'
 check contains "$help" '--until done'
+check contains "$help" 'attach NAME [-r|--read-only] [--detach-on-done]'
+check contains "$help" '--print       print the tmux argv'
 
 fake_clear

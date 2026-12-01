@@ -1,13 +1,126 @@
 # ---- attach, tail, send and stop ----
 # The terminal actions: attach to the pane, read it without a terminal, send a
 # follow-up, stop explicitly.
+
+# How often the detach-on-done watcher looks at the run, in seconds (#29).
+ATTACH_POLL=1
+
+attach_watcher() {
+    # attach_watcher TMUX SESSION NAME TIMEOUT -> the detach-on-done helper:
+    # 0 when the run is over and the client was detached, 2 when TIMEOUT ran
+    # out (the client is detached there too). It reads the result file and the
+    # session, and it ends the view, never the run: no kill-session and no
+    # worktree change. A session that is gone ends it without a detach, because
+    # there is no client left to detach, and TIMEOUT 0 is no bound. The caller
+    # kills it when its own client goes first (Ctrl-b d), so it cannot outlive
+    # the attach.
+    local tmux=$1 session=$2 name=$3 timeout=$4 started now
+    started=$(date +%s)
+    while :; do
+        if state_is_terminal "$(result_state "$ROOT/.worktrees/$name")"; then
+            "$tmux" detach-client -s "$session" 2>/dev/null || true
+            return 0
+        fi
+        "$tmux" has-session -t "$session" 2>/dev/null || return 0
+        now=$(date +%s)
+        if [ "$timeout" -gt 0 ] && [ $((now - started)) -ge "$timeout" ]; then
+            "$tmux" detach-client -s "$session" 2>/dev/null || true
+            return 2
+        fi
+        sleep "$ATTACH_POLL"
+    done
+}
+
 attach() {
-    local name=${1:-} tmux
+    # attach NAME [-r|--read-only] [--detach-on-done] [--timeout N] [--print]
+    # The pane in a tmux client, for a human at a keyboard (#29). -r/--read-only
+    # attaches with tmux's -r, which renders the session and drops every
+    # keystroke, so looking at a working agent cannot type into it.
+    # --detach-on-done starts attach_watcher, which detaches the client when the
+    # run writes .agent-result or the session is gone; --timeout N detaches and
+    # exits 2 or nothing kills the session or its worktree. --print writes the
+    # argv it would run and exits, so the construction is readable without a
+    # terminal and a caller can compose its own invocation. A session the tool
+    # reads as working is named on stderr before the client starts: the warning
+    # is advice, and stderr keeps it out of the pane.
+    local name='' readonly=0 detach=0 timeout=0 print=0
+    local tmux session watcher='' rc wrc state
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -r|--read-only) readonly=1; shift ;;
+            --detach-on-done) detach=1; shift ;;
+            --timeout) timeout=${2:-}; shift 2 ;;
+            --print) print=1; shift ;;
+            -*) die "attach: unsupported argument: $1" ;;
+            *)
+                if [ -z "$name" ]; then
+                    name=$1
+                else
+                    die "attach: unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
     [ -n "$name" ] || die "attach: NAME is required"
     valid_name "$name" || die "attach: invalid name"
-    [ -t 0 ] && [ -t 1 ] || die "attach: needs a terminal"
+    is_num "$timeout" || die "attach: --timeout must be a number"
+    if [ "$detach" = 0 ] && [ "$timeout" -gt 0 ]; then
+        die "attach: --timeout needs --detach-on-done"
+    fi
     tmux=$(tmux_bin) || die "attach: tmux not found"
-    exec "$tmux" attach -t "fb-$name"
+    session="fb-$name"
+    # The state read happens before any client exists, so the warning is the
+    # last thing the terminal shows before the pane takes it: typing into a
+    # working agent corrupts its turn.
+    state=$(session_state "$name")
+    if [ "$state" = working ]; then
+        printf 'attach: %s is working; typing corrupts its turn (-r watches read-only)\n' \
+            "$name" >&2
+    fi
+    if [ "$print" = 1 ]; then
+        if [ "$readonly" = 1 ]; then
+            printf '%s attach -r -t %s\n' "$tmux" "$session"
+        else
+            printf '%s attach -t %s\n' "$tmux" "$session"
+        fi
+        exit 0
+    fi
+    [ -t 0 ] && [ -t 1 ] || die "attach: needs a terminal"
+    if [ "$detach" = 0 ]; then
+        # Delegation stays exec, so the client is the process and its signals
+        # are its own.
+        if [ "$readonly" = 1 ]; then
+            exec "$tmux" attach -r -t "$session"
+        fi
+        exec "$tmux" attach -t "$session"
+    fi
+    # --detach-on-done needs a live parent while the client runs, so this path
+    # cannot exec: the watcher is a child and the client runs in the
+    # foreground. Its stdin is /dev/null, so the helper cannot take a keystroke.
+    attach_watcher "$tmux" "$session" "$name" "$timeout" </dev/null &
+    watcher=$!
+    if [ "$readonly" = 1 ]; then
+        "$tmux" attach -r -t "$session"
+    else
+        "$tmux" attach -t "$session"
+    fi
+    rc=$?
+    # The client is gone, by the user or by the watcher: the helper has nothing
+    # left to detach, so it must not outlive the attach. Its 2 is the one
+    # verdict the caller still needs.
+    if kill -0 "$watcher" 2>/dev/null; then
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+        exit "$rc"
+    fi
+    wait "$watcher" 2>/dev/null
+    wrc=$?
+    if [ "$wrc" = 2 ]; then
+        exit 2
+    fi
+    exit "$rc"
 }
 
 # The pane tail `tail` prints and polls (default 40), and how far a window may

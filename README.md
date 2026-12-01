@@ -751,6 +751,9 @@ spawn-freebuff-agent hours --json
 spawn-freebuff-agent models --free         # entries that spend no hours
 spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --source concord
 spawn-freebuff-agent attach 103-example   # detach with Ctrl-b d
+spawn-freebuff-agent attach 103-example --read-only  # watch, no keystrokes land
+spawn-freebuff-agent attach 103-example --detach-on-done --timeout 900
+spawn-freebuff-agent attach 103-example --print      # the tmux argv, no terminal
 spawn-freebuff-agent tail 103-example              # last 40 lines, no TTY
 spawn-freebuff-agent tail 103-example --follow     # changed lines until Ctrl-C
 spawn-freebuff-agent tail 103-example --follow --until done --timeout 600
@@ -775,6 +778,18 @@ spawn-freebuff-agent pool status --json
 spawn-freebuff-agent claims --base origin/main  # CI / pre-push overlap check
 spawn-freebuff-agent gc --dry-run
 ```
+
+`attach` is the same pane in a tmux client, for a human at a keyboard, so it
+needs a terminal; `--print` is how the construction is read without one, and
+it writes the tmux argv the tool would run and exits, so a caller can compose
+its own invocation. `-r`/`--read-only` attaches with tmux's `-r`: the pane
+renders and every keystroke is dropped, so watching a working agent cannot type
+into it. `--detach-on-done` detaches the client when the run writes
+`.agent-result` or the session is gone; it never kills the session or its
+worktree, and the client goes with `Ctrl-b d` as usual. `--timeout N` detaches
+and exits `2` after N seconds. Before the client starts, a session the tool
+reads as `working` is named on stderr: the warning is advice, not a refusal,
+and stderr keeps it out of the pane.
 
 `tail` is the pane for a caller that is not a human at a keyboard: plain pane
 text on stdout, no tmux client and no TTY, so a script, a log file or a CI
