@@ -78,6 +78,7 @@ flag|start|--trust-agents
 flag|start|--submit-timeout:num
 flag|start|--queue-wait:num
 flag|start|--force
+flag|start|--launch-gap:num
 flag|start|--max-sessions:num
 flag|start|--wait-slot
 flag|start|--keep-warm
@@ -105,6 +106,7 @@ flag|resume|--submit-timeout:num
 flag|resume|--no-check
 flag|resume|--no-local-suite
 flag|resume|--force
+flag|resume|--launch-gap:num
 flag|resume|--restart-tmux
 flag|status|--lines:num
 flag|status|--no-gh
@@ -179,6 +181,7 @@ flag|send|--submit-timeout:num
 flag|send|--poll:num
 flag|send|--queue-wait:num
 flag|send|--force
+flag|send|--launch-gap:num
 flag|send|--json
 flag|send|--model:default
 flag|send|--resume
@@ -191,6 +194,7 @@ flag|reuse|--allow-issue-change
 flag|reuse|--new-hour
 flag|reuse|--assume-hour
 flag|reuse|--force
+flag|reuse|--launch-gap:num
 flag|reuse|--submit-timeout:num
 flag|reuse|--poll:num
 flag|reuse|--queue-wait:num
@@ -253,6 +257,7 @@ flag|pool assign|--pr-base:ref
 flag|pool assign|--name:default
 flag|pool assign|--seal:seal
 flag|pool assign|--force
+flag|pool assign|--launch-gap:num
 flag|pool assign|--prompt:default
 flag|pool assign|--submit-timeout:num
 flag|pool assign|--poll:num

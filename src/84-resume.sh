@@ -33,7 +33,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
-    local no_local_suite=0 force=0 restart_tmux=0
+    local no_local_suite=0 force=0 restart_tmux=0 launch_gap=''
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local reason='' hint='' probe_rc=0
@@ -50,6 +50,7 @@ resume() {
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --restart-tmux) restart_tmux=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
@@ -67,10 +68,17 @@ resume() {
     is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
     [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
     is_num "$max_sessions" || die "resume: --max-sessions must be a number"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "resume: --launch-gap must be a number of seconds (0 disables the spacing)"
 
     # A resume types a brief, so the day's gate covers it too, before the
     # worktree, the hour and the pane are touched (#391).
     strike_gate resume "$force"
+
+    # A resume types a brief, so it is a launch the wave's spacing governs
+    # too (#401), before the worktree, the hour and the pane are touched.
+    launch_gate resume "$launch_gap" "$force"
 
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
@@ -253,6 +261,8 @@ resume() {
     fi
 
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # The proven resume moves the wave's clock, like every proven send (#401).
+    launch_record "$wt" "$name"
     # The proven resume is the event that ends the stall: an attempt that fails
     # above leaves the tree as resumable as it found it.
     printf '%s resume=yes name=%s branch=%s proof=%s elapsed=%s\n' \

@@ -450,6 +450,13 @@ status() {
                     printf 'concord=%s\n' "${conc_reason:-unknown}"
             fi
             [ "$explain" = 0 ] || print_explanation "$evidence"
+            # A row with no session names how long the wave's spacing asks
+            # the next launch to wait (#401): the gap is the account's, not
+            # this run's, but the row is where an operator looks before
+            # starting one.
+            if launch_gap_read "$(launch_gap_default)"; then
+                printf 'launch_gap=%ss\n' "$LAUNCH_GAP_SECS"
+            fi
         fi
     fi
 

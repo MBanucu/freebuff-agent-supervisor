@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--launch-gap N` spaces the launches of a wave (#401). The time of every
+  proven launch is recorded in `.supervisor-launch` at the root, and `start`,
+  `resume`, `reuse`, `send` and `pool assign` refuse a call that lands within
+  N seconds (default 600) of it with
+  `launch=no reason=launch-gap age=42s gap=600s next=...`, before tmux and
+  before any key, keeping the worktree. Only a proven send moves the clock; a
+  strike or a new day's reset stands the gap down; `--force` overrides it,
+  `--launch-gap 0` (or `FREEBUFF_LAUNCH_GAP=0`) disables it, and `sessions`
+  and `status` name the remaining wait.
+
 - `start --restart-tmux` and `resume --restart-tmux` replace a tmux server
   that outlived a dropped mount before launching into it (#396). It is opt-in
   because the server is shared: restarting it ends every `fb-*` session on it,

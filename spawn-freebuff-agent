@@ -47,15 +47,16 @@
 #     result_key, result_state, result_checks, result_check, state_is_terminal
 #     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
 #     clear_refusal, strike_count_in, strike_read, strike_record, strike_gate
-#     refusal_is_hours, hours_quota, hours_panel, hours_footer, hours_source
-#     hours_age_label, account_credentials_file, account_token
-#     account_hours_div, account_price_slug, account_slug_same, account_price
-#     account_read, hours_over_budget, hours_remaining, account_model_values
-#     account_pool_body, account_price_hours, account_daily_json
-#     account_models, hours_read, hours_read_cell, hours_note
-#     hours_note_account, hour_iso, hour_epoch, hour_record, hour_window
-#     hour_reuse_verdict, hour_reuse_reason, warm_record, warm_marked
-#     warm_clear, refusal_notes
+#     launch_gap_default, launch_gap_read, launch_gap_line, launch_gap_note
+#     launch_gate, launch_record, refusal_is_hours, hours_quota, hours_panel
+#     hours_footer, hours_source, hours_age_label, account_credentials_file
+#     account_token, account_hours_div, account_price_slug, account_slug_same
+#     account_price, account_read, hours_over_budget, hours_remaining
+#     account_model_values, account_pool_body, account_price_hours
+#     account_daily_json, account_models, hours_read, hours_read_cell
+#     hours_note, hours_note_account, hour_iso, hour_epoch, hour_record
+#     hour_window, hour_reuse_verdict, hour_reuse_reason, warm_record
+#     warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
 #     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
@@ -323,6 +324,22 @@ REFUSAL_FILE='.refusal'
 # the root records it and the next launch is refused from it (#388).
 STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
+# A wave launched one issue at a time is the burst the vendor's automated-use
+# detector has answered, so the time of the last *proven* launch is recorded
+# in the root beside the strike ledger and the next launch reads it (#401).
+# The gap is the account's, not the worktree's: every process launching in
+# this repository sees the same record, only a proven send moves it, and
+# --launch-gap 0 (or FREEBUFF_LAUNCH_GAP=0) turns the spacing off.
+LAUNCH_FILE='.supervisor-launch'
+LAUNCH_GAP=600
+# Set by launch_gap_read: the gap being enforced, and the age, remaining
+# seconds, stamp and name of the record it read.
+LAUNCH_GAP_WANT=''
+LAUNCH_GAP_AGE=''
+LAUNCH_GAP_SECS=''
+LAUNCH_GAP_AT=''
+LAUNCH_GAP_NEXT=''
+LAUNCH_GAP_NAME=''
 # The account's answer is an hours observation too, and this ledger is "every
 # observation, one line each", so it is recorded here as well — throttled,
 # because reading the account is a network call and a polling caller must not
@@ -625,6 +642,16 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          batch is not fed into the same detector (#388,
                          #391). --slot and --reuse forward it to the command
                          they delegate to.
+      --launch-gap N     refuse a launch that lands within N seconds of the
+                         last proven one (default: 600). A wave launched one
+                         issue at a time is a burst the vendor's
+                         automated-use detector answers with a strike, so the
+                         refusal is `launch=no reason=launch-gap
+                         age=42s gap=600s next=...` before tmux, with the
+                         worktree kept and no key typed. Only a proven send
+                         moves the clock, a strike or a new day's reset
+                         stands it down, and 0 disables the spacing.
+                         FREEBUFF_LAUNCH_GAP sets the default (#401).
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
@@ -732,6 +759,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
                                  [--assume-hour] [--max-sessions N]
+                                 [--launch-gap N]
       Relaunch Freebuff in the worktree that is already there, on the branch
       it is already on: no new worktree, no new branch, and .supervisor.log
       is kept and appended to. It is the way back into a run the vendor let
@@ -757,6 +785,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --assume-hour      allow a resume when no paid-hour window is known
       --force            resume even though a vendor strike is recorded for
                          today: the day's gate, the same one start reads
+      --launch-gap N     refuse a resume that lands within N seconds of the
+                         last proven launch, as start does (default: 600; 0
+                         disables the spacing) (#401)
       --max-sessions N   jitter the send when N > 1, like start
       --ready-timeout N  as start (default: 120)
       --ready-poll N     as start (default: 0.5)
@@ -1163,7 +1194,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
   spawn-freebuff-agent send NAME TEXT
   spawn-freebuff-agent send NAME -- TEXT
   spawn-freebuff-agent send NAME --file PATH|--stdin
-                                 [--submit-timeout N] [--poll N] [--json]
+                                 [--submit-timeout N] [--poll N]
+                                 [--launch-gap N] [--json]
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash; --file and --stdin carry a long or
       multi-line instruction, typed literally and submitted with one Enter.
@@ -1191,6 +1223,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           it, and at most 2 switches are spent per session.
       --force             send even though a vendor strike is recorded for
                           today: the day's gate, before any key is typed
+      --launch-gap N      refuse a send that lands within N seconds of the
+                          last proven launch, as start does (default: 600; 0
+                          disables the spacing) (#401)
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent send NAME --model TARGET TEXT
@@ -1225,7 +1260,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                                  [--allow-issue-change] [--new-hour]
                                  [--assume-hour] [--submit-timeout N]
                                  [--poll N] [--queue-wait N]
-                                 [--max-sessions N] [--no-gh] [--json]
+                                 [--max-sessions N] [--launch-gap N]
+                                 [--no-gh] [--json]
       Send `/new <brief>` into a live session so the next task uses the paid
       hour the session already bought, without a new worktree, branch or
       admission. It refuses a working or unknown pane (that is send's job),
@@ -1252,6 +1288,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           treating the hour as open
       --force             reuse even though a vendor strike is recorded for
                           today: the day's gate, before any key is typed
+      --launch-gap N      refuse a reuse that lands within N seconds of the
+                          last proven launch, as start does (default: 600; 0
+                          disables the spacing) (#401)
       --submit-timeout N  seconds after the Enter to see the turn begin or
                           the chat title change (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
@@ -1498,6 +1537,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                                          [--name TASK] [--seal=MODE]
                                          [--prompt TEXT] [--submit-timeout N]
                                          [--poll N] [--max-sessions N]
+                                         [--launch-gap N]
                                          [--no-gh] [--dry-run] [--json]
       Give SLOT the next task without moving its live TUI: finish-gate the
       pane (a working slot or an overlay is refused, no key is typed), seal
@@ -1515,6 +1555,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --force     assign even though a vendor strike is recorded for today.
                   The gate is the account's day, not this slot, so the first
                   refusal stops a batch instead of taking the next slot
+      --launch-gap N
+                  refuse an assignment that lands within N seconds of the
+                  last proven launch, as start does (default: 600; 0 disables
+                  the spacing) (#401)
       --branch B  branch for the new task (default: issue/N)
       --name T    task/review name (default: issue-N)
       --base REF  ref a new branch is cut from (default: main)
@@ -1830,6 +1874,7 @@ flag|start|--trust-agents
 flag|start|--submit-timeout:num
 flag|start|--queue-wait:num
 flag|start|--force
+flag|start|--launch-gap:num
 flag|start|--max-sessions:num
 flag|start|--wait-slot
 flag|start|--keep-warm
@@ -1857,6 +1902,7 @@ flag|resume|--submit-timeout:num
 flag|resume|--no-check
 flag|resume|--no-local-suite
 flag|resume|--force
+flag|resume|--launch-gap:num
 flag|resume|--restart-tmux
 flag|status|--lines:num
 flag|status|--no-gh
@@ -1931,6 +1977,7 @@ flag|send|--submit-timeout:num
 flag|send|--poll:num
 flag|send|--queue-wait:num
 flag|send|--force
+flag|send|--launch-gap:num
 flag|send|--json
 flag|send|--model:default
 flag|send|--resume
@@ -1943,6 +1990,7 @@ flag|reuse|--allow-issue-change
 flag|reuse|--new-hour
 flag|reuse|--assume-hour
 flag|reuse|--force
+flag|reuse|--launch-gap:num
 flag|reuse|--submit-timeout:num
 flag|reuse|--poll:num
 flag|reuse|--queue-wait:num
@@ -2005,6 +2053,7 @@ flag|pool assign|--pr-base:ref
 flag|pool assign|--name:default
 flag|pool assign|--seal:seal
 flag|pool assign|--force
+flag|pool assign|--launch-gap:num
 flag|pool assign|--prompt:default
 flag|pool assign|--submit-timeout:num
 flag|pool assign|--poll:num
@@ -3016,7 +3065,7 @@ ensure_excludes() {
         "$RESULT_FILE.*" '.supervisor.log' "$CLIENT_ERR_FILE" \
         "$REFUSAL_FILE" "$GH_STATE_FILE" \
         "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
-        "$STRIKE_FILE" \
+        "$STRIKE_FILE" "$LAUNCH_FILE" \
         "$STATE_LEDGER" "$MODEL_MEMORY" "$STATE_TRANSITIONS" \
         "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
         "$RECORD_WRITER_PID" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE" "$SLOT_RECORD"; do
@@ -3560,6 +3609,117 @@ strike_gate() {
     [ "$force" = 0 ] || return 0
     strike_read || return 0
     die "$command: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last send as scripted or automated use, so nothing was typed and the session was left alone; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to send anyway."
+}
+
+launch_gap_default() {
+    # launch_gap_default -> the gap a caller enforces when it was given no
+    # --launch-gap: LAUNCH_GAP, or FREEBUFF_LAUNCH_GAP when that is a number.
+    # The suites export it as 0, because an area drives a dozen launches in a
+    # row and the wave's spacing is the operator's problem, not the test's
+    # (#401).
+    if is_num "${FREEBUFF_LAUNCH_GAP:-}"; then
+        printf '%s' "$FREEBUFF_LAUNCH_GAP"
+    else
+        printf '%s' "$LAUNCH_GAP"
+    fi
+}
+
+launch_gap_read() {
+    # launch_gap_read GAP -> 0 while the last proven launch is younger than GAP
+    # seconds, with LAUNCH_GAP_WANT/AGE/SECS/AT/NEXT/NAME set, 1 otherwise. The
+    # record is the account's wave clock, not the worktree's, so any process
+    # launching in this repository reads the same one. Three things stand the
+    # gap down: a GAP of 0 (the operator turned the spacing off), a strike in
+    # force (the strike gate already refuses the day, and the launch after its
+    # reset must never be penalised twice), and a record from another UTC day
+    # (the daily reset the vendor names is the boundary). A read never writes
+    # (#232).
+    local gap=${1-} file="$ROOT/$LAUNCH_FILE" epoch at day now age
+    LAUNCH_GAP_WANT=''
+    LAUNCH_GAP_AGE=''
+    LAUNCH_GAP_SECS=''
+    LAUNCH_GAP_AT=''
+    LAUNCH_GAP_NEXT=''
+    LAUNCH_GAP_NAME=''
+    is_num "$gap" || gap=$(launch_gap_default)
+    [ "$gap" -gt 0 ] || return 1
+    [ -f "$file" ] || return 1
+    epoch=$(result_key "$file" epoch)
+    is_num "$epoch" || return 1
+    now=$(date +%s 2>/dev/null || printf '0')
+    is_num "$now" || return 1
+    age=$((now - epoch))
+    [ "$age" -ge 0 ] || return 1
+    if strike_read; then
+        return 1
+    fi
+    at=$(result_key "$file" at)
+    day=$(date -u '+%Y-%m-%d' 2>/dev/null || true)
+    if [ -n "$at" ] && [ -n "$day" ] && [ "${at%%T*}" != "$day" ]; then
+        return 1
+    fi
+    [ "$age" -lt "$gap" ] || return 1
+    LAUNCH_GAP_WANT=$gap
+    LAUNCH_GAP_AGE=$age
+    LAUNCH_GAP_SECS=$((gap - age))
+    LAUNCH_GAP_AT=${at:--}
+    LAUNCH_GAP_NEXT=$(hour_iso "$((epoch + gap))" 2>/dev/null || true)
+    [ -n "$LAUNCH_GAP_NEXT" ] || LAUNCH_GAP_NEXT='-'
+    LAUNCH_GAP_NAME=$(result_key "$file" name)
+    return 0
+}
+
+launch_gap_line() {
+    # launch_gap_line -> the one line a reader prints while the wave's spacing
+    # stands, from what the last launch_gap_read set. start's refusal, the
+    # `sessions` summary and the launches that refuse print the same words.
+    printf 'launch=no reason=launch-gap age=%ss gap=%ss next=%s' \
+        "$LAUNCH_GAP_AGE" "$LAUNCH_GAP_WANT" "$LAUNCH_GAP_NEXT"
+}
+
+launch_gap_note() {
+    # launch_gap_note [GAP] -> print launch_gap_line when the spacing stands and
+    # 1 when it does not, so `sessions` can say why the next launch will wait
+    # without failing its own read.
+    launch_gap_read "${1-}" || return 1
+    printf '%s\n' "$(launch_gap_line)"
+    return 0
+}
+
+launch_gate() {
+    # launch_gate COMMAND GAP FORCE -> refuse a launch that would land inside
+    # the wave's spacing, before tmux and before a key, unless FORCE is 1. The
+    # vendor answers a burst with a strike, so the gap is checked in the one
+    # place every send path calls instead of being left to the supervisor's
+    # patience (#401). A launch that passes does not record itself: the proven
+    # send does, so a refused, unproven or --no-start launch never moves the
+    # clock.
+    local command=${1:-spawn-freebuff-agent} gap=${2:-} force=${3:-0}
+    is_num "$gap" || gap=$(launch_gap_default)
+    [ "$force" = 0 ] || return 0
+    launch_gap_read "$gap" || return 0
+    printf '%s\n' "$(launch_gap_line)"
+    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force."
+}
+
+launch_record() {
+    # launch_record WORKTREE NAME -> write the proven launch's time to the root
+    # ledger, so the next launch from any process reads it (#401). Only the
+    # proven send calls this: a launch that was refused, timed out before the
+    # brief or ran --no-start leaves the clock where it was. The write is
+    # best-effort, so a read-only root never fails a launch that already
+    # succeeded.
+    local wt=${1-} name=${2-} now at
+    now=$(date +%s 2>/dev/null || printf '0')
+    is_num "$now" || return 1
+    at=$(hour_iso "$now" 2>/dev/null || true)
+    printf 'at=%s\nepoch=%s\nname=%s\n' "${at:--}" "$now" "$name" \
+        >"$ROOT/$LAUNCH_FILE" 2>/dev/null || return 0
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+        printf 'launch=proven at=%s name=%s\n' "${at:--}" "$name" \
+            >>"$wt/.supervisor.log" 2>/dev/null || true
+    fi
+    return 0
 }
 
 refusal_is_hours() {
@@ -8117,6 +8277,7 @@ start() {
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
+    local launch_gap=''
     local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     local claims_want='' claims_rc=0 claim_path
@@ -8143,6 +8304,7 @@ start() {
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --wake-lock) wake_lock=1; shift ;;
             --restart-tmux) restart_tmux=1; shift ;;
             --record) record_want=auto; shift ;;
@@ -8213,6 +8375,9 @@ start() {
         die "start: --idle-seconds and --poll require --auto-stop"
     fi
     is_num "$max_sessions" || die "start: --max-sessions must be a number"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "start: --launch-gap must be a number of seconds (0 disables the spacing)"
     case "$record_want" in
         auto|builtin|off) ;;
         *) die "start: --record must be auto, builtin or off" ;;
@@ -8263,6 +8428,7 @@ start() {
         [ "$dry" = 0 ] || pool_flags+=(--dry-run)
         [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
         [ "$force" = 0 ] || pool_flags+=(--force)
+        pool_flags+=(--launch-gap "$launch_gap")
         pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
         pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
         return 0
@@ -8298,6 +8464,7 @@ start() {
         [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
         [ "$force" = 0 ] || reuse_flags+=(--force)
+        reuse_flags+=(--launch-gap "$launch_gap")
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
     fi
@@ -8310,6 +8477,14 @@ start() {
     # --force forwarded; the ledger is the day's, not this worktree's, and
     # --force is the only way past it (#391).
     strike_gate start "$force"
+
+    # A wave launched one issue at a time is a burst (#401), so two launches
+    # inside --launch-gap refuse here, before a worktree is spent and before
+    # tmux. --no-start types nothing, so it is not a launch to space; the
+    # launch that follows it is.
+    if [ "$nostart" = 0 ]; then
+        launch_gate start "$launch_gap" "$force"
+    fi
 
     # A warm hold without a bound is allowed, but it is the case the budget
     # warns about: the session keeps a slot the next launch may need.
@@ -9096,6 +9271,9 @@ start() {
     # Recorded only once the send is proven, so a launch that was swallowed
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # The proven launch is the only one that moves the wave's clock (#401): a
+    # refused, unproven or --no-start launch leaves the spacing where it was.
+    launch_record "$wt" "$name"
     # A proven turn on a model whose picker line said free is the observation
     # the next launch prefers. The refusal path above recorded the negative
     # observation; this is the positive one, and it never learns a priced model
@@ -9203,7 +9381,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
-    local no_local_suite=0 force=0 restart_tmux=0
+    local no_local_suite=0 force=0 restart_tmux=0 launch_gap=''
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local reason='' hint='' probe_rc=0
@@ -9220,6 +9398,7 @@ resume() {
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --restart-tmux) restart_tmux=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
@@ -9237,10 +9416,17 @@ resume() {
     is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
     [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
     is_num "$max_sessions" || die "resume: --max-sessions must be a number"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "resume: --launch-gap must be a number of seconds (0 disables the spacing)"
 
     # A resume types a brief, so the day's gate covers it too, before the
     # worktree, the hour and the pane are touched (#391).
     strike_gate resume "$force"
+
+    # A resume types a brief, so it is a launch the wave's spacing governs
+    # too (#401), before the worktree, the hour and the pane are touched.
+    launch_gate resume "$launch_gap" "$force"
 
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
@@ -9423,6 +9609,8 @@ resume() {
     fi
 
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # The proven resume moves the wave's clock, like every proven send (#401).
+    launch_record "$wt" "$name"
     # The proven resume is the event that ends the stall: an attempt that fails
     # above leaves the tree as resumable as it found it.
     printf '%s resume=yes name=%s branch=%s proof=%s elapsed=%s\n' \
@@ -9899,6 +10087,13 @@ status() {
                     printf 'concord=%s\n' "${conc_reason:-unknown}"
             fi
             [ "$explain" = 0 ] || print_explanation "$evidence"
+            # A row with no session names how long the wave's spacing asks
+            # the next launch to wait (#401): the gap is the account's, not
+            # this run's, but the row is where an operator looks before
+            # starting one.
+            if launch_gap_read "$(launch_gap_default)"; then
+                printf 'launch_gap=%ss\n' "$LAUNCH_GAP_SECS"
+            fi
         fi
     fi
 
@@ -11834,6 +12029,9 @@ sessions() {
                 "$name" "$task_row" "${SESS_GEN[$name]:-1}" \
                 "$(warm_marked "$wt" && printf yes || printf no)"
         done
+        # The wave's spacing is why the next launch would wait, so the hint
+        # sits beside the table an operator reads before starting one (#401).
+        launch_gap_note || true
     fi
 }
 # ---- hours ----
@@ -16027,7 +16225,7 @@ send() {
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
     local new_hour=0 assume_hour=0 max_sessions=0 model_want='' model_mode=0
-    local force=0
+    local force=0 launch_gap=''
     for arg in "$@"; do
         [ "$arg" = -- ] && break
         [ "$arg" != --resume ] || resume_seen=1
@@ -16060,6 +16258,7 @@ send() {
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
             --model)
                 model_want=${2:-}
@@ -16114,6 +16313,12 @@ send() {
     # Every send types text, so the day's gate runs before the session, the
     # pane or a key is touched (#391).
     strike_gate send "$force"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "send: --launch-gap must be a number of seconds (0 disables the spacing)"
+    # A follow-up is typing, so a wave of sends is spaced like a wave of
+    # launches (#401), before the session or the pane is read.
+    launch_gate send "$launch_gap" "$force"
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -16126,6 +16331,7 @@ send() {
         [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
         [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
         [ "$force" = 0 ] || resume_flags+=(--force)
+        resume_flags+=(--launch-gap "$launch_gap")
         [ "$max_sessions" = 0 ] ||
             resume_flags+=(--max-sessions "$max_sessions")
         RESUME_REPORT=send
@@ -16380,6 +16586,11 @@ send() {
         fi
         die "send: the follow-up did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the composer still holds the text or no turn began. No keys were retyped and the pane is left for inspection."
     fi
+    # A proven follow-up moves the wave's clock: a burst of sends reaches the
+    # same detector a burst of launches does (#401).
+    if [ "$sent" = yes ]; then
+        launch_record "$ROOT/.worktrees/$name" "$name"
+    fi
     # A switch budget spent on a queue that never opened is the same verdict
     # as `send --model`'s requeue: exit 2, with the verdict already printed.
     [ "$queue_rc" -ne 2 ] || return 2
@@ -16396,7 +16607,7 @@ reuse() {
     # finished (#128).
     local name='' issue='' prompt_text='' allow_issue=0 new_hour=0 assume_hour=0
     local json=0 no_gh=0 poll="$READY_POLL" submit_timeout="$SUBMIT_TIMEOUT"
-    local force=0
+    local force=0 launch_gap=''
     local max_sessions=0 queue_wait="$QUEUE_WAIT" queue_rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -16406,6 +16617,7 @@ reuse() {
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --queue-wait) queue_wait=${2:-}; shift 2 ;;
@@ -16444,6 +16656,11 @@ reuse() {
     # `/new <brief>` is a brief, so the day's gate covers reuse too, before
     # the worktree, the generation or the pane is touched (#391).
     strike_gate reuse "$force"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "reuse: --launch-gap must be a number of seconds (0 disables the spacing)"
+    # A /new is a brief, so the wave's spacing covers it too (#401).
+    launch_gate reuse "$launch_gap" "$force"
 
     local tmux wt session state pane current_issue generation previous_result
     local branch brief brief_hash_value hour_state reason refusal
@@ -16653,6 +16870,8 @@ reuse() {
     # Recorded only once the send is proven, so a swallowed /new never blocks
     # a deliberate retry. A new hour only starts when this run paid for one.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # A proven /new moves the wave's clock, like every proven send (#401).
+    launch_record "$wt" "$name"
     if [ "$hour_state" = expired ] && [ "$new_hour" = 1 ]; then
         hour_record "$wt" || true
     fi
@@ -18993,6 +19212,7 @@ pool_assign() {
     local slot='' issue='' branch='' base=main pr_base='' name=''
     local prompt_text='' seal=refuse submit_timeout="$SUBMIT_TIMEOUT"
     local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0 force=0
+    local launch_gap=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -19010,6 +19230,7 @@ pool_assign() {
             --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             -*) die "pool assign: unsupported argument: $1" ;;
             *)
@@ -19043,11 +19264,17 @@ pool_assign() {
         die "pool assign: --submit-timeout must be at least 1 second"
     is_duration "$poll" ||
         die "pool assign: --poll must be a positive number of seconds"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "pool assign: --launch-gap must be a number of seconds (0 disables the spacing)"
 
     # An assignment types `/new <brief>`, so it is the day's gate, not this
     # slot's: refused before the seal, the checkout or a key, the first
     # refusal ends a batch loop instead of taking the next slot (#391).
     strike_gate 'pool assign' "$force"
+    # An assignment sends a brief, so the wave's spacing covers it too: the
+    # first refusal stops a batch instead of taking the next slot (#401).
+    launch_gate 'pool assign' "$launch_gap" "$force"
 
     branch=${branch:-"issue/$issue"}
     name=${name:-"issue-$issue"}
@@ -19336,6 +19563,8 @@ pool_assign() {
     fi
 
     brief_ledger_record "$brief_hash_value" "$slot" "$branch"
+    # The proven assignment moves the wave's clock, like every proven send.
+    launch_record "$wt" "$slot"
     if [ "$live" = 1 ] && [ "$HOUR_STATE" != active ]; then
         hour_record "$wt" || true
     fi

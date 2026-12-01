@@ -430,7 +430,7 @@ send() {
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
     local new_hour=0 assume_hour=0 max_sessions=0 model_want='' model_mode=0
-    local force=0
+    local force=0 launch_gap=''
     for arg in "$@"; do
         [ "$arg" = -- ] && break
         [ "$arg" != --resume ] || resume_seen=1
@@ -463,6 +463,7 @@ send() {
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
             --model)
                 model_want=${2:-}
@@ -517,6 +518,12 @@ send() {
     # Every send types text, so the day's gate runs before the session, the
     # pane or a key is touched (#391).
     strike_gate send "$force"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "send: --launch-gap must be a number of seconds (0 disables the spacing)"
+    # A follow-up is typing, so a wave of sends is spaced like a wave of
+    # launches (#401), before the session or the pane is read.
+    launch_gate send "$launch_gap" "$force"
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -529,6 +536,7 @@ send() {
         [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
         [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
         [ "$force" = 0 ] || resume_flags+=(--force)
+        resume_flags+=(--launch-gap "$launch_gap")
         [ "$max_sessions" = 0 ] ||
             resume_flags+=(--max-sessions "$max_sessions")
         RESUME_REPORT=send
@@ -783,6 +791,11 @@ send() {
         fi
         die "send: the follow-up did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --poll $poll): the composer still holds the text or no turn began. No keys were retyped and the pane is left for inspection."
     fi
+    # A proven follow-up moves the wave's clock: a burst of sends reaches the
+    # same detector a burst of launches does (#401).
+    if [ "$sent" = yes ]; then
+        launch_record "$ROOT/.worktrees/$name" "$name"
+    fi
     # A switch budget spent on a queue that never opened is the same verdict
     # as `send --model`'s requeue: exit 2, with the verdict already printed.
     [ "$queue_rc" -ne 2 ] || return 2
@@ -799,7 +812,7 @@ reuse() {
     # finished (#128).
     local name='' issue='' prompt_text='' allow_issue=0 new_hour=0 assume_hour=0
     local json=0 no_gh=0 poll="$READY_POLL" submit_timeout="$SUBMIT_TIMEOUT"
-    local force=0
+    local force=0 launch_gap=''
     local max_sessions=0 queue_wait="$QUEUE_WAIT" queue_rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -809,6 +822,7 @@ reuse() {
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --queue-wait) queue_wait=${2:-}; shift 2 ;;
@@ -847,6 +861,11 @@ reuse() {
     # `/new <brief>` is a brief, so the day's gate covers reuse too, before
     # the worktree, the generation or the pane is touched (#391).
     strike_gate reuse "$force"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "reuse: --launch-gap must be a number of seconds (0 disables the spacing)"
+    # A /new is a brief, so the wave's spacing covers it too (#401).
+    launch_gate reuse "$launch_gap" "$force"
 
     local tmux wt session state pane current_issue generation previous_result
     local branch brief brief_hash_value hour_state reason refusal
@@ -1056,6 +1075,8 @@ reuse() {
     # Recorded only once the send is proven, so a swallowed /new never blocks
     # a deliberate retry. A new hour only starts when this run paid for one.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # A proven /new moves the wave's clock, like every proven send (#401).
+    launch_record "$wt" "$name"
     if [ "$hour_state" = expired ] && [ "$new_hour" = 1 ]; then
         hour_record "$wt" || true
     fi

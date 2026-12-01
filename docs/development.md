@@ -33,6 +33,7 @@ starts a real agent.
 | `test/released.sh` | Area: the released-session overlay as `released`, `watch --retry-released` and its bounded Enter attempts (#177). |
 | `test/tail.sh` | Area: `tail` — the one-shot pane tail without a TTY, the follow loop's new-line rule (prefix and overlap), `--until done`, and the exit codes (#30); also `attach`'s `--print` argv, its working warning and `--detach-on-done` (#29). |
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
+| `test/launch-gap.sh` | Area: the wave's spacing (#401) — the proven-launch record, a second launch inside `--launch-gap` refusing before tmux, `--force`, the clock a refused or `--no-start` launch leaves alone, the gap read across processes, and `--launch-gap 0` disabling it. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
 | `test/wait.sh` | Area: `wait` — blocking on one or many sessions, the exit code each state deserves (0/3/4/5/2/1), `--any`, the timeout and the JSON rows (#28). |
@@ -165,6 +166,7 @@ Find the area that owns the behaviour:
 | Following a pane without a TTY, the follow loop's new lines | `test/tail.sh` |
 | `attach`'s argv (`--print`), the working warning, detach-on-done | `test/tail.sh` |
 | Brief ledger, refusals | `test/brief-refusals.sh` |
+| The wave's launch spacing, its record, `--force` | `test/launch-gap.sh` |
 | Readiness deadline, submission proof | `test/readiness-submission.sh` |
 | `gui --serve` routes and actions | `test/wait-actions.sh` |
 | Hours read from a pane or the account API | `test/hours.sh` |
@@ -281,7 +283,7 @@ change this table too. A part the table does not name is `pair`.
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |
-| `50-refusal.sh` | `brief-refusals hours model-choice` |
+| `50-refusal.sh` | `brief-refusals hours model-choice launch-gap` |
 | `60-json.sh` | `cli-json snapshot-gui wait-actions` |
 | `70-evidence.sh` | `state-evidence queue recovery` |
 | `75-brief.sh` | `readiness-submission brief-refusals` |
@@ -290,17 +292,17 @@ change this table too. A part the table does not name is `pair`.
 | `80-mirror.sh` | `snapshot-gui` |
 | `81-cast.sh` | `record replay` |
 | `82-claims.sh` | `lifecycle-sessions readiness-submission` |
-| `83-start.sh` | `lifecycle-sessions readiness-submission model-choice` |
-| `84-resume.sh` | `lifecycle-sessions` |
-| `85-status.sh` | `cli-json state-evidence lifecycle-sessions model-choice replay` |
+| `83-start.sh` | `launch-gap lifecycle-sessions readiness-submission model-choice` |
+| `84-resume.sh` | `launch-gap lifecycle-sessions` |
+| `85-status.sh` | `cli-json state-evidence lifecycle-sessions model-choice replay launch-gap` |
 | `86-list.sh` | `cli-json state-evidence lifecycle-sessions` |
-| `87-sessions.sh` | `state-evidence lifecycle-sessions hours` |
+| `87-sessions.sh` | `state-evidence lifecycle-sessions hours launch-gap` |
 | `88-hours.sh` | `hours model-choice` |
 | `89-models.sh` | `model-choice hours` |
 | `91-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
 | `93-send.sh` | `reuse lifecycle-sessions send-model queue tail recovery` |
-| `94-lifecycle.sh` | `reuse lifecycle-sessions send-model queue tail released recovery` |
+| `94-lifecycle.sh` | `launch-gap reuse lifecycle-sessions send-model queue tail released recovery` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
 | `99-dispatch.sh` | `cli-json` |
