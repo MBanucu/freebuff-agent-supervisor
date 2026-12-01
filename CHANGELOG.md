@@ -430,6 +430,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `land` retries a base that moves between the checks and the merge instead of
+  refusing the very case it exists for (#438). Another PR merging after a green
+  poll leaves GitHub answering "head branch is not up to date" and every other
+  green PR in the wave became `land=no reason=behind` with a hint pointing at a
+  tree that was fine. The race is now replayed — fetch the base, rebase onto
+  it, rebuild the artifact, force-push with `--force-with-lease`, wait for the
+  new head's checks, merge — up to `--retries N` (default 2), each retry
+  printing `rebase=retry n=N` on stderr so a green run that did not merge its
+  first head is visible. The capped attempt is still `reason=behind`, and its
+  hint says the checks passed and the base moved rather than reading the PR.
+
 - `start` adopts the worktree a failed launch left behind (#434): a launch
   that dies before the client starts keeps its worktree and branch, and both
   commands then refused it — `start` because the worktree existed, `resume`

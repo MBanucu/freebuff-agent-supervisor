@@ -982,7 +982,7 @@ HELP
             ;;
         'land') cat <<'HELP'
   spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
-                          [--json]
+                          [--retries N] [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
       is still live and its run is over, rebase onto the base, push the branch,
       wait for the PR's checks, ready it when it is a draft, squash-merge it
@@ -991,6 +991,14 @@ HELP
       `gh issue close` (a squash subject does not close anything). The PR is
       found from the worktree's branch, so a wrong number cannot merge someone
       else's work.
+            A PR that is BEHIND once its checks pass lost a race with another
+      merge, not the rebase: the tree is fine and only the base moved. land
+      fetches the base, replays onto it, force-pushes and waits for the new
+      head's checks again, up to --retries times (default 2), so one parallel
+      wave lands without a hand re-run. Every replay prints `rebase=retry n=N`
+      on stderr, so a green run that did not merge its first head is visible.
+      The last attempt's refusal is `reason=behind`, naming the race and
+      `land NAME` again.
             A live session is stopped only when `.agent-result` says done,
       blocked or failed. One whose result is absent or still working is an
       agent mid-task, and stopping it would kill the run and merge the branch
@@ -999,7 +1007,7 @@ HELP
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
       `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
-      `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
+      `fetch`, `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
       refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that

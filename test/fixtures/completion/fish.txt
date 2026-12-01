@@ -245,6 +245,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from land' -l wait -r
     complete -c $cmd -n '__fish_seen_subcommand_from land' -l base -x -a '(__spawn_freebuff_agent_refs)'
     complete -c $cmd -n '__fish_seen_subcommand_from land' -l force
+    complete -c $cmd -n '__fish_seen_subcommand_from land' -l retries -r
     complete -c $cmd -n '__fish_seen_subcommand_from land' -l json
     complete -c $cmd -f -n '__fish_seen_subcommand_from land' -a '(__spawn_freebuff_agent_worktrees)'
     complete -c $cmd -n '__fish_seen_subcommand_from gc' -l idle-hours -r

@@ -497,7 +497,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 
 ```
   spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
-                          [--json]
+                          [--retries N] [--json]
 ```
 
 | Flag | Default | Description |
@@ -505,6 +505,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--wait N` | 1800 | how long to wait for pending checks (default: 1800) |
 | `--base REF` | the brief's base, main | the ref to replay onto (default: the brief's base, main) |
 | `--force` | off | stop a live session even when its run is not over, for the case where the agent is wedged |
+| `--retries N` | 2 | replay and retry at most N times when the base moves between the checks and the merge (default: 2) |
 | `--json` | off | emit one JSON object instead of the key=value line |
 | `--help` | off | this text |
 
