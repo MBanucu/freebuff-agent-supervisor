@@ -1492,6 +1492,194 @@ check test "$(patch_value "$TMP/conflict.ndjson" test-999 pr_mergeable)" = \
 check stop_server "$SERVER_PID" "$conflict_base"
 : >"$FAKE_GH_PR_LIST"
 
+# ---- /api/events: an open page follows the changes (#444) ----
+# The watcher is stat-only and the stream is what the guarded tool prints, so
+# a quiet tick and a change are both exact: the tool counts every `sessions`
+# call, and a test rewrites the fixture the read returns.
+events_tool="$TMP/events-tool"
+mkdir -p "$events_tool"
+ln -sfn "$ROOT/gui" "$events_tool/gui"
+cat >"$events_tool/events" <<'EVENTS'
+#!/usr/bin/env bash
+printf 'call\n' >>"$EVENTS_CALLS"
+cat "$EVENTS_STREAM"
+EVENTS
+chmod +x "$events_tool/events"
+{
+    printf '#!/usr/bin/env bash\n'
+    printf 'for arg in "$@"; do\n'
+    printf '    case "$arg" in\n'
+    printf '        sessions) exec "%s" "$@" ;;\n' "$events_tool/events"
+    printf '    esac\n'
+    printf 'done\n'
+    tail -n +2 "$TOOL"
+} >"$events_tool/spawn-freebuff-agent"
+chmod +x "$events_tool/spawn-freebuff-agent"
+: >"$TMP/events.calls"
+write_events() {
+    # write_events STATE BRANCH [EXTRA]: the read the guarded `sessions`
+    # prints for test-999, plus a row for EXTRA when one is named.
+    printf '{"type": "row", "name": "test-999", "source": "pane", "worktree": "yes", "result": "working", "checks": null, "checks_job": null, "slot": false, "task": null, "generation": null, "hours": {"value": null, "age_seconds": null, "source": null}}\n' \
+        >"$TMP/events.stream"
+    printf '{"type": "patch", "name": "test-999", "phase": 2, "field": "branch", "value": "%s"}\n' \
+        "$2" >>"$TMP/events.stream"
+    printf '{"type": "patch", "name": "test-999", "phase": 4, "field": "state", "value": "%s"}\n' \
+        "$1" >>"$TMP/events.stream"
+    if [ -n "${3:-}" ]; then
+        printf '{"type": "row", "name": "%s", "source": "pane", "worktree": "yes", "result": "working", "checks": null, "checks_job": null, "slot": false, "task": null, "generation": null, "hours": {"value": null, "age_seconds": null, "source": null}}\n' \
+            "$3" >>"$TMP/events.stream"
+    fi
+    printf '{"type": "done", "sessions": 1, "seconds": 0}\n' \
+        >>"$TMP/events.stream"
+}
+write_events working test/999
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+# A fast tick and heartbeat, so a check never waits fifteen seconds for one.
+SERVER_ENV=('FB_GUI_EVENTS_TICK=0.2' 'FB_GUI_EVENTS_HEARTBEAT=1' \
+    "EVENTS_STREAM=$TMP/events.stream" "EVENTS_CALLS=$TMP/events.calls")
+START_TOOL="$events_tool/spawn-freebuff-agent"
+start_server events --events-gh 0 || true
+START_TOOL="$TOOL"
+events_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+# The flag reaches the server and says what it is doing.
+check test "$(sed -n 's/^events_gh=//p' "$TMP/events.out")" = 0
+# The first connection: a GET that opens, sends the snapshot in the patch
+# shape, and carries the page's own policy, with no script allowance.
+code=$(curl -sS --max-time 3 -o "$TMP/events-1.sse" -D "$TMP/events.headers" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$events_base/api/events" || true)
+check test "$code" = 200
+check header_is "$TMP/events.headers" Content-Type text/event-stream
+check header_is "$TMP/events.headers" Cache-Control no-store
+check header_is "$TMP/events.headers" Content-Security-Policy "$CSP"
+check contains "$(cat "$TMP/events-1.sse")" ': open'
+check contains "$(cat "$TMP/events-1.sse")" \
+    'data: {"type": "row", "name": "test-999"'
+check contains "$(cat "$TMP/events-1.sse")" '"field": "state"'
+# A heartbeat is a comment line: the page ignores it and a dead connection
+# fails the write.
+check contains "$(cat "$TMP/events-1.sse")" ': keep-alive'
+# A quiet tick costs no read at all: the stat pass never shells out.
+calls_before=$(wc -l <"$TMP/events.calls" | tr -d ' ')
+sleep 1
+calls_after=$(wc -l <"$TMP/events.calls" | tr -d ' ')
+check test "$calls_before" -ge 1
+check test "$calls_before" = "$calls_after"
+check stop_server "$SERVER_PID" "$events_base"
+SERVER_ENV=()
+
+# ---- /api/events: only what changed, and rows that appear and go ----
+# One connection kept open across two writes: the snapshot arrives once and
+# then only the field that actually moved. The write changes a watched file
+# too, because that is the signal the tick reads.
+write_events working test/999
+: >"$TMP/events.calls"
+SERVER_ENV=('FB_GUI_EVENTS_TICK=0.2' 'FB_GUI_EVENTS_HEARTBEAT=1' \
+    "EVENTS_STREAM=$TMP/events.stream" "EVENTS_CALLS=$TMP/events.calls")
+START_TOOL="$events_tool/spawn-freebuff-agent"
+start_server eventschange --events-gh 0 || true
+START_TOOL="$TOOL"
+change_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+curl -sS --max-time 6 -o "$TMP/events-2.sse" \
+    -H "Authorization: Bearer $TOKEN" "$change_base/api/events" &
+events_curl=$!
+sleep 1
+write_events done test/999
+printf 'state=done\n' >"$WT/.agent-result"
+sleep 2
+kill "$events_curl" 2>/dev/null || true
+wait "$events_curl" 2>/dev/null || true
+# The branch was in the snapshot once and never changed, so it is sent once;
+# the state moved, so it is sent twice: nothing is re-painted for free.
+check test "$(grep -c '"field": "branch"' "$TMP/events-2.sse" || true)" = 1
+check test "$(grep -c '"field": "state"' "$TMP/events-2.sse" || true)" = 2
+check contains "$(cat "$TMP/events-2.sse")" '"value": "done"'
+# A worktree appears and goes: a row is added in order and a removed one is
+# taken off, so no card is renumbered by a reload.
+curl -sS --max-time 8 -o "$TMP/events-3.sse" \
+    -H "Authorization: Bearer $TOKEN" "$change_base/api/events" &
+events_curl=$!
+sleep 1
+mkdir -p "$REPO/.worktrees/evt-2"
+write_events done test/999 evt-2
+sleep 1.5
+rmdir "$REPO/.worktrees/evt-2"
+write_events done test/999
+sleep 1.5
+kill "$events_curl" 2>/dev/null || true
+wait "$events_curl" 2>/dev/null || true
+check contains "$(cat "$TMP/events-3.sse")" \
+    '"type": "row", "name": "evt-2"'
+check contains "$(cat "$TMP/events-3.sse")" '"type": "remove", "name": "evt-2"'
+check stop_server "$SERVER_PID" "$change_base"
+rm -f "$WT/.agent-result"
+SERVER_ENV=()
+
+# ---- /api/events: the gh interval is its own tick (#444) ----
+# The PR column has no file to stat, so it is the one signal with a clock.
+# Nothing on disk moves here; only the read changes, which is exactly the
+# path --events-gh opens.
+write_events done test/999
+: >"$TMP/events.calls"
+SERVER_ENV=('FB_GUI_EVENTS_TICK=0.2' 'FB_GUI_EVENTS_HEARTBEAT=1' \
+    "EVENTS_STREAM=$TMP/events.stream" "EVENTS_CALLS=$TMP/events.calls")
+START_TOOL="$events_tool/spawn-freebuff-agent"
+start_server eventsgh --events-gh 1 || true
+START_TOOL="$TOOL"
+gh_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+check test "$(sed -n 's/^events_gh=//p' "$TMP/eventsgh.out")" = 1
+curl -sS --max-time 5 -o "$TMP/events-4.sse" \
+    -H "Authorization: Bearer $TOKEN" "$gh_base/api/events" &
+events_curl=$!
+sleep 1.5
+# No stat changes with this write: only the gh interval brings the read.
+{
+    printf '{"type": "row", "name": "test-999", "source": "pane", "worktree": "yes", "result": "working", "checks": null, "checks_job": null, "slot": false, "task": null, "generation": null, "hours": {"value": null, "age_seconds": null, "source": null}}\n'
+    printf '{"type": "patch", "name": "test-999", "phase": 2, "field": "branch", "value": "test/999"}\n'
+    printf '{"type": "patch", "name": "test-999", "phase": 3, "field": "pr", "value": "https://example.test/pr/1000"}\n'
+} >"$TMP/events.stream"
+sleep 1.5
+kill "$events_curl" 2>/dev/null || true
+wait "$events_curl" 2>/dev/null || true
+check contains "$(cat "$TMP/events-4.sse")" \
+    '"field": "pr", "value": "https://example.test/pr/1000"'
+check stop_server "$SERVER_PID" "$gh_base"
+SERVER_ENV=()
+
+# ---- /api/events: read-only and a bad interval ----
+# A GET changes nothing, so the stream is served in --read-only mode too.
+write_events done test/999
+SERVER_ENV=('FB_GUI_EVENTS_TICK=0.2' 'FB_GUI_EVENTS_HEARTBEAT=1' \
+    "EVENTS_STREAM=$TMP/events.stream" "EVENTS_CALLS=$TMP/events.calls")
+START_TOOL="$events_tool/spawn-freebuff-agent"
+start_server eventsro --read-only --events-gh 0 || true
+START_TOOL="$TOOL"
+roevents_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 3 -o "$TMP/events-ro.sse" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$roevents_base/api/events" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/events-ro.sse")" '"type": "row", "name": "test-999"'
+check stop_server "$SERVER_PID" "$roevents_base"
+SERVER_ENV=()
+# A negative interval is a typo, not "off": the server refuses before binding.
+events_bad=0
+"$TOOL" --root "$REPO" gui --serve --port 0 --token "$TOKEN" \
+    --events-gh -1 >"$TMP/events-bad.out" 2>"$TMP/events-bad.err" \
+    || events_bad=$?
+check test "$events_bad" = 2
+check contains "$(cat "$TMP/events-bad.err")" '--events-gh'
+
+# ---- live.js follows the stream and survives its end ----
+check contains "$(cat "$TMP/live.js")" '"/api/events"'
+check contains "$(cat "$TMP/live.js")" 'message.type === "remove"'
+check contains "$(cat "$TMP/live.js")" 'BACKOFF_MAX'
+check test "$(grep -c 'innerHTML' "$TMP/live.js" || true)" = 0
+check contains "$(cat "$TMP/live.js")" 'live updates stopped'
+
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2
     exit 1

@@ -2687,15 +2687,29 @@ HELP
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
                               [--refresh N] [--session-refresh N]
-                              [--source S] [--send-max N]
+                              [--events-gh N] [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
       GET /api/sessions is `sessions --json` verbatim and
       GET /api/session/<name>/pane is `status --json`.
       GET / is the progressive page: the cards painted from the file-only
       `sessions --json-lines --phases 1` read, with the slow fields streamed
-      in by GET /api/live and /live.js. GET /live is its old name. Those two
-      are the only routes with a script (`script-src 'self'`); /full and
-      every snapshot keep no script and no script-src.
+      in by /live.js. GET /live is its old name. Those two are the only
+      routes with a script (`script-src 'self'`); /full and every snapshot
+      keep no script and no script-src.
+      /live.js follows GET /api/events, a text/event-stream of the rows and
+      fields that changed since the page was painted: one connection per
+      open page, fed by one shared stat tick over each worktree's
+      .agent-result, .supervisor-record, paid-hour record and gitdir HEAD, so
+      a stop, a finished agent or a merged PR appears with no reload and the
+      tick runs no git, gh or sessions. A read happens only when a signal
+      moved, or when --events-gh N (default 60; 0 keeps the first reading)
+      brings the PR column's gh read round; it is bounded like any inventory
+      read and a heartbeat comment notices a dead connection. A row whose
+      worktree is gone is removed and a new one is added in order, and
+      /live.js reconnects with a doubling delay, saying so in one note.
+      GET /api/live stays the same patches as one ndjson read, which is what
+      an older server fills from. --refresh N is then the no-script
+      fallback.
       GET /full is the frozen page: the --snapshot page over one full
       sessions read, with the action forms, the ?gc=<key> report and
       --refresh. / and /full link to each other in the header.
@@ -3262,7 +3276,13 @@ flag|gui serve|--ttyd|off|-|add a terminal link per session; GET /tty/<name> sta
 flag|gui serve|--interactive|off|-|let the browser type into the agent; refused with
   --read-only
 flag|gui serve|--refresh:num|0|-|reload /full, the frozen page, every N seconds
-  (the progressive / patches itself and never reloads)
+  (the progressive / patches itself and never reloads). This is
+  the no-script fallback: a page that runs /live.js follows
+  GET /api/events instead, so a stop or a merged PR arrives
+  without a reload
+flag|gui serve|--events-gh:num|60|-|refresh the open page's PR column every N seconds
+  on the event stream; 0 keeps the reading the stream opened
+  with. The stat tick reads no gh at all
 flag|gui serve|--session-refresh:num|2|-|reload GET /session/<name> every N seconds
 flag|gui serve|--send-max:num|2000|-|longest text the Send form accepts (default 2000); a
   longer POST is 413 and types nothing
@@ -16570,7 +16590,7 @@ gui() {
             # --meta-refresh so the renderer knows the interval.
             --meta-refresh) meta_refresh=${2:-}; shift 2 ;;
             --refresh-link) refresh_link=1; shift ;;
-            --port|--host|--token|--allow-host|--refresh|--session-refresh)
+            --port|--host|--token|--allow-host|--refresh|--session-refresh|--events-gh)
                 [ $# -ge 2 ] || die "gui: $1 needs a value"
                 passthrough+=("$1" "$2"); shift 2 ;;
             --read-only) passthrough+=(--read-only); shift ;;

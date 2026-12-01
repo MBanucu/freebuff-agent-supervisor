@@ -1,12 +1,14 @@
-/* The progressive dashboard's patcher (#242).
+/* The progressive dashboard's patcher (#242, #444).
  *
  * `GET /` (and its `/live` alias) paints one card per session from
  * `sessions --json-lines --phases 1`: every slow value is an empty element
- * carrying
- * `data-field="NAME:FIELD"` inside an `<article data-name="NAME">`. This
- * script reads `GET /api/live` — the phase-2, phase-3 and phase-4 patches, one JSON
- * object per line, streamed as the CLI reads them — and fills each cell the
- * moment its patch arrives, so the slow reads never hold the first paint.
+ * carrying `data-field="NAME:FIELD"` inside an `<article data-name="NAME">`.
+ * This script follows `GET /api/events`, a `text/event-stream` the server
+ * feeds from one shared stat tick, and applies each message as it arrives:
+ * one changed field (phase 2, 3 and 4 alike), one card that appeared, one
+ * whose worktree went away. The message shape is `/api/live`'s patch, so a
+ * server without the stream still fills the page from that one-shot read
+ * (the fallback below).
  *
  * It keeps no state of its own: a reload starts over from a fresh skeleton,
  * and the CLI stays the only thing that decides a value. There are no
@@ -14,6 +16,12 @@
  */
 (function () {
     "use strict";
+
+    // A reconnect is cheap for the server (one GET, no reload), so the wait
+    // starts short and doubles to a bound; a page left open all night costs
+    // one connection, not one per backoff step.
+    var BACKOFF_MIN = 1000;
+    var BACKOFF_MAX = 30000;
 
     // The same mapping as `state_class` in the CLI, so a patched card is
     // coloured exactly as the full page would colour it.
@@ -44,6 +52,10 @@
             '[data-field="' + name + ":" + field + '"]');
     }
 
+    function card(name) {
+        return document.querySelector('[data-name="' + name + '"]');
+    }
+
     function shown(value) {
         if (value === null || value === undefined || value === "") {
             return "-";
@@ -66,15 +78,15 @@
             return;
         }
         badge.textContent = state || "unknown";
-        var card = document.querySelector('[data-name="' + name + '"]');
-        if (!card) {
+        var node = card(name);
+        if (!node) {
             return;
         }
-        var kept = card.className.split(/\s+/).filter(function (token) {
+        var kept = node.className.split(/\s+/).filter(function (token) {
             return token && token.indexOf("state-") !== 0;
         });
         kept.push("state-" + stateClass(state));
-        card.className = kept.join(" ");
+        node.className = kept.join(" ");
     }
 
     function setModel(name, value) {
@@ -140,8 +152,143 @@
         }
     }
 
-    // One note under the header, so a stream that stopped says why instead of
-    // leaving a page that looks complete but is missing its slow values.
+    // ---- cards that appear and go (#444) ----------------------------------
+
+    function cellNode(name, tag, field) {
+        var node = document.createElement(tag);
+        node.setAttribute("data-field", name + ":" + field);
+        return node;
+    }
+
+    function appendRow(list, label, node) {
+        var dt = document.createElement("dt");
+        dt.textContent = label;
+        list.appendChild(dt);
+        list.appendChild(node);
+    }
+
+    function appendCell(list, name, label, field) {
+        appendRow(list, label, cellNode(name, "dd", field));
+    }
+
+    function tagNode(text) {
+        var tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = text;
+        return tag;
+    }
+
+    // A card added after the load is built from the `row` message the same way
+    // the renderer builds one, so the patches that follow have the cells they
+    // name. It is text only: a row the CLI validated, never markup.
+    function buildCard(row) {
+        var name = row.name;
+        var article = document.createElement("article");
+        article.className = "card state-" + stateClass(row.result);
+        article.setAttribute("data-name", name);
+
+        var header = document.createElement("header");
+        var heading = document.createElement("h2");
+        if (row.worktree === "yes") {
+            var link = document.createElement("a");
+            link.href = "/session/" + encodeURIComponent(name);
+            link.textContent = name;
+            heading.appendChild(link);
+        } else {
+            heading.textContent = name;
+        }
+        header.appendChild(heading);
+        if (row.worktree !== "yes") {
+            header.appendChild(tagNode("no worktree"));
+        }
+        var badge = cellNode(name, "span", "state");
+        badge.className = "badge";
+        header.appendChild(badge);
+        article.appendChild(header);
+
+        var list = document.createElement("dl");
+        appendCell(list, name, "idle", "idle");
+        appendCell(list, name, "state", "phrase");
+        appendCell(list, name, "watcher", "watcher");
+        var worktree = document.createElement("dd");
+        worktree.textContent = shown(row.worktree);
+        appendRow(list, "worktree", worktree);
+        var result = document.createElement("dd");
+        result.textContent = shown(row.result);
+        appendRow(list, "result", result);
+        var branch = document.createElement("dd");
+        var code = document.createElement("code");
+        code.setAttribute("data-field", name + ":branch");
+        branch.appendChild(code);
+        appendRow(list, "branch", branch);
+        var model = document.createElement("dd");
+        model.appendChild(cellNode(name, "span", "model"));
+        var modelHours = cellNode(name, "span", "model_hours");
+        modelHours.className = "tag";
+        model.appendChild(document.createTextNode(" "));
+        model.appendChild(modelHours);
+        appendRow(list, "model", model);
+        var pr = document.createElement("dd");
+        pr.appendChild(cellNode(name, "span", "pr"));
+        var merge = cellNode(name, "span", "pr_mergeable");
+        merge.className = "tag";
+        pr.appendChild(document.createTextNode(" "));
+        pr.appendChild(merge);
+        appendRow(list, "pr", pr);
+        article.appendChild(list);
+        // No actions and no terminal link: those belong to the render, which
+        // knows the nonce and the ttyd path. A reload has them.
+        return article;
+    }
+
+    function addCard(row) {
+        if (typeof row.name !== "string" || card(row.name)) {
+            return;
+        }
+        var grid = document.querySelector("main.grid");
+        if (!grid) {
+            return;
+        }
+        var article = buildCard(row);
+        // In order, like a fresh render: before the first card whose name
+        // sorts after it. No card already on screen is renumbered or moved.
+        var cards = grid.querySelectorAll('article[data-name]');
+        for (var i = 0; i < cards.length; i += 1) {
+            if (cards[i].getAttribute("data-name") > row.name) {
+                grid.insertBefore(article, cards[i]);
+                removeEmptyNote(grid);
+                return;
+            }
+        }
+        grid.appendChild(article);
+        removeEmptyNote(grid);
+    }
+
+    function removeCard(name) {
+        var node = card(name);
+        if (!node || !node.parentNode) {
+            return;
+        }
+        var grid = node.parentNode;
+        grid.removeChild(node);
+        if (grid.querySelectorAll('article[data-name]').length === 0 &&
+                !grid.querySelector(".empty")) {
+            var empty = document.createElement("p");
+            empty.className = "empty";
+            empty.textContent = "no sessions";
+            grid.appendChild(empty);
+        }
+    }
+
+    function removeEmptyNote(grid) {
+        var empty = grid.querySelector(".empty");
+        if (empty) {
+            grid.removeChild(empty);
+        }
+    }
+
+    // ---- the one note under the header ------------------------------------
+
     function report(message) {
         var note = document.getElementById("live-note");
         if (!note) {
@@ -154,38 +301,106 @@
         note.textContent = message;
     }
 
-    function handleLine(line) {
-        if (!line.trim()) {
-            return;
+    function clearNote() {
+        var note = document.getElementById("live-note");
+        if (note && note.parentNode) {
+            note.parentNode.removeChild(note);
         }
-        var message;
-        try {
-            message = JSON.parse(line);
-        } catch (error) {
-            return;
-        }
+    }
+
+    // ---- messages --------------------------------------------------------
+
+    function handleMessage(message) {
         if (!message || typeof message !== "object") {
             return;
         }
         if (message.type === "patch") {
             apply(message);
+        } else if (message.type === "row") {
+            addCard(message);
+        } else if (message.type === "remove") {
+            removeCard(message.name);
         } else if (message.type === "error") {
             report("the slow read stopped: " + message.error);
         }
     }
 
-    function readAll(body) {
-        body.split("\n").forEach(handleLine);
+    function handleLine(line) {
+        if (!line.trim()) {
+            return false;
+        }
+        var message;
+        try {
+            message = JSON.parse(line);
+        } catch (error) {
+            return false;
+        }
+        handleMessage(message);
+        return true;
     }
 
-    // A stream, not a response body: each line is applied as it arrives.
-    function readLines(reader) {
+    function readAll(body) {
+        var seen = false;
+        body.split("\n").forEach(function (line) {
+            if (handleLine(line)) {
+                seen = true;
+            }
+        });
+        return seen;
+    }
+
+    // The event stream: one `data:` line per message, a blank line after it,
+    // and `:` comments that only keep the connection alive.
+    function readEvents(reader, alive) {
+        var decoder = new TextDecoder();
+        var pending = "";
+        var data = [];
+        function dispatch() {
+            if (data.length === 0) {
+                return;
+            }
+            var payload = data.join("\n");
+            data = [];
+            alive();
+            handleLine(payload);
+        }
+        function pump() {
+            return reader.read().then(function (chunk) {
+                if (chunk.done) {
+                    // A half line at the end is not a message; the server
+                    // only writes whole ones.
+                    return;
+                }
+                pending += decoder.decode(chunk.value, {stream: true});
+                var at = pending.indexOf("\n");
+                while (at >= 0) {
+                    var line = pending.slice(0, at).replace(/\r$/, "");
+                    pending = pending.slice(at + 1);
+                    if (line === "") {
+                        dispatch();
+                    } else if (line.charAt(0) === ":") {
+                        alive();
+                    } else if (line.indexOf("data:") === 0) {
+                        data.push(line.slice(5).replace(/^ /, ""));
+                    }
+                    at = pending.indexOf("\n");
+                }
+                return pump();
+            });
+        }
+        return pump();
+    }
+
+    // The one-shot fill: /api/live's ndjson, one patch per line. Only used
+    // when the server has no event stream, so the page still fills.
+    function readNdjson(reader, alive) {
         var decoder = new TextDecoder();
         var pending = "";
         function pump() {
             return reader.read().then(function (chunk) {
                 if (chunk.done) {
                     if (pending.trim()) {
+                        alive();
                         handleLine(pending);
                     }
                     return;
@@ -193,7 +408,9 @@
                 pending += decoder.decode(chunk.value, {stream: true});
                 var at = pending.indexOf("\n");
                 while (at >= 0) {
-                    handleLine(pending.slice(0, at));
+                    if (handleLine(pending.slice(0, at))) {
+                        alive();
+                    }
                     pending = pending.slice(at + 1);
                     at = pending.indexOf("\n");
                 }
@@ -203,11 +420,35 @@
         return pump();
     }
 
-    function start() {
-        if (!window.fetch) {
-            return;
+    // ---- the connection --------------------------------------------------
+
+    var backoff = BACKOFF_MIN;
+    var timer = null;
+    var heard = false;
+
+    function schedule(reason) {
+        report("live updates stopped: " + reason + " — retrying in " +
+               Math.round(backoff / 100) / 10 + "s");
+        if (timer !== null) {
+            window.clearTimeout(timer);
         }
-        fetch("/api/live", {
+        timer = window.setTimeout(function () {
+            timer = null;
+            connect();
+        }, backoff);
+        backoff = Math.min(backoff * 2, BACKOFF_MAX);
+    }
+
+    function alive() {
+        heard = true;
+        // Only a stream that delivered something counts as a reset: a
+        // connection that opens and dies at once must keep backing off.
+        backoff = BACKOFF_MIN;
+        clearNote();
+    }
+
+    function oneShot() {
+        return fetch("/api/live", {
             credentials: "same-origin",
             headers: {"Accept": "application/x-ndjson"}
         }).then(function (response) {
@@ -215,17 +456,55 @@
                 throw new Error("HTTP " + response.status);
             }
             if (!response.body || !response.body.getReader) {
-                return response.text().then(readAll);
+                return response.text().then(function (body) {
+                    if (readAll(body)) {
+                        alive();
+                    }
+                });
             }
-            return readLines(response.body.getReader());
+            return readNdjson(response.body.getReader(), alive);
+        });
+    }
+
+    function connect() {
+        fetch("/api/events", {
+            credentials: "same-origin",
+            headers: {"Accept": "text/event-stream"}
+        }).then(function (response) {
+            if (!response.ok) {
+                throw new Error("HTTP " + response.status);
+            }
+            if (!response.body || !response.body.getReader) {
+                return response.text().then(function (body) {
+                    if (readAll(body)) {
+                        alive();
+                    }
+                    throw new Error("the stream ended");
+                });
+            }
+            return readEvents(response.body.getReader(), alive).then(
+                function () {
+                    throw new Error("the stream ended");
+                });
         }).catch(function (error) {
-            report("the slow read stopped: " + error.message);
+            if (!heard) {
+                // No stream to follow: fill once from the one-shot read, so
+                // an older server still paints its slow values, and keep
+                // retrying the stream behind that.
+                oneShot().then(function () {
+                    schedule(error.message);
+                }, function () {
+                    schedule(error.message);
+                });
+                return;
+            }
+            schedule(error.message);
         });
     }
 
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", start);
+        document.addEventListener("DOMContentLoaded", connect);
     } else {
-        start();
+        connect();
     }
 })();

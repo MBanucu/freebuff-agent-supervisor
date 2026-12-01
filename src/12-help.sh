@@ -1091,15 +1091,29 @@ HELP
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
                               [--refresh N] [--session-refresh N]
-                              [--source S] [--send-max N]
+                              [--events-gh N] [--source S] [--send-max N]
       Serve the dashboard and JSON API from python3's standard library:
       GET /api/sessions is `sessions --json` verbatim and
       GET /api/session/<name>/pane is `status --json`.
       GET / is the progressive page: the cards painted from the file-only
       `sessions --json-lines --phases 1` read, with the slow fields streamed
-      in by GET /api/live and /live.js. GET /live is its old name. Those two
-      are the only routes with a script (`script-src 'self'`); /full and
-      every snapshot keep no script and no script-src.
+      in by /live.js. GET /live is its old name. Those two are the only
+      routes with a script (`script-src 'self'`); /full and every snapshot
+      keep no script and no script-src.
+      /live.js follows GET /api/events, a text/event-stream of the rows and
+      fields that changed since the page was painted: one connection per
+      open page, fed by one shared stat tick over each worktree's
+      .agent-result, .supervisor-record, paid-hour record and gitdir HEAD, so
+      a stop, a finished agent or a merged PR appears with no reload and the
+      tick runs no git, gh or sessions. A read happens only when a signal
+      moved, or when --events-gh N (default 60; 0 keeps the first reading)
+      brings the PR column's gh read round; it is bounded like any inventory
+      read and a heartbeat comment notices a dead connection. A row whose
+      worktree is gone is removed and a new one is added in order, and
+      /live.js reconnects with a doubling delay, saying so in one note.
+      GET /api/live stays the same patches as one ndjson read, which is what
+      an older server fills from. --refresh N is then the no-script
+      fallback.
       GET /full is the frozen page: the --snapshot page over one full
       sessions read, with the action forms, the ?gc=<key> report and
       --refresh. / and /full link to each other in the header.

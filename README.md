@@ -1236,8 +1236,12 @@ last frame, or its result file's evidence, and says so instead of reloading. `--
 so the cards, `/api/sessions` and `/api/session/<name>/pane` name the same
 source and the same loser. `GET /` is the progressive page: it paints the
 same cards from the file-only `sessions --json-lines --phases 1` read and
-streams the slow fields from `/api/live` into them, one flushed ndjson line per
-field, through `/live.js`; it and its `/live` alias are the only routes that
+fills the slow fields through `/live.js`, which follows `/api/events`: one
+shared stat tick per server, a `sessions` read only when a worktree's files
+moved, and then just the patches that changed — so a stop, a finished agent or
+a merged PR reaches an open page with no reload. `/api/live` stays the one-shot
+ndjson fill, and `--refresh N` the no-script fallback. It and its `/live`
+alias are the only routes that
 carry a script and a `script-src 'self'` policy, and that is the page a default
 `gui --serve` prints. `GET /full` is the frozen page — one full `sessions`
 read, the action forms, `--refresh` and the strict policy with no script — and

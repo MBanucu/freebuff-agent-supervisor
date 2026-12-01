@@ -22,6 +22,9 @@ Routes:
                                from gui/live.js
   GET  /api/live               the phase-2/3/4 patches as a stream of ndjson
                                lines, one per field as the CLI reads it
+  GET  /api/events             the same patch shape as SSE: the rows and
+                               fields that changed since the page was
+                               painted (#444)
   GET  /api/sessions           `sessions --json`, verbatim
   GET  /tty/N                  302 to a ttyd viewing `tmux attach -t fb-N`
   GET  /session/N              a read-only pane view from one capture-pane
@@ -50,7 +53,9 @@ reloads the page it is on through the cookie. `--refresh N` (default 0, off,
 at least 5 s) also emits a meta refresh on `/full`, the frozen page, for a
 kiosk view; `/` patches itself and carries no reload tag, which `gui
 --serve` says at startup. The same tag is emitted in read-only mode, where
-no form can lose text to the reload.
+no form can lose text to the reload. `--refresh` is the no-script fallback
+(#444): a page with `/live.js` follows `/api/events` instead, one connection
+per page, so a stop or a merged PR arrives without a reload.
 
 The live view (`GET /session/N`) is one `tmux capture-pane`: 64-131 ms
 measured on the phone, against 140 s for `sessions` with four agents live,
@@ -115,6 +120,7 @@ import http.cookies
 import ipaddress
 import json
 import os
+import queue
 import re
 import secrets
 import select
@@ -222,8 +228,43 @@ def _render_timeout():
     return value
 
 
+def _pinned_seconds(name, default):
+    """A seconds value a check can pin through NAME.
+
+    The event stream's two clocks are not user flags — the gh interval is the
+    one a reader sets, because it costs a network read — but a check cannot
+    wait fifteen seconds to see a heartbeat, so both are pinnable. An
+    unreadable, zero, negative or absurd value keeps the default, like the
+    render bound above.
+    """
+    raw = os.environ.get(name, "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if not 0.0 < value < 86400.0:  # nan, zero, negatives and absurd values
+        return default
+    return value
+
+
 SEND_INTERVAL = _send_interval()
 RENDER_TIMEOUT = _render_timeout()
+# The dashboard's change stream (#444): a page that is already open should see
+# a stop, a finished agent or a merged PR arrive, and `--refresh` — which
+# re-runs the whole read and throws away form text — is only the no-script
+# fallback. The shared watcher stats the signals a run writes about itself
+# once per tick and runs a read only when one moved, so an idle page costs a
+# readdir and a handful of stats per worktree and no `git`, `gh` or `sessions`
+# process. The gh interval is the one signal with no file to stat.
+DEFAULT_EVENTS_GH = 60
+DEFAULT_EVENTS_TICK = 1.0
+DEFAULT_EVENTS_HEARTBEAT = 15.0
+# A heartbeat is an SSE comment, not a message: the page ignores it, and its
+# only job is to make a dead connection raise on write instead of looking idle.
+EVENTS_SSE = "text/event-stream"
+EVENTS_TICK = _pinned_seconds("FB_GUI_EVENTS_TICK", DEFAULT_EVENTS_TICK)
+EVENTS_HEARTBEAT = _pinned_seconds("FB_GUI_EVENTS_HEARTBEAT",
+                                   DEFAULT_EVENTS_HEARTBEAT)
 TRUTHY = ("1", "true", "yes", "on")
 # Constant strings, set on every response: the page has inline CSS and, on
 # every route but `/` and `/live`, no script, so it needs no allowance beyond
@@ -542,6 +583,284 @@ def port_open(port):
         return False
 
 
+def _stamp(path):
+    """(mtime, size) for PATH, or None when it is not there.
+
+    The whole point of the tick: one `os.stat`, so a worktree that has not
+    changed costs no process. Nanoseconds, because two writes inside the same
+    second are the common case for a result file.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+class Events:
+    """The open dashboard's change stream (#444): one stat tick, one read.
+
+    Every tick stats the cheap signals a run writes about itself — the
+    worktree's `.agent-result`, its `.supervisor-record`, its paid-hour record
+    and its gitdir's `HEAD` — and only because one moved, or because the gh
+    interval came round, runs one bounded `sessions --json-lines` read. The
+    read's patches are diffed against the values the last read published, so
+    the page gets the rows and fields that changed and nothing else. The
+    thread is the server's, shared by every open page: two pages cost one
+    tick, and no page costs none at all.
+    """
+
+    # The keys a `row` line carries into the page. They are the phase-1 shape
+    # the skeleton was painted from, so a card added after the load is built
+    # from the same fields a rendered one has.
+    ROW_FIELDS = ("name", "source", "worktree", "result", "checks",
+                  "checks_job", "slot", "task", "generation", "hours")
+    # A read without gh says nothing about the PR, so it must not blank the
+    # value the last read with gh put on the page.
+    GH_FIELDS = ("pr", "pr_mergeable")
+    # What a worktree writes about itself: the result file a run ends with, the
+    # launch record it starts with, and the paid-hour window it proves. The
+    # gitdir's HEAD is joined from the `.git` file, read once per worktree.
+    SIGNALS = (RESULT_FILE, ".supervisor-record", ".supervisor-hour")
+
+    def __init__(self, server):
+        self.server = server
+        self.tick = EVENTS_TICK
+        self.lock = threading.Lock()
+        # One queue per open page, so a slow page cannot hold the others.
+        self.clients = []
+        self.rows = {}        # name -> the row line's fields
+        self.fields = {}      # name -> field -> the last value published
+        self.signature = None
+        self.gitdirs = {}     # worktree name -> its gitdir, read once
+        self.last_read = None
+        self.last_gh = 0.0
+        self.wake = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True,
+                                       name="gui-events")
+        self.thread.start()
+
+    # ---- connections ------------------------------------------------------
+
+    def subscribe(self):
+        """A page's queue, primed with what the page should already show.
+
+        A page opened while another is live gets the current rows and fields
+        first, so its first paint is the dashboard and not a skeleton until
+        something moves. The snapshot and the registration take the same
+        lock, so a change cannot fall between them.
+        """
+        pending = queue.Queue()
+        with self.lock:
+            for message in self._snapshot():
+                pending.put(message)
+            self.clients.append(pending)
+        self.wake.set()
+        return pending
+
+    def unsubscribe(self, pending):
+        with self.lock:
+            try:
+                self.clients.remove(pending)
+            except ValueError:
+                pass
+
+    def _snapshot(self):
+        """The current rows and field values, in the order they were read."""
+        messages = [{"type": "row", **self.rows[name]} for name in self.rows]
+        for name, fields in self.fields.items():
+            for field, value in fields.items():
+                messages.append({"type": "patch", "name": name,
+                                 "field": field, "value": value})
+        return messages
+
+    def _publish(self, messages):
+        if not messages:
+            return
+        with self.lock:
+            clients = list(self.clients)
+        for pending in clients:
+            for message in messages:
+                pending.put(message)
+
+    # ---- the tick ---------------------------------------------------------
+
+    def _run(self):
+        while not self.server.stopping.is_set():
+            self.wake.wait(self.tick)
+            self.wake.clear()
+            if self.server.stopping.is_set():
+                return
+            with self.lock:
+                idle = not self.clients
+            if idle:
+                # No page open: no stat and no read. A returning page reads
+                # from scratch, because the tree may have moved meanwhile.
+                self.signature = None
+                continue
+            try:
+                self._tick()
+            except Exception:
+                traceback.print_exc()
+
+    def _tick(self):
+        """Stats first, one read only when a signal moved or gh is due."""
+        now = time.monotonic()
+        signature = self._signature()
+        with self.lock:
+            changed = signature != self.signature
+            self.signature = signature
+            first = self.last_read is None
+            gh = first or (bool(self.server.events_gh) and
+                           now - self.last_gh >= self.server.events_gh)
+        if not (changed or gh):
+            return
+        messages = self._refresh(with_gh=gh)
+        if messages is None:
+            # The read failed or overran: nothing changed for the page, and
+            # the next tick tries again rather than waiting a gh interval.
+            return
+        with self.lock:
+            self.last_read = now
+            if gh:
+                self.last_gh = now
+        self._publish(messages)
+
+    def _signature(self):
+        """The one stat pass over every worktree's cheap signals.
+
+        A worktree that appeared or went is part of the tuple too, which is
+        what an added row and a removed one are. The gitdir is read from the
+        worktree's `.git` file the first time that worktree is seen and then
+        remembered: it does not change, and reading two hundred of them per
+        second is not a stat tick.
+        """
+        root = os.path.join(self.server.root, ".worktrees")
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            names = []
+        signature = []
+        for name in names:
+            worktree = os.path.join(root, name)
+            if not os.path.isdir(worktree):
+                continue
+            stamps = [_stamp(os.path.join(worktree, signal))
+                      for signal in self.SIGNALS]
+            gitdir = self._gitdir(name, worktree)
+            stamps.append(_stamp(os.path.join(gitdir, "HEAD"))
+                          if gitdir else None)
+            stamps.append(_stamp(worktree))
+            signature.append((name, tuple(stamps)))
+        with self.lock:
+            for stale in [name for name in self.gitdirs if name not in names]:
+                del self.gitdirs[stale]
+        return tuple(signature)
+
+    def _gitdir(self, name, worktree):
+        """The worktree's gitdir from its `.git` file, read once.
+
+        `git worktree add` writes `gitdir: PATH` there, and the worktree's
+        branch lives in that dir's `HEAD`, which is the signal. One small file
+        per worktree, once — never a `git` call, and never a read per tick.
+        """
+        with self.lock:
+            if name in self.gitdirs:
+                return self.gitdirs[name]
+        path = None
+        try:
+            with open(os.path.join(worktree, ".git"),
+                      encoding="utf-8") as handle:
+                line = handle.readline().strip()
+        except OSError:
+            line = ""
+        if line.startswith("gitdir: "):
+            path = line[len("gitdir: "):].strip()
+            if not os.path.isabs(path):
+                path = os.path.join(worktree, path)
+        with self.lock:
+            self.gitdirs[name] = path
+        return path
+
+    # ---- one read, diffed -------------------------------------------------
+
+    def _refresh(self, with_gh):
+        """One bounded read, reduced to the rows and patches that changed.
+
+        The bound is RENDER_TIMEOUT, the inventory bound from #237: this read
+        is `sessions` over every worktree. A read that fails or overruns
+        returns None, so the page keeps what it has instead of emptying
+        itself and the next tick tries again.
+        """
+        argv = ["bash", TOOL, "--root", self.server.root,
+                "sessions", "--json-lines", "--source", self.server.source]
+        if not with_gh:
+            argv.append("--no-gh")
+        try:
+            result = subprocess.run(argv, capture_output=True,
+                                    timeout=RENDER_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0:
+            return None
+        messages = []
+        for line in result.stdout.decode("utf-8", "replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                messages.append(message)
+        return self._diff(messages, with_gh)
+
+    def _diff(self, messages, with_gh):
+        """The patches to send: a whole new row, a changed field, a gone row.
+
+        A row that is new to the watcher is sent whole, so the page can build
+        its card and fill it in one pass; an existing row sends only the
+        fields whose value changed. Order is rows, patches, removals, so a
+        patch never names a card the page does not have yet.
+        """
+        rows, fields = {}, {}
+        for message in messages:
+            name = message.get("name")
+            if not isinstance(name, str) or not valid_name(name):
+                continue
+            kind = message.get("type")
+            if kind == "row":
+                rows[name] = {key: message.get(key) for key in self.ROW_FIELDS}
+            elif kind == "patch":
+                field = message.get("field")
+                if not isinstance(field, str):
+                    continue
+                if not with_gh and field in self.GH_FIELDS:
+                    continue
+                fields.setdefault(name, {})[field] = message.get("value")
+        messages = []
+        with self.lock:
+            for name, row in rows.items():
+                if name not in self.rows:
+                    messages.append({"type": "row", **row})
+            for name, values in fields.items():
+                fresh = name not in self.rows
+                current = self.fields.setdefault(name, {})
+                for field, value in values.items():
+                    if fresh or current.get(field) != value:
+                        messages.append({"type": "patch", "name": name,
+                                         "field": field, "value": value})
+                    current[field] = value
+            for name in list(self.rows):
+                if name not in rows:
+                    messages.append({"type": "remove", "name": name})
+                    del self.rows[name]
+                    self.fields.pop(name, None)
+            self.rows.update(rows)
+        return messages
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -549,7 +868,8 @@ class Server(ThreadingHTTPServer):
                  ttyd=None, ttyd_wanted=False, interactive=False,
                  allowed_hosts=frozenset(LOOPBACK_HOSTS), source="pane",
                  send_max=DEFAULT_SEND_MAX, refresh=0,
-                 session_refresh=DEFAULT_SESSION_REFRESH):
+                 session_refresh=DEFAULT_SESSION_REFRESH,
+                 events_gh=DEFAULT_EVENTS_GH):
         super().__init__(address, handler)
         self.root = root
         self.token = token
@@ -585,6 +905,20 @@ class Server(ThreadingHTTPServer):
         self.send_max = send_max
         self.send_last = {}
         self.send_lock = threading.Lock()
+        # The change stream's gh interval (#444): a signal with no file to
+        # stat, so it is read on its own slow tick. 0 keeps the PR column as
+        # the stream opened it.
+        self.events_gh = events_gh
+        # Set when the process is unwinding, so the watcher and every open
+        # stream end instead of waiting for the next tick.
+        self.stopping = threading.Event()
+        # Started last: the thread reads the fields above from its first tick.
+        self.events = Events(self)
+
+    def stop_events(self):
+        """End the watcher and every open stream (#444)."""
+        self.stopping.set()
+        self.events.wake.set()
 
     def ttyd_now(self):
         """The ttyd path for this render, or None when `--ttyd` was not given.
@@ -976,6 +1310,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._live_script(extra)
             if segments == ["api", "live"]:
                 return self._live_stream(extra)
+            # The change stream an open page listens on (#444): a GET, so
+            # --read-only keeps its meaning and the CSP stays the page's own.
+            if segments == ["api", "events"]:
+                return self._events(extra)
             if segments == ["api", "sessions"]:
                 return self._proxy(
                     ["sessions", "--json", "--source", self.server.source],
@@ -1600,14 +1938,60 @@ class Handler(BaseHTTPRequestHandler):
             self._write_line(pending)
         return False
 
-    def _write_line(self, line):
-        """Write one ndjson line and flush it; False if the client is gone."""
+    def _write_bytes(self, data):
+        """Write and flush raw bytes; False when the client is gone."""
         try:
-            self.wfile.write(line + b"\n")
+            self.wfile.write(data)
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             return False
         return True
+
+    def _write_line(self, line):
+        """Write one ndjson line and flush it; False if the client is gone."""
+        return self._write_bytes(line + b"\n")
+
+    def _events(self, extra):
+        """GET /api/events: the open page's change stream (#444).
+
+        One SSE connection per page, fed by the server's shared watcher. Every
+        message is the `/api/live` patch shape, so `live.js` reads one format
+        from both, plus `row` for one that appeared and `remove` for one whose
+        worktree is gone. A `: keep-alive` comment every heartbeat window is
+        what notices a connection whose browser went away: the write raises
+        instead of the stream looking merely quiet. A GET, like the fill it
+        follows, so `--read-only` keeps its meaning.
+        """
+        pending = self.server.events.subscribe()
+        self.send_response(200)
+        self.send_header("Content-Type", EVENTS_SSE)
+        self.send_header("Cache-Control", "no-store")
+        # A proxy in front must not buffer a stream, or the page waits for a
+        # change that has already happened.
+        self.send_header("X-Accel-Buffering", "no")
+        for key, value in extra:
+            self.send_header(key, value)
+        self.close_connection = True
+        self.end_headers()
+        try:
+            if self.command == "HEAD":
+                return
+            # Open before the first change: a page shows that it is listening
+            # instead of looking like a stream that never started.
+            if not self._write_bytes(b": open\n\n"):
+                return
+            while not self.server.stopping.is_set():
+                try:
+                    message = pending.get(timeout=EVENTS_HEARTBEAT)
+                except queue.Empty:
+                    if not self._write_bytes(b": keep-alive\n\n"):
+                        return
+                    continue
+                body = json.dumps(message).encode("utf-8")
+                if not self._write_bytes(b"data: " + body + b"\n\n"):
+                    return
+        finally:
+            self.server.events.unsubscribe(pending)
 
     def _stream_error(self, message):
         """End a stream that already sent its headers with one error line."""
@@ -1780,7 +2164,13 @@ def parse_args(argv):
     parser.add_argument("--refresh", type=int, default=0, metavar="N",
                         help="reload /full, the frozen page, every N "
                              "seconds; 0 (default) is off and N must be at "
-                             "least 5 (/ patches itself and never reloads)")
+                             "least 5 (/ patches itself and never reloads). "
+                             "The no-script fallback")
+    parser.add_argument("--events-gh", type=int, default=DEFAULT_EVENTS_GH,
+                        metavar="N",
+                        help="refresh the open page's PR column every N "
+                             "seconds; 0 keeps the reading the stream "
+                             "opened with (default: %d)" % DEFAULT_EVENTS_GH)
     parser.add_argument("--session-refresh", type=int,
                         default=DEFAULT_SESSION_REFRESH, metavar="N",
                         help="reload the live session view every N seconds; "
@@ -1836,6 +2226,11 @@ def main(argv=None):
         print("gui: --send-max must be a positive number of characters",
               file=sys.stderr)
         return 2
+    # 0 is the documented "first reading only", so only a negative is a typo.
+    if args.events_gh < 0:
+        print("gui: --events-gh must be 0 (first reading only) or a number "
+              "of seconds", file=sys.stderr)
+        return 2
     if not is_loopback(args.host) and not args.token:
         print("gui: refusing to bind %s without --token; use --token or the "
               "default --host 127.0.0.1" % args.host, file=sys.stderr)
@@ -1874,7 +2269,8 @@ def main(argv=None):
             ttyd_wanted=args.ttyd, interactive=args.interactive,
             allowed_hosts=allowed, source=args.source,
             send_max=args.send_max, refresh=args.refresh,
-            session_refresh=args.session_refresh)
+            session_refresh=args.session_refresh,
+            events_gh=args.events_gh)
     except OSError as exc:
         print("gui: cannot listen on %s:%s: %s" % (args.host, args.port, exc),
               file=sys.stderr)
@@ -1895,6 +2291,7 @@ def main(argv=None):
         # being quietly ignored.
         print("refresh_page=%s" % FULL_PATH, flush=True)
     print("session_refresh=%d" % args.session_refresh, flush=True)
+    print("events_gh=%d" % args.events_gh, flush=True)
     if args.ttyd:
         print("ttyd=%s" % ("yes" if ttyd else "missing"), flush=True)
         if ttyd:
@@ -1928,6 +2325,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        httpd.stop_events()
         httpd.shutdown_viewers()
         httpd.server_close()
     return 0
