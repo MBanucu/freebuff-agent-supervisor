@@ -58,11 +58,12 @@
 #     clear_refusal, strike_count_in, strike_read, strike_record, strike_gate
 #     launch_gap_default, launch_gap_read, launch_gap_line, launch_gap_note
 #     launch_gate, launch_record, refusal_is_hours, hours_quota, hours_panel
-#     hours_footer, hours_source, hours_age_label, account_credentials_file
-#     account_token, account_hours_div, account_price_slug, account_slug_same
-#     account_price, account_read, hours_over_budget, hours_remaining
-#     account_model_values, account_pool_body, account_price_hours
-#     account_daily_json, account_models, hours_read, hours_read_cell
+#     hours_footer, hours_source, hours_age_label_into, hours_age_label
+#     account_credentials_file, account_token, account_hours_div
+#     account_price_slug, account_slug_same, account_price, account_read
+#     hours_over_budget, hours_remaining, account_model_values
+#     account_pool_body, account_price_hours, account_daily_json
+#     account_models, hours_read, hours_read_cell_into, hours_read_cell
 #     hours_note, hours_note_account, hour_iso, hour_epoch, hour_record
 #     hour_window, hour_reuse_verdict, hour_reuse_reason, warm_record
 #     warm_marked, warm_clear, refusal_notes
@@ -4768,19 +4769,29 @@ hours_source() {
     fi
 }
 
+hours_age_label_into() {
+    # hours_age_label_into VAR SECONDS -> VAR gets the label hours_age_label
+    # returns, without the subshell that call costs. The cell below embeds it
+    # and every row of a large tree asks for one, so the nested `$(...)` was a
+    # second fork a card (#463).
+    local __dest=${1:?} secs=${2:-0}
+    if [ "$secs" -lt 60 ]; then
+        printf -v "$__dest" '%ss' "$secs"
+    elif [ "$secs" -lt 3600 ]; then
+        printf -v "$__dest" '%sm' "$((secs / 60))"
+    elif [ "$secs" -lt 86400 ]; then
+        printf -v "$__dest" '%sh' "$((secs / 3600))"
+    else
+        printf -v "$__dest" '%sd' "$((secs / 86400))"
+    fi
+}
+
 hours_age_label() {
     # hours_age_label SECONDS -> a compact age for a cached reading: 47s, 47m,
     # 3h, 2d. A cached number is only ever shown with this beside it.
-    local secs=${1:-0}
-    if [ "$secs" -lt 60 ]; then
-        printf '%ss' "$secs"
-    elif [ "$secs" -lt 3600 ]; then
-        printf '%sm' "$((secs / 60))"
-    elif [ "$secs" -lt 86400 ]; then
-        printf '%sh' "$((secs / 3600))"
-    else
-        printf '%sd' "$((secs / 86400))"
-    fi
+    local out
+    hours_age_label_into out "${1-}"
+    printf '%s' "$out"
 }
 
 account_credentials_file() {
@@ -5294,6 +5305,28 @@ hours_read() {
     return 0
 }
 
+hours_read_cell_into() {
+    # hours_read_cell_into VAR -> VAR gets the one-line reading hours_read_cell
+    # prints, without the subshell. `sessions` fills this cell for every row it
+    # prints, and a `--json-lines --phases 1` read does it for a page it may
+    # never print, so the `$(...)` was one of the two forks a card a
+    # progressive render cost on a real tree (#463).
+    local __dest=${1:?} label
+    printf -v "$__dest" '%s' ''
+    [ -n "${HOURS_VALUE:-}" ] || return 0
+    if [ "${HOURS_FRESH:-0}" = 1 ]; then
+        printf -v "$__dest" '%s' "$HOURS_VALUE"
+        return 0
+    fi
+    hours_age_label_into label "${HOURS_AGE:-0}"
+    if [ -n "${HOURS_SOURCE:-}" ]; then
+        printf -v "$__dest" '%s age=%s source=%s' \
+            "$HOURS_VALUE" "$label" "$HOURS_SOURCE"
+    else
+        printf -v "$__dest" '%s age=%s' "$HOURS_VALUE" "$label"
+    fi
+}
+
 hours_read_cell() {
     # hours_read_cell -> the one-line reading a caller prints, from what the
     # last hours_read set. A figure the pane drew this run stands alone, while
@@ -5301,14 +5334,9 @@ hours_read_cell() {
     # pane's own drawing of a refused launch is not the account's daily pool,
     # and a bare `0/21 age=1d` reads as one (#393). Empty when hours_read found
     # nothing.
-    [ -n "${HOURS_VALUE:-}" ] || return 0
-    if [ "${HOURS_FRESH:-0}" = 1 ]; then
-        printf '%s' "$HOURS_VALUE"
-    else
-        printf '%s age=%s' "$HOURS_VALUE" \
-            "$(hours_age_label "${HOURS_AGE:-0}")"
-        [ -z "${HOURS_SOURCE:-}" ] || printf ' source=%s' "$HOURS_SOURCE"
-    fi
+    local out
+    hours_read_cell_into out
+    printf '%s' "$out"
 }
 
 hours_note() {
@@ -12740,7 +12768,7 @@ sessions() {
             # The ledger reading, with its age and source; a live pane
             # upgrades it in phase 4 (#443).
             if sessions_hours "$name" '' "$now"; then
-                hours=$(hours_read_cell)
+                hours_read_cell_into hours
             else
                 hours=-
             fi
@@ -12812,7 +12840,7 @@ sessions() {
             # its age and the source it came from (#393). Phase 2 has no pane
             # to read, so it reports the ledger and phase 4 upgrades the row.
             if sessions_hours "$name" '' "$now"; then
-                hours=$(hours_read_cell)
+                hours_read_cell_into hours
             else
                 hours=-
             fi
@@ -13175,7 +13203,7 @@ sessions() {
             # reading is (#108).
             pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
             if sessions_hours "$name" "$pane" "$now"; then
-                hours=$(hours_read_cell)
+                hours_read_cell_into hours
             else
                 hours=-
             fi

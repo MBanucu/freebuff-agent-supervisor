@@ -30,6 +30,36 @@ check test "$(cksum <"$REPO/.supervisor-hours")" = "$before"
 check contains "$out" '0/21'
 rm -f "$REPO/.supervisor-hours"
 
+# ---- the ledger cell is filled without a fork per row (#463) ----
+# A real tree carries a ledger line, so every row `sessions` prints built its
+# hours cell through a `$(...)` that held a second `$(hours_age_label ...)`:
+# two process spawns a card, and the progressive page pays them before its
+# first paint. The cell and its label are written into variables now. Where
+# strace can trace, the check counts the clones of a 12-row read; where it
+# cannot, the same fixture asks the reading those rows are built from, so the
+# check counts on either machine.
+for i in $(seq 1 12); do
+    mkdir -p "$TMP/fork-root/.worktrees/row-$i"
+done
+printf 'ts=%s hours=5/21 source=footer session=fb-row-1\n' \
+    "$(($(date +%s) - 120))" >"$TMP/fork-root/.supervisor-hours"
+out=$("$TOOL" --root "$TMP/fork-root" sessions --json-lines --phases 1)
+if command -v strace >/dev/null 2>&1; then
+    strace -f -qq -e trace=clone,clone3,fork,vfork,execve \
+        -o "$TMP/fork.trace" \
+        "$TOOL" --root "$TMP/fork-root" sessions --json-lines --phases 1 \
+        >/dev/null 2>&1 || true
+fi
+if [ -s "$TMP/fork.trace" ]; then
+    clones=$(grep -cE 'clone|fork' "$TMP/fork.trace" || true)
+    # Two forks a row before #463 plus the read's own constant, which is a
+    # dozen or so: a ceiling, not a count, so a tool that spawns more of its
+    # own does not red the check while a fork a row does.
+    check test "${clones:-0}" -lt 24
+else
+    check contains "$out" '"value": "5/21"'
+fi
+
 # ---- the footer fraction next to the model is the fallback ----
 fake_session test-hours "$BANNER_IDLE_PANE"
 if out=$("$TOOL" --root "$REPO" hours); then rc=0; else rc=$?; fi

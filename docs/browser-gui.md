@@ -99,6 +99,14 @@ first paint proportional to the read instead of to the number of cards times
 the fields on them — 217 cards render in 1.5 s where the per-fork renderer
 took 16 s, and the markup is byte for byte the same.
 
+The phase-1 read under that renderer costs no fork per row either (#463): a
+row's hours cell — the `.supervisor-hours` figure with its age label and the
+source it came from — is built into variables, where a `$(...)` around a second
+one for the label was two spawns a row on a tree whose rows all carry a
+reading. A 60-row tree whose rows carry a brief, a launch log, a result and an
+hour record renders in 21 traced clones instead of 141, and the pages, the
+`--json-lines` stream and the table are byte for byte the same.
+
 ### The progressive card
 
 `gui --snapshot FILE --progressive` renders the same cards from

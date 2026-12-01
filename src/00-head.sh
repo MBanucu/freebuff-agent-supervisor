@@ -58,11 +58,12 @@
 #     clear_refusal, strike_count_in, strike_read, strike_record, strike_gate
 #     launch_gap_default, launch_gap_read, launch_gap_line, launch_gap_note
 #     launch_gate, launch_record, refusal_is_hours, hours_quota, hours_panel
-#     hours_footer, hours_source, hours_age_label, account_credentials_file
-#     account_token, account_hours_div, account_price_slug, account_slug_same
-#     account_price, account_read, hours_over_budget, hours_remaining
-#     account_model_values, account_pool_body, account_price_hours
-#     account_daily_json, account_models, hours_read, hours_read_cell
+#     hours_footer, hours_source, hours_age_label_into, hours_age_label
+#     account_credentials_file, account_token, account_hours_div
+#     account_price_slug, account_slug_same, account_price, account_read
+#     hours_over_budget, hours_remaining, account_model_values
+#     account_pool_body, account_price_hours, account_daily_json
+#     account_models, hours_read, hours_read_cell_into, hours_read_cell
 #     hours_note, hours_note_account, hour_iso, hour_epoch, hour_record
 #     hour_window, hour_reuse_verdict, hour_reuse_reason, warm_record
 #     warm_marked, warm_clear, refusal_notes
