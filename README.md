@@ -1517,6 +1517,20 @@ before sending, then requires proof that a turn began. The readiness
 predicate, the submission proof and the capacity pre-flight are in
 [TUI constraints](docs/tui-constraints.md).
 
+### A tmux server that outlived its mount
+
+tmux keeps the directory its server was started from, so a mount that drops
+and comes back leaves the old server holding a dead handle on it: the server
+is alive, `has-session` still lists its sessions, and every shell it spawns
+dies in `getcwd` before Freebuff runs. A launch in that state used to read as
+`reason=no-session`, which points at the vendor. `start` and `resume` now
+probe the server before launching (one throwaway session whose shell prints
+its own cwd) and refuse with `reason=stale-tmux`, naming `tmux kill-server`;
+a launch that still fails this way is reported with the same reason.
+`--restart-tmux` replaces the server for you, and it is opt-in because the
+server is shared: restarting it ends every `fb-*` session on it, not only the
+ones on the dead mount.
+
 ## Vendor policy
 
 Freebuff polices scripted or automated use and counts a strike against the

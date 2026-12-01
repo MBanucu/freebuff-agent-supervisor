@@ -93,6 +93,7 @@ flag|start|--no-gh
 flag|start|--no-check
 flag|start|--no-local-suite
 flag|start|--wake-lock
+flag|start|--restart-tmux
 flag|start|--dry-run
 flag|resume|--prompt:default
 flag|resume|--new-hour
@@ -104,6 +105,7 @@ flag|resume|--submit-timeout:num
 flag|resume|--no-check
 flag|resume|--no-local-suite
 flag|resume|--force
+flag|resume|--restart-tmux
 flag|status|--lines:num
 flag|status|--no-gh
 flag|status|--json

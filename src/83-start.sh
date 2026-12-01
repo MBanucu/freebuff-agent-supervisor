@@ -3,7 +3,7 @@
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0 no_local_suite=0 force=0
+    local wake_lock=0 no_local_suite=0 force=0 restart_tmux=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -18,6 +18,7 @@ start() {
     local -a claims_paths=()
     RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 queue_rc=0 pane refusal="" title_before trust_dir
+    local reason='' hint='' cause='' client='' others='' probe_rc=0
     local hours_empty=0 hours_recover=0 hours_rc=0 hours_from='' hours_polls=0 hours_i=0
     local model_source=''
     while [ $# -gt 0 ]; do
@@ -38,6 +39,7 @@ start() {
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
+            --restart-tmux) restart_tmux=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
             --record-max-bytes) record_max=${2:-}; shift 2 ;;
@@ -472,6 +474,14 @@ start() {
     local tmux fb cmd
     tmux=$(tmux_bin) || die "start: tmux not found; install tmux or set FREEBUFF_TMUX"
     fb=$(freebuff_bin) || die "start: freebuff not found; set FREEBUFF_BIN"
+    # A server that outlived a dropped mount is alive and still lists its
+    # sessions, and every shell it starts dies in getcwd before the client
+    # runs, so `has-session` cannot see it and the launch reads as a vendor
+    # exit (#396). Probe the server this launch would use, before a session is
+    # spent on it: the stale one is named, and --restart-tmux replaces it.
+    if ! tmux_server_guard "$tmux" "$wt" "$restart_tmux"; then
+        die "start: the tmux server cannot start a shell in $wt (reason=stale-tmux): it predates a dropped mount and still holds a dead handle on it, so every launch in it dies before the client runs. Restart it with tmux kill-server (it ends every fb-* session of that server, so check sessions first) and retry, or pass --restart-tmux to have this launch do it. No session was started and no key was typed; the worktree is kept ($wt)."
+    fi
     # The lock is asked for after the preflight and before tmux starts, so the
     # server it is meant to protect is never launched without it. The result is
     # recorded for status and sessions; it is never fatal and never released.
@@ -685,6 +695,7 @@ start() {
                 fi
                 cause=''
                 hint=''
+                reason=no-session
                 case "$client" in
                     *'Transport endpoint is not connected'*|\
                     *'cannot access parent directories'*|*getcwd:*)
@@ -697,10 +708,21 @@ start() {
                         cause=client-error
                         ;;
                 esac
-                if [ -z "$hint" ] && [ -n "$others" ]; then
+                # The one cause a dropped mount leaves even when the client
+                # wrote nothing (#396): the server's shell dies in getcwd
+                # before the client starts, so the stderr above stays empty.
+                # Probe the server itself and name the command that fixes it,
+                # instead of leaving a failure that points at the vendor.
+                probe_rc=0
+                tmux_server_probe "$tmux" "$wt" || probe_rc=$?
+                if [ "$probe_rc" = 1 ]; then
+                    reason=stale-tmux
+                    cause=stale-tmux
+                    hint="the tmux server predates a dropped mount and cannot start a shell in $wt; restart it with tmux kill-server (it ends every fb-* session of that server) and retry, or rerun with --restart-tmux"
+                elif [ -z "$hint" ] && [ -n "$others" ]; then
                     hint="freebuff admits one interactive client per account, so stop $others first (stop ${others%%,*}) or retry"
                 fi
-                ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}${cause:+ cause=$cause}${client:+ client=$client}"
+                ready_note "$wt" "ready=no reason=$reason elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}${cause:+ cause=$cause}${client:+ client=$client}"
                 die "start: session $session exited before it reached raw input after ${READY_ELAPSED}s${client:+ — the client printed: $client}.${hint:+ ${hint};} stopped it, worktree kept ($wt)."
                 ;;
             canonical-drawn)

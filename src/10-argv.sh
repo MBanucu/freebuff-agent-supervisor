@@ -70,6 +70,11 @@ PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|ra
 # penalised. Keep the phrases specific enough that an agent discussing the
 # policy in its own prose does not match them.
 REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+# A tmux server that outlived a filesystem drop keeps a dead handle on the
+# mount it was started from, so every shell it spawns dies in getcwd before
+# the client runs and the launch is left with reason=no-session (#396). The
+# signature is the parent-directory read, not a vendor sentence.
+STALE_TMUX_RE='Transport endpoint is not connected|cannot access parent directories|getcwd:'
 # Only the overlay offers an Enter that takes over another live session, so
 # send refuses to type into a pane carrying one of these strings.
 REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session|in use elsewhere|Take over to move it here'
@@ -287,6 +292,12 @@ READY_NOTE_POLLS=10
 # instead of burning every poll in --ready-timeout. A cold start that has a
 # tty but is not raw yet still gets the whole deadline.
 READY_FAILS=3
+# A stale tmux server is probed, not assumed: one throwaway session whose
+# shell prints its own cwd, read for at most this many checks. A healthy
+# server answers on the first one, so a launch pays one extra pane and no
+# wait; a server whose mount dropped answers with the sentence and is named.
+TMUX_PROBE_TRIES=10
+TMUX_PROBE_POLL=0.1
 # Set by wait_ready: seconds spent polling, and on a hard failure why the pane
 # never became ready, the exact stty command, the tty and stty's error, for
 # the log and the failure line.
@@ -536,6 +547,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
                          (FREEBUFF_WAKE_LOCK=1 does the same)
+      --restart-tmux     replace a running tmux server that outlived a dropped
+                         mount, before launching. Such a server is alive but
+                         cannot start a shell in the worktree, so every launch
+                         in it dies as reason=no-session; this ends every
+                         fb-* session of that server, so check `sessions`
+                         first. Without it the launch is refused with that
+                         reason and this command named
       --dry-run          print the plan, change nothing
       --help             this text
 
@@ -573,6 +591,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight (tmux, freebuff, stty, git)
       --no-local-suite   as start: the resumed session keeps the CI-only suite
                          policy
+      --restart-tmux     as start: replace a running tmux server that outlived
+                         a dropped mount before relaunching (its fb-* sessions
+                         end, so check `sessions` first)
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]

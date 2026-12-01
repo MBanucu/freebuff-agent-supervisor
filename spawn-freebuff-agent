@@ -36,7 +36,8 @@
 #     _spawn_freebuff_agent, completion_fish, completion
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
-#     exclude_path, ensure_excludes
+#     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe
+#     tmux_server_guard
 #   the preflight [src/30-preflight.sh]
 #     preflight_termux, preflight_pkg, preflight_hint, preflight_run
 #     preflight_die, preflight
@@ -240,6 +241,11 @@ PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|ra
 # penalised. Keep the phrases specific enough that an agent discussing the
 # policy in its own prose does not match them.
 REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+# A tmux server that outlived a filesystem drop keeps a dead handle on the
+# mount it was started from, so every shell it spawns dies in getcwd before
+# the client runs and the launch is left with reason=no-session (#396). The
+# signature is the parent-directory read, not a vendor sentence.
+STALE_TMUX_RE='Transport endpoint is not connected|cannot access parent directories|getcwd:'
 # Only the overlay offers an Enter that takes over another live session, so
 # send refuses to type into a pane carrying one of these strings.
 REFUSAL_OVERLAY_RE='concurrent-session limit|session limit across CLI and Desktop|Take over to stop another session|in use elsewhere|Take over to move it here'
@@ -457,6 +463,12 @@ READY_NOTE_POLLS=10
 # instead of burning every poll in --ready-timeout. A cold start that has a
 # tty but is not raw yet still gets the whole deadline.
 READY_FAILS=3
+# A stale tmux server is probed, not assumed: one throwaway session whose
+# shell prints its own cwd, read for at most this many checks. A healthy
+# server answers on the first one, so a launch pays one extra pane and no
+# wait; a server whose mount dropped answers with the sentence and is named.
+TMUX_PROBE_TRIES=10
+TMUX_PROBE_POLL=0.1
 # Set by wait_ready: seconds spent polling, and on a hard failure why the pane
 # never became ready, the exact stty command, the tty and stty's error, for
 # the log and the failure line.
@@ -706,6 +718,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          so a run can outlive the screen; optional and never
                          fatal, recorded in .supervisor.log and never released
                          (FREEBUFF_WAKE_LOCK=1 does the same)
+      --restart-tmux     replace a running tmux server that outlived a dropped
+                         mount, before launching. Such a server is alive but
+                         cannot start a shell in the worktree, so every launch
+                         in it dies as reason=no-session; this ends every
+                         fb-* session of that server, so check `sessions`
+                         first. Without it the launch is refused with that
+                         reason and this command named
       --dry-run          print the plan, change nothing
       --help             this text
 
@@ -743,6 +762,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --no-check         skip the preflight (tmux, freebuff, stty, git)
       --no-local-suite   as start: the resumed session keeps the CI-only suite
                          policy
+      --restart-tmux     as start: replace a running tmux server that outlived
+                         a dropped mount before relaunching (its fb-* sessions
+                         end, so check `sessions` first)
 
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
@@ -1796,6 +1818,7 @@ flag|start|--no-gh
 flag|start|--no-check
 flag|start|--no-local-suite
 flag|start|--wake-lock
+flag|start|--restart-tmux
 flag|start|--dry-run
 flag|resume|--prompt:default
 flag|resume|--new-hour
@@ -1807,6 +1830,7 @@ flag|resume|--submit-timeout:num
 flag|resume|--no-check
 flag|resume|--no-local-suite
 flag|resume|--force
+flag|resume|--restart-tmux
 flag|status|--lines:num
 flag|status|--no-gh
 flag|status|--json
@@ -2970,6 +2994,59 @@ ensure_excludes() {
         "$RECORD_WRITER_PID" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE" "$SLOT_RECORD"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
+}
+
+tmux_stale_signature() {
+    # tmux_stale_signature TEXT -> 0 when TEXT is what a mount that dropped
+    # under the tmux server leaves in a pane or in the client's stderr (#396).
+    printf '%s\n' "${1-}" | grep -qE "$STALE_TMUX_RE"
+}
+
+tmux_server_probe() {
+    # tmux_server_probe TMUX WORKTREE -> 0 the server a launch would use can
+    # still start a shell in WORKTREE, 1 it cannot, 2 no server is running.
+    # `has-session` is not enough: a server that outlived a dropped mount is
+    # alive and still lists its sessions, and only a shell spawned into the
+    # mount shows the difference. One throwaway session prints its own cwd;
+    # the path proves the shell started, the dropped-mount sentence proves the
+    # mount did not. The probe never outlives the call: its session is killed
+    # on every path, and the sleep in it keeps the pane readable until then.
+    local tmux=$1 wt=$2 probe="probe-fb-$$" out i=0
+    "$tmux" list-sessions >/dev/null 2>&1 || return 2
+    "$tmux" new-session -d -s "$probe" -c "$wt" 'pwd; sleep 3' 2>/dev/null ||
+        return 1
+    while [ "$i" -lt "$TMUX_PROBE_TRIES" ]; do
+        out=$("$tmux" capture-pane -p -t "$probe" 2>/dev/null || true)
+        if printf '%s\n' "$out" | grep -qF -- "$wt"; then
+            "$tmux" kill-session -t "$probe" 2>/dev/null || true
+            return 0
+        fi
+        tmux_stale_signature "$out" && break
+        "$tmux" has-session -t "$probe" 2>/dev/null || break
+        i=$((i + 1))
+        sleep "$TMUX_PROBE_POLL"
+    done
+    "$tmux" kill-session -t "$probe" 2>/dev/null || true
+    return 1
+}
+
+tmux_server_guard() {
+    # tmux_server_guard TMUX WORKTREE RESTART -> 0 when a launch in WORKTREE
+    # can use the running server, 1 when the server is stale and RESTART is 0.
+    # RESTART=1 replaces it instead, which is the `--restart-tmux` flag: killing
+    # the server is opt-in because the server is shared, and it ends every fb-*
+    # session on it, including the ones on mounts that are still readable. A
+    # stale server is named on stdout and in the worktree's log either way, so
+    # the launch that refuses it says which side of the launch failed (#396).
+    local tmux=$1 wt=$2 restart=$3 rc=0
+    tmux_server_probe "$tmux" "$wt" || rc=$?
+    [ "$rc" = 1 ] || return 0
+    [ "$restart" = 1 ] || return 1
+    note 'restart=tmux-server reason=stale-tmux'
+    note "detail=the server could not start a shell in $wt; every launch in it dies as reason=no-session"
+    ready_note "$wt" 'restart=tmux-server reason=stale-tmux'
+    "$tmux" kill-server 2>/dev/null || true
+    return 0
 }
 
 # ---- the preflight ----
@@ -8003,7 +8080,7 @@ claims() {
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0 no_local_suite=0 force=0
+    local wake_lock=0 no_local_suite=0 force=0 restart_tmux=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -8018,6 +8095,7 @@ start() {
     local -a claims_paths=()
     RECORD_FALLBACK=0
     local ready_rc=0 submit_rc=0 queue_rc=0 pane refusal="" title_before trust_dir
+    local reason='' hint='' cause='' client='' others='' probe_rc=0
     local hours_empty=0 hours_recover=0 hours_rc=0 hours_from='' hours_polls=0 hours_i=0
     local model_source=''
     while [ $# -gt 0 ]; do
@@ -8038,6 +8116,7 @@ start() {
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
+            --restart-tmux) restart_tmux=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
             --record-max-bytes) record_max=${2:-}; shift 2 ;;
@@ -8472,6 +8551,14 @@ start() {
     local tmux fb cmd
     tmux=$(tmux_bin) || die "start: tmux not found; install tmux or set FREEBUFF_TMUX"
     fb=$(freebuff_bin) || die "start: freebuff not found; set FREEBUFF_BIN"
+    # A server that outlived a dropped mount is alive and still lists its
+    # sessions, and every shell it starts dies in getcwd before the client
+    # runs, so `has-session` cannot see it and the launch reads as a vendor
+    # exit (#396). Probe the server this launch would use, before a session is
+    # spent on it: the stale one is named, and --restart-tmux replaces it.
+    if ! tmux_server_guard "$tmux" "$wt" "$restart_tmux"; then
+        die "start: the tmux server cannot start a shell in $wt (reason=stale-tmux): it predates a dropped mount and still holds a dead handle on it, so every launch in it dies before the client runs. Restart it with tmux kill-server (it ends every fb-* session of that server, so check sessions first) and retry, or pass --restart-tmux to have this launch do it. No session was started and no key was typed; the worktree is kept ($wt)."
+    fi
     # The lock is asked for after the preflight and before tmux starts, so the
     # server it is meant to protect is never launched without it. The result is
     # recorded for status and sessions; it is never fatal and never released.
@@ -8685,6 +8772,7 @@ start() {
                 fi
                 cause=''
                 hint=''
+                reason=no-session
                 case "$client" in
                     *'Transport endpoint is not connected'*|\
                     *'cannot access parent directories'*|*getcwd:*)
@@ -8697,10 +8785,21 @@ start() {
                         cause=client-error
                         ;;
                 esac
-                if [ -z "$hint" ] && [ -n "$others" ]; then
+                # The one cause a dropped mount leaves even when the client
+                # wrote nothing (#396): the server's shell dies in getcwd
+                # before the client starts, so the stderr above stays empty.
+                # Probe the server itself and name the command that fixes it,
+                # instead of leaving a failure that points at the vendor.
+                probe_rc=0
+                tmux_server_probe "$tmux" "$wt" || probe_rc=$?
+                if [ "$probe_rc" = 1 ]; then
+                    reason=stale-tmux
+                    cause=stale-tmux
+                    hint="the tmux server predates a dropped mount and cannot start a shell in $wt; restart it with tmux kill-server (it ends every fb-* session of that server) and retry, or rerun with --restart-tmux"
+                elif [ -z "$hint" ] && [ -n "$others" ]; then
                     hint="freebuff admits one interactive client per account, so stop $others first (stop ${others%%,*}) or retry"
                 fi
-                ready_note "$wt" "ready=no reason=no-session elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}${cause:+ cause=$cause}${client:+ client=$client}"
+                ready_note "$wt" "ready=no reason=$reason elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session${others:+ others=$others}${cause:+ cause=$cause}${client:+ client=$client}"
                 die "start: session $session exited before it reached raw input after ${READY_ELAPSED}s${client:+ — the client printed: $client}.${hint:+ ${hint};} stopped it, worktree kept ($wt)."
                 ;;
             canonical-drawn)
@@ -9076,9 +9175,10 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
-    local no_local_suite=0 force=0
+    local no_local_suite=0 force=0 restart_tmux=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
+    local reason='' hint='' probe_rc=0
     local generation hour_state jitter_max jitter
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -9092,6 +9192,7 @@ resume() {
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
+            --restart-tmux) restart_tmux=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -9127,6 +9228,13 @@ resume() {
     if [ -z "$(git -C "$wt" status --short 2>/dev/null || true)" ] &&
         ! worktree_has_own_commits "$wt"; then
         die "resume: nothing to resume in $wt: no commit of its own on $branch and a clean tree (the branch is still at its base)"
+    fi
+    # A server that outlived a dropped mount is alive, so the running check
+    # above cannot see it, and every relaunch in it dies in getcwd before the
+    # client runs (#396). Name it before the tree is touched; --restart-tmux
+    # replaces it, and without the flag nothing is archived or sent.
+    if [ -n "$tmux" ] && ! tmux_server_guard "$tmux" "$wt" "$restart_tmux"; then
+        die "resume: the tmux server cannot start a shell in $wt (reason=stale-tmux): it predates a dropped mount and still holds a dead handle on it, so every relaunch in it dies before the client runs. Restart it with tmux kill-server (it ends every fb-* session of that server) and retry, or pass --restart-tmux to have this resume do it. Nothing was written to the worktree and no key was typed."
     fi
 
     # A relaunch is a new admission, so it is guarded like reuse: an expired
@@ -9227,11 +9335,24 @@ resume() {
         printf '%s\n' "$pane"
         ready_pane_dump "$wt" "$pane"
         "$tmux" kill-session -t "$session" 2>/dev/null || true
-        ready_note "$wt" "ready=no reason=${READY_REASON:-unknown} elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none}"
+        reason=${READY_REASON:-unknown}
+        hint=''
+        # A session that vanishes before raw input on a server that cannot
+        # start a shell in the worktree is the stale-tmux case, not a vendor
+        # exit (#396). The probe names it even when the client wrote nothing.
+        if [ "$reason" = no-session ]; then
+            probe_rc=0
+            tmux_server_probe "$tmux" "$wt" || probe_rc=$?
+            if [ "$probe_rc" = 1 ]; then
+                reason=stale-tmux
+                hint=" The tmux server predates a dropped mount and cannot start a shell in $wt: restart it with tmux kill-server (it ends every fb-* session of that server) and rerun, or pass --restart-tmux."
+            fi
+        fi
+        ready_note "$wt" "ready=no reason=$reason elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none}"
         note "session=$session"
-        note "ready=no reason=${READY_REASON:-unknown}"
+        note "ready=no reason=$reason"
         note 'sent=no'
-        die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=${READY_REASON:-unknown}, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed."
+        die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=$reason, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed.${hint}"
     fi
 
     jitter_max=$(brief_jitter_max "$max_sessions")

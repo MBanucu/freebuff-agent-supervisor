@@ -755,6 +755,77 @@ if launch_brief test-mount 1005 >"$TMP/mount.out" 2>&1; then rc=0; else rc=$?; f
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/mount.out")" 'cause=worktree-unreadable'
 check contains "$(cat "$TMP/mount.out")" 'retry once it is back'
+
+# A tmux server that outlived a dropped mount is named instead of reading as
+# a vendor exit (#396). The server is alive and lists its sessions, and every
+# shell it starts dies in getcwd before the client runs, so the stderr the
+# launch keeps is empty: only a probe of the server itself can say so.
+export FREEBUFF_BIN="$TMP/bin/freebuff"
+rm -f "$FAKE_DIR/exec_cmd" "$FAKE_DIR/probe_stale" "$FAKE_DIR/probe_session"
+: >"$FAKE_DIR/ready"
+printf 'fb-other\n' >"$FAKE_DIR/session"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/sent"
+: >"$FAKE_DIR/launch"
+: >"$FAKE_DIR/probe_stale"
+if launch_brief test-stale 1006 >"$TMP/stale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/stale.out")" 'reason=stale-tmux'
+check contains "$(cat "$TMP/stale.out")" 'tmux kill-server'
+check contains "$(cat "$TMP/stale.out")" '--restart-tmux'
+# The probe ran, the launch never did and nothing was typed: the worktree is
+# kept for the resume after the restart.
+check test -s "$FAKE_DIR/probe_session"
+check test -z "$(cat "$FAKE_DIR/launch")"
+check test ! -s "$FAKE_DIR/sent"
+check test -d "$REPO/.worktrees/test-stale"
+
+# --restart-tmux replaces the stale server instead of refusing: the launch is
+# what the operator wanted, and no separate tmux kill-server was needed.
+: >"$FAKE_DIR/killed_server"
+printf 'fb-other\n' >"$FAKE_DIR/session"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+if launch_brief test-restart 1007 --restart-tmux >"$TMP/restart.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/restart.out")" 'restart=tmux-server reason=stale-tmux'
+check contains "$(cat "$FAKE_DIR/killed_server")" 'kill-server'
+check contains "$(cat "$REPO/.worktrees/test-restart/.supervisor.log")" \
+    'restart=tmux-server reason=stale-tmux'
+check contains "$(cat "$TMP/restart.out")" 'started=yes'
+
+# A relaunch in the same state is refused the same way, and the same flag is
+# what makes it succeed: the acceptance for resume (#396).
+RWT="$REPO/.worktrees/test-stale-resume"
+"$TOOL" --root "$REPO" start --issue 1008 --name test-stale-resume \
+    --branch test/stale-resume --title T --url U --no-start >/dev/null
+printf 'work in progress\n' >"$RWT/wip.txt"
+fake_clear
+rm -f "$FAKE_DIR/probe_stale" "$FAKE_DIR/probe_session"
+: >"$FAKE_DIR/ready"
+printf 'fb-other\n' >"$FAKE_DIR/session"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/probe_stale"
+if "$TOOL" --root "$REPO" resume test-stale-resume --assume-hour \
+    >"$TMP/stale-resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/stale-resume.out")" 'reason=stale-tmux'
+check test -z "$(cat "$FAKE_DIR/launch")"
+check test ! -s "$FAKE_DIR/sent"
+: >"$FAKE_DIR/killed_server"
+printf 'fb-other\n' >"$FAKE_DIR/session"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+if "$TOOL" --root "$REPO" resume test-stale-resume --assume-hour --restart-tmux \
+    --ready-timeout 30 --ready-poll 0.5 --submit-timeout 5 \
+    >"$TMP/stale-resume2.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/stale-resume2.out")" \
+    'resumed=yes name=test-stale-resume'
+check contains "$(cat "$FAKE_DIR/killed_server")" 'kill-server'
+check grep -qF -- "$RWT" "$FAKE_DIR/launch"
+rm -f "$FAKE_DIR/probe_stale" "$FAKE_DIR/probe_session"
+fake_clear
+: >"$FAKE_DIR/ready"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 export FREEBUFF_BIN="$TMP/bin/freebuff"
 rm -f "$FAKE_DIR/exec_cmd"
 : >"$FAKE_DIR/ready"

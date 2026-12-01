@@ -128,3 +128,56 @@ ensure_excludes() {
     done
 }
 
+tmux_stale_signature() {
+    # tmux_stale_signature TEXT -> 0 when TEXT is what a mount that dropped
+    # under the tmux server leaves in a pane or in the client's stderr (#396).
+    printf '%s\n' "${1-}" | grep -qE "$STALE_TMUX_RE"
+}
+
+tmux_server_probe() {
+    # tmux_server_probe TMUX WORKTREE -> 0 the server a launch would use can
+    # still start a shell in WORKTREE, 1 it cannot, 2 no server is running.
+    # `has-session` is not enough: a server that outlived a dropped mount is
+    # alive and still lists its sessions, and only a shell spawned into the
+    # mount shows the difference. One throwaway session prints its own cwd;
+    # the path proves the shell started, the dropped-mount sentence proves the
+    # mount did not. The probe never outlives the call: its session is killed
+    # on every path, and the sleep in it keeps the pane readable until then.
+    local tmux=$1 wt=$2 probe="probe-fb-$$" out i=0
+    "$tmux" list-sessions >/dev/null 2>&1 || return 2
+    "$tmux" new-session -d -s "$probe" -c "$wt" 'pwd; sleep 3' 2>/dev/null ||
+        return 1
+    while [ "$i" -lt "$TMUX_PROBE_TRIES" ]; do
+        out=$("$tmux" capture-pane -p -t "$probe" 2>/dev/null || true)
+        if printf '%s\n' "$out" | grep -qF -- "$wt"; then
+            "$tmux" kill-session -t "$probe" 2>/dev/null || true
+            return 0
+        fi
+        tmux_stale_signature "$out" && break
+        "$tmux" has-session -t "$probe" 2>/dev/null || break
+        i=$((i + 1))
+        sleep "$TMUX_PROBE_POLL"
+    done
+    "$tmux" kill-session -t "$probe" 2>/dev/null || true
+    return 1
+}
+
+tmux_server_guard() {
+    # tmux_server_guard TMUX WORKTREE RESTART -> 0 when a launch in WORKTREE
+    # can use the running server, 1 when the server is stale and RESTART is 0.
+    # RESTART=1 replaces it instead, which is the `--restart-tmux` flag: killing
+    # the server is opt-in because the server is shared, and it ends every fb-*
+    # session on it, including the ones on mounts that are still readable. A
+    # stale server is named on stdout and in the worktree's log either way, so
+    # the launch that refuses it says which side of the launch failed (#396).
+    local tmux=$1 wt=$2 restart=$3 rc=0
+    tmux_server_probe "$tmux" "$wt" || rc=$?
+    [ "$rc" = 1 ] || return 0
+    [ "$restart" = 1 ] || return 1
+    note 'restart=tmux-server reason=stale-tmux'
+    note "detail=the server could not start a shell in $wt; every launch in it dies as reason=no-session"
+    ready_note "$wt" 'restart=tmux-server reason=stale-tmux'
+    "$tmux" kill-server 2>/dev/null || true
+    return 0
+}
+
