@@ -233,8 +233,10 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))')
         send_base=''
     check test -n "$send_base"
     send_jar="$TMP/send-jar"
+    # the forms are on the frozen page (#442): `/` paints the phase-1 skeleton
+    # and carries no button and no nonce
     code=$(curl -sS --max-time 10 -c "$send_jar" -o "$TMP/send-page.html" \
-        -w '%{http_code}' "$send_base/?token=s3cret" || true)
+        -w '%{http_code}' "$send_base/full?token=s3cret" || true)
     check test "$code" = 200
     send_page=$(cat "$TMP/send-page.html")
     check contains "$send_page" '<details class="send">'

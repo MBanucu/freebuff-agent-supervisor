@@ -987,7 +987,7 @@ check contains "$(cat "$TMP/concord-pane.json")" '"source": "concord"'
 check contains "$(cat "$TMP/concord-pane.json")" '"concord_status": "blocked"'
 check contains "$(cat "$TMP/concord-pane.json")" '"loser_state": "idle"'
 code=$(curl -sS --max-time 10 -o "$TMP/concord-page.html" -w '%{http_code}' \
-    -H "Authorization: Bearer $TOKEN" "$SERVER_BASE/" || true)
+    -H "Authorization: Bearer $TOKEN" "$SERVER_BASE/full" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/concord-page.html")" '<span class="badge">blocked</span>'
 check stop_server "$SERVER_PID" "$SERVER_BASE"
