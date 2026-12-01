@@ -220,3 +220,18 @@ if bash "$TMP/behind/build.sh" --check >"$TMP/behind.out" 2>&1; then rc=0; else 
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/behind.out")" 'build=warn behind n=2'
 check contains "$(cat "$TMP/behind.out")" 'build=ok'
+
+# ---- the merge-queue triggers (#477) ----
+# ADR 0003 has main taking a merge queue. A queued build is a `merge_group`
+# event, and a required workflow that does not listen for it never reports its
+# check, so the queue would hold every merge until its timeout drops the entry.
+# The two required jobs listen; `go-port` is a measurement, not a gate, and must
+# not — a queue entry would otherwise wait on it.
+check contains "$(cat "$ROOT/.github/workflows/deviceless.yml")" '  merge_group:'
+check contains "$(cat "$ROOT/.github/workflows/gui.yml")" '  merge_group:'
+check test "$(grep -c 'merge_group' "$ROOT/.github/workflows/go.yml" || true)" = 0
+# The queue's run is the whole suite: `--changed` needs a base branch, and a
+# merge-group build has none. The step asks the event as well as the env, so the
+# narrowing cannot be read as an accident of an empty variable.
+check contains "$(cat "$ROOT/.github/workflows/deviceless.yml")" \
+    'GITHUB_EVENT_NAME" = "pull_request'

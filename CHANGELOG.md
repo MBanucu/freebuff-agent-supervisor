@@ -376,6 +376,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `deviceless` and `gui` answer a merge-queue build (#477). ADR
+  [0003](docs/adr/0003-merge-queue.md) has `main` taking a queue, and a queued
+  build is a `merge_group` event: a required workflow without that trigger never
+  reports, so every merge would wait for the check timeout. Both jobs listen
+  now, and `deviceless` says in its step that `--changed` belongs to a pull
+  request only — a merge-group build has no base branch, so it runs every area,
+  as a push to `main` does. `go-port` is a measurement and stays out, or a queue
+  entry would wait on it.
+
 - The `go-port` job runs the whole deviceless suite against `fbgo` only when a
   pull request's diff touches `go/`, `src/`, the artifact or `build.sh`; any
   other diff runs the areas it touches, as `deviceless` does (#461). Those four

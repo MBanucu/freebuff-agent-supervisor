@@ -7,6 +7,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A merge-queue build is a `merge_group` event, not a `pull_request` one, and
+  # a required workflow that does not listen for it never reports, so the queue
+  # would hold every merge until its timeout drops the entry (ADR 0003, #477).
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -83,7 +87,13 @@ jobs:
         # exit status, which the pipe would otherwise hide.
         run: |
           set -o pipefail
-          if [ -n "${GITHUB_BASE_REF:-}" ]; then
+          # The narrowing is for a pull request only. A `merge_group` build is
+          # the queue's own tip and has no GITHUB_BASE_REF, so it runs every
+          # area: leaving the test on GITHUB_BASE_REF alone would make that
+          # look accidental and invite a "fix" that turned the queue's run into
+          # nothing. Same for a push to main and a manual run (ADR 0003).
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+              [ -n "${GITHUB_BASE_REF:-}" ]; then
             ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 \
               --changed "origin/$GITHUB_BASE_REF" 2>&1 |
               tee "$RUNNER_TEMP/suite.log"

@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Required by the ruleset, so it has to answer a merge-queue build as well as
+  # a pull request (ADR 0003, #477). `go-port` is not required and does not.
+  merge_group:
   workflow_dispatch:
 
 permissions:
