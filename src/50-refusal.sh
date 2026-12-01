@@ -727,6 +727,7 @@ hours_read() {
     HOURS_AGE=''
     HOURS_SOURCE=''
     HOURS_FRESH=0
+    HOURS_STALE=0
     HOURS_VALUE=$(hours_quota "$pane")
     if [ -n "$HOURS_VALUE" ]; then
         HOURS_SOURCE=$(hours_source "$pane")
@@ -749,6 +750,11 @@ hours_read() {
     fi
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
+    # The window can refill while nothing is launched, so an old reading is
+    # named stale rather than printed as the budget there is (#384).
+    if [ "$HOURS_AGE" -ge "$HOURS_STALE_AFTER" ]; then
+        HOURS_STALE=1
+    fi
     return 0
 }
 
@@ -766,6 +772,29 @@ hours_note() {
     ts=$(date +%s)
     printf 'ts=%s hours=%s source=%s session=%s\n' \
         "$ts" "$HOURS_VALUE" "$HOURS_SOURCE" "$session" \
+        >>"$ROOT/$HOURS_LEDGER" 2>/dev/null || true
+    return 0
+}
+
+hours_note_account() {
+    # hours_note_account HOURS -> 0 when the account's reading is in the ledger.
+    # hours_note records what a launch reads from a pane; a machine that only
+    # asks the account kept a pre-refill figure in the ledger every other reader
+    # shares (#384). The account's answer is an observation like any other, so
+    # it is kept too, at most one line per HOURS_ACCOUNT_NOTE_EVERY seconds, so
+    # a polling caller cannot grow the file without bound. Best-effort: a
+    # read-only root must not fail the read.
+    local value=${1-} last ts now
+    case "$value" in ''|unknown) return 1 ;; esac
+    now=$(date +%s)
+    last=$(grep '^ts=[0-9][0-9]* hours=' "$ROOT/$HOURS_LEDGER" 2>/dev/null |
+        tail -n 1 || true)
+    ts=$(printf '%s\n' "$last" | sed -n 's/^ts=\([0-9][0-9]*\) .*/\1/p')
+    if is_num "$ts" && [ "$ts" -le "$now" ] &&
+        [ $((now - ts)) -lt "$HOURS_ACCOUNT_NOTE_EVERY" ]; then
+        return 0
+    fi
+    printf 'ts=%s hours=%s source=account session=-\n' "$now" "$value" \
         >>"$ROOT/$HOURS_LEDGER" 2>/dev/null || true
     return 0
 }

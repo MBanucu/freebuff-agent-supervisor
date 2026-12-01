@@ -50,9 +50,9 @@
 #     account_hours_div, account_price_slug, account_slug_same, account_price
 #     account_read, hours_over_budget, hours_remaining, account_model_values
 #     account_pool_body, account_price_hours, account_daily_json
-#     account_models, hours_read, hours_note, hour_iso, hour_epoch
-#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
-#     warm_record, warm_marked, warm_clear, refusal_notes
+#     account_models, hours_read, hours_note, hours_note_account, hour_iso
+#     hour_epoch, hour_record, hour_window, hour_reuse_verdict
+#     hour_reuse_reason, warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
 #     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
@@ -307,6 +307,15 @@ REFUSAL_FILE='.refusal'
 #   ts=<epoch> hours=N/M source=panel|footer session=fb-X
 # A reading from the ledger is always shown with its age, never as current.
 HOURS_LEDGER='.supervisor-hours'
+# The account's answer is an hours observation too, and this ledger is "every
+# observation, one line each", so it is recorded here as well — throttled,
+# because reading the account is a network call and a polling caller must not
+# grow the file line by line (#384).
+HOURS_ACCOUNT_NOTE_EVERY=60
+# An observation older than this is not a live reading: a window can move while
+# nothing is launched, so a reader names the figure stale instead of printing it
+# as the budget there is (#384).
+HOURS_STALE_AFTER=3600
 # Scrollback read for an hours line: the overlay sits above the resting
 # prompt, and the footer is the last line.
 HOURS_WINDOW=40
@@ -832,7 +841,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   A token the server rejects is named as hours=unknown
                   source=account status=unauthorized (exit 2); a missing or
                   tokenless credentials file prints account=unconfigured and
-                  falls back to the pane.
+                  falls back to the pane. The reading is also appended to the
+                  shared .supervisor-hours ledger, at most one line a minute,
+                  so `sessions` and `status` follow the account instead of a
+                  figure from before the window moved; a ledger reading older
+                  than an hour prints `stale=yes`.
       --json      emit the same fields as one JSON object, with remaining,
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.
@@ -3811,6 +3824,7 @@ hours_read() {
     HOURS_AGE=''
     HOURS_SOURCE=''
     HOURS_FRESH=0
+    HOURS_STALE=0
     HOURS_VALUE=$(hours_quota "$pane")
     if [ -n "$HOURS_VALUE" ]; then
         HOURS_SOURCE=$(hours_source "$pane")
@@ -3833,6 +3847,11 @@ hours_read() {
     fi
     HOURS_AGE=$(($(date +%s) - ts))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
+    # The window can refill while nothing is launched, so an old reading is
+    # named stale rather than printed as the budget there is (#384).
+    if [ "$HOURS_AGE" -ge "$HOURS_STALE_AFTER" ]; then
+        HOURS_STALE=1
+    fi
     return 0
 }
 
@@ -3850,6 +3869,29 @@ hours_note() {
     ts=$(date +%s)
     printf 'ts=%s hours=%s source=%s session=%s\n' \
         "$ts" "$HOURS_VALUE" "$HOURS_SOURCE" "$session" \
+        >>"$ROOT/$HOURS_LEDGER" 2>/dev/null || true
+    return 0
+}
+
+hours_note_account() {
+    # hours_note_account HOURS -> 0 when the account's reading is in the ledger.
+    # hours_note records what a launch reads from a pane; a machine that only
+    # asks the account kept a pre-refill figure in the ledger every other reader
+    # shares (#384). The account's answer is an observation like any other, so
+    # it is kept too, at most one line per HOURS_ACCOUNT_NOTE_EVERY seconds, so
+    # a polling caller cannot grow the file without bound. Best-effort: a
+    # read-only root must not fail the read.
+    local value=${1-} last ts now
+    case "$value" in ''|unknown) return 1 ;; esac
+    now=$(date +%s)
+    last=$(grep '^ts=[0-9][0-9]* hours=' "$ROOT/$HOURS_LEDGER" 2>/dev/null |
+        tail -n 1 || true)
+    ts=$(printf '%s\n' "$last" | sed -n 's/^ts=\([0-9][0-9]*\) .*/\1/p')
+    if is_num "$ts" && [ "$ts" -le "$now" ] &&
+        [ $((now - ts)) -lt "$HOURS_ACCOUNT_NOTE_EVERY" ]; then
+        return 0
+    fi
+    printf 'ts=%s hours=%s source=account session=-\n' "$now" "$value" \
         >>"$ROOT/$HOURS_LEDGER" 2>/dev/null || true
     return 0
 }
@@ -9508,6 +9550,11 @@ status() {
             hours="hours=$HOURS_VALUE"
         else
             hours="hours=$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
+            # A figure from before the window moved is named, not printed as
+            # the budget there is (#384).
+            if [ "${HOURS_STALE:-0}" = 1 ]; then
+                hours+=" stale=yes"
+            fi
         fi
     else
         hours='hours=-'
@@ -10569,12 +10616,16 @@ sessions_hours_ledger() {
     HOURS_AGE=''
     HOURS_SOURCE=''
     HOURS_FRESH=0
+    HOURS_STALE=0
     [ -n "$SESS_HOURS_VALUE" ] || return 1
     is_num "$SESS_HOURS_TS" || return 1
     HOURS_VALUE=$SESS_HOURS_VALUE
     HOURS_SOURCE=$SESS_HOURS_SOURCE
     HOURS_AGE=$((now - SESS_HOURS_TS))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
+    if [ "$HOURS_AGE" -ge "$HOURS_STALE_AFTER" ]; then
+        HOURS_STALE=1
+    fi
     return 0
 }
 
@@ -11290,6 +11341,9 @@ hours() {
 
     if [ "$want" = account ]; then
         if account_read; then
+            # The account's answer is the freshest observation there is, so it
+            # goes into the ledger the other readers share (#384).
+            hours_note_account "$ACCOUNT_HOURS" || true
             if [ "$json" = 1 ]; then
                 printf '{"hours":%s,"session":null,"age":null,"source":"account","remaining":%s,"limit":%s,"reset_at":%s}\n' \
                     "$(json_str "$ACCOUNT_HOURS")" "$ACCOUNT_REMAINING" \

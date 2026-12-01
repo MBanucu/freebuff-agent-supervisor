@@ -823,12 +823,16 @@ sessions_hours_ledger() {
     HOURS_AGE=''
     HOURS_SOURCE=''
     HOURS_FRESH=0
+    HOURS_STALE=0
     [ -n "$SESS_HOURS_VALUE" ] || return 1
     is_num "$SESS_HOURS_TS" || return 1
     HOURS_VALUE=$SESS_HOURS_VALUE
     HOURS_SOURCE=$SESS_HOURS_SOURCE
     HOURS_AGE=$((now - SESS_HOURS_TS))
     [ "$HOURS_AGE" -ge 0 ] || HOURS_AGE=0
+    if [ "$HOURS_AGE" -ge "$HOURS_STALE_AFTER" ]; then
+        HOURS_STALE=1
+    fi
     return 0
 }
 

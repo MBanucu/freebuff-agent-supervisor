@@ -264,6 +264,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The hours ledger follows the account, and a stale reading is named (#384):
+  `hours --source account` now appends its reading to `.supervisor-hours`, at
+  most one line a minute, so `sessions` still shows the budget after a refill
+  the machine never launched into, and a ledger reading older than an hour
+  prints `hours=N/M age=… stale=yes` instead of reading like a live figure.
+
 - `watch`'s timeout note says what its verdict rests on (#378): a poll already
   running finishes before an expired `--timeout` is honoured, so a 1s budget on
   a loaded runner can no longer report `state=unknown` with no scan behind it,

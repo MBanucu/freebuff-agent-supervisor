@@ -35,6 +35,9 @@ hours() {
 
     if [ "$want" = account ]; then
         if account_read; then
+            # The account's answer is the freshest observation there is, so it
+            # goes into the ledger the other readers share (#384).
+            hours_note_account "$ACCOUNT_HOURS" || true
             if [ "$json" = 1 ]; then
                 printf '{"hours":%s,"session":null,"age":null,"source":"account","remaining":%s,"limit":%s,"reset_at":%s}\n' \
                     "$(json_str "$ACCOUNT_HOURS")" "$ACCOUNT_REMAINING" \

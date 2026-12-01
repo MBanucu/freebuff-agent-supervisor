@@ -50,9 +50,9 @@
 #     account_hours_div, account_price_slug, account_slug_same, account_price
 #     account_read, hours_over_budget, hours_remaining, account_model_values
 #     account_pool_body, account_price_hours, account_daily_json
-#     account_models, hours_read, hours_note, hour_iso, hour_epoch
-#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
-#     warm_record, warm_marked, warm_clear, refusal_notes
+#     account_models, hours_read, hours_note, hours_note_account, hour_iso
+#     hour_epoch, hour_record, hour_window, hour_reuse_verdict
+#     hour_reuse_reason, warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
 #     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
