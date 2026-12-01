@@ -22,10 +22,11 @@ starts a real agent.
 | `test/fake-tools.sh` | The fake tools, opt-in through `PATH`: the fail-closed `gh` stub, `curl`, `concord`, `tmux`, `stty`, `freebuff` and the clock, plus the `fake_*`/`launch_brief` helpers an area drives them with. |
 | `test/panes.sh` | The captured pane fixtures, verbatim, with `pane_fixture`/`pane_corpus` reading them. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
+| `testdata/chat/` | The redacted 0.2.38 chat store the export area copies into its temporary config root (#38): two chats under `projects/exp-1`, with a user turn, an assistant turn, a tool call with output, an unknown block and an unknown message variant, and provenance in its `README.md`. |
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/panes.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `--help` documents. |
-| `test/export.sh` | Area: `export` — reading the local chat store, chat selection, the three formats, tool truncation, `--raw`, and the exit codes. |
+| `test/export.sh` | Area: `export` — the committed fixture store, chat selection, the three formats, tool truncation, `--raw`, `--doctor` and its three outcomes, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
 | `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop, the capacity pre-flight, `start --claims` and the `claims` overlap check (#69). |
@@ -155,7 +156,7 @@ Find the area that owns the behaviour:
 | --- | --- |
 | CLI flags, exclude list, `--json` shape | `test/cli-json.sh` |
 | `completion bash`, its script, registrations and table | `test/completion.sh` |
-| Reading a chat from the store, export formats and exit codes | `test/export.sh` |
+| Reading a chat from the store, the fixture, export formats, `--doctor` and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
 | `autostop`, `gc`, `sessions`, graceful stop, capacity | `test/lifecycle-sessions.sh` |
@@ -373,8 +374,9 @@ same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
   all);
 - the captured pane fixtures `IDLE_PANE`, `BUSY_PANE`, `REFUSED_PANE`,
   `STRIKE_PANE`, `BANNER_IDLE_PANE`, `TURN_PANE`, `SWALLOWED_PANE` and the
-  rest, plus the lifecycle corpus under `test/fixtures/panes/` and the larger
-  real captures under `testdata/panes/`; the `pane_fixture`, `pane_corpus`,
+  rest, plus the lifecycle corpus under `test/fixtures/panes/`, the larger
+  real captures under `testdata/panes/` and the redacted chat store under
+  `testdata/chat/`; the `pane_fixture`, `pane_corpus`,
   `pane_corpus_field`, `pane_corpus_fixture` and `pane_corpus_check` helpers;
   and `fake_session` / `fake_clear` / `fake_add_session` / `launch_brief`;
 - the fake tmux's `pipe-pane`, which keeps the recorder command so

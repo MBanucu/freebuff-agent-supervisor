@@ -122,8 +122,9 @@
 #     models
 #   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
-#     chat_meta_mtime, chat_latest, chat_message_count, export_fail
-#     export_raw, export_from_record, export_scrollback, export_chat
+#     chat_meta_mtime, chat_latest, chat_message_count, chat_json_shape
+#     chat_meta_state, export_doctor, export_fail, export_raw
+#     export_from_record, export_scrollback, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
 #     probe_state, wait_terminal, wait_code, wait_worst, wake_channel

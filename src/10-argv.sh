@@ -728,9 +728,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --json      emit the same rows as one JSON object, with free, source and
                   each entry's daily pool (recent_count, limit, reset_at)
 
-  spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
-                                [--format md|json|txt] [--out FILE] [--raw]
-                                [--tool-output-lines N] [--from-record [--strip]]
+  spawn-freebuff-agent export [NAME] [--doctor] [--chat TIMESTAMP]
+                                [--latest] [--all] [--format md|json|txt]
+                                [--out FILE] [--raw] [--tool-output-lines N]
+                                [--from-record [--strip]]
                                 [--scrollback [--lines N] [--strip]]
       Read a session's conversation from the client's local chat store, which
       is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
@@ -775,6 +776,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                         frame keeps its own line
       --tool-output-lines N
                         tool output lines to keep in md and txt (default 40)
+      --doctor          probe the store instead of reading it, for a Freebuff
+                        upgrade that moved a file: print the config root, the
+                        project and chat directories, whether chat-meta.json
+                        parses and whether chat-messages.json is the
+                        documented list of messages. NAME is optional and
+                        picks the project; without it only the store is
+                        checked. It needs no python3 and refuses the chat
+                        selectors, --raw, --format, --out and --from-record
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
@@ -784,7 +793,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       NAME is not one of this repository's worktrees, 5 when the store or
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief
-      retry — no half-written document is emitted.
+      retry — no half-written document is emitted. --doctor exits 0 when the
+      store matches, 5 when the store or chat layout is missing and 7 when
+      the layout changed; the expectation is printed either way.
   spawn-freebuff-agent recordings [NAME] [--json] [--stale] [--older-than N]
                     [--prune [--older-than N|--max-bytes N]]
       List the session casts under .worktrees/, newest first, as the index

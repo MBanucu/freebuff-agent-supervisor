@@ -1,42 +1,16 @@
 # Area: export — reading a session's conversation from the local chat store.
-# The store is a fixture under $FREEBUFF_CONFIG_DIR, so no Freebuff, account
-# slot, network or phone is involved; python3 is the renderer, as in the
-# command itself.
+# The store is the committed 0.2.38 capture under testdata/chat (#38), copied
+# into this run's FREEBUFF_CONFIG_DIR, so the bytes read are the vendor-shaped
+# ones in git and no Freebuff, account slot, network, phone or real home
+# directory is involved; python3 is the renderer, as in the command itself.
 
+EXPORT_FIXTURE="$ROOT/testdata/chat/projects/exp-1"
 EXPORT_WT="$REPO/.worktrees/exp-1"
-mkdir -p "$EXPORT_WT"
+mkdir -p "$EXPORT_WT" "$FREEBUFF_CONFIG_DIR/projects"
+cp -R "$EXPORT_FIXTURE" "$FREEBUFF_CONFIG_DIR/projects/exp-1"
 EXPORT_CHATS="$FREEBUFF_CONFIG_DIR/projects/exp-1/chats"
 EXPORT_OLD="$EXPORT_CHATS/2026-11-01T10-00-00.000Z"
 EXPORT_NEW="$EXPORT_CHATS/2026-11-02T10-00-00.000Z"
-mkdir -p "$EXPORT_OLD" "$EXPORT_NEW"
-
-# Fifty tool-output lines, so the default 40 and a smaller --tool-output-lines
-# both truncate and the count in the marker is checkable.
-export_tool_lines=''
-for i in $(seq 1 50); do
-    export_tool_lines+="line $i\\n"
-done
-
-cat >"$EXPORT_OLD/chat-messages.json" <<JSON
-[
-  {"id": "u1", "variant": "user", "content": "Please inspect the store.", "timestamp": "10:00 AM"},
-  {"id": "a1", "variant": "ai", "content": "", "timestamp": "10:01 AM", "blocks": [
-    {"type": "text", "content": "Reading the file.", "textType": "text"},
-    {"type": "tool", "toolCallId": "T1", "toolName": "read_files",
-     "input": {"paths": [".task.md"]}, "output": "$export_tool_lines"},
-    {"type": "mystery", "payload": "do not drop me"},
-    {"type": "ask-user", "questions": [{"question": "Which one?"}]}
-  ]},
-  {"id": "x1", "variant": "future-variant", "content": "kept whole", "timestamp": "10:02 AM"}
-]
-JSON
-printf '{"messageCount": 3, "messagesMtimeMs": 1000}\n' >"$EXPORT_OLD/chat-meta.json"
-cat >"$EXPORT_NEW/chat-messages.json" <<'JSON'
-[
-  {"id": "u2", "variant": "user", "content": "Newest turn.", "timestamp": "11:00 AM"}
-]
-JSON
-printf '{"messageCount": 1, "messagesMtimeMs": 2000}\n' >"$EXPORT_NEW/chat-meta.json"
 
 export_run() {
     OUT=$("$TOOL" --root "$REPO" export "$@" 2>"$TMP/export.err") && RC=0 || RC=$?
@@ -46,6 +20,13 @@ export_run() {
 lacks() {
     ! contains "$1" "$2"
 }
+
+# The store the checks read is the fixture, byte for byte: the layout is a
+# vendor capture, not a second copy maintained beside it.
+check test -f "$ROOT/testdata/chat/projects/exp-1/chats/2026-11-01T10-00-00.000Z/chat-messages.json"
+check test "$(cmp -s "$EXPORT_OLD/chat-messages.json" \
+    "$ROOT/testdata/chat/projects/exp-1/chats/2026-11-01T10-00-00.000Z/chat-messages.json" &&
+    echo same)" = same
 
 # The default is the newest chat, by messagesMtimeMs rather than name.
 export_run exp-1
@@ -70,6 +51,9 @@ check test "$RC" -eq 0
 check contains "$OUT" 'Please inspect the store.'
 check contains "$OUT" 'Newest turn.'
 check contains "$ERR" 'chats=2'
+
+# A mode divider is its own rendered line, not a dropped block.
+check contains "$OUT" '*mode: agent*'
 
 # An unknown block is fenced JSON rather than dropped, and the unknown message
 # variant is kept whole.
@@ -143,6 +127,10 @@ check test "$RC" -eq 6
 check contains "$ERR" 'state=partial'
 check lacks "$ERR" 'Traceback'
 check test ! -e "$EXPORT_PARTIAL"
+# The broken chat is removed again: the doctor checks below probe the store the
+# fixture describes, and a leftover unparseable chat would read as layout=changed
+# (#38).
+rm -rf "$EXPORT_BROKEN"
 
 # The three missing pieces are distinct outcomes that name the path.
 mkdir -p "$REPO/.worktrees/exp-empty" "$FREEBUFF_CONFIG_DIR/projects/exp-empty/chats"
@@ -322,3 +310,96 @@ check test "$RC" -eq 1
 check contains "$ERR" '--lines must be a positive number'
 
 fake_clear
+
+# ---- export --doctor: the layout probe (#38) --------------------------------
+# Three outcomes, three exit codes: 0 the store matches, 5 the store or the
+# chat layout is missing, 7 the layout is there and does not match. The probe
+# answers for a store whose worktree is gone, so it is the one export path that
+# does not refuse a name, and it needs no python3.
+doctor_run() {
+    local store=$1
+    shift
+    if OUT=$(FREEBUFF_CONFIG_DIR="$store" "$TOOL" --root "$REPO" export "$@" \
+        2>"$TMP/export.err"); then RC=0; else RC=$?; fi
+    ERR=$(cat "$TMP/export.err")
+}
+
+doctor_run "$FREEBUFF_CONFIG_DIR" exp-1 --doctor
+check test "$RC" -eq 0
+check contains "$OUT" "config_root=$FREEBUFF_CONFIG_DIR"
+check contains "$OUT" "project_dir=$FREEBUFF_CONFIG_DIR/projects/exp-1"
+check contains "$OUT" 'worktree=yes'
+check contains "$OUT" 'chats=2 ok=2'
+check contains "$OUT" 'chat=2026-11-01T10-00-00.000Z messages=list meta=ok count=3'
+check contains "$OUT" 'chat=2026-11-02T10-00-00.000Z messages=list meta=ok count=1'
+check contains "$OUT" 'layout=ok expected=list-of-messages'
+check lacks "$OUT" 'store=missing'
+
+# Without NAME the probe stops at the store; a name picks the project.
+doctor_run "$FREEBUFF_CONFIG_DIR" --doctor
+check test "$RC" -eq 0
+check contains "$OUT" 'store=ok projects='
+check contains "$OUT" 'layout=unknown reason=no-name'
+
+# A store that is not there is exit 5, and names the path it expected.
+doctor_run "$TMP/no-doctor-store" --doctor
+check test "$RC" -eq 5
+check contains "$OUT" 'store=missing'
+check contains "$OUT" 'expected=projects/<name>/chats/<timestamp>/chat-messages.json'
+
+# A layout change is exit 7 with the expectation named: a messages file that
+# is not a message array, a wrapped array the renderer still reads, and a
+# chat-meta.json that is not the vendor's object.
+DOCTOR="$TMP/doctor-store"
+DOCTOR_CHATS="$DOCTOR/projects/exp-dr/chats"
+mkdir -p "$DOCTOR_CHATS/2026-11-03T10-00-00.000Z" \
+    "$DOCTOR_CHATS/2026-11-04T10-00-00.000Z" \
+    "$DOCTOR_CHATS/2026-11-05T10-00-00.000Z" \
+    "$REPO/.worktrees/exp-dr"
+printf '{"conversation": []}\n' \
+    >"$DOCTOR_CHATS/2026-11-03T10-00-00.000Z/chat-messages.json"
+printf '{"messageCount": 0, "messagesSize": 20, "messagesMtimeMs": 1}\n' \
+    >"$DOCTOR_CHATS/2026-11-03T10-00-00.000Z/chat-meta.json"
+printf '{"messages": [{"id": "w1", "variant": "user", "content": "wrapped"}]}\n' \
+    >"$DOCTOR_CHATS/2026-11-04T10-00-00.000Z/chat-messages.json"
+printf '{"messageCount": 1, "messagesSize": 61, "messagesMtimeMs": 2}\n' \
+    >"$DOCTOR_CHATS/2026-11-04T10-00-00.000Z/chat-meta.json"
+printf '[{"id": "m1", "variant": "user", "content": "fine"}]\n' \
+    >"$DOCTOR_CHATS/2026-11-05T10-00-00.000Z/chat-messages.json"
+printf 'not a meta object\n' >"$DOCTOR_CHATS/2026-11-05T10-00-00.000Z/chat-meta.json"
+
+doctor_run "$DOCTOR" exp-dr --doctor
+check test "$RC" -eq 7
+check contains "$OUT" 'chat=2026-11-03T10-00-00.000Z messages=invalid'
+check contains "$OUT" 'chat=2026-11-04T10-00-00.000Z messages=wrapped meta=ok'
+check contains "$OUT" 'chat=2026-11-05T10-00-00.000Z messages=list meta=bad'
+check contains "$OUT" 'layout=changed expected=list-of-messages'
+
+# A renamed transcript is the vendor upgrade this probe exists for: a chat
+# directory with no chat-messages.json is a changed layout, not an empty chat.
+rm -rf "$DOCTOR_CHATS"
+mkdir -p "$DOCTOR_CHATS/2026-11-06T10-00-00.000Z"
+printf '{"events": []}\n' >"$DOCTOR_CHATS/2026-11-06T10-00-00.000Z/log.jsonl"
+doctor_run "$DOCTOR" exp-dr --doctor
+check test "$RC" -eq 7
+check contains "$OUT" 'chat=2026-11-06T10-00-00.000Z messages=missing'
+check contains "$OUT" 'layout=changed'
+
+# No chat directory at all is the missing-layout exit, not a layout change.
+rm -rf "$DOCTOR_CHATS"
+mkdir -p "$DOCTOR_CHATS"
+doctor_run "$DOCTOR" exp-dr --doctor
+check test "$RC" -eq 5
+check contains "$OUT" 'chats=0 layout=missing'
+
+# The probe reports a gone worktree instead of refusing the name.
+doctor_run "$FREEBUFF_CONFIG_DIR" exp-gone --doctor
+check test "$RC" -eq 5
+check contains "$OUT" 'worktree=no'
+check contains "$OUT" 'layout=missing'
+
+# The probe is not a renderer: the chat selectors and the output flags are
+# refused rather than silently ignored.
+doctor_run "$FREEBUFF_CONFIG_DIR" exp-1 --doctor --all
+check test "$RC" -eq 1
+check contains "$ERR" '--doctor cannot be combined with'
