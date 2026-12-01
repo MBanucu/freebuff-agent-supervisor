@@ -281,13 +281,21 @@ usage_mismatch() {
         }
         /^      --/ {
             line = substr($0, 7)
+            hit = 0
             for (i = 1; i <= n; i++) {
                 if (line == rows[i] || index(line, rows[i] " ") == 1) {
                     seen[i] = 1
-                    next
+                    hit = 1
                 }
             }
-            print "unexplained option line: " line
+            if (hit) next
+            # A paragraph can open with a flag (`--json-lines, with ...`), and
+            # that is prose, not an entry: an entry pads its usage away from
+            # the text by two spaces or fills the line on its own.
+            rest = line
+            sub(/^--[a-z][a-z0-9-]*/, "", rest)
+            if (rest == "" || rest ~ /^  /)
+                print "unexplained option line: " line
         }
         END {
             for (i = 1; i <= n; i++)
