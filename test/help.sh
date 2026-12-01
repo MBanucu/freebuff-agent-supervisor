@@ -37,7 +37,7 @@ check test "$("$TOOL" stop help 2>&1)" = "$("$TOOL" help stop 2>&1)"
 # ---- help all: the manual that used to be the only answer ----
 all=$("$TOOL" help all 2>&1)
 check test "$(printf '%s\n' "$all" | wc -l)" -eq 1166
-check test "$(printf '%s\n' "$all" | head -n 1)" = \
+check test "$(printf '%s\n' "$all" | sed -n '1p')" = \
     'Spawn parallel Freebuff agents in isolated git worktrees.'
 check contains "$all" 'Environment:'
 check contains "$all" 'Notes:'
@@ -60,11 +60,11 @@ check test "$(printf '%s\n' "$("$TOOL" help pool 2>&1)" |
 
 # ---- the two closures are their own topics ----
 env_help=$("$TOOL" help env 2>&1)
-check test "$(printf '%s\n' "$env_help" | head -n 1)" = 'Environment:'
+check test "$(printf '%s\n' "$env_help" | sed -n '1p')" = 'Environment:'
 check contains "$env_help" 'FREEBUFF_CONFIG_DIR'
 check contains "$env_help" 'GH_BIN'
 notes=$("$TOOL" help notes 2>&1)
-check test "$(printf '%s\n' "$notes" | head -n 1)" = 'Notes:'
+check test "$(printf '%s\n' "$notes" | sed -n '1p')" = 'Notes:'
 check test "$(printf '%s\n' "$notes" | wc -l)" -eq 112
 check contains "$notes" 'git branch -D explicitly when the PR is done.'
 check test -z "$(printf '%s\n' "$env_help" | grep -F -- 'Notes:' || true)"

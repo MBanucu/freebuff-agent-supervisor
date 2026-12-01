@@ -45,7 +45,10 @@ check test "$rc" -eq 0
 check contains "$(cat "$TMP/map.block")" '# map:begin'
 check contains "$(cat "$TMP/map.block")" '#   argv and usage [src/10-argv.sh]'
 check contains "$(cat "$TMP/map.block")" \
-    'usage, die, note, is_num, is_duration, valid_name, source_arg'
+    'die, note, is_num, is_duration, valid_name, source_arg'
+# `usage` moved with the manual (#407), so the map names the help area too.
+check contains "$(cat "$TMP/map.block")" '#   help [src/12-help.sh]'
+check contains "$(cat "$TMP/map.block")" 'usage, usage_for, usage_all'
 check test "$(sed -n '/^# map:begin$/,/^# map:end$/p' "$ROOT/spawn-freebuff-agent")" = \
     "$(cat "$TMP/map.block")"
 # The docs table comes from the same pass, so it names every part as well.
