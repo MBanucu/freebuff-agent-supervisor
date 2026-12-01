@@ -376,6 +376,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `finish`, `rebase` and `land` know about the merge queue (#478). ADR
+  [0003](docs/adr/0003-merge-queue.md) has `main` taking a queue, and a queue
+  tests the head its entry names: a replay and a force-push from a writer that
+  ignores it leave the entry validating history nobody merges. All three ask one
+  question — `gh api graphql` for `isInMergeQueue`, because gh 2.106's
+  `pr view --json` has no such field — and a queued branch is refused as
+  `reason=queued` with a hint naming the PR page, since `gh` cannot dequeue. On
+  a base whose rules include `merge_queue`, `land` enqueues with `gh pr merge`
+  and waits instead of replaying: the replay, the force-push and the `behind`
+  retry are gone there, an entry the queue puts back is `reason=queue`, and a
+  `--wait` that ends first is `reason=queue-timeout`. The answers fail open, so
+  a base without a queue lands exactly as before.
+
 - `deviceless` and `gui` answer a merge-queue build (#477). ADR
   [0003](docs/adr/0003-merge-queue.md) has `main` taking a queue, and a queued
   build is a `merge_group` event: a required workflow without that trigger never

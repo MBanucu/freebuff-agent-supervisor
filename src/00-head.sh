@@ -169,6 +169,9 @@
 #     record_cast_transcript, record_cast_clip, is_offset, recordings_rows
 #     recordings, replay
 #   finish [src/96-finish.sh]
+#     no functions
+#   merge queue (ADR 0003, #478) [src/96-finish.sh]
+#     queue_answer, queue_in, queue_pr, queue_required, queue_hint
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish
 #   rebase [src/96-finish.sh]

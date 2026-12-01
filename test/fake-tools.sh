@@ -93,6 +93,29 @@ case " ${1:-} ${2:-} " in
         fi
         printf '%s\n' "${FAKE_GH_PR_URL:-https://example.test/pr/1}"
         ;;
+    ' api graphql '*)
+        # The merge-queue question (#478): the flattened line `state`,
+        # `in-queue`, `position` and the entry's own state. $FAKE_GH_QUEUE
+        # holds it; the default is an open PR with no entry, which is a
+        # repository without a queue.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        if [ -s "${FAKE_GH_QUEUE:-/nonexistent}" ]; then
+            cat "$FAKE_GH_QUEUE"
+        else
+            printf 'OPEN\tfalse\t0\t-\n'
+        fi
+        ;;
+    ' api repos/'*)
+        # The base branch's rules (#478): one rule type per line, the way
+        # `--jq '.[].type'` composes them. $FAKE_GH_RULES names them; empty is
+        # a base with no rules, and so no merge queue.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        cat "${FAKE_GH_RULES:-/dev/null}" 2>/dev/null || true
+        ;;
     *)
         printf 'fake gh: unexpected command: %s\n' "$*" >&2
         exit 64
@@ -118,6 +141,13 @@ export FAKE_GH_PR_URL="https://example.test/pr/1"
 export FAKE_GH_PR_VIEW="$TMP/gh-pr-view"
 : >"$TMP/gh-checks"
 export FAKE_GH_CHECKS="$TMP/gh-checks"
+# The merge-queue answers (#478): the PR's queue line for `api graphql` and the
+# base branch's rule types for `api repos/.../rules/branches/...`, both opt-in
+# so an area that never lands behind a queue is no worse off.
+: >"$TMP/gh-queue"
+export FAKE_GH_QUEUE="$TMP/gh-queue"
+: >"$TMP/gh-rules"
+export FAKE_GH_RULES="$TMP/gh-rules"
 
 # ---- fake curl: the account API, opt-in through PATH (#124) ----
 # The account source reads one authenticated GET. This fake answers with the

@@ -1,4 +1,74 @@
 # ---- finish ----
+
+# ---- merge queue (ADR 0003, #478) ----
+# A merge queue tests the head its entry names, so a writer that rewrites or
+# extends that head leaves the entry validating history nobody will merge.
+# Three writers touch a branch -- finish, rebase and land -- and they all ask
+# one question: is this PR in the queue? gh 2.106 has no `isInMergeQueue` in
+# `pr view --json` (it answers `Unknown JSON field`) while the API has it, so
+# the question is one GraphQL call, flattened into one line because this tool
+# has no JSON parser.
+#
+# Every answer here fails open: no gh, no remote, no PR, no rule answers `no`.
+# A guard only removes a break it can prove, and a base without a queue keeps
+# the replay-and-retry land already had.
+
+queue_answer() {
+    # queue_answer GH SLUG PR -> `<state>\t<in-queue>\t<position>\t<entry
+    # state>` for one PR, or nothing when gh cannot answer.
+    local gh=$1 slug=$2 pr=$3 out=''
+    local owner=${2%%/*} repo=${2#*/}
+    is_num "$pr" || return 1
+    out=$("$gh" api graphql \
+        -f query="{ repository(owner: \"$owner\", name: \"$repo\") { pullRequest(number: $pr) { state isInMergeQueue mergeQueueEntry { position state } } } }" \
+        --jq '"\(.data.repository.pullRequest.state)\t\(.data.repository.pullRequest.isInMergeQueue)\t\(.data.repository.pullRequest.mergeQueueEntry.position // 0)\t\(.data.repository.pullRequest.mergeQueueEntry.state // "-")"' \
+        2>/dev/null || true)
+    out=$(printf '%s\n' "$out" | head -n 1)
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out"
+}
+
+queue_in() {
+    # queue_in GH SLUG PR -> 0 when the PR has an entry in the merge queue.
+    local line='' state='' inq='' pos='' entry=''
+    line=$(queue_answer "$1" "$2" "$3") || return 1
+    IFS=$'\t' read -r state inq pos entry <<<"$line"
+    [ "$inq" = true ]
+}
+
+queue_pr() {
+    # queue_pr GH SLUG BRANCH -> the branch's open PR as `<number>\t<url>`, or
+    # nothing. rebase asks the queue question about a branch it never needed a
+    # PR for before, so the lookup lives here rather than in it.
+    local line=''
+    line=$("$1" pr list -R "$2" --head "$3" --state open \
+        --json number,url --jq '.[0] | "\(.number)\t\(.url)"' 2>/dev/null || true)
+    line=$(printf '%s\n' "$line" | head -n 1)
+    [ -n "$line" ] || return 1
+    printf '%s\n' "$line"
+}
+
+queue_required() {
+    # queue_required GH SLUG BASE -> yes when a rule on the base branch requires
+    # the merge queue, no when none does or gh cannot answer. The rules API
+    # answers the base's own rules, which is what decides whether "behind" is
+    # land's to resolve or the queue's.
+    local types=''
+    [ -n "$2" ] && [ -n "$3" ] || { printf 'no'; return 0; }
+    types=$("$1" api "repos/$2/rules/branches/$3" --jq '.[].type' 2>/dev/null || true)
+    if printf '%s\n' "$types" | grep -qx 'merge_queue'; then
+        printf 'yes'
+    else
+        printf 'no'
+    fi
+}
+
+queue_hint() {
+    # queue_hint URL -> the one way out of a queue entry: gh cannot dequeue
+    # (GitHub's documentation says so), so the operator removes it on the PR
+    # page or waits for the entry to finish, and no agent is left retrying.
+    printf 'hint=the PR is in the merge queue on %s; gh cannot dequeue it, so remove it there or wait for the entry to finish\n' "$1"
+}
 # A dead worktree finished without a vendor session (#178): commit what the
 # agent left, merge the base, rebuild the artifact, run the area the branch
 # touched, then push and open the PR. Every step is plain git and ./build.sh;
@@ -329,9 +399,20 @@ finish() {
     pr_line=$(printf '%s\n' "$pr_line" | head -n 1)
     if [ -n "$pr_line" ]; then
         FINISH_RESULT=no
-        FINISH_REASON=pr-exists
         FINISH_PR=${pr_line%%$'\t'*}
         FINISH_URL=${pr_line#*$'\t'}
+        # A branch whose PR is in the merge queue is not finished by a push:
+        # the queue is already testing that head, and rewriting it would leave
+        # the entry validating history nobody merges (ADR 0003, #478). It is
+        # refused by name, because the way out is a click on the PR page and
+        # not another finish.
+        if queue_in "$gh" "$slug" "$FINISH_PR"; then
+            FINISH_REASON=queued
+            finish_emit "$json" "$name" "$branch" "$base_name"
+            [ "$json" = 1 ] || note "$(queue_hint "$FINISH_URL")"
+            return 2
+        fi
+        FINISH_REASON=pr-exists
         finish_emit "$json" "$name" "$branch" "$base_name"
         return 2
     fi
@@ -801,6 +882,7 @@ rebase() {
     local name='' base_arg='' no_build=0 json=0
     local wt='' branch='' base_name='' base_ref='' tmux=''
     local out='' files='' running=0 issue='' subject='' artifact=''
+    local queued_pr='' qgh='' qslug='' qurl=''
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -851,6 +933,30 @@ rebase() {
     if [ "$running" = 0 ] && [ "$branch" = '?' ]; then
         die "rebase: cannot read the branch of $wt"
     fi
+    # A replay of a queued branch is the same break finish and land refuse
+    # (#478): the queue tests the head its entry names, so the new commits are
+    # a head nobody merges. rebase needs gh for this one question and nothing
+    # else, so a machine without gh, without a remote or without a PR answers
+    # `no` and replays as before.
+    if [ "$branch" != '?' ]; then
+        qgh=${GH_BIN:-gh}
+        if command -v "$qgh" >/dev/null 2>&1; then
+            qslug=$(repo_slug 2>/dev/null || true)
+            if [ -n "$qslug" ]; then
+                queued_pr=$(queue_pr "$qgh" "$qslug" "$branch" || true)
+                if [ -n "$queued_pr" ] &&
+                    queue_in "$qgh" "$qslug" "${queued_pr%%$'\t'*}"; then
+                    qurl=${queued_pr#*$'\t'}
+                    REBASE_RESULT=no
+                    REBASE_REASON=queued
+                    rebase_emit "$json" "$name" "$branch" "$base_name" ''
+                    [ "$json" = 1 ] || note "$(queue_hint "$qurl")"
+                    return 2
+                fi
+            fi
+        fi
+    fi
+
     # The base is only needed to start a replay; a stopped one already knows
     # the commit list it is walking.
     if [ "$running" = 0 ] && [ -z "$base_ref" ]; then
@@ -1142,6 +1248,7 @@ land() {
     local title='' draft='' merge_state='' out='' rc=0 run_state=''
     local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
+    local queue='' line='' qstate='' qin='' qpos='' qentry=''
     local -a rebase_args=()
 
     while [ $# -gt 0 ]; do
@@ -1237,9 +1344,121 @@ land() {
     [ -z "$base_arg" ] || rebase_args=(--base "$base_arg")
     fetch_base=${base_arg#origin/}
     [ -n "$fetch_base" ] || fetch_base=$(finish_base_name "$wt")
+    # A PR already in the queue is refused by name before anything is pushed:
+    # the entry tests the head it names, so a replay here would leave it
+    # validating history nobody merges (ADR 0003, #478).
+    if queue_in "$gh" "$slug" "$pr"; then
+        land_stop no queued "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "$(queue_hint "$LAND_URL")"
+        return 2
+    fi
+
+    # A base covered by a merge queue changes what land does, not only what it
+    # refuses: the queue is what resolves "behind", so a replay and a
+    # force-push are the break there and the enqueue is the work. The base's
+    # own rules answer which story this run is.
+    queue=$(queue_required "$gh" "$slug" "$fetch_base")
+
     max_attempts=$((retries + 1))
     while :; do
         attempt=$((attempt + 1))
+
+        # The queue path, run once: ready a draft, enqueue, then wait for the
+        # queue. Everything the replay path does before its merge -- fetch,
+        # rebase, force-push -- is exactly what breaks an entry, so none of it
+        # runs here.
+        if [ "$queue" = yes ]; then
+            land_pr_view "$gh" "$slug" "$pr"
+            IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
+            if [ -z "$title" ]; then
+                land_stop no pr-view "$name" "$branch" "$json"
+                [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
+                return 2
+            fi
+            if [ "$draft" = true ]; then
+                if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
+                    [ -z "$out" ] || printf '%s\n' "$out" >&2
+                    land_stop no draft "$name" "$branch" "$json"
+                    [ "$json" = 1 ] ||
+                        note "hint=ready the PR by hand: $LAND_URL"
+                    return 2
+                fi
+            fi
+            issue=$(worktree_issue "$wt")
+            if [ -z "$issue" ]; then
+                issue=${branch##*/}
+                is_num "$issue" || issue=''
+            fi
+            if [ -z "$issue" ]; then
+                land_stop no no-issue "$name" "$branch" "$json"
+                [ "$json" = 1 ] ||
+                    note "hint=the brief and the branch name carry no issue number"
+                return 2
+            fi
+            LAND_ISSUE=$issue
+            subject=$title
+            case "$subject" in
+                *"(#$issue)"*) ;;
+                *) subject="$subject (#$issue)" ;;
+            esac
+            subject="$subject (#$pr)"
+            if ! out=$("$gh" pr merge "$pr" -R "$slug" --squash \
+                --delete-branch=false --subject "$subject" 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                land_stop no merge "$name" "$branch" "$json"
+                [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
+                return 2
+            fi
+            # Enqueued. The merge happens when the queue reaches the entry, so
+            # waiting is the whole of the job; an entry the queue puts back is
+            # its verdict on the checks or a conflict, named rather than
+            # retried.
+            deadline=$(( $(date +%s) + wait_s ))
+            reason=''
+            while :; do
+                line=$(queue_answer "$gh" "$slug" "$pr" || true)
+                IFS=$'\t' read -r qstate qin qpos qentry <<<"$line"
+                if [ -z "$qstate" ]; then
+                    # gh answered nothing: the entry is unread, not gone, so it
+                    # is polled like a pending count and named only once the
+                    # --wait deadline is reached.
+                    if [ "$(date +%s)" -ge "$deadline" ]; then
+                        reason=queue-timeout
+                        break
+                    fi
+                    sleep "$poll"
+                    continue
+                fi
+                if [ "$qstate" = MERGED ]; then
+                    break
+                fi
+                if [ "$qin" != true ]; then
+                    reason=queue
+                    break
+                fi
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                    reason=queue-timeout
+                    break
+                fi
+                sleep "$poll"
+            done
+            case "$reason" in
+                '')
+                    break
+                    ;;
+                queue)
+                    land_stop no queue "$name" "$branch" "$json"
+                    [ "$json" = 1 ] ||
+                        note "hint=the merge queue put the entry back; read its verdict on $LAND_URL"
+                    return 2
+                    ;;
+                *)
+                    land_stop no queue-timeout "$name" "$branch" "$json"
+                    [ "$json" = 1 ] || note "$(queue_hint "$LAND_URL")"
+                    return 2
+                    ;;
+            esac
+        fi
 
         # A retry has to see the base that moved. rebase merges the ref it
         # finds and never fetches, so a stale origin/BASE would replay onto

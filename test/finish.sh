@@ -95,6 +95,8 @@ Issue: https://github.com/owner/repo/issues/178
 TASK
     fake_clear
     : >"$FAKE_GH_PR_LIST"
+    : >"$FAKE_GH_QUEUE"
+    : >"$FAKE_GH_RULES"
     : >"$GH_LOG"
 }
 
@@ -579,6 +581,48 @@ rebase_run no-such-worktree
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" 'no worktree at'
 
+# ---- finish: a branch whose PR is in the merge queue is refused (#478) ----
+
+# ADR 0003 has main taking a queue, and a queue tests the head its entry names:
+# a push here would leave the entry validating history nobody merges. The
+# refusal names the queue rather than the generic `pr-exists`, because the way
+# out is a click on the PR page and gh cannot dequeue.
+finish_setup
+finish_dirty
+printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
+printf 'OPEN\ttrue\t1\tQUEUED\n' >"$FAKE_GH_QUEUE"
+finish_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'finish=no reason=queued'
+check contains "$out" 'pr=7'
+check contains "$(cat "$finish_err")" 'gh cannot dequeue'
+check test -z "$(git --git-dir="$finish_remote" rev-parse --verify --quiet \
+    refs/heads/feat/178-finish 2>/dev/null || true)"
+
+# The same branch with a PR nobody queued is still the plain refusal.
+finish_setup
+finish_dirty
+printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
+finish_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'finish=no reason=pr-exists'
+
+# ---- rebase: a queued branch is not replayed (#478) ----
+
+# A replay of a branch whose PR is in the queue is the same break finish and
+# land refuse by another name: the queue is testing that head.
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
+printf 'OPEN\ttrue\t1\tQUEUED\n' >"$FAKE_GH_QUEUE"
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no reason=queued'
+check contains "$(cat "$finish_err")" 'gh cannot dequeue'
+# Still the branch's own commit and no replay onto main.
+check test "$(git -C "$finish_wt" rev-list --count origin/main..HEAD)" -eq 1
+
 # ---- land: stop, rebase, push, wait, merge, rebuild the root, close (#341) ----
 
 land_run() {
@@ -635,6 +679,38 @@ SH
     export FAKE_GH_CHECKS_LEFT="$TMP/land-gh-left"
     printf '%s\n' "$n" >"$FAKE_GH_CHECKS_LEFT"
     GH_BIN="$TMP/land-gh"
+}
+
+land_queue_frames() {
+    # land_queue_frames LINES... -> $GH_BIN answers each `api graphql` with the
+    # next line, the last repeating, so an entry that is accepted, sits and
+    # then merges is a poll count instead of a sleep race (#478). The calls
+    # made are counted in $TMP/queue-frames/calls. Every other call is the
+    # suite's stub.
+    local i=0 line
+    rm -rf "$TMP/queue-frames"
+    mkdir -p "$TMP/queue-frames"
+    for line in "$@"; do
+        i=$((i + 1))
+        printf '%s\n' "$line" >"$TMP/queue-frames/$i"
+    done
+    printf '0\n' >"$TMP/queue-frames/calls"
+    cat >"$TMP/land-gh-queue" <<SH
+#!/usr/bin/env bash
+real=\${FAKE_GH_REAL:?}
+if [ "\${1:-}" = api ] && [ "\${2:-}" = graphql ]; then
+    n=\$((\$(cat "$TMP/queue-frames/calls" 2>/dev/null || printf 0) + 1))
+    printf '%s\\n' "\$n" >"$TMP/queue-frames/calls"
+    last=\$(ls "$TMP/queue-frames" | grep -c '^[0-9]')
+    [ "\$n" -le "\$last" ] || n=\$last
+    cat "$TMP/queue-frames/\$n"
+    exit 0
+fi
+exec "\$real" "\$@"
+SH
+    chmod +x "$TMP/land-gh-queue"
+    export FAKE_GH_REAL="$TMP/gh-bin/gh"
+    GH_BIN="$TMP/land-gh-queue"
 }
 
 land_push_log() {
@@ -698,6 +774,66 @@ check grep -q -- 'issue close 178 .*--reason completed' "$GH_LOG"
 check test "$(git --git-dir="$finish_remote" rev-parse refs/heads/feat/178-finish)" = \
     "$(git -C "$finish_wt" rev-parse HEAD)"
 check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+
+# ---- land: a PR in the merge queue is refused, not replayed (#478) ----
+
+# The entry tests the head it names, so a rebase and a force-push would leave
+# it validating history nobody merges. gh cannot dequeue, so the refusal names
+# the page rather than leaving an agent to retry.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+printf 'OPEN\ttrue\t2\tQUEUED\n' >"$FAKE_GH_QUEUE"
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=queued'
+check contains "$out" 'pr=7'
+check contains "$(cat "$finish_err")" 'gh cannot dequeue'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+check test ! -s "$TMP/land-pushes"
+
+# ---- land: a queued base enqueues and waits instead of replaying (#478) ----
+
+# With a merge queue on the base the queue is what resolves "behind", so the
+# replay, the force-push and the `behind` retry are gone: land readies a draft,
+# enqueues with `gh pr merge` and waits for the entry to merge. The three
+# frames are the guard's answer (not queued), the queue taking the entry, and
+# the queue merging it.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+printf 'merge_queue\n' >"$FAKE_GH_RULES"
+land_queue_frames 'OPEN\tfalse\t0\t-' 'OPEN\ttrue\t1\tMERGEABLE' \
+    'MERGED\tfalse\t0\t-'
+export FREEBUFF_LAND_POLL=0
+land_run t178-finish --wait 30
+unset FREEBUFF_LAND_POLL
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'issue=178'
+check grep -q -- 'pr merge 7 .*--squash --delete-branch=false --subject feat: branch work (#178) (#7)' "$GH_LOG"
+check grep -q -- 'issue close 178 .*--reason completed' "$GH_LOG"
+check test "$(cat "$TMP/queue-frames/calls")" -eq 3
+# Nothing was pushed: the head the queue tested is the branch's own.
+check test ! -s "$TMP/land-pushes"
+
+# ---- land: an entry the queue puts back is named, not retried (#478) ----
+
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'merge_queue\n' >"$FAKE_GH_RULES"
+land_queue_frames 'OPEN\tfalse\t0\t-' 'OPEN\ttrue\t1\tMERGEABLE' \
+    'OPEN\tfalse\t0\t-'
+export FREEBUFF_LAND_POLL=0
+land_run t178-finish --wait 30
+unset FREEBUFF_LAND_POLL
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=queue'
+check contains "$(cat "$finish_err")" 'put the entry back'
+check test "$(grep -c 'rebase=retry' "$finish_err" || true)" -eq 0
 
 # ---- land: pending checks are waited out, then refused as checks-pending ----
 
