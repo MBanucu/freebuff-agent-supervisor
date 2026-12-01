@@ -1204,7 +1204,7 @@ sessions() {
             # The ledger reading, with its age and source; a live pane
             # upgrades it in phase 4 (#443).
             if sessions_hours "$name" '' "$now"; then
-                hours=$(hours_read_cell)
+                hours_read_cell_into hours
             else
                 hours=-
             fi
@@ -1276,7 +1276,7 @@ sessions() {
             # its age and the source it came from (#393). Phase 2 has no pane
             # to read, so it reports the ledger and phase 4 upgrades the row.
             if sessions_hours "$name" '' "$now"; then
-                hours=$(hours_read_cell)
+                hours_read_cell_into hours
             else
                 hours=-
             fi
@@ -1639,7 +1639,7 @@ sessions() {
             # reading is (#108).
             pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
             if sessions_hours "$name" "$pane" "$now"; then
-                hours=$(hours_read_cell)
+                hours_read_cell_into hours
             else
                 hours=-
             fi
