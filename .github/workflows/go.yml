@@ -1,10 +1,12 @@
 name: go
 
-# The #354 spike's own job: build the hybrid fbgo and run the whole deviceless
-# suite against it through the FB_TOOL override (#352). Every command it does
-# not implement execs the bash artifact, so a dispatch difference shows up as a
-# normal area failure. This job is a measurement, not a gate: the ruleset
-# requires `deviceless`, which still runs the artifact itself.
+# The #354 spike's own job: build the hybrid fbgo and run the deviceless suite
+# against it through the FB_TOOL override (#352). Every command it does not
+# implement execs the bash artifact, so a dispatch difference shows up as a
+# normal area failure. A pull request keeps the whole set when its diff touches
+# that dispatch surface and runs the areas it touches otherwise (#461). This
+# job is a measurement, not a gate: the ruleset requires `deviceless` and `gui`,
+# and neither runs fbgo.
 on:
   push:
     branches: [main]
@@ -58,9 +60,34 @@ jobs:
       - name: Cross-compile the arm64 binary
         run: ./go/build.sh --arm64 --out "$RUNNER_TEMP/fbgo-arm64"
 
-      # The whole suite, not --changed: a delegated command that reads a
-      # different argv than the artifact would show up in any area, so the
-      # spike runs the full set the issue asks for.
+      # The whole set is the dispatch-surface measurement: fbgo implements two
+      # commands and execs the artifact for every other one, so a diff in `go/`,
+      # `src/`, the artifact or `build.sh` can change which argv reaches the
+      # artifact and would show up in any area. Those four paths keep the full
+      # run, and they need it said here: `--changed` maps `go/` to no area at
+      # all, so a delegation change would otherwise run nothing.
+      #
+      # A diff that touches none of them cannot change what fbgo delegates, so
+      # the areas it touches are the whole question (#461): a docs-only PR paid
+      # 3m11s for ~4,000 checks to re-answer a dispatch that had not moved, and
+      # this job was the tail of every refresh. A push to main and a manual run
+      # still check every area, the way `deviceless` does, because an area-only
+      # run does not prove the areas it did not run.
       - name: Run the deviceless suite against fbgo
         run: |
-          FB_TOOL="$PWD/go/fbgo" ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
+          if [ -z "${GITHUB_BASE_REF:-}" ]; then
+            FB_TOOL="$PWD/go/fbgo" ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
+            exit 0
+          fi
+          base="origin/$GITHUB_BASE_REF"
+          git fetch --no-tags origin \
+            "+refs/heads/$GITHUB_BASE_REF:refs/remotes/$base"
+          if git diff --quiet "$base...HEAD" -- \
+              go/ src/ spawn-freebuff-agent build.sh; then
+            # `shared` (test/lib.sh, testdata/, gui/, CI itself) still expands
+            # to both suites inside the runner, exactly as `deviceless` sees it.
+            FB_TOOL="$PWD/go/fbgo" ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 \
+              --changed "$base"
+          else
+            FB_TOOL="$PWD/go/fbgo" ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
+          fi

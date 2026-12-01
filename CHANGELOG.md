@@ -376,6 +376,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `go-port` job runs the whole deviceless suite against `fbgo` only when a
+  pull request's diff touches `go/`, `src/`, the artifact or `build.sh`; any
+  other diff runs the areas it touches, as `deviceless` does (#461). Those four
+  paths are the surface fbgo delegates on, and `--changed` maps `go/` to no
+  area at all, so they keep the full run; a docs-only pull request used to
+  spend 3m11s on ~4,000 checks whose answer could not move, and `go-port` was
+  the last job every refresh waited on. A push to `main` and a manual run still
+  check every area.
+
 - The dashboard's index is decided in
   [`docs/adr/0002-dashboard-index.md`](docs/adr/0002-dashboard-index.md) (#445):
   the process that serves the page owns the file-only half of a row
