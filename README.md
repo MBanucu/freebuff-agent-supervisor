@@ -182,6 +182,21 @@ leave the second pane drawn but in canonical mode; a session that already
 submitted its brief delays nothing. `FREEBUFF_START_JITTER` overrides the bound
 (`0` disables the wait).
 
+Jitter spreads the keystrokes of one launch; `--launch-gap N` spaces the
+launches themselves, because a supervisor that launches a wave one issue at a
+time has nothing else between it and the same detector. The time of every
+*proven* launch is written to `.supervisor-launch` in the repository root, and
+`start`, `resume`, `reuse`, `send` and `pool assign` refuse a call that lands
+within `N` seconds (default 600) of it, before tmux and before a keystroke:
+`launch=no reason=launch-gap age=42s gap=600s next=2026-12-01T10:07:00Z`. The
+worktree is kept and nothing is typed. Only a proven send moves the clock, so a
+launch that was refused, timed out before the brief or ran `--no-start` does
+not; a strike or a new day's reset stands the gap down, so the first launch
+after one is never penalised twice. `--force` goes through, `--launch-gap 0`
+turns the spacing off, and `FREEBUFF_LAUNCH_GAP` sets the default. `sessions`
+prints the same line while the gap stands and `status` names it as
+`launch_gap=Ns` on a row with no session.
+
 `--keep-warm` keeps a finished session alive until the paid hour it bought
 ends, instead of letting the run be stopped at once. The hold is opt-in and off
 by default: an idle warm session keeps its vendor slot and its hour keeps
@@ -1559,7 +1574,10 @@ accident and does not make automation permissible. A refusal that names
 `strike N today` is the account's and stops the day's next send on every
 path that types a brief -- `start` and its `--slot`/`--reuse` forms,
 `pool assign`, `reuse`, `resume` and `send` -- until the reset the refusal
-named; each takes `--force` to send anyway. See [vendor
+named; each takes `--force` to send anyway. Between one launch and the next,
+`--launch-gap` (default 600s) is the spacing a wave keeps, so a supervisor
+working a list of issues one at a time is not itself the burst the detector
+answers; a strike or a new day's reset stands that spacing down. See [vendor
 policy](docs/vendor-policy.md).
 
 ## Safety
@@ -1572,7 +1590,8 @@ policy](docs/vendor-policy.md).
   filed state issue) and `.state-monitor-ignore` (the fingerprints `--ignore-fp`
   silences), plus `.git/info/exclude` entries for `.worktrees/`, `.task.md`,
   `.agent-result`, `.supervisor.log`, `.supervisor-briefs.jsonl`,
-  `.supervisor-hours`, `.supervisor-models` (the day's observed queue/cost
+  `.supervisor-hours`, `.supervisor-launch` (the time of the last proven
+  launch, the wave's spacing), `.supervisor-models` (the day's observed queue/cost
   set), `.supervisor-transitions.jsonl` (one append-only line per transition
   with its evidence and attempt, rotated to `.supervisor-transitions.jsonl.1`),
   `.supervisor-record`, `session.cast`,

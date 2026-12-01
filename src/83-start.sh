@@ -12,6 +12,7 @@ start() {
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
+    local launch_gap=''
     local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     local claims_want='' claims_rc=0 claim_path
@@ -38,6 +39,7 @@ start() {
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --wake-lock) wake_lock=1; shift ;;
             --restart-tmux) restart_tmux=1; shift ;;
             --record) record_want=auto; shift ;;
@@ -108,6 +110,9 @@ start() {
         die "start: --idle-seconds and --poll require --auto-stop"
     fi
     is_num "$max_sessions" || die "start: --max-sessions must be a number"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "start: --launch-gap must be a number of seconds (0 disables the spacing)"
     case "$record_want" in
         auto|builtin|off) ;;
         *) die "start: --record must be auto, builtin or off" ;;
@@ -158,6 +163,7 @@ start() {
         [ "$dry" = 0 ] || pool_flags+=(--dry-run)
         [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
         [ "$force" = 0 ] || pool_flags+=(--force)
+        pool_flags+=(--launch-gap "$launch_gap")
         pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
         pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
         return 0
@@ -193,6 +199,7 @@ start() {
         [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
         [ "$force" = 0 ] || reuse_flags+=(--force)
+        reuse_flags+=(--launch-gap "$launch_gap")
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
     fi
@@ -205,6 +212,14 @@ start() {
     # --force forwarded; the ledger is the day's, not this worktree's, and
     # --force is the only way past it (#391).
     strike_gate start "$force"
+
+    # A wave launched one issue at a time is a burst (#401), so two launches
+    # inside --launch-gap refuse here, before a worktree is spent and before
+    # tmux. --no-start types nothing, so it is not a launch to space; the
+    # launch that follows it is.
+    if [ "$nostart" = 0 ]; then
+        launch_gate start "$launch_gap" "$force"
+    fi
 
     # A warm hold without a bound is allowed, but it is the case the budget
     # warns about: the session keeps a slot the next launch may need.
@@ -991,6 +1006,9 @@ start() {
     # Recorded only once the send is proven, so a launch that was swallowed
     # (text nobody saw) never blocks a deliberate retry with that text.
     brief_ledger_record "$brief_hash_value" "$name" "$branch"
+    # The proven launch is the only one that moves the wave's clock (#401): a
+    # refused, unproven or --no-start launch leaves the spacing where it was.
+    launch_record "$wt" "$name"
     # A proven turn on a model whose picker line said free is the observation
     # the next launch prefers. The refusal path above recorded the negative
     # observation; this is the positive one, and it never learns a priced model

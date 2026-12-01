@@ -295,6 +295,117 @@ strike_gate() {
     die "$command: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last send as scripted or automated use, so nothing was typed and the session was left alone; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to send anyway."
 }
 
+launch_gap_default() {
+    # launch_gap_default -> the gap a caller enforces when it was given no
+    # --launch-gap: LAUNCH_GAP, or FREEBUFF_LAUNCH_GAP when that is a number.
+    # The suites export it as 0, because an area drives a dozen launches in a
+    # row and the wave's spacing is the operator's problem, not the test's
+    # (#401).
+    if is_num "${FREEBUFF_LAUNCH_GAP:-}"; then
+        printf '%s' "$FREEBUFF_LAUNCH_GAP"
+    else
+        printf '%s' "$LAUNCH_GAP"
+    fi
+}
+
+launch_gap_read() {
+    # launch_gap_read GAP -> 0 while the last proven launch is younger than GAP
+    # seconds, with LAUNCH_GAP_WANT/AGE/SECS/AT/NEXT/NAME set, 1 otherwise. The
+    # record is the account's wave clock, not the worktree's, so any process
+    # launching in this repository reads the same one. Three things stand the
+    # gap down: a GAP of 0 (the operator turned the spacing off), a strike in
+    # force (the strike gate already refuses the day, and the launch after its
+    # reset must never be penalised twice), and a record from another UTC day
+    # (the daily reset the vendor names is the boundary). A read never writes
+    # (#232).
+    local gap=${1-} file="$ROOT/$LAUNCH_FILE" epoch at day now age
+    LAUNCH_GAP_WANT=''
+    LAUNCH_GAP_AGE=''
+    LAUNCH_GAP_SECS=''
+    LAUNCH_GAP_AT=''
+    LAUNCH_GAP_NEXT=''
+    LAUNCH_GAP_NAME=''
+    is_num "$gap" || gap=$(launch_gap_default)
+    [ "$gap" -gt 0 ] || return 1
+    [ -f "$file" ] || return 1
+    epoch=$(result_key "$file" epoch)
+    is_num "$epoch" || return 1
+    now=$(date +%s 2>/dev/null || printf '0')
+    is_num "$now" || return 1
+    age=$((now - epoch))
+    [ "$age" -ge 0 ] || return 1
+    if strike_read; then
+        return 1
+    fi
+    at=$(result_key "$file" at)
+    day=$(date -u '+%Y-%m-%d' 2>/dev/null || true)
+    if [ -n "$at" ] && [ -n "$day" ] && [ "${at%%T*}" != "$day" ]; then
+        return 1
+    fi
+    [ "$age" -lt "$gap" ] || return 1
+    LAUNCH_GAP_WANT=$gap
+    LAUNCH_GAP_AGE=$age
+    LAUNCH_GAP_SECS=$((gap - age))
+    LAUNCH_GAP_AT=${at:--}
+    LAUNCH_GAP_NEXT=$(hour_iso "$((epoch + gap))" 2>/dev/null || true)
+    [ -n "$LAUNCH_GAP_NEXT" ] || LAUNCH_GAP_NEXT='-'
+    LAUNCH_GAP_NAME=$(result_key "$file" name)
+    return 0
+}
+
+launch_gap_line() {
+    # launch_gap_line -> the one line a reader prints while the wave's spacing
+    # stands, from what the last launch_gap_read set. start's refusal, the
+    # `sessions` summary and the launches that refuse print the same words.
+    printf 'launch=no reason=launch-gap age=%ss gap=%ss next=%s' \
+        "$LAUNCH_GAP_AGE" "$LAUNCH_GAP_WANT" "$LAUNCH_GAP_NEXT"
+}
+
+launch_gap_note() {
+    # launch_gap_note [GAP] -> print launch_gap_line when the spacing stands and
+    # 1 when it does not, so `sessions` can say why the next launch will wait
+    # without failing its own read.
+    launch_gap_read "${1-}" || return 1
+    printf '%s\n' "$(launch_gap_line)"
+    return 0
+}
+
+launch_gate() {
+    # launch_gate COMMAND GAP FORCE -> refuse a launch that would land inside
+    # the wave's spacing, before tmux and before a key, unless FORCE is 1. The
+    # vendor answers a burst with a strike, so the gap is checked in the one
+    # place every send path calls instead of being left to the supervisor's
+    # patience (#401). A launch that passes does not record itself: the proven
+    # send does, so a refused, unproven or --no-start launch never moves the
+    # clock.
+    local command=${1:-spawn-freebuff-agent} gap=${2:-} force=${3:-0}
+    is_num "$gap" || gap=$(launch_gap_default)
+    [ "$force" = 0 ] || return 0
+    launch_gap_read "$gap" || return 0
+    printf '%s\n' "$(launch_gap_line)"
+    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force."
+}
+
+launch_record() {
+    # launch_record WORKTREE NAME -> write the proven launch's time to the root
+    # ledger, so the next launch from any process reads it (#401). Only the
+    # proven send calls this: a launch that was refused, timed out before the
+    # brief or ran --no-start leaves the clock where it was. The write is
+    # best-effort, so a read-only root never fails a launch that already
+    # succeeded.
+    local wt=${1-} name=${2-} now at
+    now=$(date +%s 2>/dev/null || printf '0')
+    is_num "$now" || return 1
+    at=$(hour_iso "$now" 2>/dev/null || true)
+    printf 'at=%s\nepoch=%s\nname=%s\n' "${at:--}" "$now" "$name" \
+        >"$ROOT/$LAUNCH_FILE" 2>/dev/null || return 0
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+        printf 'launch=proven at=%s name=%s\n' "${at:--}" "$name" \
+            >>"$wt/.supervisor.log" 2>/dev/null || true
+    fi
+    return 0
+}
+
 refusal_is_hours() {
     # refusal_is_hours SENTENCE -> 0 for the hours overlay, which is a refusal
     # with its own next step instead of the concurrent-session one.

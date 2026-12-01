@@ -149,6 +149,7 @@ pool_assign() {
     local slot='' issue='' branch='' base=main pr_base='' name=''
     local prompt_text='' seal=refuse submit_timeout="$SUBMIT_TIMEOUT"
     local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0 force=0
+    local launch_gap=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -166,6 +167,7 @@ pool_assign() {
             --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
             --force) force=1; shift ;;
+            --launch-gap) launch_gap=${2:-}; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             -*) die "pool assign: unsupported argument: $1" ;;
             *)
@@ -199,11 +201,17 @@ pool_assign() {
         die "pool assign: --submit-timeout must be at least 1 second"
     is_duration "$poll" ||
         die "pool assign: --poll must be a positive number of seconds"
+    [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
+    is_num "$launch_gap" ||
+        die "pool assign: --launch-gap must be a number of seconds (0 disables the spacing)"
 
     # An assignment types `/new <brief>`, so it is the day's gate, not this
     # slot's: refused before the seal, the checkout or a key, the first
     # refusal ends a batch loop instead of taking the next slot (#391).
     strike_gate 'pool assign' "$force"
+    # An assignment sends a brief, so the wave's spacing covers it too: the
+    # first refusal stops a batch instead of taking the next slot (#401).
+    launch_gate 'pool assign' "$launch_gap" "$force"
 
     branch=${branch:-"issue/$issue"}
     name=${name:-"issue-$issue"}
@@ -492,6 +500,8 @@ pool_assign() {
     fi
 
     brief_ledger_record "$brief_hash_value" "$slot" "$branch"
+    # The proven assignment moves the wave's clock, like every proven send.
+    launch_record "$wt" "$slot"
     if [ "$live" = 1 ] && [ "$HOUR_STATE" != active ]; then
         hour_record "$wt" || true
     fi

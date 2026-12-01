@@ -150,6 +150,22 @@ REFUSAL_FILE='.refusal'
 # the root records it and the next launch is refused from it (#388).
 STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
+# A wave launched one issue at a time is the burst the vendor's automated-use
+# detector has answered, so the time of the last *proven* launch is recorded
+# in the root beside the strike ledger and the next launch reads it (#401).
+# The gap is the account's, not the worktree's: every process launching in
+# this repository sees the same record, only a proven send moves it, and
+# --launch-gap 0 (or FREEBUFF_LAUNCH_GAP=0) turns the spacing off.
+LAUNCH_FILE='.supervisor-launch'
+LAUNCH_GAP=600
+# Set by launch_gap_read: the gap being enforced, and the age, remaining
+# seconds, stamp and name of the record it read.
+LAUNCH_GAP_WANT=''
+LAUNCH_GAP_AGE=''
+LAUNCH_GAP_SECS=''
+LAUNCH_GAP_AT=''
+LAUNCH_GAP_NEXT=''
+LAUNCH_GAP_NAME=''
 # The account's answer is an hours observation too, and this ledger is "every
 # observation, one line each", so it is recorded here as well — throttled,
 # because reading the account is a network call and a polling caller must not
@@ -452,6 +468,16 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          batch is not fed into the same detector (#388,
                          #391). --slot and --reuse forward it to the command
                          they delegate to.
+      --launch-gap N     refuse a launch that lands within N seconds of the
+                         last proven one (default: 600). A wave launched one
+                         issue at a time is a burst the vendor's
+                         automated-use detector answers with a strike, so the
+                         refusal is `launch=no reason=launch-gap
+                         age=42s gap=600s next=...` before tmux, with the
+                         worktree kept and no key typed. Only a proven send
+                         moves the clock, a strike or a new day's reset
+                         stands it down, and 0 disables the spacing.
+                         FREEBUFF_LAUNCH_GAP sets the default (#401).
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
@@ -559,6 +585,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
                                  [--assume-hour] [--max-sessions N]
+                                 [--launch-gap N]
       Relaunch Freebuff in the worktree that is already there, on the branch
       it is already on: no new worktree, no new branch, and .supervisor.log
       is kept and appended to. It is the way back into a run the vendor let
@@ -584,6 +611,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --assume-hour      allow a resume when no paid-hour window is known
       --force            resume even though a vendor strike is recorded for
                          today: the day's gate, the same one start reads
+      --launch-gap N     refuse a resume that lands within N seconds of the
+                         last proven launch, as start does (default: 600; 0
+                         disables the spacing) (#401)
       --max-sessions N   jitter the send when N > 1, like start
       --ready-timeout N  as start (default: 120)
       --ready-poll N     as start (default: 0.5)
@@ -990,7 +1020,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
   spawn-freebuff-agent send NAME TEXT
   spawn-freebuff-agent send NAME -- TEXT
   spawn-freebuff-agent send NAME --file PATH|--stdin
-                                 [--submit-timeout N] [--poll N] [--json]
+                                 [--submit-timeout N] [--poll N]
+                                 [--launch-gap N] [--json]
       Send a follow-up message to a running agent. `send NAME -- TEXT` passes
       text that starts with a dash; --file and --stdin carry a long or
       multi-line instruction, typed literally and submitted with one Enter.
@@ -1018,6 +1049,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           it, and at most 2 switches are spent per session.
       --force             send even though a vendor strike is recorded for
                           today: the day's gate, before any key is typed
+      --launch-gap N      refuse a send that lands within N seconds of the
+                          last proven launch, as start does (default: 600; 0
+                          disables the spacing) (#401)
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent send NAME --model TARGET TEXT
@@ -1052,7 +1086,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                                  [--allow-issue-change] [--new-hour]
                                  [--assume-hour] [--submit-timeout N]
                                  [--poll N] [--queue-wait N]
-                                 [--max-sessions N] [--no-gh] [--json]
+                                 [--max-sessions N] [--launch-gap N]
+                                 [--no-gh] [--json]
       Send `/new <brief>` into a live session so the next task uses the paid
       hour the session already bought, without a new worktree, branch or
       admission. It refuses a working or unknown pane (that is send's job),
@@ -1079,6 +1114,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           treating the hour as open
       --force             reuse even though a vendor strike is recorded for
                           today: the day's gate, before any key is typed
+      --launch-gap N      refuse a reuse that lands within N seconds of the
+                          last proven launch, as start does (default: 600; 0
+                          disables the spacing) (#401)
       --submit-timeout N  seconds after the Enter to see the turn begin or
                           the chat title change (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
@@ -1325,6 +1363,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                                          [--name TASK] [--seal=MODE]
                                          [--prompt TEXT] [--submit-timeout N]
                                          [--poll N] [--max-sessions N]
+                                         [--launch-gap N]
                                          [--no-gh] [--dry-run] [--json]
       Give SLOT the next task without moving its live TUI: finish-gate the
       pane (a working slot or an overlay is refused, no key is typed), seal
@@ -1342,6 +1381,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --force     assign even though a vendor strike is recorded for today.
                   The gate is the account's day, not this slot, so the first
                   refusal stops a batch instead of taking the next slot
+      --launch-gap N
+                  refuse an assignment that lands within N seconds of the
+                  last proven launch, as start does (default: 600; 0 disables
+                  the spacing) (#401)
       --branch B  branch for the new task (default: issue/N)
       --name T    task/review name (default: issue-N)
       --base REF  ref a new branch is cut from (default: main)

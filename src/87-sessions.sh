@@ -1662,5 +1662,8 @@ sessions() {
                 "$name" "$task_row" "${SESS_GEN[$name]:-1}" \
                 "$(warm_marked "$wt" && printf yes || printf no)"
         done
+        # The wave's spacing is why the next launch would wait, so the hint
+        # sits beside the table an operator reads before starting one (#401).
+        launch_gap_note || true
     fi
 }

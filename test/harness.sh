@@ -28,6 +28,12 @@ WT="$REPO/.worktrees/test-999"
 # fixture chat directory is one mkdir away.
 export FREEBUFF_CONFIG_DIR="$TMP/freebuff-config"
 mkdir -p "$FREEBUFF_CONFIG_DIR"
+# The launch-gap guard (#401) spaces two proven launches by --launch-gap (600s
+# by default). An area drives a dozen launches in a row and none of them is a
+# wave, so the suite turns the spacing off once here; test/launch-gap.sh
+# unsets it to prove the default, the refusal and the override.
+FREEBUFF_LAUNCH_GAP=0
+export FREEBUFF_LAUNCH_GAP
 
 _cleanup() {
     local rc=$?
@@ -217,9 +223,9 @@ suite_lock_release() {
 # each area in a process of its own, each with its own $TMP and temp repo, and
 # --areas runs one area on its own the same way (#200, #222).
 SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
-    released tail brief-refusals readiness-submission wait-actions hours
-    model-choice monitor reuse record replay export finish pool suite-lock
-    runner-areas send-model queue recovery wait completion)
+    released tail brief-refusals launch-gap readiness-submission wait-actions
+    hours model-choice monitor reuse record replay export finish pool
+    suite-lock runner-areas send-model queue recovery wait completion)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -241,7 +247,7 @@ suite_area_src() {
         20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
         30-preflight.sh) printf 'cli-json\n' ;;
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;
-        50-refusal.sh) printf 'brief-refusals hours model-choice\n' ;;
+        50-refusal.sh) printf 'brief-refusals hours model-choice launch-gap\n' ;;
         60-json.sh) printf 'cli-json snapshot-gui wait-actions\n' ;;
         70-evidence.sh) printf 'state-evidence queue recovery\n' ;;
         75-brief.sh) printf 'readiness-submission brief-refusals\n' ;;
@@ -250,17 +256,17 @@ suite_area_src() {
         80-mirror.sh) printf 'snapshot-gui\n' ;;
         81-cast.sh) printf 'record replay\n' ;;
         82-claims.sh) printf 'lifecycle-sessions readiness-submission\n' ;;
-        83-start.sh) printf 'lifecycle-sessions readiness-submission model-choice\n' ;;
-        84-resume.sh) printf 'lifecycle-sessions\n' ;;
-        85-status.sh) printf 'cli-json state-evidence lifecycle-sessions model-choice replay\n' ;;
+        83-start.sh) printf 'launch-gap lifecycle-sessions readiness-submission model-choice\n' ;;
+        84-resume.sh) printf 'launch-gap lifecycle-sessions\n' ;;
+        85-status.sh) printf 'cli-json state-evidence lifecycle-sessions model-choice replay launch-gap\n' ;;
         86-list.sh) printf 'cli-json state-evidence lifecycle-sessions\n' ;;
-        87-sessions.sh) printf 'state-evidence lifecycle-sessions hours\n' ;;
+        87-sessions.sh) printf 'state-evidence lifecycle-sessions hours launch-gap\n' ;;
         88-hours.sh) printf 'hours model-choice\n' ;;
         89-models.sh) printf 'model-choice hours\n' ;;
         91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery wait\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
         93-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;
-        94-lifecycle.sh) printf 'reuse lifecycle-sessions send-model queue tail released recovery\n' ;;
+        94-lifecycle.sh) printf 'launch-gap reuse lifecycle-sessions send-model queue tail released recovery\n' ;;
         95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
         99-dispatch.sh) printf 'cli-json\n' ;;
