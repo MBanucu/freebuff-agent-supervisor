@@ -595,7 +595,7 @@ finish_run t178-finish
 check test "$rc" -eq 2
 check contains "$out" 'finish=no reason=queued'
 check contains "$out" 'pr=7'
-check contains "$(cat "$finish_err")" 'gh cannot dequeue'
+check contains "$out" 'gh cannot dequeue'
 check test -z "$(git --git-dir="$finish_remote" rev-parse --verify --quiet \
     refs/heads/feat/178-finish 2>/dev/null || true)"
 
@@ -619,7 +619,7 @@ printf 'OPEN\ttrue\t1\tQUEUED\n' >"$FAKE_GH_QUEUE"
 rebase_run t178-finish
 check test "$rc" -eq 2
 check contains "$out" 'rebase=no reason=queued'
-check contains "$(cat "$finish_err")" 'gh cannot dequeue'
+check contains "$out" 'gh cannot dequeue'
 # Still the branch's own commit and no replay onto main.
 check test "$(git -C "$finish_wt" rev-list --count origin/main..HEAD)" -eq 1
 
@@ -789,7 +789,7 @@ land_run t178-finish
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=queued'
 check contains "$out" 'pr=7'
-check contains "$(cat "$finish_err")" 'gh cannot dequeue'
+check contains "$out" 'gh cannot dequeue'
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 check test ! -s "$TMP/land-pushes"
 
@@ -805,8 +805,8 @@ rebase_branch_commit 'feat: branch work' feature.txt
 finish_main_moves
 land_push_log
 printf 'merge_queue\n' >"$FAKE_GH_RULES"
-land_queue_frames 'OPEN\tfalse\t0\t-' 'OPEN\ttrue\t1\tMERGEABLE' \
-    'MERGED\tfalse\t0\t-'
+land_queue_frames $'OPEN\tfalse\t0\t-' $'OPEN\ttrue\t1\tMERGEABLE' \
+    $'MERGED\tfalse\t0\t-'
 export FREEBUFF_LAND_POLL=0
 land_run t178-finish --wait 30
 unset FREEBUFF_LAND_POLL
@@ -825,14 +825,14 @@ land_setup
 rebase_branch_commit 'feat: branch work' feature.txt
 finish_main_moves
 printf 'merge_queue\n' >"$FAKE_GH_RULES"
-land_queue_frames 'OPEN\tfalse\t0\t-' 'OPEN\ttrue\t1\tMERGEABLE' \
-    'OPEN\tfalse\t0\t-'
+land_queue_frames $'OPEN\tfalse\t0\t-' $'OPEN\ttrue\t1\tMERGEABLE' \
+    $'OPEN\tfalse\t0\t-'
 export FREEBUFF_LAND_POLL=0
 land_run t178-finish --wait 30
 unset FREEBUFF_LAND_POLL
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=queue'
-check contains "$(cat "$finish_err")" 'put the entry back'
+check contains "$out" 'put the entry back'
 check test "$(grep -c 'rebase=retry' "$finish_err" || true)" -eq 0
 
 # ---- land: pending checks are waited out, then refused as checks-pending ----
