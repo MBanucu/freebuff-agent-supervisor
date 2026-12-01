@@ -92,6 +92,16 @@ jobs:
               tee "$RUNNER_TEMP/suite.log"
           fi
 
+      # The export area reads an undocumented vendor format (#38): the fixture
+      # under testdata/chat/ is what says a Freebuff upgrade moved a file, and
+      # `export --doctor`'s three exit codes (0 store fine, 5 store or layout
+      # missing, 7 layout changed) are what says which. It runs here on every
+      # change, not only when the diff names test/export.sh or src/90-export.sh,
+      # because a renamed vendor file breaks export without touching either.
+      # --no-wait: this job owns its runner, as the suite step does.
+      - name: Check export against the committed chat store
+        run: ./spawn-freebuff-agent-test.sh --no-wait --areas export
+
       # A missing shell is a skipped check, and a skipped check is not a pass:
       # the two lines this refuses are the only ones that mean the completion
       # area never ran its zsh or fish assertions (#372). An area-only run that

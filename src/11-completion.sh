@@ -123,6 +123,7 @@ flag|models|--free
 flag|models|--json
 flag|models|--source:source
 flag|export|--chat:default
+flag|export|--doctor
 flag|export|--latest
 flag|export|--all
 flag|export|--format:format
