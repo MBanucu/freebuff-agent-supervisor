@@ -430,6 +430,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rebase` never asks for an editor (#431): the environment has no `$EDITOR`,
+  so a hand `git rebase --continue` stopped at `nano` with `there was a problem
+  with the editor` even though the conflict was resolved, and left the replay
+  mid-flight — the state a dirty `git status` reports as uncommitted work.
+  Both the replay and the continue now run with `GIT_EDITOR=true`, and
+  `docs/development.md` and the brief name the same form for continuing by
+  hand.
+
 - `land` no longer stops a live session whose run is not over (#425):
   `tmux has-session` says the session is live, not that the agent finished,
   so landing a name mid-task killed the run and merged whatever the branch

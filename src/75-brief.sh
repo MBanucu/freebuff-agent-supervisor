@@ -41,6 +41,14 @@ of saturating the machine. Report exactly what was run, and where.
 - If you need the phone, do not reboot or lock it; read-only adb checks only.
 - If blocked, commit what works and open a draft PR explaining the blocker.
 
+## Conflicts
+
+If the branch conflicts with its base, resolve the files and \`git add\` them,
+then continue with \`GIT_EDITOR=true git rebase --continue\`: the environment
+has no \`\$EDITOR\`, so a bare \`git rebase --continue\` stops with "there was a
+problem with the editor" and looks like a failed commit. Running
+\`spawn-freebuff-agent rebase NAME\` again continues it without the editor.
+
 ## Finish
 
 Commit with a conventional message, push \`$branch\`, and open a PR against

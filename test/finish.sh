@@ -170,6 +170,18 @@ rebase_idle() {
     ! rebase_in_progress
 }
 
+rebase_editor_stub() {
+    # rebase_editor_stub PATH -> an $EDITOR that records the call and fails,
+    # so a rebase that reaches for one is caught instead of quietly using the
+    # developer's (#431).
+    cat >"$1" <<'SH'
+#!/usr/bin/env bash
+printf 'called\n' >>"${REBASE_EDITOR_LOG:?}"
+exit 1
+SH
+    chmod +x "$1"
+}
+
 # ---- a dirty worktree, no result file: commit, merge, rebuild, check, PR ----
 
 finish_setup
@@ -453,6 +465,35 @@ check contains "$(git -C "$finish_wt" show --name-only --pretty=format: HEAD)" '
 check contains "$(git -C "$finish_wt" show --name-only --pretty=format: HEAD)" 'spawn-freebuff-agent'
 check cmp -s "$finish_wt/gen.txt" "$finish_wt/part.sh"
 check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+
+# ---- rebase: neither the replay nor the continue reaches an editor (#431) ----
+
+# This environment has no $EDITOR, and the rewritten message needs no edit.
+# Both halves of the loop run with an editor that fails on the first prompt:
+# the replay stops on the conflict, and the continue after the resolution
+# still lands instead of stopping at `could not commit staged changes`.
+finish_setup
+printf 'branch side\n' >"$finish_wt/part.sh"
+git -C "$finish_wt" add part.sh
+git -C "$finish_wt" commit -qm 'fix: branch changes the source'
+rebase_main_moves_file part.sh 'main side'
+rebase_editor_stub "$TMP/rebase-editor"
+rebase_editor_log="$TMP/rebase-editor.log"
+rm -f "$rebase_editor_log"
+export EDITOR="$TMP/rebase-editor" GIT_EDITOR="$TMP/rebase-editor"
+export REBASE_EDITOR_LOG="$rebase_editor_log"
+rebase_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'reason=conflict'
+printf 'resolved\n' >"$finish_wt/part.sh"
+git -C "$finish_wt" add part.sh
+rebase_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'rebase=ok'
+# The failing stub was never asked, so no prompt could have stopped the run.
+check test ! -e "$rebase_editor_log"
+check rebase_idle
+unset EDITOR GIT_EDITOR REBASE_EDITOR_LOG
 
 # ---- rebase: a dirty path that is not the artifact is named, not overwritten ----
 
