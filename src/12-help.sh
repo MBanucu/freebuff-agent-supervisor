@@ -1299,9 +1299,11 @@ HELP
                           it, and at most 2 switches are spent per session.
       --force             send even though a vendor strike is recorded for
                           today: the day's gate, before any key is typed
-      --launch-gap N      refuse a send that lands within N seconds of the
-                          last proven launch, as start does (default: 600; 0
-                          disables the spacing) (#401)
+      --launch-gap N      the spacing a `send --resume` reads, as start does
+                          (default: 600; 0 disables it) (#401). A plain send
+                          to a live session is the steering channel and is
+                          never spaced: it creates no slot and spends no new
+                          hour (#412)
       --json              emit one JSON object instead of the key=value line
 HELP
             ;;

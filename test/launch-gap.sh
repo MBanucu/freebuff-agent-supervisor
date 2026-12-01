@@ -3,7 +3,9 @@
 # spaced, so a burst cannot reach the vendor's automated-use detector. Two
 # launches inside --launch-gap refuse before tmux, --force overrides the same
 # launch, only a proven send moves the clock, the record is read across
-# processes, and --launch-gap 0 disables the guard.
+# processes, and --launch-gap 0 disables the guard. A plain send to a live
+# session is the steering channel, not a launch, so the gap never refuses it
+# (#412); a start in the same window still does.
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -108,13 +110,36 @@ check test -e "$REPO/.worktrees/gap-prep"
 check test "$(launch_epoch)" = "$before"
 check test ! -s "$FAKE_DIR/sent"
 
-# ---- a send, a reuse, a resume and an assignment read the same clock ----
+# ---- a send to a live session steers it inside the gap ----
+# A follow-up creates no slot and spends no new hour, and it is the one way a
+# reviewer corrects a running agent, so the gap never freezes it (#412).
+fake_session gap-three "$IDLE_PANE"
+rm -f "$FAKE_DIR/pane_after_send"
+sent_epoch=$(launch_epoch)
+if "$TOOL" --root "$REPO" send gap-three \
+    'CI failed on your own fixture at line 492' >"$TMP/start.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'send=fb-gap-three sent=yes'
+check contains "$(cat "$TMP/start.out")" 'proof=turn-began'
+check grep -qF 'CI failed on your own fixture at line 492' "$FAKE_DIR/sent"
+# It is not a launch, so it neither reads the clock nor moves it: the reviewer
+# who steers a running agent can still launch the next one.
+check test "$(launch_epoch)" = "$sent_epoch"
+# The same window still spaces the launches: the gap is the wave's, not the
+# conversation's.
 : >"$FAKE_DIR/sent"
-if "$TOOL" --root "$REPO" send gap-three 'gap follow-up' \
-    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+if launch_brief gap-nine 1112 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'launch=no reason=launch-gap'
+check contains "$(cat "$TMP/start.out")" '--force'
 check test ! -s "$FAKE_DIR/sent"
+check test ! -e "$REPO/.worktrees/gap-nine"
+
+# ---- a reuse, a resume and an assignment still read the same clock ----
 
 : >"$FAKE_DIR/sent"
 if "$TOOL" --root "$REPO" reuse gap-three >"$TMP/start.out" 2>&1; then

@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resume`, `reuse`, `send` and `pool assign` refuse a call that lands within
   N seconds (default 600) of it with
   `launch=no reason=launch-gap age=42s gap=600s next=...`, before tmux and
-  before any key, keeping the worktree. Only a proven send moves the clock; a
+  before any key, keeping the worktree. Only a proven launch moves the clock; a
   strike or a new day's reset stands the gap down; `--force` overrides it,
   `--launch-gap 0` (or `FREEBUFF_LAUNCH_GAP=0`) disables it, and `sessions`
   and `status` name the remaining wait.
@@ -342,6 +342,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--help` say the same (#287).
 
 ### Fixed
+
+- A follow-up to a live session is no longer refused by the launch gap
+  (#412): `send` to a running agent creates no slot and spends no new hour, so
+  the spacing that keeps a wave of launches from reaching the vendor's
+  automated-use detector never freezes the one channel a reviewer has to steer
+  it. Such a send neither reads the clock nor moves it. `start`, `resume`,
+  `reuse` and `pool assign` keep the gap, and the refusal names `--force` as
+  the escape.
 
 - A stale tmux server is named instead of `reason=no-session` (#396): a server
   that outlived a filesystem drop is alive and still lists its sessions, and

@@ -186,16 +186,20 @@ Jitter spreads the keystrokes of one launch; `--launch-gap N` spaces the
 launches themselves, because a supervisor that launches a wave one issue at a
 time has nothing else between it and the same detector. The time of every
 *proven* launch is written to `.supervisor-launch` in the repository root, and
-`start`, `resume`, `reuse`, `send` and `pool assign` refuse a call that lands
+`start`, `resume`, `reuse` and `pool assign` refuse a call that lands
 within `N` seconds (default 600) of it, before tmux and before a keystroke:
 `launch=no reason=launch-gap age=42s gap=600s next=2026-12-01T10:07:00Z`. The
-worktree is kept and nothing is typed. Only a proven send moves the clock, so a
-launch that was refused, timed out before the brief or ran `--no-start` does
-not; a strike or a new day's reset stands the gap down, so the first launch
-after one is never penalised twice. `--force` goes through, `--launch-gap 0`
-turns the spacing off, and `FREEBUFF_LAUNCH_GAP` sets the default. `sessions`
-prints the same line while the gap stands and `status` names it as
-`launch_gap=Ns` on a row with no session.
+worktree is kept and nothing is typed. Only a proven launch moves the clock,
+so a launch that was refused, timed out before the brief or ran `--no-start`
+does not; a strike or a new day's reset stands the gap down, so the first
+launch after one is never penalised twice. `--force` goes through,
+`--launch-gap 0` turns the spacing off, and `FREEBUFF_LAUNCH_GAP` sets the
+default. A plain `send` to a live session is not spaced: it creates no slot
+and spends no new hour, and it is the normal way a reviewer steers a running
+agent, so the gap neither refuses it nor moves its clock (#412); `send
+--resume`, which begins a new turn, does both. `sessions` prints the same line
+while the gap stands and `status` names it as `launch_gap=Ns` on a row with no
+session.
 
 `--keep-warm` keeps a finished session alive until the paid hour it bought
 ends, instead of letting the run be stopped at once. The hold is opt-in and off

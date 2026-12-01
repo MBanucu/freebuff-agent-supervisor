@@ -34,7 +34,7 @@ starts a real agent.
 | `test/released.sh` | Area: the released-session overlay as `released`, `watch --retry-released` and its bounded Enter attempts (#177). |
 | `test/tail.sh` | Area: `tail` — the one-shot pane tail without a TTY, the follow loop's new-line rule (prefix and overlap), `--until done`, and the exit codes (#30); also `attach`'s `--print` argv, its working warning and `--detach-on-done` (#29). |
 | `test/brief-refusals.sh` | Area: the brief-hash ledger and the vendor refusal vocabulary and state. |
-| `test/launch-gap.sh` | Area: the wave's spacing (#401) — the proven-launch record, a second launch inside `--launch-gap` refusing before tmux, `--force`, the clock a refused or `--no-start` launch leaves alone, the gap read across processes, and `--launch-gap 0` disabling it. |
+| `test/launch-gap.sh` | Area: the wave's spacing (#401) — the proven-launch record, a second launch inside `--launch-gap` refusing before tmux, a follow-up to a live session delivered inside it while a launch still refuses (#412), `--force`, the clock a refused or `--no-start` launch leaves alone, the gap read across processes, and `--launch-gap 0` disabling it. |
 | `test/readiness-submission.sh` | Area: the readiness deadline and proof that the brief was submitted. |
 | `test/wait-actions.sh` | Area: `gui --serve` — the read-only server, the POST actions and the ttyd route. |
 | `test/wait.sh` | Area: `wait` — blocking on one or many sessions, the exit code each state deserves (0/3/4/5/2/1), `--any`, the timeout and the JSON rows (#28). |
