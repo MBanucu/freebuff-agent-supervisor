@@ -541,11 +541,12 @@ def worktree_branch(worktree):
 
 # ---- the index (#458) ----
 # The file-only half of a row, read here rather than by
-# `sessions --json-lines --phases 1`: one readdir per worktree, one open per
-# input that exists, and the shared hours ledger once. The dashboard index
-# decision (#445) measured the CLI's read at 9.9 s for 222 rows against a
-# 1.5 s floor for the same 389 opens and 450 KB: the 38 ms per row between
-# them is the shell, not the files, and no cache removes it from a cold read.
+# `sessions --json-lines --phases 1`: one readdir per worktree, one open
+# per input that exists, and the shared hours ledger once. The dashboard's
+# index decision (docs/adr/0002-dashboard-index.md, #445) measured the
+# CLI's read at 9.9 s for 222 rows against a 1.5 s floor for the same 389
+# opens and 450 KB: the 38 ms per row between them is the shell, not the
+# files, and no cache removes it from a cold read.
 #
 # The ten keys and their precedence are `sessions_table`'s, written down in
 # docs/machine-readable-output.md: the `.task.md` scan, first-wins between the

@@ -134,7 +134,8 @@ served half is `/` below, which adds the patcher itself.
 
 ### The index
 
-The phase-1 rows belong to the process that serves the page (#458): `gui
+The phase-1 rows belong to the process that serves the page
+([ADR 0002](adr/0002-dashboard-index.md), #458): `gui
 --serve` reads them itself, one `readdir` per worktree, one open per input
 that exists — `.agent-result`, the `.supervisor-slot`/`.supervisor-gh`/
 `.task.md` trio, and the shared `.supervisor-hours` ledger once — and holds
