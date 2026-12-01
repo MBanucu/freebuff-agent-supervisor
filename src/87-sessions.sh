@@ -1632,6 +1632,7 @@ sessions() {
             json_nullable_str_into j_branch "$branch"
             json_nullable_str_into j_pr "$pr"
             json_nullable_str_into j_prstate "$pr_state"
+            json_nullable_str_into j_prmerge "$pr_mergeable"
             json_nullable_str_into j_hours "$HOURS_VALUE"
             json_nullable_num_into j_age "$HOURS_AGE"
             json_nullable_str_into j_hsrc "$HOURS_SOURCE"
