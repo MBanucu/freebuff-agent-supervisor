@@ -351,11 +351,13 @@ rm -f "$FAKE_DIR/attach_hold" "$FAKE_DIR/result_after" "$FAKE_DIR/result_path" \
 rm -rf "$ATTACH_WT"
 
 # ---- the command is in the help text ----
-# One launch, two checks: the usage text is static (#221).
-help=$("$TOOL" --help 2>&1)
-check contains "$help" 'tail NAME [--lines N] [--follow]'
-check contains "$help" '--until done'
-check contains "$help" 'attach NAME [-r|--read-only] [--detach-on-done]'
-check contains "$help" '--print       print the tmux argv'
+# One launch per section, the same static text (#221): each command's flags
+# are in its own section (#407).
+help_tail=$("$TOOL" help tail 2>&1)
+help_attach=$("$TOOL" help attach 2>&1)
+check contains "$help_tail" 'tail NAME [--lines N] [--follow]'
+check contains "$help_tail" '--until done'
+check contains "$help_attach" 'attach NAME [-r|--read-only] [--detach-on-done]'
+check contains "$help_attach" '--print       print the tmux argv'
 
 fake_clear

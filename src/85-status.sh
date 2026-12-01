@@ -166,7 +166,7 @@ status() {
             --no-gh) no_gh=1; shift ;;
             --json) json=1; shift ;;
             --explain) explain=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for status; exit 0 ;;
             -*) die "status: unsupported argument: $1" ;;
             *) name=$1; shift ;;
         esac

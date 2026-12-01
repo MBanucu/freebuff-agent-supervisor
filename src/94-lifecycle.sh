@@ -451,7 +451,7 @@ send() {
     fi
     while [ $# -gt 0 ]; do
         case "$1" in
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for send; exit 0 ;;
             --json) json=1; shift ;;
             --stdin) from_stdin=1; shift ;;
             --file) file=${2:-}; shift 2 ;;
@@ -829,7 +829,7 @@ reuse() {
             --max-sessions) max_sessions=${2:-}; shift 2 ;;
             --no-gh) no_gh=1; shift ;;
             --json) json=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for reuse; exit 0 ;;
             -*) die "reuse: unsupported argument: $1" ;;
             *)
                 if [ -z "$name" ]; then
@@ -1140,7 +1140,7 @@ stop() {
             --graceful) graceful=1; shift ;;
             --wait) wait=${2:-}; shift 2 ;;
             --pr-merged) pr_merged=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for stop; exit 0 ;;
             -*) die "stop: unsupported argument: $1" ;;
             *) name=$1; shift ;;
         esac

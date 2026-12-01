@@ -1014,7 +1014,7 @@ sessions() {
                 ;;
             --no-gh) no_gh=1; shift ;;
             --source) source=${2:-}; shift 2 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for sessions; exit 0 ;;
             *) die "sessions: unsupported argument: $1" ;;
         esac
     done

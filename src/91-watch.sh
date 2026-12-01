@@ -327,7 +327,7 @@ watch() {
             --queue-wait) queue_wait=${2:-}; shift 2 ;;
             --retry-released) retry_released=1; shift ;;
             --max-retries) max_retries=${2:-}; max_set=1; shift 2 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for watch; exit 0 ;;
             -*) die "watch: unsupported argument: $1" ;;
             *) name=$1; shift ;;
         esac
@@ -468,7 +468,7 @@ wait_for() {
             --json) json=1; shift ;;
             --quiet) quiet=1; shift ;;
             --verbose) verbose=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for wait; exit 0 ;;
             -*) die "wait: unsupported argument: $1" ;;
             *) names+=("$1"); shift ;;
         esac
@@ -608,7 +608,7 @@ autostop() {
             --poll) poll=${2:-}; shift 2 ;;
             --timeout) timeout=${2:-}; shift 2 ;;
             --keep-warm) keep_warm=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for autostop; exit 0 ;;
             -*) die "autostop: unsupported argument: $1" ;;
             *) name=$1; shift ;;
         esac
@@ -679,7 +679,7 @@ notify() {
     local name=""
     while [ $# -gt 0 ]; do
         case "$1" in
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for notify; exit 0 ;;
             -*) die "notify: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "notify: at most one NAME"
@@ -761,7 +761,7 @@ gc() {
             --prune-worktrees) prune=1; shift ;;
             --keep-warm) keep_warm=1; shift ;;
             --all) shift ;;  # accepted for compatibility; orphans are default
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for gc; exit 0 ;;
             *) die "gc: unsupported argument: $1" ;;
         esac
     done
@@ -1439,7 +1439,7 @@ monitor() {
             --max-issues) max_issues=${2:-}; shift 2 ;;
             --dry-run) dry=1; shift ;;
             --ignore-fp) ignore_fp=${2:-}; shift 2 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for monitor; exit 0 ;;
             *) die "monitor: unsupported argument: $1" ;;
         esac
     done

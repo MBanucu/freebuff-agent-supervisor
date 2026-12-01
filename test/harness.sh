@@ -222,10 +222,11 @@ suite_lock_release() {
 # in, but no area may depend on another having run first: every run starts
 # each area in a process of its own, each with its own $TMP and temp repo, and
 # --areas runs one area on its own the same way (#200, #222).
-SUITE_AREAS=(build-sync cli-json snapshot-gui state-evidence lifecycle-sessions
-    released tail brief-refusals launch-gap readiness-submission wait-actions
-    hours model-choice monitor reuse record replay export finish pool
-    suite-lock runner-areas send-model queue recovery wait completion)
+SUITE_AREAS=(build-sync help cli-json snapshot-gui state-evidence
+    lifecycle-sessions released tail brief-refusals launch-gap
+    readiness-submission wait-actions hours model-choice monitor reuse record
+    replay export finish pool suite-lock runner-areas send-model queue recovery
+    wait completion)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -242,8 +243,9 @@ suite_area_src() {
     # one per line, or `pair` when every area reads it. A part the table does
     # not name is `pair`, so a new part is never silently left unchecked.
     case ${1#src/} in
-        10-argv.sh) printf 'cli-json\n' ;;
+        10-argv.sh) printf 'cli-json help\n' ;;
         11-completion.sh) printf 'completion\n' ;;
+        12-help.sh) printf 'help\n' ;;
         20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
         30-preflight.sh) printf 'cli-json\n' ;;
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;
@@ -269,7 +271,7 @@ suite_area_src() {
         94-lifecycle.sh) printf 'launch-gap reuse lifecycle-sessions send-model queue tail released recovery\n' ;;
         95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
-        99-dispatch.sh) printf 'cli-json\n' ;;
+        99-dispatch.sh) printf 'cli-json help\n' ;;
         *) printf 'pair\n' ;;
     esac
 }

@@ -12,7 +12,7 @@ starts a real agent.
 
 | Path | What lives there |
 | --- | --- |
-| `spawn-freebuff-agent` | The whole shipped tool, in one bash file: `usage()` at the top, shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
+| `spawn-freebuff-agent` | The whole shipped tool, in one bash file: the help index and its sections (`usage`, `help all`), shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them; the generated table below names every part and the areas it owns. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, warns when the checkout is behind its own `origin/<branch>` (#402), `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
 | `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
@@ -25,7 +25,8 @@ starts a real agent.
 | `testdata/chat/` | The redacted 0.2.38 chat store the export area copies into its temporary config root (#38): two chats under `projects/exp-1`, with a user turn, an assistant turn, a tool call with output, an unknown block and an unknown message variant, and provenance in its `README.md`. |
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/panes.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
-| `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `--help` documents. |
+| `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `help all` documents. |
+| `test/help.sh` | Area: `help` (#407) — the index bare `--help` prints, one command's section from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual, the `env` and `notes` closures, and the exit an unknown topic gets. |
 | `test/export.sh` | Area: `export` — the committed fixture store, chat selection, the three formats, tool truncation, `--raw`, `--doctor` and its three outcomes, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
@@ -73,6 +74,7 @@ shebang, the map and the constants and has no banner of its own).
 | `00-head.sh` | — |
 | `10-argv.sh` | argv and usage |
 | `11-completion.sh` | completion |
+| `12-help.sh` | help |
 | `20-discovery.sh` | tmux, freebuff and git discovery |
 | `30-preflight.sh` | the preflight |
 | `40-wakelock.sh` | the wake lock |
@@ -129,9 +131,12 @@ places:
    `case` shape as its neighbours, reject unknown flags with `die`, and keep
    the output plain `key=value` lines. `--json`, when present, is additive and
    must not change the human output.
-2. **The usage text.** Add a block to `usage()` inside its `cat <<'USAGE'`
-   here-doc: the command line and every option, including defaults. `--help`
-   is the only documentation a user sees without the README.
+2. **The help section.** Add the block to `src/12-help.sh`: a `cat <<'HELP'`
+   heredoc under the command's name in `help_block()`, with the command line
+   and every option, including defaults, and the command in `HELP_ORDER` and
+   `HELP_NAMES`. `usage_all` composes the same block, so `help COMMAND` and
+   `help all` cannot drift apart, and `usage()` is the index bare `--help`
+   prints. That text is the only documentation a user sees without the README.
 3. **The dispatch.** Add a case to the final `case "$cmd" in` block in
    `src/99-dispatch.sh`, for
    example `cmdname) cmdname "$@" ;;`. Existing aliases show the pattern
@@ -157,6 +162,7 @@ Find the area that owns the behaviour:
 | --- | --- |
 | CLI flags, exclude list, `--json` shape | `test/cli-json.sh` |
 | `completion bash`, its script, registrations and table | `test/completion.sh` |
+| The help index, a command's section, `help all`, the topic closures | `test/help.sh` |
 | Reading a chat from the store, the fixture, export formats, `--doctor` and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
@@ -278,8 +284,9 @@ change this table too. A part the table does not name is `pair`.
 | `src/` part | Areas to run |
 | --- | --- |
 | `00-head.sh` | pair (every area reads it) |
-| `10-argv.sh` | `cli-json` |
+| `10-argv.sh` | `cli-json help` |
 | `11-completion.sh` | `completion` |
+| `12-help.sh` | `help` |
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |
@@ -305,7 +312,7 @@ change this table too. A part the table does not name is `pair`.
 | `94-lifecycle.sh` | `launch-gap reuse lifecycle-sessions send-model queue tail released recovery` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
-| `99-dispatch.sh` | `cli-json` |
+| `99-dispatch.sh` | `cli-json help` |
 | `build.sh`, `scripts/map.sh`, `docs/development.md`, the artifact | `build-sync` |
 | `test/<area>.sh` | that area |
 

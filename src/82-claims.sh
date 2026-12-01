@@ -156,7 +156,7 @@ claims() {
                 [ -n "$task" ] || die 'claims: --task needs an id'
                 shift 2
                 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for claims; exit 0 ;;
             --)
                 shift
                 for p in "$@"; do files+=("$p"); done

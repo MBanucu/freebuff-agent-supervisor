@@ -80,7 +80,7 @@ start() {
                 [ -n "$model_want" ] || die "start: --model must name a model"
                 shift 2
                 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for start; exit 0 ;;
             *) die "start: unsupported argument: $1" ;;
         esac
     done

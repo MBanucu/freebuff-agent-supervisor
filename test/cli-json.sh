@@ -4,11 +4,11 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
-# The usage text is static, so one launch answers every help check in this
+# The help text is static, so one launch answers every help check in this
 # area (#221): the same block printed again is a launch, not a check. Only the
-# one outside a checkout further down launches again, because its cwd is what
-# it proves.
-help=$("$TOOL" --help 2>&1)
+# ones outside a checkout further down launch again, because their cwd is what
+# they prove. The checks span commands, so they read `help all` (#407).
+help=$("$TOOL" help all 2>&1)
 
 out=$("$TOOL" --root "$REPO" start --issue 999 --name test-999 \
     --branch test/999 --title 'Test issue' \
@@ -338,9 +338,13 @@ check contains "$(cat "$REPO/.worktrees/test-custom/.task.md")" 'Do the thing.'
 git -C "$REPO" worktree remove --force "$REPO/.worktrees/test-custom" \
     >/dev/null 2>&1 || true
 
-check contains "$help" 'start'
 check contains "$help" 'gui --serve'
 check contains "$help" '--source pane|log|concord|auto'
+# The index names the commands and the ways into the manual (#407).
+index=$("$TOOL" --help 2>&1)
+check contains "$index" '  start'
+check contains "$index" '  stop'
+check contains "$index" 'help all'
 # The server's argparse choices are the CLI's own four --source values (#155),
 # so the API surface cannot accept a value the validator refuses, or the
 # reverse.
@@ -351,6 +355,9 @@ cli_list=${cli_list// /}
 server_list=$(sed -n 's/.*choices=(\([^)]*\)).*/\1/p' "$ROOT/gui/server.py" | tr -d '" ')
 check test -n "$cli_list"
 check test "$cli_list" = "$server_list"
-# help is about the tool, not a checkout: it answers outside a git repository
+# help is about the tool, not a checkout: the index and a command's own text
+# both answer outside a git repository
 out=$(CDPATH='' cd -- "$TMP" && "$TOOL" --help 2>&1)
+check contains "$out" 'help all'
+out=$(CDPATH='' cd -- "$TMP" && "$TOOL" help start 2>&1)
 check contains "$out" '--prompt TEXT'

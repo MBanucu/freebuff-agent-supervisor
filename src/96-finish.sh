@@ -241,7 +241,7 @@ finish() {
             --no-build) no_build=1; shift ;;
             --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for finish; exit 0 ;;
             -*) die "finish: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "finish: unexpected argument: $1 (quote a name with spaces)"
@@ -804,7 +804,7 @@ rebase() {
             --base) base_arg=${2:-}; shift 2 ;;
             --no-build) no_build=1; shift ;;
             --json) json=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for rebase; exit 0 ;;
             -*) die "rebase: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "rebase: unexpected argument: $1 (quote a name with spaces)"
@@ -1124,7 +1124,7 @@ land() {
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
             --json) json=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "land: unexpected argument: $1 (quote a name with spaces)"

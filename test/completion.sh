@@ -2,7 +2,7 @@
 # Area: `completion bash` (#346, #347) — the printed script, the words it
 # registers, the candidates at each position, the local reads behind the
 # worktree, slot, ref and area kinds, and the drift between the table and the
-# two surfaces it mirrors: the dispatch case and the flags `--help` documents.
+# two surfaces it mirrors: the dispatch case and the flags `help all` documents.
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -269,11 +269,12 @@ table_commands=$(printf '%s\n' "$rows" | sed -n 's/^cmd|//p' | sort -u)
 check contains "$dispatch_commands" 'start'
 check test "$table_commands" = "$dispatch_commands"
 
-# Every --long flag the usage text puts at its column is in the table for that
+# Every --long flag the help text puts at its column is in the table for that
 # command. The prose wraps, so the column is the rule rather than a parse of
 # the paragraphs: a flag documented on a continuation line is not checked, and
-# -h/--help is offered by every command without a row of its own.
-"$TOOL" --help >"$TMP/help.txt"
+# -h/--help is offered by every command without a row of its own. The whole
+# manual is `help all`; the index bare --help prints has no flags (#407).
+"$TOOL" help all >"$TMP/help.txt"
 usage_flags=$(awk '
     /^  spawn-freebuff-agent / {
         cmd = $2

@@ -394,7 +394,7 @@ recordings() {
             --prune) prune=1; shift ;;
             --older-than) older=${2:-}; shift 2 ;;
             --max-bytes) max=${2:-}; shift 2 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for recordings; exit 0 ;;
             -*) die "recordings: unsupported argument: $1" ;;
             *)
                 [ -z "$name_filter" ] ||
@@ -568,7 +568,7 @@ replay() {
                 ;;
             --json) json=1; shift ;;
             --unredacted) unredacted=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for replay; exit 0 ;;
             --) shift; break ;;
             -*) die "replay: unknown argument: $1" ;;
             *)

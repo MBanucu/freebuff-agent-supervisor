@@ -20,7 +20,12 @@ set -- "${args[@]}"
 # directory (and the suites can run from anywhere, not only from inside the
 # repo).
 case "${1:-}" in
-    -h|--help|help) usage; exit 0 ;;
+    -h|--help|help)
+        # No name is the index, `all` the whole manual, `env` and `notes` the
+        # two closures, and a command its own text (#407).
+        shift
+        help_entry "$@"
+        ;;
     completion)
         shift
         completion "$@"
@@ -37,6 +42,13 @@ fi
 cmd=${1:-}
 if [ $# -gt 0 ]; then
     shift
+fi
+# `COMMAND help` is `help COMMAND`, so a user who types the topic after the
+# command gets that command's text instead of a whole manual scrolled past.
+if [ $# -eq 1 ] && [ "$1" = help ]; then
+    case " $HELP_NAMES " in
+        *" $cmd "*) usage_for "$cmd"; exit 0 ;;
+    esac
 fi
 case "$cmd" in
     start) start "$@" ;;

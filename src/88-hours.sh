@@ -20,7 +20,7 @@ hours() {
                 esac
                 shift 2
                 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for hours; exit 0 ;;
             -*) die "hours: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "hours: at most one NAME"

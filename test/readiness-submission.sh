@@ -16,9 +16,10 @@ rm -f "$FAKE_DIR/ready_after" "$FAKE_DIR/raw_after" "$FAKE_DIR/pane_after_send" 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear
 
-# The usage text is static: one launch answers both help checks in this area,
-# and a second launch would print the same block (#221).
-help=$("$TOOL" --help 2>&1)
+# The help text is static: one launch answers both help checks in this area,
+# and a second launch would print the same block (#221). Both flags are
+# start's, so the section is `help start` (#407).
+help=$("$TOOL" help start 2>&1)
 
 # ---- readiness gate: a deadline, not a fixed 45 s (#46) ----
 
