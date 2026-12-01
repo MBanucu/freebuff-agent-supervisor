@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Area: `help` (#407, #408) — the index bare `--help` prints, one command's text
-# from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual, the
-# three topic closures, and the exit an unknown topic gets.
+# Area: `help` (#407, #408, #419) — the index bare `--help` prints, one command's
+# text from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual and
+# the sections it is composed from, the topic closures, and the exit an unknown
+# topic gets.
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -85,9 +86,16 @@ check test "$("$TOOL" stop help 2>&1)" = "$("$TOOL" help stop 2>&1)"
 
 # ---- help all: the manual that used to be the only answer ----
 all=$("$TOOL" help all 2>&1)
-check test "$(printf '%s\n' "$all" | wc -l)" -eq 1181
+# The whole manual, not a truncated one: the header opens it and the notes'
+# last line closes it, so a block dropped from usage_all() shows up as a
+# missing end rather than as a count nobody can maintain. The count is a
+# floor: it was an equality once, which made every help paragraph edit a test
+# edit and every two such branches a conflict (#419).
 check test "$(printf '%s\n' "$all" | sed -n '1p')" = \
     'Spawn parallel Freebuff agents in isolated git worktrees.'
+check test "$(printf '%s\n' "$all" | tail -n 1)" = \
+    '    git branch -D explicitly when the PR is done.'
+check test "$(printf '%s\n' "$all" | wc -l)" -gt 1000
 check contains "$all" 'Environment:'
 check contains "$all" 'Notes:'
 # A section is the same bytes inside it, so the two cannot drift.
@@ -100,6 +108,62 @@ check test "$(printf '%s\n' "$all" | grep -A 1 -F \
     'the layout changed; the expectation is printed either way.')" = \
     "      the layout changed; the expectation is printed either way.
   spawn-freebuff-agent recordings [NAME] [--json] [--stale] [--older-than N]"
+
+# ---- help all is the sections composed, byte for byte ----
+# The manual's own order is HELP_ORDER in the artifact, the source the split
+# promises to compose from, so this check needs no second list of its own to
+# edit when a command lands (#419). usage_all() prints the header, then every
+# section (no blank line before `recordings`, one before every other), then
+# the two closures; comparing the bytes catches a block dropped from
+# usage_all(), one printed out of order, and a section whose text at that place
+# is not the text `help COMMAND` prints. The artifact is read rather than $TOOL
+# because a port delegates the commands it has not ported to the same file
+# (#354), as completion.sh already reads this case block.
+help_order=$(sed -n '/^HELP_ORDER=(/,/)/p' "$ROOT/spawn-freebuff-agent" |
+    sed -e 's/^HELP_ORDER=(//' -e 's/)$//')
+check contains "$help_order" 'recordings'
+composed() {
+    printf '%s\n' 'Spawn parallel Freebuff agents in isolated git worktrees.'
+    local name
+    for name in $help_order; do
+        [ "$name" = recordings ] || printf '\n'
+        "$TOOL" help "$name"
+    done
+    printf '\n'
+    "$TOOL" help env
+    printf '\n'
+    "$TOOL" help notes
+}
+check test "$all" = "$(composed)"
+
+# ---- every command the dispatch answers has a section ----
+# A command added to the dispatch case without a help block ships a topic that
+# answers with the typo error, which a handful of commands named by hand
+# cannot catch (#419). Three kinds of word are not topics: `record-writer` is
+# the internal pipe-pane writer, `ls` and `ps` are aliases (`help ls` is a
+# typo), and `help` reads the manual instead of having a section in it (#414).
+dispatch_commands=$(awk '/^case "\$cmd" in$/,/^esac$/' \
+    "$ROOT/spawn-freebuff-agent" |
+    sed -n 's/^    \(.*\)) .*/\1/p' |
+    tr '|' '\n' |
+    grep -E '^[a-z][a-z0-9-]*$' |
+    grep -v -x -e record-writer -e ls -e ps -e help |
+    sort -u)
+check contains "$dispatch_commands" 'rebase'
+check test "$(printf '%s\n' "$dispatch_commands" | grep -c .)" -gt 20
+missing=''
+for cmd in $dispatch_commands; do
+    if ! out=$("$TOOL" help "$cmd" 2>&1); then
+        missing+=" $cmd"
+        continue
+    fi
+    case "$out" in *'no help for'*) missing+=" $cmd" ;; esac
+done
+check test -z "$missing"
+# ...and the manual's order is exactly those commands, so a section help
+# prints for a word the dispatch does not answer cannot pass either.
+check test "$(printf '%s\n' "$help_order" | tr ' ' '\n' | grep . | sort -u)" = \
+    "$dispatch_commands"
 
 # ---- a command group prints its whole group ----
 check contains "$("$TOOL" help gui 2>&1)" 'gui --snapshot'
