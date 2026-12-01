@@ -117,7 +117,8 @@
 #     watcher_state, live_sessions, live_session_count, booting_session_count
 #     finished_live, finished_live_names, phase_set, refs_load, ref_sha
 #     ref_resolve, sessions_done_checks, sessions_table, sessions_hours_ledger
-#     sessions_hours, sessions_hour_window, sessions
+#     sessions_hours, sessions_hour_window, pr_state_name, pr_merged_local
+#     pr_state_gh, sessions
 #   hours [src/88-hours.sh]
 #     hours
 #   models [src/89-models.sh]
@@ -145,7 +146,8 @@
 #     hours_leave, queue_policy
 #   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
-#     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
+#     pane_released_proof, pane_type_message, pane_advance, send, reuse
+#     stop_pr_merged, stop
 #   replay: the cast index and its seek [src/95-replay.sh]
 #     record_cast_file, record_cast_meta, record_event_stamp
 #     record_event_matches, record_seek_event, redraw_engine
@@ -804,6 +806,12 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       queued or running. status prints them, and --json adds `checks` and
       `checks_job`; a result with no checks= line prints neither and behaves
       exactly as it did before.
+      A PR that already merged ends the run (#398): state reads done the way
+      `sessions` reads it, and pr_state=merged names the evidence beside the
+      PR line. A closed, unmerged PR prints pr_state=closed and changes
+      nothing else. The newest PR is read with `--state all`, so a merged one
+      no longer reads as `pr=none`; --no-gh still answers pr_state=merged from
+      the local ancestry, a branch tip already in origin/<base>.
       --window N  pane lines the classifier reads (default: 40)
 
   spawn-freebuff-agent claims [--base REF] [--task ID] [FILES...]
@@ -829,7 +837,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       state, what that result claims (CHECK: `ok`, `no-commit`,
       `commit-not-on-branch`, `commit-is-base`, `no-own-commits` or
       `commit-already-merged` for a `done`, `-` otherwise),
-      the branch, the open PR, the model the run was launched with
+      the branch, the branch's newest PR (open, merged or closed), the model
+      the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
       warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
       hours reading (N/M for a live read, N/M age=47m source=footer for the
@@ -846,7 +855,14 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       branch tip and not be the branch point it left its base, and the verdict
       is the CHECK column, `result_check` in --json and a phase-3 patch in
       --json-lines, with `result_check_reason` when it is not `ok`. `state`
-      stays the result file's word. --json also carries each row's `hour`
+      stays the result file's word. A PR that already merged ends the run
+      (#398): the row stops reading `working`, its RESULT column says `done`
+      when the agent wrote no .agent-result, and CHECK names `merged`; a
+      closed, unmerged PR is named `closed` and the row is left alone. The
+      state comes back with the `gh pr list` the row already paid for, and
+      --no-gh falls back to the local answer, a branch tip already in
+      origin/<base> that is not origin/<base> itself. --json also carries
+      each row's `hour`
       object, the paid-hour window with its state and source; the table keeps
       its width and does not gain an HOUR column. The last line counts `finished=`
       beside `warm=`: a warm session is still finished, but only the second
@@ -1389,10 +1405,18 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       once when the fourth arrives: a bound, not a count of polls.
 
   spawn-freebuff-agent stop NAME [--graceful [--wait N]]
+  spawn-freebuff-agent stop --pr-merged
       Kill the tmux session; the worktree and branch are left in place.
       --graceful sends Escape, waits up to N seconds (default: 20) for the turn
       to end, then stops, recording the pane state. It refuses to kill a
       session that is still working when the wait expires.
+      --pr-merged stops every live session whose PR has merged and leaves a
+      session with an open or closed-unmerged PR alone, so a finished run
+      cannot keep spending the rest of its paid hour. The PR's state is read
+      from gh; a branch with no PR at all is merged when its tip already sits
+      in origin/<base>. It prints one `stop name=... reason=pr-merged` or
+      `skip name=... reason=pr-...` line per live session and a
+      `stopped=N kept=N` total, and takes no NAME.
 
   spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
                                   [--no-build] [--dry-run] [--json]
@@ -1952,6 +1976,7 @@ flag|monitor|--dry-run
 flag|monitor|--ignore-fp:default+
 flag|stop|--graceful
 flag|stop|--wait:num
+flag|stop|--pr-merged
 flag|finish|--issue:num
 flag|finish|--area:area
 flag|finish|--no-merge
@@ -9607,6 +9632,7 @@ status() {
     local result_pr="" result_commit="" result_tests="" result_checks=""
     local result_check_job="" prs="" pr_json=null
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local pr_state="" pr_asked=0 slug=""
     local check_val="" check_reason=""
     local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
@@ -9661,6 +9687,34 @@ status() {
     if [ "$state" = unknown ] && worktree_stalled "$wt"; then
         state=stalled
     fi
+    # The result file's own word, kept before a merged PR can overwrite the
+    # state below: `result_state` is what the agent wrote, not what the PR
+    # says, and it stays null when nothing was written (#398).
+    [ ! -f "$wt/$RESULT_FILE" ] || rstate=$state
+    # The branch's newest PR, merged or closed as well as open (#398). It is
+    # read here because a merged PR is what ends the run: the state line below
+    # says done, the way `sessions` does, so a supervisor polling this row can
+    # stop the session instead of waiting out the rest of its hour. --no-gh
+    # asks the local ancestry instead and spends no network.
+    if [ "$no_gh" = 0 ]; then
+        slug=$(repo_slug || true)
+        if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+            pr_asked=1
+            pr_state_gh "$branch"
+            pr_state=$PR_STATE
+            if [ -n "$PR_NUMBER" ]; then
+                prs="pr=#$PR_NUMBER $PR_URL $PR_TITLE"
+                pr_json=$(pr_json_array "$prs")
+            fi
+        fi
+    fi
+    if [ -z "$pr_state" ] && ! state_is_terminal "$state" &&
+        pr_merged_local "$wt" "$(finish_base_name "$wt")"; then
+        pr_state=merged
+    fi
+    if [ "$pr_state" = merged ] && ! state_is_terminal "$state"; then
+        state=done
+    fi
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
     # The model is what start recorded at launch, the same evidence the wake
@@ -9678,7 +9732,6 @@ status() {
             printf 'model=%s hours=%s\n' "$model_name" "$model_hours"
     fi
     if [ -f "$wt/$RESULT_FILE" ]; then
-        rstate=$state
         result_pr=$(result_key "$wt/$RESULT_FILE" pr)
         result_commit=$(result_key "$wt/$RESULT_FILE" commit)
         result_tests=$(result_key "$wt/$RESULT_FILE" tests)
@@ -9935,26 +9988,19 @@ status() {
     fi
 
     if [ "$no_gh" = 0 ]; then
-        local slug
-        slug=$(repo_slug || true)
-        if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
-            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --head "$branch" --state open \
-                --json number,url,title \
-                --jq '.[] | "pr=#\(.number) \(.url) \(.title)"' 2>/dev/null || true)
+        # The PR was read above, where the state line could use it. --no-gh
+        # still names the local answer it found, so a merged row is named with
+        # or without gh.
+        if [ "$json" = 0 ]; then
             if [ -n "$prs" ]; then
-                if [ "$json" = 0 ]; then
-                    printf '%s\n' "$prs"
-                else
-                    pr_json=$(pr_json_array "$prs")
-                fi
-            else
-                if [ "$json" = 0 ]; then
-                    printf 'pr=none\n'
-                else
-                    pr_json='[]'
-                fi
+                printf '%s\n' "$prs"
+            elif [ "$pr_asked" = 1 ]; then
+                printf 'pr=none\n'
             fi
         fi
+    fi
+    if [ "$json" = 0 ] && [ -n "$pr_state" ]; then
+        printf 'pr_state=%s\n' "$pr_state"
     fi
 
     if [ "$json" = 0 ]; then
@@ -10032,6 +10078,7 @@ status() {
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
+    printf '  "pr_state": %s,\n' "$(json_nullable_str "$pr_state")"
     printf '  "evidence": {\n'
     printf '    "source": %s,\n' "$(json_nullable_str "$ev_source")"
     printf '    "rule": %s,\n' "$(json_nullable_str "$ev_rule")"
@@ -11015,6 +11062,75 @@ sessions_hour_window() {
     return 0
 }
 
+pr_state_name() {
+    # pr_state_name STATE -> the lowercase word gh's PR state reads as:
+    # open, merged or closed. Anything else is no answer at all, so a stub or
+    # a future value cannot label a row.
+    case "${1:-}" in
+        OPEN|open) printf 'open' ;;
+        MERGED|merged) printf 'merged' ;;
+        CLOSED|closed) printf 'closed' ;;
+    esac
+}
+
+pr_merged_local() {
+    # pr_merged_local WORKTREE BASE -> 0 when the branch tip is already in
+    # origin/BASE without being that tip itself: the branch's commit landed.
+    # It is the local answer for a row gh cannot label (#398), so `--no-gh`
+    # and a merged-and-deleted PR still name a finished run.
+    #
+    # A branch with no commit of its own sits exactly at origin/BASE, which is
+    # a run that has not started yet, not one that finished, so equality is
+    # not a merge. BASE falls back to the local branch when there is no
+    # origin ref, so a repository with no remote still answers.
+    local wt=${1-} base=${2:-main} ref tip main_sha=''
+    [ -d "$wt" ] || return 1
+    for ref in "refs/remotes/origin/$base" "refs/heads/$base"; do
+        main_sha=$(git -C "$wt" rev-parse --verify --quiet "$ref" 2>/dev/null || true)
+        [ -n "$main_sha" ] && break
+    done
+    [ -n "$main_sha" ] || return 1
+    tip=$(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null || true)
+    [ -n "$tip" ] || return 1
+    [ "$tip" != "$main_sha" ] || return 1
+    git -C "$wt" merge-base --is-ancestor "$tip" "$main_sha" 2>/dev/null
+}
+
+pr_state_gh() {
+    # pr_state_gh BRANCH -> PR_STATE (open, merged or closed) for the newest
+    # PR whose head is BRANCH, with PR_NUMBER, PR_URL and PR_TITLE beside it;
+    # all four empty when gh cannot answer or the branch has no PR. One `gh pr
+    # list --state all` is the read the row already paid for, and the states
+    # `--state open` used to hide are exactly the ones that say a run is over
+    # (#398). A stub that ignores --head answers every branch, so the branch
+    # gh filters on is filtered here too: the wrong PR never labels a row.
+    local branch=${1-} slug line head number url state title
+    PR_STATE=''
+    PR_NUMBER=''
+    PR_URL=''
+    PR_TITLE=''
+    [ -n "$branch" ] || return 0
+    case "$branch" in '-'|'?'|HEAD) return 0 ;; esac
+    slug=$(repo_slug || true)
+    [ -n "$slug" ] || return 0
+    command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
+    line=$("${GH_BIN:-gh}" pr list -R "$slug" --head "$branch" --state all \
+        --limit 20 --json headRefName,number,url,state,title \
+        --jq '(.[0] // empty) | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)"' \
+        2>/dev/null || true)
+    while IFS=$'\t' read -r head number url state title; do
+        [ "$head" = "$branch" ] || continue
+        case "$number" in ''|*[!0-9]*) continue ;; esac
+        state=$(pr_state_name "$state")
+        [ -n "$state" ] || continue
+        PR_STATE=$state
+        PR_NUMBER=$number
+        PR_URL=$url
+        PR_TITLE=$title
+        return 0
+    done <<<"$line"
+}
+
 sessions() {
     # sessions [--json | --json-lines] [--phases 1,2,3] [--no-gh] [--source S]
     # -> one table over every fb-* session and every worktree, so a session
@@ -11026,7 +11142,7 @@ sessions() {
     # paints the rows before the slow reads finish (#240).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
     local name wt tree worktree running state idle activity now idle_secs pid
-    local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
+    local watcher wake_lock result branch pr pr_state prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
     local check_state check_job
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
@@ -11036,7 +11152,7 @@ sessions() {
     local j_name j_source j_worktree j_result j_checks j_job j_task j_gen
     local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
     local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
-    local j_verdict j_reason j_pr b
+    local j_verdict j_reason j_pr j_prstate j_result b
     local -A live_set=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -11115,8 +11231,12 @@ sessions() {
     if [ "$p3" = 1 ] && [ "$no_gh" = 0 ]; then
         slug=$(repo_slug || true)
         if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
-            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state open \
-                --json headRefName,url --jq '.[] | "\(.headRefName) \(.url)"' \
+            # Every state, not only the open ones (#398): a merged PR is
+            # what says the run is over, and the row already pays for this
+            # one read.
+            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state all \
+                --json headRefName,number,url,state,title \
+                --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)"' \
                 2>/dev/null || true)
         fi
     fi
@@ -11138,6 +11258,8 @@ sessions() {
         total=$((total + 1))
         idle_secs=""
         pr=""
+        pr_state=""
+        j_prstate=null
         wake_lock=""
         pane=""
         hours=""
@@ -11476,14 +11598,79 @@ sessions() {
                 sessions_hour_window "$name" "$now"
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
-                pr=$(printf '%s\n' "$prs" |
-                    awk -v b="$branch" '$1 == b { print $2; exit }')
+                # The state comes back with the same read, so a merged or
+                # closed PR names itself on the row (#398).
+                read -r pr pr_state < <(printf '%s\n' "$prs" |
+                    awk -v b="$branch" '$1 == b { print $3, $4; exit }') || true
+            fi
+            pr_state=$(pr_state_name "$pr_state")
+            # gh has no PR to read, so the branch tip's place in origin/<base>
+            # is the local answer: --no-gh, a merged-and-deleted PR and a
+            # branch with no PR at all all read the same way. Only a live row
+            # can be wrong about being finished, so only a live one pays it.
+            if [ -z "$pr_state" ] && [ "$running" = yes ] && [ "$tree" = yes ] &&
+                pr_merged_local "$wt" "${SESS_BASE[$name]:-main}"; then
+                pr_state=merged
+            fi
+            if [ "$tree" = yes ] && [ "$pr_state" = merged ]; then
+                # The PR already landed, so this run has nothing left to
+                # deliver: it stops reading `working` and the RESULT/CHECK
+                # columns say `done`/`merged` instead of a bare `-`, so a
+                # batch loop does not count it in flight (#398). A result
+                # file the agent wrote keeps its own word and its own check.
+                if ! state_is_terminal "$state"; then
+                    state=done
+                fi
+                case "$result" in
+                    ''|-) result=done ;;
+                esac
+                [ -n "$check_val" ] || check_val=merged
+                if [ "$running" = yes ]; then
+                    # A finished run has no idle time, the same rule the
+                    # done rows already follow.
+                    idle=''
+                    idle_secs=''
+                    if [ "$finished" = no ]; then
+                        finished=yes
+                        finished_count=$((finished_count + 1))
+                    fi
+                fi
+                if [ "$json_lines" = 1 ]; then
+                    json_nullable_str_into j_state "$state"
+                    json_nullable_str_into j_result "$result"
+                    json_nullable_str_into j_verdict "$check_val"
+                    json_nullable_num_into j_idle "$idle_secs"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
+                        "$j_name" "$j_state"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result", "value": %s}\n' \
+                        "$j_name" "$j_result"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
+                        "$j_name" "$j_verdict"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "idle_seconds", "value": %s}\n' \
+                        "$j_name" "$j_idle"
+                    b=false
+                    [ "$finished" = yes ] && b=true
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "finished", "value": %s}\n' \
+                        "$j_name" "$b"
+                fi
+            elif [ "$tree" = yes ] && [ "$pr_state" = closed ]; then
+                # A closed PR is not a landed one: the deliverable was
+                # withdrawn, so the row names it and is otherwise left alone.
+                [ -n "$check_val" ] || check_val=closed
+                if [ "$json_lines" = 1 ]; then
+                    json_nullable_str_into j_verdict "$check_val"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
+                        "$j_name" "$j_verdict"
+                fi
             fi
             if [ "$json_lines" = 1 ]; then
                 json_nullable_str_into j_pr "$pr"
+                json_nullable_str_into j_prstate "$pr_state"
                 hour_window_json_into j_hour
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
                     "$j_name" "$j_pr"
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_state", "value": %s}\n' \
+                    "$j_name" "$j_prstate"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "hour", "value": %s}\n' \
                     "$j_name" "$j_hour"
             fi
@@ -11521,6 +11708,7 @@ sessions() {
             json_nullable_str_into j_reason "$check_reason"
             json_nullable_str_into j_branch "$branch"
             json_nullable_str_into j_pr "$pr"
+            json_nullable_str_into j_prstate "$pr_state"
             json_nullable_str_into j_hours "$HOURS_VALUE"
             json_nullable_num_into j_age "$HOURS_AGE"
             json_nullable_str_into j_hsrc "$HOURS_SOURCE"
@@ -11558,6 +11746,7 @@ sessions() {
             printf '    "result_check_reason": %s,\n' "$j_reason"
             printf '    "branch": %s,\n' "$j_branch"
             printf '    "pr": %s,\n' "$j_pr"
+            printf '    "pr_state": %s,\n' "$j_prstate"
             printf '    "hours": {\n'
             printf '      "value": %s,\n' "$j_hours"
             printf '      "age_seconds": %s,\n' "$j_age"
@@ -12932,6 +13121,9 @@ reap() {
             ;;
         blocked) gstate=blocked ;;
         failed) gstate=failed ;;
+        # The PR landed, so the issue is delivered: `stop --pr-merged` ends the
+        # run as a done, not as work someone abandoned (#398).
+        pr-merged) gstate=done ;;
         *) gstate=stopped ;;
     esac
     gh_state "$wt" "$gstate" "🤖 **subagent $gstate** — reason \`$reason\`${branch:+, branch \`$branch\`}, pr=${pr}, dirty=${dirty}. Evidence: \`${log#"$ROOT"/}\`${extra:+
@@ -16461,17 +16653,60 @@ reuse() {
     fi
 }
 
+stop_pr_merged() {
+    # stop_pr_merged -> stop every live session whose PR has already merged,
+    # and leave every other one alone. The PR's own state is the evidence when
+    # gh can answer; a branch with no PR at all is merged when its tip already
+    # sits in origin/<base>, the local answer `--no-gh` degrades to. A session
+    # whose PR is open or closed-unmerged keeps its slot: a closed PR is
+    # withdrawn work, not delivered work, and stopping it would throw away a
+    # run that may still produce something. The worktree and branch stay, as
+    # stop always leaves them (#398).
+    local tmux name wt branch stopped=0 kept=0
+    tmux=$(tmux_bin) || die "stop: tmux not found"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        name=${name#fb-}
+        wt="$ROOT/.worktrees/$name"
+        branch=''
+        [ ! -d "$wt" ] || branch=$(worktree_branch "$wt")
+        pr_state_gh "$branch"
+        if [ -z "$PR_STATE" ] && [ -d "$wt" ] &&
+            pr_merged_local "$wt" "$(finish_base_name "$wt")"; then
+            PR_STATE=merged
+        fi
+        if [ "$PR_STATE" = merged ]; then
+            # reap records the stop and signals everything waiting on the
+            # session, exactly as a named stop does.
+            note "stop name=$name reason=pr-merged"
+            reap "$name" pr-merged
+            stopped=$((stopped + 1))
+        else
+            note "skip name=$name reason=pr-${PR_STATE:-none}"
+            kept=$((kept + 1))
+        fi
+    done <<<"$(live_sessions)"
+    note "stopped=$stopped kept=$kept reason=pr-merged"
+}
+
 stop() {
     local name="" tmux graceful=0 wait=20 initial state deadline interrupted=no
+    local pr_merged=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --graceful) graceful=1; shift ;;
             --wait) wait=${2:-}; shift 2 ;;
+            --pr-merged) pr_merged=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "stop: unsupported argument: $1" ;;
             *) name=$1; shift ;;
         esac
     done
+    if [ "$pr_merged" = 1 ]; then
+        [ -z "$name" ] || die "stop: --pr-merged takes no NAME"
+        stop_pr_merged
+        return 0
+    fi
     [ -n "$name" ] || die "stop: NAME is required"
     valid_name "$name" || die "stop: invalid name"
     is_num "$wait" || die "stop: --wait must be a number"

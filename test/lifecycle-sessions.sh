@@ -409,7 +409,7 @@ printf 'ts=0 hours=3/4 source=footer session=fb-stream-live\n' >"$SREPO/.supervi
 printf '=== 2026-01-01T00:00:00Z stop name=stream-quiet reason=idle session=fb-stream-quiet ===\n' \
     >"$SQUIET/.supervisor.log"
 printf 'dirty\n' >"$SQUIET/dirty.txt"
-printf 'test/live https://example.test/pr/9\n' >"$FAKE_GH_PR_LIST"
+printf 'test/live\t9\thttps://example.test/pr/9\tOPEN\ttest live\n' >"$FAKE_GH_PR_LIST"
 fake_session stream-live "$HOURS_FOOTER_PANE" 0
 fake_add_session ghost
 fake_clock 0
@@ -1404,3 +1404,136 @@ check contains "$(cat "$TMP/claims.out")" 'claims=skipped reason=no-concord'
 rm -f "$REPO/src/new.sh"
 rmdir "$REPO/src" 2>/dev/null || true
 unset FREEBUFF_CONCORD
+
+# ---- a merged PR ends its row (#398) ----
+# A PR that merged is the end of a run, but nothing in the session said so: the
+# row kept reading `working` and kept spending the rest of its paid hour. The
+# PR's own state is the evidence, and the branch tip's place in origin/main is
+# the local answer when there is no PR to read. merged-a landed, merged-b is
+# open, merged-c was closed without a merge and merged-d has made no commit.
+MREPO="$TMP/merged-repo"
+git init -q "$MREPO"
+git -C "$MREPO" config user.email test@example.invalid
+git -C "$MREPO" config user.name Test
+git -C "$MREPO" config commit.gpgsign false
+printf 'base\n' >"$MREPO/README.md"
+git -C "$MREPO" add README.md
+git -C "$MREPO" commit -qm init
+git -C "$MREPO" branch -M main
+git -C "$MREPO" remote add origin https://github.com/owner/merged.git
+
+MA="$MREPO/.worktrees/merged-a"
+git -C "$MREPO" worktree add -q "$MA" -b issue/398-a
+printf 'landed\n' >"$MA/a.txt"
+git -C "$MA" add a.txt
+git -C "$MA" commit -qm 'feat: landed work'
+# main takes the branch with a merge commit, so the branch tip is in main
+# without being main's tip: the local answer, and not a fast-forward.
+git -C "$MREPO" merge -q --no-ff issue/398-a -m 'merge issue/398-a'
+git -C "$MREPO" update-ref refs/remotes/origin/main \
+    "$(git -C "$MREPO" rev-parse main)"
+
+MB="$MREPO/.worktrees/merged-b"
+git -C "$MREPO" worktree add -q "$MB" -b issue/398-b
+printf 'open\n' >"$MB/b.txt"
+git -C "$MB" add b.txt
+git -C "$MB" commit -qm 'feat: open work'
+
+MC="$MREPO/.worktrees/merged-c"
+git -C "$MREPO" worktree add -q "$MC" -b issue/398-c
+printf 'withdrawn\n' >"$MC/c.txt"
+git -C "$MC" add c.txt
+git -C "$MC" commit -qm 'feat: withdrawn work'
+
+MD="$MREPO/.worktrees/merged-d"
+git -C "$MREPO" worktree add -q "$MD" -b issue/398-d
+
+# gh's own `--state all` answer: head, number, url, state and title, tab
+# separated, which is the shape both the table pass and the row helpers parse.
+printf 'issue/398-a\t401\thttps://example.test/pr/401\tMERGED\tfeat: landed work (#398)\nissue/398-b\t402\thttps://example.test/pr/402\tOPEN\tfeat: open work (#398)\nissue/398-c\t403\thttps://example.test/pr/403\tCLOSED\tfeat: withdrawn work (#398)\n' \
+    >"$FAKE_GH_PR_LIST"
+fake_clear
+fake_session merged-a "$BUSY_PANE"
+fake_add_session merged-b
+fake_add_session merged-c
+fake_add_session merged-d
+
+# The table: the merged row is done and its CHECK names why, the closed one is
+# named and left alone, and the open one keeps reading as work in flight.
+out=$("$TOOL" --root "$MREPO" sessions)
+check contains "$out" 'https://example.test/pr/401'
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-a" { print $2 }')" = done
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-a" { print $6 }')" = done
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-a" { print $7 }')" = merged
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-b" { print $2 }')" = working
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-b" { print $7 }')" = -
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-c" { print $2 }')" = working
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-c" { print $7 }')" = closed
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-d" { print $2 }')" = working
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-d" { print $7 }')" = -
+check contains "$out" 'finished=1'
+
+# --json names the state as its own field, and a merged row carries it into
+# state, result and result_check so no consumer has to infer the merge.
+out=$("$TOOL" --root "$MREPO" sessions --json)
+check json_ok "$out"
+check contains "$out" '"pr_state": "merged"'
+check contains "$out" '"pr_state": "closed"'
+check contains "$out" '"pr_state": null'
+
+# status says the same, and a merged row's state is done, not unknown.
+out=$("$TOOL" --root "$MREPO" status merged-a)
+check contains "$out" 'state=done'
+check contains "$out" 'pr=#401 https://example.test/pr/401 feat: landed work (#398)'
+check contains "$out" 'pr_state=merged'
+out=$("$TOOL" --root "$MREPO" status --json merged-a)
+check json_ok "$out"
+check contains "$out" '"state": "done"'
+check contains "$out" '"result_state": null'
+check contains "$out" '"pr_state": "merged"'
+out=$("$TOOL" --root "$MREPO" status merged-c)
+check contains "$out" 'pr_state=closed'
+check contains "$out" 'state=unknown'
+
+# --no-gh degrades to the local answer: the tip is in origin/main, so the row
+# still ends, and a branch that has made no commit of its own is a run that
+# has not started rather than one that finished.
+: >"$FAKE_GH_PR_LIST"
+out=$("$TOOL" --root "$MREPO" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-a" { print $2 }')" = done
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-a" { print $7 }')" = merged
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-b" { print $7 }')" = -
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-d" { print $2 }')" = working
+check test "$(printf '%s\n' "$out" | awk '$1 == "merged-d" { print $7 }')" = -
+out=$("$TOOL" --root "$MREPO" status --no-gh merged-a)
+check contains "$out" 'state=done'
+check contains "$out" 'pr_state=merged'
+out=$("$TOOL" --root "$MREPO" status --no-gh merged-d)
+check test -z "$(printf '%s\n' "$out" | grep '^pr_state=' || true)"
+
+# stop --pr-merged stops exactly the landed one and keeps the worktree, as
+# stop always does; the open, closed and unstarted rows are named and kept.
+printf 'issue/398-a\t401\thttps://example.test/pr/401\tMERGED\tfeat: landed work (#398)\nissue/398-b\t402\thttps://example.test/pr/402\tOPEN\tfeat: open work (#398)\nissue/398-c\t403\thttps://example.test/pr/403\tCLOSED\tfeat: withdrawn work (#398)\n' \
+    >"$FAKE_GH_PR_LIST"
+: >"$FAKE_DIR/killed"
+out=$("$TOOL" --root "$MREPO" stop --pr-merged)
+check contains "$out" 'stop name=merged-a reason=pr-merged'
+check contains "$out" 'skip name=merged-b reason=pr-open'
+check contains "$out" 'skip name=merged-c reason=pr-closed'
+check contains "$out" 'skip name=merged-d reason=pr-none'
+check contains "$out" 'stopped=1 kept=3'
+check test "$(grep -c . "$FAKE_DIR/killed")" = 1
+check grep -qxF 'fb-merged-a' "$FAKE_DIR/killed"
+check test -d "$MA"
+check test -d "$MB"
+check contains "$(cat "$MA/.supervisor.log")" 'reason=pr-merged'
+
+# A NAME and the sweep are different commands, and mixing them is refused
+# rather than guessed at.
+if "$TOOL" --root "$MREPO" stop --pr-merged merged-a >"$TMP/pr-merged.out" 2>&1
+then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/pr-merged.out")" 'takes no NAME'
+
+: >"$FAKE_GH_PR_LIST"
+fake_clear

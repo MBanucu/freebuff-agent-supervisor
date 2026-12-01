@@ -933,8 +933,11 @@ because nothing was recorded.
 
 `list` prints the branch, session, running flag, live state and idle time.
 `status` prints the result state, the autostop `watcher`, `session_state`, idle
-seconds, the pane tail, the last commit, whether the worktree is dirty, and any
-open PR for the branch. A run launched with `--model` also prints
+seconds, the pane tail, the last commit, whether the worktree is dirty, and the
+branch's newest PR, open or not. A PR that already merged ends the run there
+too (#398): `state=done` the way `sessions` reads it, with `pr_state=merged`
+beside the PR line, and `--no-gh` still names the local answer. A closed,
+unmerged PR prints `pr_state=closed` and leaves the state alone. A run launched with `--model` also prints
 `model=<name> hours=<free|Nx|paid|daily>`, the choice `start` recorded, and
 omits the line when the run chose none. It also prints `hours=N/M`, the account usage the TUI
 draws, from a live pane when there is one. When the pane carries no fraction,
@@ -1042,8 +1045,8 @@ the decision trail described in
 `sessions` is the inventory: one row per `fb-*` session **and** per worktree,
 with `WORKTREE yes|missing`, the attached `autostop` watcher (`pid:N`, `dead`
 or `-`; the pid is the one `start --auto-stop` wrote to
-`.supervisor.log`), the result state, the CHECK beside it, the branch, the open
-PR, the MODEL
+`.supervisor.log`), the result state, the CHECK beside it, the branch, the
+branch's newest PR, the MODEL
 column (`Name (free)`, `Name (2x)`, `Name (paid)`, `Name (daily)` or `-` for a
 run that chose none), the WAKE column (`acquired`, `unavailable`, `failed` or
 `-` for a run that did not ask for the lock), the WARM column (`yes
@@ -1055,7 +1058,14 @@ refused launch is not read as the account's budget). CHECK is the result check (
 commit that must exist, be an ancestor of the branch tip and not be the branch
 point it left its base, so the row reads `ok`, `no-commit`,
 `commit-not-on-branch` or `commit-is-base`; every other state leaves `-`, and
-`state` stays whatever the result file said. A mixed pool is therefore
+`state` stays whatever the result file said. A PR that already merged ends the
+run (#398): the row stops reading `working`, RESULT says `done` when the agent
+wrote no `.agent-result`, and CHECK names `merged` — a finished run cannot sit
+in the table looking like one in the middle of a useful change. A closed,
+unmerged PR is named `closed` and the row is left alone, because withdrawn
+work is not delivered work. The state comes back with the `gh pr list` the row
+already paid for, and `--no-gh` falls back to the local answer: a branch tip
+already in `origin/<base>` that is not `origin/<base>` itself. A mixed pool is therefore
 auditable from one table, instead of by grepping each worktree's log. It
 starts from `tmux list-sessions`, so a session with no worktree appears there
 instead of only being found when `gc` kills it; `list` also names such
@@ -1142,7 +1152,13 @@ is jittered when `--max-sessions` allows several, and the issue's `status:*`
 label moves back to `working`. A swallowed Enter is reported as `sent=no`, is
 never retyped, and leaves the pane for inspection.
 
-`stop` is a hard kill. `stop --graceful` sends `Escape` to end the turn, waits
+`stop` is a hard kill. `stop --pr-merged` stops every live session whose PR has
+already merged, so a run that has nothing left to deliver cannot spend the
+rest of its paid hour: it reads the PR's state from gh (open, merged and
+closed alike) and, for a branch with no PR at all, the branch tip already in
+`origin/<base>`. A session whose PR is open or closed-unmerged is skipped and
+named, and the worktree and branch stay as they do for any stop.
+`stop --graceful` sends `Escape` to end the turn, waits
 up to `--wait` seconds (default 20) for the pane to reach `done`, `idle` or
 `refused`, then stops and appends `pane_state=`, `interrupted=` and the wait
 to `.supervisor.log`. If the pane is still `working` when the window expires
