@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `start --force` launches past a recorded vendor strike (#388). A refusal that
+  names `strike N today` is the account's, so `start` records it in
+  `.supervisor-strike` at the root (count, the UTC day, the account's reset and
+  the sentence) and refuses the next launch with `strike=N today reset=ISO`
+  before a worktree is spent or a key is typed. The gate reads the window, not
+  the file: once the reset the refusal named has passed it stops applying, and
+  `--force` is the only way past it while it stands. `status` and `hours` print
+  the day's strike beside the budget reading.
+
 - `attach NAME` grew the view-only and unattended forms (#29): `-r` /
   `--read-only` attaches with tmux's `-r` so no keystroke reaches the agent,
   `--detach-on-done [--timeout N]` detaches the client when the run writes
@@ -263,6 +272,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--help` say the same (#287).
 
 ### Fixed
+
+- One vendor strike no longer becomes a streak (#388): the refusal was visible
+  in `session_state=refused` but nothing acted on it, so the next issue was
+  dispatched into the same automated-use detector. `.supervisor-strike` is one
+  file for the account's day, every other refusal still behaves as before, and
+  `.supervisor-strike` is excluded from the tree like the other ledgers.
 
 - The hours ledger follows the account, and a stale reading is named (#384):
   `hours --source account` now appends its reading to `.supervisor-hours`, at

@@ -45,8 +45,9 @@
 #   state files and refusals [src/50-refusal.sh]
 #     result_key, result_state, result_checks, result_check, state_is_terminal
 #     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
-#     clear_refusal, refusal_is_hours, hours_quota, hours_panel, hours_footer
-#     hours_source, hours_age_label, account_credentials_file, account_token
+#     clear_refusal, strike_count_in, strike_read, strike_record
+#     refusal_is_hours, hours_quota, hours_panel, hours_footer, hours_source
+#     hours_age_label, account_credentials_file, account_token
 #     account_hours_div, account_price_slug, account_slug_same, account_price
 #     account_read, hours_over_budget, hours_remaining, account_model_values
 #     account_pool_body, account_price_hours, account_daily_json

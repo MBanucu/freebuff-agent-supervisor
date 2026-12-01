@@ -33,6 +33,12 @@ hours() {
         session="fb-$name"
     fi
 
+    # A strike is not a reading of the budget, but it is what the next launch
+    # will be refused on, so it is printed beside the figure (#388).
+    if [ "$json" = 0 ] && strike_read; then
+        note "strike=$STRIKE_COUNT reset=${STRIKE_RESET:--}"
+    fi
+
     if [ "$want" = account ]; then
         if account_read; then
             # The account's answer is the freshest observation there is, so it

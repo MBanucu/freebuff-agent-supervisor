@@ -466,6 +466,11 @@ status() {
     fi
     if [ "$json" = 0 ]; then
         printf '%s\n' "$hours"
+        # The strike is the day's risk and the launch path already refuses on
+        # it, so it is named where the hours reading is read (#388).
+        if strike_read; then
+            printf 'strike=%s reset=%s\n' "$STRIKE_COUNT" "${STRIKE_RESET:--}"
+        fi
         case "$HOUR_STATE" in
             active)
                 printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
