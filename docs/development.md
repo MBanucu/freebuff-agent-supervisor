@@ -26,7 +26,7 @@ starts a real agent.
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/panes.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `help all` documents. |
-| `test/help.sh` | Area: `help` (#407, #408) — the index bare `--help` prints (its groups, one occurrence per dispatch command, the shared flags once and 79 columns), one command's section from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual, the `env`, `notes` and `json` closures, and the exit an unknown topic gets. |
+| `test/help.sh` | Area: `help` (#407) — the index bare `--help` prints, one command's section from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual and the sections it is composed from byte for byte (`HELP_ORDER` plus the two closures, #419), a section for every command the dispatch answers, the `env` and `notes` closures, and the exit an unknown topic gets. |
 | `test/export.sh` | Area: `export` — the committed fixture store, chat selection, the three formats, tool truncation, `--raw`, `--doctor` and its three outcomes, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
@@ -133,13 +133,10 @@ places:
    must not change the human output.
 2. **The help section.** Add the block to `src/12-help.sh`: a `cat <<'HELP'`
    heredoc under the command's name in `help_block()`, with the command line
-   and every option, including defaults, and the command in    `HELP_ORDER` and `HELP_NAMES`, and in the group line of `usage()` that
-   names the task the command serves. The index's checks compare its words
-   with the dispatch case, so a command that skips the group line fails
-   `test/help.sh` (#408). `usage_all` composes the same block, so
-   `help COMMAND` and `help all` cannot drift apart, and `usage()` is the index
-   bare `--help` prints. That text is the only documentation a user sees
-   without the README.
+   and every option, including defaults, and the command in `HELP_ORDER` and
+   `HELP_NAMES`. `usage_all` composes the same block, so `help COMMAND` and
+   `help all` cannot drift apart, and `usage()` is the index bare `--help`
+   prints. That text is the only documentation a user sees without the README.
 3. **The dispatch.** Add a case to the final `case "$cmd" in` block in
    `src/99-dispatch.sh`, for
    example `cmdname) cmdname "$@" ;;`. Existing aliases show the pattern
