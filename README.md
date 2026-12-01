@@ -1410,6 +1410,15 @@ a launch that still fails this way is reported with the same reason.
 server is shared: restarting it ends every `fb-*` session on it, not only the
 ones on the dead mount.
 
+A refusal that happens before a session starts keeps the worktree it created,
+and that used to strand the name: `start` refused the existing worktree and
+`resume` refused a clean tree with no commit of its own. A worktree nothing
+ran in — the requested branch, a clean tree, no commit of its own, no
+`.supervisor-hour` record, no `.agent-result`, no warm marker and no live
+`fb-*` session — is adopted by the next `start` on the same `--name` and
+`--branch`. Anything a run may have written still refuses, naming `resume`, so
+the adoption can only lose what was never there.
+
 ## Vendor policy
 
 Freebuff polices scripted or automated use and counts a strike against the

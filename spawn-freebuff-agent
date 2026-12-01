@@ -115,7 +115,7 @@
 #     claims_bin, claims_paths_parse, claims_claimant, claims_check
 #     claims_task_note, claims_changed_files, claims
 #   start [src/83-start.sh]
-#     start
+#     start, worktree_unused
 #   resume [src/84-resume.sh]
 #     worktree_has_own_commits, resume
 #   status [src/85-status.sh]
@@ -9232,6 +9232,7 @@ start() {
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt held=''
+    local adopt=0
     local launch_gap=''
     local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
@@ -9471,16 +9472,28 @@ start() {
     # then die on stderr, so the dispatch looked like it had worked (#375).
     # The branch the worktree is actually on is named, because "worktree
     # already exists" alone never said that `--branch` had no effect.
+    #
+    # A launch that died before the client started left its worktree and branch
+    # behind, and both commands then refused it: start because the worktree
+    # existed, resume because a clean tree with no commit of its own has nothing
+    # to finish, so the name was stranded until someone removed the worktree by
+    # hand (#434). A worktree no run ever touched is those leftovers, so the
+    # launch adopts it; anything a run may have written still refuses, naming
+    # resume.
     if [ -e "$wt" ]; then
-        existing=$(worktree_branch "$wt" 2>/dev/null || true)
-        detail=""
-        [ -z "$existing" ] || detail=" on branch $existing"
-        if [ -n "$existing" ] && [ "$existing" != "$branch" ]; then
-            detail="$detail (not the requested $branch)"
+        if worktree_unused "$wt" "$branch" "$session"; then
+            adopt=1
+        else
+            existing=$(worktree_branch "$wt" 2>/dev/null || true)
+            detail=""
+            [ -z "$existing" ] || detail=" on branch $existing"
+            if [ -n "$existing" ] && [ "$existing" != "$branch" ]; then
+                detail="$detail (not the requested $branch)"
+            fi
+            die "start: worktree already exists: $wt${detail}; resume $name reuses it on its own branch, or pick a new --name. Nothing was created."
         fi
-        die "start: worktree already exists: $wt${detail}; resume $name reuses it on its own branch, or pick a new --name. Nothing was created."
     fi
-    if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+    if [ "$adopt" = 0 ] && git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
         # A leftover branch is a decision, not a dead end: a finished run that
         # was never merged, an abandoned attempt and a worktree still checked
         # out are three different next steps. Name the tip and the worktree
@@ -9544,6 +9557,7 @@ start() {
 
     if [ "$dry" = 1 ]; then
         note "worktree=$wt"
+        [ "$adopt" = 0 ] || note 'adopt=yes reason=no-record'
         note "branch=$branch"
         note "base=$base"
         [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
@@ -9681,7 +9695,10 @@ start() {
 
     ensure_excludes
     mkdir -p "$ROOT/.worktrees"
-    git -C "$ROOT" worktree add -b "$branch" "$wt" "$base" >/dev/null
+    # An adopted worktree is already on the branch; only a new name spends one.
+    if [ "$adopt" = 0 ]; then
+        git -C "$ROOT" worktree add -b "$branch" "$wt" "$base" >/dev/null
+    fi
 
     if [ -n "$sdk_dir" ]; then
         printf 'sdk.dir=%s\n' "$sdk_dir" >"$wt/local.properties"
@@ -9701,7 +9718,11 @@ start() {
         claims_task_note "$wt/.task.md" "${claims_paths[@]}"
     fi
 
-    note "created=$wt"
+    if [ "$adopt" = 1 ]; then
+        note "adopted=$wt"
+    else
+        note "created=$wt"
+    fi
     [ "$RECORD_FALLBACK" = 0 ] ||
         ready_note "$wt" 'record=fallback reason=asciinema'
     note "branch=$branch"
@@ -9724,7 +9745,7 @@ start() {
     # exit (#396). Probe the server this launch would use, before a session is
     # spent on it: the stale one is named, and --restart-tmux replaces it.
     if ! tmux_server_guard "$tmux" "$wt" "$restart_tmux"; then
-        die "start: the tmux server cannot start a shell in $wt (reason=stale-tmux): it predates a dropped mount and still holds a dead handle on it, so every launch in it dies before the client runs. Restart it with tmux kill-server (it ends every fb-* session of that server, so check sessions first) and retry, or pass --restart-tmux to have this launch do it. No session was started and no key was typed; the worktree is kept ($wt)."
+        die "start: the tmux server cannot start a shell in $wt (reason=stale-tmux): it predates a dropped mount and still holds a dead handle on it, so every launch in it dies before the client runs. Restart it with tmux kill-server (it ends every fb-* session of that server, so check sessions first) and retry, or pass --restart-tmux to have this launch do it. No session was started and no key was typed, so the worktree is kept ($wt) with nothing in it that ran: the name is not stranded, and the next start on --name $name --branch $branch adopts it instead of refusing it."
     fi
     # The lock is asked for after the preflight and before tmux starts, so the
     # server it is meant to protect is never launched without it. The result is
@@ -9962,7 +9983,7 @@ start() {
                 if [ "$probe_rc" = 1 ]; then
                     reason=stale-tmux
                     cause=stale-tmux
-                    hint="the tmux server predates a dropped mount and cannot start a shell in $wt; restart it with tmux kill-server (it ends every fb-* session of that server) and retry, or rerun with --restart-tmux"
+                    hint="the tmux server predates a dropped mount and cannot start a shell in $wt; restart it with tmux kill-server (it ends every fb-* session of that server) and retry, or rerun with --restart-tmux. Nothing ran in the kept worktree, so the retry on $name adopts it"
                 elif [ -z "$hint" ] && [ -n "$others" ]; then
                     hint="freebuff admits one interactive client per account, so stop $others first (stop ${others%%,*}) or retry"
                 fi
@@ -10308,6 +10329,32 @@ start() {
         note "autostop=pid:$watcher_pid"
         note "log=$log"
     fi
+}
+
+worktree_unused() {
+    # worktree_unused WORKTREE BRANCH SESSION -> 0 when a launch may adopt the
+    # worktree a failed launch left behind, 1 otherwise. The four things a run
+    # leaves are what make it a run: the paid-hour record is written only after
+    # a proven submission, `.agent-result` and the warm marker only by a run
+    # that got that far, and a live fb-* session is a session that is still
+    # here. Their absence, a clean tree and a branch that never left its base
+    # are the `reuse=unknown reason=no-record` status already reports (#434),
+    # so adopting loses nothing and anything else belongs to resume.
+    local wt=$1 branch=$2 session=$3 tmux
+    [ -d "$wt" ] || return 1
+    [ "$(worktree_branch "$wt" 2>/dev/null || true)" = "$branch" ] || return 1
+    [ -z "$(git -C "$wt" status --short 2>/dev/null || true)" ] || return 1
+    if worktree_has_own_commits "$wt"; then
+        return 1
+    fi
+    [ ! -e "$wt/$HOUR_FILE" ] || return 1
+    [ ! -e "$wt/$RESULT_FILE" ] || return 1
+    [ ! -e "$wt/$WARM_FILE" ] || return 1
+    tmux=$(tmux_bin 2>/dev/null || true)
+    if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
+        return 1
+    fi
+    return 0
 }
 
 # ---- resume ----
