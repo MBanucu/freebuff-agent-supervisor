@@ -69,6 +69,14 @@ printf '# harness\n' >"$areas_repo/test/lib.sh"
 check test "$(suite_changed_areas "$areas_repo" main)" = pair
 rm -f "$areas_repo/test/lib.sh"
 
+# `pair` hands both suites to whatever $TOOL is, and the gui suite wraps that
+# tool by copying it and swapping one command: a candidate binary cannot be
+# wrapped, so a go-port run of a shared diff said `syntax error` and failed
+# checks that had nothing to do with the diff (#480). The line the runner prints
+# instead is asserted here; go-port's own run on a shared diff is the behaviour.
+check contains "$(cat "$ROOT/spawn-freebuff-agent-test.sh")" \
+    'gui=skipped reason=FB_TOOL'
+
 # A docs-only change names no area (docs/development.md is the generated
 # exception above); the runner prints areas=none instead of inventing one.
 printf 'more\n' >>"$areas_repo/README.md"

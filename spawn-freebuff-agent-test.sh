@@ -411,5 +411,14 @@ printf 'ok %d checks\n' "$total"
 # before any area names it. The parent holds the shared lock, so the gui suite
 # runs inside it rather than queueing behind itself.
 if [ "$chosen" = pair ] && [ -x "$HERE/gui-test.sh" ]; then
-    "$HERE/gui-test.sh" --no-wait || exit $?
+    # The gui suite wraps the shipped artifact -- it copies the script and swaps
+    # one command to force a slow or failing read -- so a candidate binary
+    # cannot stand in for it (#480). `--areas` is what selects against FB_TOOL,
+    # so the suite is simply not run here, and the log says so: a go-port run
+    # that stayed silent would read as a suite that passed.
+    if [ -n "${FB_TOOL:-}" ]; then
+        printf 'gui=skipped reason=FB_TOOL source=%s\n' "$FB_TOOL" >&2
+    else
+        "$HERE/gui-test.sh" --no-wait || exit $?
+    fi
 fi
