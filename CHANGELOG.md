@@ -641,6 +641,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the ttyd it found — and probes ttyd on every render, so a binary
   installed under a running server shows up at the next reload (#254).
 
+### Fixed
+
+- A dashboard with hundreds of cards renders in about a tenth of the time it
+  took (#449). `gui --snapshot` escaped every value, classified every state and
+  read each `.agent-result` through a `$(...)` per value and per key — about
+  twenty forks a card — so on a phone the renderer was the largest term left
+  once the phased read was fast. Each card's result file is now read once and
+  every cell is filled with `printf`, which takes 217 cards from 16 s to 1.5 s
+  and the progressive page from 43 traced forks a card to 1. The markup is
+  byte for byte unchanged, progressive `data-field` cells included.
+
 ## [0.1.0] - 2026-11-29
 
 The first baseline, written from the tool as it stands rather than replayed from
