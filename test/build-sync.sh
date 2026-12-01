@@ -67,7 +67,7 @@ cp "$ROOT/build.sh" "$TMP/stale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/stale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/stale/src/"
 cp -R "$ROOT/scripts" "$TMP/stale/scripts"
-cp "$ROOT/docs/development.md" "$TMP/stale/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/stale/docs/"
 printf '\n# stale marker\n' >>"$TMP/stale/src/99-dispatch.sh"
 if bash "$TMP/stale/build.sh" --check >"$TMP/stale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -82,7 +82,7 @@ cp "$ROOT/build.sh" "$TMP/mapstale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/mapstale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/mapstale/src/"
 cp "$ROOT/scripts/map.sh" "$TMP/mapstale/scripts/"
-cp "$ROOT/docs/development.md" "$TMP/mapstale/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/mapstale/docs/"
 printf '\nmap_new_function() {\n    :\n}\n' >>"$TMP/mapstale/src/50-refusal.sh"
 if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -98,6 +98,44 @@ check contains "$(cat "$TMP/mapstale/spawn-freebuff-agent")" 'map_new_function'
 if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
+# ---- docs/cli.md is generated from the flag spec (#410) --------------------
+# The reference is the spec rendered, not a second copy of it: build.sh runs
+# `help --markdown` on the artifact it just built, and --check fails when the
+# committed file is not what the current spec renders.
+check test -s "$ROOT/docs/cli.md"
+cli_docs=$(cat "$ROOT/docs/cli.md")
+check contains "$cli_docs" 'Generated from the flag spec in `src/13-flags.sh`'
+check contains "$cli_docs" '## start'
+check contains "$cli_docs" '## pool assign'
+check contains "$cli_docs" '| `--issue N` | required |'
+# Every manual section is a heading: the sections are the spec's, so a command
+# added with a spec row is in the reference with no second edit.
+check test "$(printf '%s\n' "$cli_docs" | grep -c '^## ')" -gt 30
+check test "$(printf '%s\n' "$cli_docs" | grep -c '^| --- | --- | --- |$')" -gt 30
+
+# A spec edit without a rebuild is a stale reference, and one rebuild writes it
+# and the check passes again.
+mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs"
+cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/clistale/"
+cp "$ROOT/src/"*.sh "$TMP/clistale/src/"
+cp -R "$ROOT/scripts" "$TMP/clistale/scripts"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/clistale/docs/"
+if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/clistale.out")" 'build=ok'
+sed -i 's|GitHub issue number (required)|GitHub issue number, edited|' \
+    "$TMP/clistale/src/13-flags.sh"
+if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/clistale.out")" 'stale=docs file=docs/cli.md'
+if bash "$TMP/clistale/build.sh" >"$TMP/clistale.build" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/clistale.build")" 'docs=updated file=docs/cli.md'
+check contains "$(cat "$TMP/clistale/docs/cli.md")" 'GitHub issue number, edited'
+if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/clistale.out")" 'build=ok'
+
 # A commit may not hand-edit the generated file (#140). `--check` only says the
 # artifact is stale, which reads as "run ./build.sh" -- the wrong fix when the
 # edit was in the artifact. The rule needs history, so it runs on a scratch
@@ -107,7 +145,7 @@ cp "$ROOT/build.sh" "$TMP/edited/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/edited/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/edited/src/"
 cp -R "$ROOT/scripts" "$TMP/edited/scripts"
-cp "$ROOT/docs/development.md" "$TMP/edited/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/edited/docs/"
 git init -q "$TMP/edited"
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com commit -qm init
@@ -146,7 +184,7 @@ cp "$ROOT/build.sh" "$TMP/behind/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/behind/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/behind/src/"
 cp -R "$ROOT/scripts" "$TMP/behind/scripts"
-cp "$ROOT/docs/development.md" "$TMP/behind/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/behind/docs/"
 git init -q "$TMP/behind"
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com commit -qm init

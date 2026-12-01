@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `docs/cli.md` is generated from the flag spec, and `--help` pages on a
+  terminal (#410). `./build.sh` writes the CLI reference by rendering the spec
+  through `help --markdown`, and `--check` fails when the committed file drifts
+  from it, the same honesty the artifact and the function map already get; the
+  README's usage section is a quickstart that links it. `--help`, `help
+  COMMAND` and `help all` page through `${PAGER:-less -R}` only when stdout is
+  a terminal, so `--help | head` still reads plain bytes, and `--no-pager` (or
+  `PAGER=cat`) turns it off. `help --search TERM` names the sections that
+  mention a word — `help --search base` finds `start`, `resume`, `rebase`,
+  `land` and `pool` — and exits 1 when none does.
+
 - The browser GUI names a conflicting PR on its card (#428). `sessions` has
   carried `pr_mergeable` since #406, but the dashboard had no cell for it, so
   a card whose PR GitHub cannot build looked exactly like one waiting for CI.

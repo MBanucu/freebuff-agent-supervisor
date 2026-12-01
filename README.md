@@ -12,6 +12,7 @@ git checkout, or point it at one with `--root`.
 - [Requirements](#requirements)
 - [Install](#install)
 - [Usage](#usage)
+- [CLI reference](docs/cli.md)
 - [MCP](#mcp)
 - [Completion](#completion)
 - [Inspect and control](#inspect-and-control)
@@ -134,209 +135,31 @@ Run it from the target repository:
   --name 103-example --branch issue/103-example
 ```
 
-Use `--root /path/to/repo` to target another checkout. The default name is
+`--root /path/to/repo` targets another checkout instead. The default name is
 `issue-<N>`, the default branch is `issue/<N>`, and the default base is `main`.
+`--dry-run` prints the plan and changes nothing, and `--no-start` creates only
+the worktree, branch and `.task.md`.
 
-`--sdk-dir DIR` writes `sdk.dir` into the worktree's ignored
-`local.properties`; without it, the target repository's `local.properties` is
-copied when present.
+Every command's flags, with the argument each takes and its default, are in the
+[CLI reference](docs/cli.md). That file is generated from the tool's own flag
+table by `./build.sh`, and the build refuses a reference that has drifted from
+it, so the page cannot document a flag the parsers reject:
 
-`--prompt TEXT` replaces the message typed into the TUI; the brief itself still
-comes from `.task.md`. The default message names the session, its branch, its
-worktree path and the issue number, so no two sessions receive byte-identical
-text.
+```bash
+spawn-freebuff-agent help start          # one command's own text
+spawn-freebuff-agent help all            # the whole manual
+spawn-freebuff-agent help --search base  # the sections that mention a word
+```
 
-`--trust-agents` forwards Freebuff's own `--trust-agents` flag, which loads a
-worktree's `.agents/` files and `mcp.json` without asking. That runs
-repository-supplied code with your permissions, so `start` never passes it by
-default; the vendor's help scopes it to loading this repository's agent files
-"for CI", not a general "stop asking me" switch. Without it, a launch that
-reaches the plain-terminal `Load and run these? [y/N]` prompt fails at once,
-names the `.agents` directory, types nothing and keeps the worktree. Answer
-`y` once in an interactive launch there to record the trust, or pass
-`--trust-agents`. `--dry-run` prints `trust_agents=yes|no`.
+`--help`, `help COMMAND` and `help all` page through `${PAGER:-less -R}` when
+the output is a terminal. A pipe never pages, so `--help | head` reads plain
+bytes; `--no-pager` (or `PAGER=cat`) turns the pager off.
 
-`--claims PATHS` checks the paths this session intends to edit against the
-[Concord](https://github.com/Get-Concord-AI/concord-mcp) workspace before
-anything is created. PATHS is comma- or space-separated; `concord check` exits
-1 when an active task claims one of them, so the launch prints
-`claims=overlap` with `claimant=<task> (agent)` and stops without spending a
-worktree or a branch. The paths are also appended to `.task.md`, so the agent
-claims the same ones with its own `concord work start` and the next session's
-check names it. Without the `concord` binary the launch prints
-`claims=skipped reason=no-concord` and behaves exactly as if the flag were
-absent; `FREEBUFF_CONCORD` points the lookup at another binary.
-
-Every sent brief is hashed and appended to `.supervisor-briefs.jsonl` in the
-repository root, which `start` also adds to `.git/info/exclude`. The last 20
-hashes are kept: before a worktree is created, `start` refuses text whose hash
-is still in that window and names the earlier session, time and hash. That is a
-hard error with no keystroke sent, not a retry. `--prompt` text is hashed too,
-so passing the same literal prompt to two sessions fails the second.
-
-With `--max-sessions N` for N > 1, `start` waits a random 0–2N seconds before
-typing, so a burst of launches does not reach the TUI within the same second.
-A launch that starts while another client is still booting is delayed the same
-way before `tmux new-session`, because two cold clients in the same second can
-leave the second pane drawn but in canonical mode; a session that already
-submitted its brief delays nothing. `FREEBUFF_START_JITTER` overrides the bound
-(`0` disables the wait).
-
-Jitter spreads the keystrokes of one launch; `--launch-gap N` spaces the
-launches themselves, because a supervisor that launches a wave one issue at a
-time has nothing else between it and the same detector. The time of every
-*proven* launch is written to `.supervisor-launch` in the repository root, and
-`start`, `resume`, `reuse` and `pool assign` refuse a call that lands
-within `N` seconds (default 600) of it, before tmux and before a keystroke:
-`launch=no reason=launch-gap age=42s gap=600s next=2026-12-01T10:07:00Z`. The
-worktree is kept and nothing is typed. Only a proven launch moves the clock,
-so a launch that was refused, timed out before the brief or ran `--no-start`
-does not; a strike or a new day's reset stands the gap down, so the first
-launch after one is never penalised twice. `--force` goes through,
-`--launch-gap 0` turns the spacing off, and `FREEBUFF_LAUNCH_GAP` sets the
-default. A plain `send` to a live session is not spaced: it creates no slot
-and spends no new hour, and it is the normal way a reviewer steers a running
-agent, so the gap neither refuses it nor moves its clock (#412); `send
---resume`, which begins a new turn, does both. `sessions` prints the same line
-while the gap stands and `status` names it as `launch_gap=Ns` on a row with no
-session.
-
-`--keep-warm` keeps a finished session alive until the paid hour it bought
-ends, instead of letting the run be stopped at once. The hold is opt-in and off
-by default: an idle warm session keeps its vendor slot and its hour keeps
-running. With `--auto-stop` the watcher stops it at `hour.ends_at`; without
-one, `gc --keep-warm` or a later `start --evict-warm` frees the slot. The flag
-is allowed without `--max-sessions` but warns, because the next launch can
-still be refused by the vendor. `start --evict-warm` uses the pool as a
-budget: at the `--max-sessions` limit it stops a warm session before refusing,
-expired hours first and then the one with the least remaining time, and it
-never evicts a `working` session or one it did not mark warm. `start --reuse
-NAME` is the other half: it assigns the brief to a warm session with `reuse`
-instead of creating a worktree, so it requires the same issue and branch the
-session was launched with.
-
-Use `--task-file FILE` when an issue needs a custom scope instead of the
-generic issue brief. `--dry-run` prints the plan and changes nothing;
-`--no-start` creates only the worktree, branch and `.task.md`.
-
-`--model NAME` chooses the model before the brief is typed, which is the
-difference between a launch that spends hours and one that does not. The client
-has no flag for it, so `start` drives its own `/model` picker: it types
-`/model`, walks the `›` marker onto the entry NAME resolves to, presses Enter,
-and reads the footer back before a key of the brief is sent. NAME is an exact
-picker name or a unique case-insensitive substring of one, so `--model fast`
-is `DeepSeek V4.1 Flash Fast`. The launch prints `model=<name>
-price=<free|Nx|paid|daily>`: `free` means the picker printed no hour
-multiplier under that entry, so the session spends none of the daily budget,
-`2x` means an hour on it costs two, and `paid`/`daily` are a Paid plan and a
-sessions-per-day cap, which are not hours either. A model that costs more
-hours than the account has left is refused before the brief is typed, so a
-launch no longer spends a switch and a submit to be answered by the vendor's
-hours overlay: `refused=hours`, `hours=N/M`, `model_hours=<cost> remaining=<hours>
-source=<account|pane>` and a `hint=` naming the picker entries the budget can
-pay for, with the session stopped, the worktree kept and no keys of the brief
-sent. The rate is the account's `prices` map, where an hour on a model costs
-`units/5` (`fbc/deepseek-flash` 10 is two hours, 0 is free), and the picker's
-own price line when the map names no model for it or names two; the budget is
-the account's daily figure, and the `N/M hours remaining` the picker draws when
-the account cannot be read. A model that spends none of the hour budget always
-passes, and an unknown budget never blocks a launch. A name the frame does not
-draw is searched for by scrolling the list before it is called missing, so an
-entry below the fold is reachable. The walk reads the `›` marker back after
-every arrow key and stops without pressing Enter if the marker lands anywhere
-but the next entry, and it never selects an entry the picker marks `Paid plan`.
-If the vendor still answers with its hours overlay after the brief was typed,
-the launch dismisses it, leaves the refused model for a zero-hour entry, and
-types the same brief again; the refusal is remembered as that model costing
-hours even when its picker line says free. An ambiguous or unknown name fails the launch after the
-session starts but before the brief is sent — the session is stopped, the
-worktree kept and nothing retyped. The switch writes `freebuffModelKey` in the
-client's one `settings.json`, so `start` snapshots the value it found, switches
-under a lock in the same config dir, and writes the snapshot back once the
-brief is submitted; a launch that fails after the switch restores it too. Two
-launches may therefore overlap safely, and `model_key=before`, `model_key=set`
-and `model_key=restored` (or `model_key=restore-failed`) in `.supervisor.log`
-record what happened. A config whose key cannot be read is not switched at all.
-
-Without `--model`, a launch prefers a zero-hour model the tool has seen take a
-free turn and skips every entry it has seen queueing or costing hours today:
-`start` opens the picker, walks to that entry, and prints `model=<name>
-price=free queue=clean source=remembered` (or `source=picker` for a clean entry
-it has not seen yet). A model listed free whose turn was refused with `Not
-enough hours` is remembered as costing hours, so the next choice avoids it even
-while its picker line still says free. When the account budget is empty or an
-hours overlay is already on screen the choice is required, and a picker with no
-zero-hour entry prints `model=none`, `model_error=no zero-hour model`, stops
-the session and keeps the worktree. Otherwise the preference is not worth the
-worktree: if every zero-hour entry is remembered, the launch goes ahead on the
-client's own model. The set is one day-scoped file shared with the queue
-observation (the same columns carry both), so its midnight reset is also its
-expiry.
-
-A capacity queue (the `is busy — you're #N in the queue` line) is not a turn,
-so `start`, `send`, `reuse` and `watch` apply one bounded policy to it. The
-actor waits `--queue-wait N` seconds (default 120) without pressing a key,
-then presses Escape, opens `/model`, walks to a clean zero-hour entry, and
-re-sends the held text; a watcher has no held text, so the switch itself is
-the action. The queue's own ETA short-circuits the first wait, so a 300s queue
-with a 120s budget switches at once. At most two switches are spent per
-session, counted in `.supervisor-transitions.jsonl` (one append-only line per
-transition, shared with the #261 ledger), so a send and a later watch cannot
-both start from zero. After the second the actor prints
-`queue=exhausted model=<name> position=<N> waited=<Ns> switches=2`, types
-nothing more, and leaves the parked message where it is: the session stays
-alive, because stopping it would lose the brief.
-
-A queued session carries the queue as its evidence rather than only the word:
-`status` prints `queue_model`, `queue_position` and `queue_eta_s` from the
-vendor's line, then `queue_since` and `queue_seen_s` from the transition
-ledger's queueing run — when the queue was first seen and how long the pane
-has shown it. The age is what tells a parked turn from a slow one: the
-position moves, so waiting longer is not progress, while `queue_seen_s` keeps
-climbing. `status --json` carries all five as one `queue` object (`null` when
-the pane is not queued).
-
-Before it creates anything, `start` checks the environment and prints one
-`preflight=<command>` line per check: `tmux`, `freebuff`, `stty` and `git`, plus
-`gh` when the run mirrors the issue. A missing command names the line that
-installs it — `hint=pkg install tmux` on Termux (detected from `PREFIX` or
-`termux-wake-lock`), `hint=install tmux or set FREEBUFF_TMUX` elsewhere — and
-nothing is created. `freebuff` is probed with `--version` under a short timeout
-(`FREEBUFF_PREFLIGHT_TIMEOUT`, default 5 seconds), so a client that exists but
-cannot execute is reported with its exit status instead of as a readiness
-timeout. A miss on `gh` is reported and does not stop the run, because a launch
-can still be named with `--title`/`--url` or `--no-gh`. A healthy run prints
-`preflight=ok`. `--no-check` or `FREEBUFF_SKIP_PREFLIGHT=1` skips the check and
-keeps the old late lookup for a caller that knows its environment.
-
-It then asks the account API for the remaining hours (the reader behind `hours
---source account`). An empty budget no longer refuses the launch before
-anything is created: the picker still lists promotional zero-hour entries, so
-the launch records `hours=N/M`, `reset=<time>` and `hours_empty=yes
-want=zero-hour`, chooses one of those entries before the brief (see the
-`--model` walk above), and prints `model=<name> price=free`. Only a definitive
-zero takes this path — a missing token, a missing `curl` or a server that does
-not answer never changes the launch — and a picker with no zero-hour entry
-stops it with `model=none`. `--model` skips the empty-budget choice, because a
-chosen model's rate is only known once the picker has named it: that launch is
-gated after the switch instead, on the model's own price and the same remaining
-hours.
-
-`--wake-lock` (or `FREEBUFF_WAKE_LOCK=1`) asks Termux for a partial wake lock
-with `termux-wake-lock`, once, after the preflight and before `tmux new-session`.
-It is optional and never fatal: without the binary the run starts anyway, prints
-one line saying the session is not protected, and records
-`wake_lock=unavailable`; a command that fails records `wake_lock=failed`. A
-successful call records `wake_lock=acquired` in `.supervisor.log`, which
-`status` and `sessions` report afterwards.
-
-The tool never releases the lock. It is service-scoped, so `stop` on one session
-would release it for every session and the GUI. It also dies with the Termux
-app, and while held it keeps the CPU awake at the battery's expense; release it
-yourself with `termux-wake-unlock`. The recorded value is what `start` acquired,
-not a claim that the lock is still held: `termux-wake-lock` has no status query.
-Battery-optimisation exemption and the phantom-process monitor are separate
-operator settings the tool does not change.
+What a launch does with those flags — the brief ledger, the launch gap, the
+capacity queue, the model picker and the vendor's refusals — is in `help notes`,
+and the environment variables are in `help env`. `--sdk-dir DIR` writes
+`sdk.dir` into the worktree's ignored `local.properties`, and
+`--task-file FILE` uses a custom brief instead of the generic issue brief.
 
 ### Slots
 
@@ -588,8 +411,7 @@ code with your permissions. The trusted directories are kept in
   option above needs no gate.
 
 Answer `y` once in an interactive launch there (`freebuff --cwd <worktree>`) to
-record the directory, or pass `--trust-agents`; the [Usage](#usage) section has
-the flags. Prefer the home file where it will do: trusting a repository means
+record the directory, or pass `--trust-agents`; `help start` names the flags. Prefer the home file where it will do: trusting a repository means
 running its code, because an `mcp.json` names a command the client spawns and
 an agent file is instructions to the agent.
 

@@ -36,6 +36,7 @@
 #     _spawn_freebuff_agent, completion_fish, completion
 #   help [src/12-help.sh]
 #     usage, usage_for, usage_all, help_entry, help_header, help_render
+#     help_page, help_search, markdown_cell, help_markdown_row, help_markdown
 #     help_section, help_topic, help_block, help_nearest, help_unknown
 #   the flag spec [src/13-flags.sh]
 #     flag_spec, flag_spec_fill, completion_key_set, flag_row_split

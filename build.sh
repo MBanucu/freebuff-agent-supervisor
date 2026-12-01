@@ -12,7 +12,11 @@
 # derives both from the `# ---- <area> ----` banners, this script splices them
 # between their markers, and --check fails when either is stale.
 #
-#   ./build.sh              rewrite the generated regions and the artifact
+# docs/cli.md is generated too (#410), from the flag spec rather than the
+# banners: the artifact this script just built renders `help --markdown`, and
+# --check fails when the committed reference drifts from it.
+#
+#   ./build.sh              rewrite the generated regions, docs/cli.md and the artifact
 #   ./build.sh --check      fail when any of them is not what src/ builds
 #   ./build.sh --edited REF fail when the artifact changed but no part did
 #   ./build.sh --out FILE   write the build elsewhere (review, tests)
@@ -69,8 +73,9 @@ usage() {
     cat <<'USAGE'
 Build the one shipped file from src/.
 
-  ./build.sh              rewrite the generated regions and the artifact
-  ./build.sh --check      compare it with src/ and fail on a difference
+  ./build.sh              rewrite the generated regions, docs/cli.md and the
+                          artifact
+  ./build.sh --check      compare them with src/ and fail on a difference
                           (warns when this checkout is behind its origin)
   ./build.sh --edited REF fail when the artifact changed against REF but no
                           src/ part did, naming the part the edit belongs in
@@ -189,6 +194,7 @@ fi
 # edit. Only the lines between the markers are the generator's.
 head_part="$here/src/00-head.sh"
 docs_file="$here/docs/development.md"
+cli_docs="$here/docs/cli.md"
 map_script="$here/scripts/map.sh"
 [ -f "$map_script" ] || die 'missing scripts/map.sh (the map generator)'
 [ -f "$head_part" ] || die 'missing src/00-head.sh'
@@ -197,9 +203,10 @@ map_script="$here/scripts/map.sh"
 tmp=$(mktemp) || die 'mktemp failed'
 head_built=$(mktemp) || die 'mktemp failed'
 docs_built=$(mktemp) || die 'mktemp failed'
+cli_built=$(mktemp) || die 'mktemp failed'
 map_block=$(mktemp) || die 'mktemp failed'
 docs_block=$(mktemp) || die 'mktemp failed'
-trap 'rm -f "$tmp" "$head_built" "$docs_built" "$map_block" "$docs_block"' EXIT
+trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block"' EXIT
 
 bash "$map_script" --block "${PARTS[@]}" >"$map_block" ||
     die 'scripts/map.sh could not derive the function map'
@@ -247,6 +254,14 @@ done
     die 'the first part must start with the shebang'
 bash -n "$tmp" || die 'the concatenated parts do not parse'
 
+# docs/cli.md comes from the flag spec through the manual's own renderer
+# (#410): the artifact that was just built is the one authority, so the
+# committed reference cannot describe a flag the parsers reject and a spec
+# edit without a rebuild is a stale file rather than a silent drift.
+bash "$tmp" help --markdown >"$cli_built" ||
+    die 'the manual could not render docs/cli.md'
+[ -s "$cli_built" ] || die 'docs/cli.md came out empty'
+
 if [ "$mode" = check ]; then
     warn_behind
     # A stale region is reported on its own: a hand-built artifact could match
@@ -255,6 +270,7 @@ if [ "$mode" = check ]; then
     stale=''
     cmp -s "$head_built" "$head_part" || stale+='stale=map file=src/00-head.sh\n'
     cmp -s "$docs_built" "$docs_file" || stale+='stale=docs file=docs/development.md\n'
+    cmp -s "$cli_built" "$cli_docs" || stale+='stale=docs file=docs/cli.md\n'
     cmp -s "$tmp" "$artifact" || stale+='stale=artifact file=spawn-freebuff-agent\n'
     if [ -z "$stale" ]; then
         printf 'build=ok artifact=%s parts=%s\n' "$(basename "$artifact")" "${#PARTS[@]}"
@@ -277,6 +293,10 @@ if [ "$mode" = build ]; then
     if ! cmp -s "$docs_built" "$docs_file"; then
         cat "$docs_built" >"$docs_file"
         printf 'map=updated file=docs/development.md\n' >&2
+    fi
+    if ! cmp -s "$cli_built" "$cli_docs"; then
+        cat "$cli_built" >"$cli_docs"
+        printf 'docs=updated file=docs/cli.md\n' >&2
     fi
 fi
 

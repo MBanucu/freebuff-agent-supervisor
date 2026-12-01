@@ -7,6 +7,13 @@
 #
 # The two @SOURCE@ tokens are replaced from SOURCE_VALUES, so the help names
 # the same values source_arg accepts instead of a second list.
+#
+# The text pages through ${PAGER:-less -R} only when stdout is a terminal
+# (#410): a pipe is never paged, so `--help | head`, a redirect and the suite
+# read plain bytes, and --no-pager (or PAGER=cat) turns the pager off.
+# `help --search TERM` names the sections that mention TERM, and
+# `help --markdown` renders docs/cli.md, which ./build.sh writes from the flag
+# spec and --check refuses when it drifts.
 
 # The commands in the order the manual prints them, one entry per command
 # group: `gui` is its snapshot and serve forms, `pool` its three verbs.
@@ -16,6 +23,9 @@ HELP_ORDER=(start resume status claims list sessions hours models export
 # Every command word help_section() answers for, which is also what a typo is
 # matched against. Space separated so `case " $HELP_NAMES "` tests a word.
 HELP_NAMES='start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
+# Whether the manual pages; --no-pager clears it. A pipe is never paged, which
+# help_page() decides from stdout alone, so the flag only matters on a pty.
+HELP_PAGER=on
 
 usage() {
     # What bare `--help` prints: the index, one line per command group (#407,
@@ -25,7 +35,7 @@ usage() {
     # wider than 79 columns, because this is read on a phone and in a pipe.
     # The flags every command shares are named once here rather than repeated
     # in each section, and the whole text is still `help all`.
-    cat <<'HELP'
+    cat <<'HELP' | help_page
 Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent COMMAND [ARGS]
@@ -54,10 +64,16 @@ First steps:
   spawn-freebuff-agent land i42
 
 More:
-  help all    the whole manual
-  help json   the machine-readable shapes in docs/machine-readable-output.md
-  help env    the environment variables
-  help notes  the behaviour notes
+  help all             the whole manual
+  help COMMAND         one command's text, the same as COMMAND help
+  help --search TERM   the sections that mention TERM
+  help json            the shapes in docs/machine-readable-output.md
+  help env             the environment variables
+  help notes           the behaviour notes
+  docs/cli.md          every flag and its default, generated from the spec
+
+On a terminal these pages go through ${PAGER:-less -R}; a pipe never pages,
+and --no-pager or PAGER=cat turns it off.
 HELP
 }
 
@@ -72,31 +88,52 @@ usage_all() {
     # The whole manual, composed from the same blocks a single command prints,
     # so `help all` is the old `--help` byte for byte and a section cannot
     # describe a flag in one place and not the other.
-    help_header
-    local name
-    # The manual prints `recordings` directly under `export` with no blank
-    # line between them; every other section starts after one. Keeping that
-    # is what makes `help all` the old --help byte for byte.
-    for name in "${HELP_ORDER[@]}"; do
-        case "$name" in
-            recordings) ;;
-            *) printf '\n' ;;
-        esac
-        help_section "$name"
-    done
-    printf '\n'
-    help_topic env
-    printf '\n'
-    help_topic notes
+    #
+    # The composition is one group piped into the pager once (#410): the
+    # sections inside it see a pipe, so their own help_page() calls pass the
+    # bytes through instead of opening a pager per section.
+    {
+        help_header
+        local name
+        # The manual prints `recordings` directly under `export` with no blank
+        # line between them; every other section starts after one. Keeping that
+        # is what makes `help all` the old --help byte for byte.
+        for name in "${HELP_ORDER[@]}"; do
+            case "$name" in
+                recordings) ;;
+                *) printf '\n' ;;
+            esac
+            help_section "$name"
+        done
+        printf '\n'
+        help_topic env
+        printf '\n'
+        help_topic notes
+    } | help_page
 }
 
 help_entry() {
-    # help_entry [NAME...] -> what `help` and `--help` print: the index with no
-    # name, the whole manual for `all`, the two closures for `env` and `notes`,
-    # and one command's text for a command or a two-word verb (`pool assign`).
+    # help_entry [--no-pager] [--search TERM|--markdown] [NAME [VERB]] -> what
+    # `help` and `--help` print: the index with no name, the whole manual for
+    # `all`, the two closures for `env` and `notes`, and one command's text for
+    # a command or a two-word verb (`pool assign`). `--search TERM` names the
+    # sections that mention TERM, and `--markdown` is docs/cli.md (#410).
     # An unknown name exits 2 naming the nearest command, because a typo is
     # the only way to get here.
-    local name=${1:-} verb=${2:-}
+    local name='' verb=''
+    while [ $# -gt 0 ]; do
+        case ${1:-} in
+            --no-pager) HELP_PAGER=off; shift ;;
+            *)
+                if [ -z "$name" ]; then
+                    name=$1
+                elif [ -z "$verb" ]; then
+                    verb=$1
+                fi
+                shift
+                ;;
+        esac
+    done
     case "$name" in
         ''|-h|--help) usage; exit 0 ;;
         all)
@@ -109,9 +146,24 @@ help_entry() {
             help_json
             exit 0
             ;;
+        --markdown)
+            [ -z "$verb" ] || help_unknown "$name $verb"
+            help_markdown
+            exit 0
+            ;;
+        --search)
+            if [ -z "$verb" ]; then
+                printf 'help: --search needs a term (try help --search base)\n' >&2
+                exit 2
+            fi
+            if help_search "$verb"; then
+                exit 0
+            fi
+            exit 1
+            ;;
         env|notes|json)
             [ -z "$verb" ] || help_unknown "$name $verb"
-            help_topic "$name" | help_render
+            help_topic "$name" | help_render | help_page
             exit 0
             ;;
     esac
@@ -132,6 +184,125 @@ help_render() {
     sed -e "s/@SOURCE_LIST@/$SOURCE_LIST/g" -e "s/@SOURCE@/$SOURCE_CHOICES/g"
 }
 
+help_page() {
+    # help_page -> stdin through ${PAGER:-less -R}, but only when stdout is a
+    # terminal (#410): `--help | head`, a redirect and the suite must read
+    # plain bytes. --no-pager clears HELP_PAGER and PAGER=cat is a pager that
+    # copies, so either turns it off; so does a pager this machine lacks,
+    # which is the one case where falling back to `cat` beats an error.
+    local pager=${PAGER:-less -R}
+    if [ "$HELP_PAGER" = off ] || [ ! -t 1 ]; then
+        cat
+        return 0
+    fi
+    case ${pager%% *} in
+        '') cat; return 0 ;;
+    esac
+    if command -v -- "${pager%% *}" >/dev/null 2>&1; then
+        $pager
+    else
+        cat
+    fi
+}
+
+help_search() {
+    # help_search TERM -> every section that mentions TERM, with the lines it
+    # matched: the cheap answer to "which command takes --base" (#410). The
+    # match is literal and case-insensitive, so a reader need not escape a
+    # pattern, and nothing found exits 1 for a caller that asks.
+    local term=${1:-} name text hits found=1
+    for name in "${HELP_ORDER[@]}"; do
+        text=$(usage_for "$name" 2>/dev/null) || continue
+        hits=$(printf '%s\n' "$text" | grep -F -i -- "$term" || true)
+        [ -n "$hits" ] || continue
+        found=0
+        printf '%s\n' "$name"
+        printf '%s\n' "$hits"
+    done
+    return "$found"
+}
+
+MARKDOWN_CELL=''
+
+markdown_cell() {
+    # markdown_cell TEXT -> MARKDOWN_CELL, TEXT with the one character a
+    # markdown table cell cannot hold. It fills a variable instead of printing,
+    # because a command substitution per cell is a fork per cell and the whole
+    # table is one build (#229). A paragraph is joined with spaces already, so
+    # there is no newline to fold.
+    MARKDOWN_CELL=${1:-}
+    MARKDOWN_CELL=${MARKDOWN_CELL//|/\\|}
+}
+
+help_markdown_row() {
+    # help_markdown_row SECTION ROW PARAGRAPH -> one table row for a spec row:
+    # the usage the manual prints, the default and the paragraph.
+    local section=${1:-} doc=${3:-}
+    flag_row_split "${2:-}"
+    local lead=$FLAG_LEAD usage default desc
+    flag_usage_set "$section" "$FLAG_SPELL"
+    if [ -n "$doc" ]; then
+        doc=" $doc"
+    fi
+    markdown_cell "$FLAG_USAGE"
+    usage=$MARKDOWN_CELL
+    markdown_cell "$FLAG_DEFAULT"
+    default=$MARKDOWN_CELL
+    markdown_cell "$lead$doc"
+    desc=$MARKDOWN_CELL
+    printf '| `%s` | %s | %s |\n' "$usage" "$default" "$desc"
+}
+
+help_markdown() {
+    # help_markdown -> docs/cli.md: one section per command, the spec's rows as
+    # a table (#410). ./build.sh runs this against the artifact it just built
+    # and --check fails when the committed file drifts, so the reference is
+    # the spec and never a second copy of it. Nothing here reads a path or the
+    # clock, so the build is the same bytes on every machine.
+    local name section rows text synopsis line row doc
+    printf '# spawn-freebuff-agent CLI reference\n\n'
+    printf 'Generated from the flag spec in `src/13-flags.sh` by `./build.sh`.\n'
+    printf 'Do not edit it by hand: `./build.sh --check` fails when this file\n'
+    printf 'drifts from the spec. `help COMMAND` prints the same rows as prose.\n'
+    for name in "${HELP_ORDER[@]}"; do
+        while IFS= read -r section; do
+            text=$(help_section "$section") || continue
+            rows=$(flag_spec_rows "$section")
+            printf '\n## %s\n\n' "$section"
+            # The synopsis is the section's opening lines, up to the first
+            # paragraph: the same shape the manual prints under the heading.
+            # A continuation line is indented deeper than the six columns a
+            # paragraph starts at, so the first paragraph ends the synopsis.
+            synopsis=$(printf '%s\n' "$text" | awk '/^ {6}[^ ]/ { exit } { print }')
+            if [ -n "$synopsis" ]; then
+                printf '```\n%s\n```\n\n' "$synopsis"
+            fi
+            if [ -z "$rows" ]; then
+                printf 'No flags.\n'
+                continue
+            fi
+            printf '| Flag | Default | Description |\n'
+            printf '| --- | --- | --- |\n'
+            row=''
+            doc=''
+            while IFS= read -r line; do
+                case $line in
+                    'flag|'*)
+                        [ -z "$row" ] || help_markdown_row "$section" "$row" "$doc"
+                        row=$line
+                        doc=''
+                        ;;
+                    ' '*)
+                        [ -n "$row" ] || continue
+                        doc="${doc:+$doc }${line#  }"
+                        ;;
+                esac
+            done <<<"$rows"
+            [ -z "$row" ] || help_markdown_row "$section" "$row" "$doc"
+        done <<<"$(help_json_sections "$name")"
+    done
+}
+
 help_section() {
     # help_section NAME -> one command group's text, with the @SOURCE@ tokens
     # replaced. Returns 1 for a name no block answers. The spec is filled in
@@ -141,7 +312,7 @@ help_section() {
     local text
     flag_spec_fill
     text=$(help_block "${1:-}") || return 1
-    printf '%s\n' "$text" | help_render
+    printf '%s\n' "$text" | help_render | help_page
 }
 
 help_topic() {
@@ -323,10 +494,11 @@ HELP
                                  [--assume-hour] [--max-sessions N]
                                  [--launch-gap N]
       Relaunch Freebuff in the worktree that is already there, on the branch
-      it is already on: no new worktree, no new branch, and .supervisor.log
-      is kept and appended to. It is the way back into a run the vendor let
-      go idle with uncommitted work and no .agent-result; `start` cannot do
-      it, because it refuses an existing worktree and branch.
+      it is already on: no new worktree, no new branch, no new base, and
+      .supervisor.log is kept and appended to. It is the way back into a run
+      the vendor let go idle with uncommitted work and no .agent-result;
+      `start` cannot do it, because it refuses an existing worktree and
+      branch.
       The default prompt is the missing finish, not the issue again: read
       .task.md and the uncommitted diff, finish what is left, run the areas
       the change touches, commit, push, open the PR against main, read the

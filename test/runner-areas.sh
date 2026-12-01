@@ -208,10 +208,9 @@ check contains "$areas_err" 'unknown area: nope'
 # `--areas build-sync` is the real area from the issue: it runs on its own
 # through the real runner and prints the area-only count, not the suite's. The
 # area does not have to be `monitor`: the proof is "more checks than the
-# three-check fixture", and build-sync is the cheapest real area (21 checks,
-# 2.7 s on the phone), so this costs seconds instead of a second monitor run
-# (#219). It needs no python3, unlike export. It uses a lock of its own so it
-# does not wait on this suite.
+# three-check fixture", and build-sync is the cheapest real area, so this costs
+# one area instead of a second monitor run (#219). It needs no python3, unlike
+# export. It uses a lock of its own so it does not wait on this suite.
 buildsync_rc=0
 FB_SUITE_LOCK_DIR="$TMP/areas-buildsync-lock" \
     bash "$ROOT/spawn-freebuff-agent-test.sh" --no-wait --areas build-sync \
