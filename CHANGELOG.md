@@ -34,6 +34,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--force` is the only way past it while it stands. `status` and `hours` print
   the day's strike beside the budget reading.
 
+- `export --doctor [NAME]` probes the vendor chat store instead of reading it
+  (#38) and names the expectation it checked: the config root, the project
+  and chat directories, whether `chat-meta.json` parses and whether
+  `chat-messages.json` is the documented message array. It exits `0` when the
+  store matches, `5` when the store or chat layout is missing and `7` when
+  the layout changed, so a Freebuff upgrade that renames a file reads as
+  "layout changed" rather than as an empty transcript with exit `0`. The
+  probe needs no python3 and still answers for a project whose worktree is
+  gone. The export area reads a committed, redacted 0.2.38 capture under
+  `testdata/chat/` instead of a here-doc store, and the README says what a
+  transcript holds, that its files are `0600`, that nothing is uploaded and
+  how long casts and vendor chats survive.
+
 - `attach NAME` grew the view-only and unattended forms (#29): `-r` /
   `--read-only` attaches with tmux's `-r` so no keystroke reaches the agent,
   `--detach-on-done [--timeout N]` detaches the client when the run writes

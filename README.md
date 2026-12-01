@@ -1218,9 +1218,9 @@ live session is refused (`reason=live`): finish or stop the turn first.
 
 ## Exporting a conversation
 
-`export NAME [--chat TIMESTAMP] [--latest] [--all] [--format md|json|txt]
-[--out FILE] [--raw] [--tool-output-lines N] [--from-record [--strip]]
-[--scrollback [--lines N] [--strip]]` reads
+`export [NAME] [--doctor] [--chat TIMESTAMP] [--latest] [--all] [--format
+md|json|txt] [--out FILE] [--raw] [--tool-output-lines N] [--from-record
+[--strip]] [--scrollback [--lines N] [--strip]]` reads
 the conversation the
 client already wrote under `<config>/projects/<name>/chats/<timestamp>/`, with
 no TUI, network call or `gh`. The config root is
@@ -1242,6 +1242,25 @@ layout (the message names the path), and `6` `state=partial` when a file
 that is still being written does not parse after a brief retry; that path
 never leaves a truncated document behind. The renderer needs python3 (the
 same optional dependency as `gui --serve`); `--raw` does not.
+
+`export --doctor [NAME]` answers whether that store is still the shape this
+reader expects, without reading a chat: it prints the config root, the
+project and chat directories, whether `chat-meta.json` parses and whether
+`chat-messages.json` is the documented array of messages. It exits `0` when
+the store matches, `5` when the store or the chat layout is missing, and `7`
+when the layout is there and does not match — so a Freebuff upgrade that
+renames a file reads as "layout changed" with the expectation named, never as
+an empty transcript with exit 0. It needs no python3, and it reports a
+project whose worktree is gone (`worktree=no`) instead of refusing the name.
+NAME is optional: without it the probe checks the store and stops.
+
+If you would rather have the client write the file itself, type `/export
+[FILE]` in the TUI: Freebuff 0.2.38 writes the full conversation to
+`freebuff-chat-<chatId>.md` in the project root by default, a `.json` name
+writes the raw messages, an existing file is refused rather than overwritten,
+and a path outside the project root is refused. It needs the live TUI, so it
+is a manual escape hatch and never a CI check; `export` reads what the client
+already wrote and still works after the session is gone.
 
 `--from-record` reads the session's own cast instead — the one `start
 --record` piped from the pane — so a run whose vendor store was pruned,
@@ -1269,6 +1288,28 @@ history-limit` that raises it rather than returning a short transcript
 quietly. A stopped session has no pane left to read, which is exit `3` and no
 file; the same `--strip` collapses redraws here as in `--from-record`, the
 bytes go through that one stripper, and no python3 is needed.
+
+### Transcripts: what they hold, and how long they survive
+
+A conversation read from the store, and a cast written by `start --record`,
+both contain what the agent saw: your prompts, the code it read and wrote,
+command output, and anything sensitive that passed through — a token in a
+log, a key in a `.env`, a hostname. `export --out` and every cast are created
+`0600`, and nothing here is uploaded: `export` reads local files, makes no
+network call and calls no `gh`, and the cast is written by tmux on this
+machine. Treat an exported file as a secret.
+
+Nothing is deleted on a timer. A cast lives beside its worktree as
+`.worktrees/<name>/session.cast` (gzipped by `stop`) and stays until you run
+`recordings --prune --older-than N` or `--max-bytes N`, which never touches a
+live session, or until you remove the worktree yourself. Freebuff's own chats
+are the vendor's to keep: a 0.2.38 store still had chats from 2026-11-08 on
+2026-12-01, so no pruning was observed, but the file name has changed — chat
+directories written by an earlier build of the same client carry `log.jsonl`
+and no `chat-messages.json`, which `export` reports as a missing layout and
+`export --doctor` as `layout=changed`. Keep `start --record` on for a run
+whose transcript matters, and read it back with `--from-record` when the
+vendor store is gone.
 
 ## Machine-readable output
 

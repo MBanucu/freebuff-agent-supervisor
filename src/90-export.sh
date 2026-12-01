@@ -6,6 +6,12 @@
 # beside it for the newest-chat pick. Parsing JSON in bash is not reasonable,
 # so the renderer is python3; it is optional like gui --serve, and the rest of
 # the CLI never notices it is missing.
+#
+# The vendor format is undocumented, so `export --doctor` answers whether the
+# store still has the shape read here (#38): an upgrade that renames a file
+# must read as `layout=changed` with the expectation named, never as an empty
+# transcript with exit 0. The probe is bash and awk only, because it has to
+# answer on the machine where python3 is missing.
 chat_store_dir() {
     printf '%s/projects' "$(freebuff_config_dir)"
 }
@@ -60,6 +66,121 @@ chat_message_count() {
     n=$(sed -n 's/.*"messageCount"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
         "${1-}/chat-meta.json" 2>/dev/null | head -n 1 || true)
     printf '%s' "${n:--}"
+}
+
+chat_json_shape() {
+    # chat_json_shape FILE -> list, wrapped, invalid or missing. The vendor
+    # writes a top-level array; the renderer also accepts {"messages": [...]},
+    # which an older build wrote, so the probe names that shape instead of
+    # calling it a change. First and last non-space byte plus that one key, so
+    # no python3 is needed and a half-written file reads as invalid; the
+    # renderer, not the probe, is what retries a file mid-write.
+    local file=$1
+    [ -f "$file" ] || {
+        printf 'missing'
+        return 0
+    }
+    awk '
+        { text = text $0 }
+        END {
+            sub(/^[[:space:]]+/, "", text)
+            sub(/[[:space:]]+$/, "", text)
+            if (text ~ /^\[.*\]$/) { print "list"; exit }
+            if (text ~ /^\{.*\}$/ && text ~ /"messages"[[:space:]]*:/) {
+                print "wrapped"
+                exit
+            }
+            print "invalid"
+        }
+    ' "$file"
+}
+
+chat_meta_state() {
+    # chat_meta_state CHATDIR -> ok, missing or bad. The vendor writes an
+    # object with messageCount, firstPrompt, messagesSize and messagesMtimeMs;
+    # the two numbers are what export reads, so those keys are what `ok`
+    # means. A meta that does not parse falls back for export (the directory
+    # name wins), which is why doctor reports it without failing the store.
+    local dir=$1
+    [ -f "$dir/chat-meta.json" ] || {
+        printf 'missing'
+        return 0
+    }
+    awk '
+        { text = text $0 }
+        END {
+            sub(/^[[:space:]]+/, "", text)
+            sub(/[[:space:]]+$/, "", text)
+            if (text !~ /^\{.*\}$/) { print "bad"; exit }
+            if (text !~ /"messagesMtimeMs"[[:space:]]*:/ ||
+                text !~ /"messageCount"[[:space:]]*:/) { print "bad"; exit }
+            print "ok"
+        }
+    ' "$dir/chat-meta.json"
+}
+
+export_doctor() {
+    # export_doctor [NAME] -> the store probe (#38). Three answers, three exit
+    # codes, so a store that moved is never reported as a chat that is empty:
+    # 0 the store matches, 5 the store or the chat layout is missing, 7 the
+    # layout is there and does not match. NAME is optional and picks the
+    # project; the probe never refuses a name whose worktree is gone, since
+    # that is one of the things it is asked to explain.
+    local name=${1-} config projects dir chats d shape meta count=0
+    local chat_n=0 ok_n=0 layout=ok rows=''
+    config=$(freebuff_config_dir)
+    projects=$(chat_store_dir)
+    printf 'config_root=%s\n' "$config"
+    printf 'projects_dir=%s\n' "$projects"
+    if [ ! -d "$projects" ]; then
+        printf 'store=missing layout=missing expected=projects/<name>/chats/<timestamp>/chat-messages.json\n'
+        return 5
+    fi
+    for d in "$projects"/*/; do
+        [ -d "$d" ] && count=$((count + 1))
+    done
+    printf 'store=ok projects=%s\n' "${count:-0}"
+    if [ -z "$name" ]; then
+        printf 'layout=unknown reason=no-name\n'
+        return 0
+    fi
+    dir=$(chat_project_dir "$name")
+    printf 'project=%s\n' "$name"
+    if [ -d "$ROOT/.worktrees/$name" ]; then
+        printf 'worktree=yes\n'
+    else
+        printf 'worktree=no\n'
+    fi
+    printf 'project_dir=%s\n' "$dir"
+    chats=$(chat_chats_dir "$name")
+    if [ ! -d "$chats" ]; then
+        printf 'chats_dir=%s layout=missing expected=chats/<timestamp>/chat-messages.json\n' "$chats"
+        return 5
+    fi
+    printf 'chats_dir=%s\n' "$chats"
+    for d in "$chats"/*/; do
+        [ -d "$d" ] || continue
+        chat_n=$((chat_n + 1))
+        shape=$(chat_json_shape "$d/chat-messages.json")
+        meta=$(chat_meta_state "$d")
+        count=$(chat_message_count "$d")
+        rows+="$(printf 'chat=%s messages=%s meta=%s count=%s' \
+            "$(basename -- "$d")" "$shape" "$meta" "$count")"$'\n'
+        case $shape in
+            list|wrapped) ok_n=$((ok_n + 1)) ;;
+            *) layout=changed ;;
+        esac
+        [ "$meta" != bad ] || layout=changed
+    done
+    if [ "$chat_n" -eq 0 ]; then
+        printf 'chats=0 layout=missing expected=chats/<timestamp>/chat-messages.json\n'
+        return 5
+    fi
+    printf 'chats=%s ok=%s\n' "$chat_n" "$ok_n"
+    printf '%s' "$rows"
+    printf 'layout=%s expected=list-of-messages\n' "$layout"
+    [ "$layout" = ok ] || return 7
+    return 0
 }
 
 export_fail() {
@@ -231,7 +352,7 @@ export_scrollback() {
 
 export_chat() {
     local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
-    local from_record=0 scrollback=0 strip=0 lines=''
+    local from_record=0 scrollback=0 strip=0 lines='' doctor=0
     local tool_lines=40 projects chats d n attempt rc=0 partial=''
     local -a chat_names=() py_args=()
     while [ $# -gt 0 ]; do
@@ -263,6 +384,7 @@ export_chat() {
                 shift 2
                 ;;
             --strip) strip=1; shift ;;
+            --doctor) doctor=1; shift ;;
             --tool-output-lines)
                 [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
                 tool_lines=$2
@@ -278,8 +400,11 @@ export_chat() {
         esac
     done
 
-    [ -n "$name" ] || die 'export: NAME is required'
-    valid_name "$name" || die 'export: invalid name'
+    if [ -n "$name" ]; then
+        valid_name "$name" || die 'export: invalid name'
+    elif [ "$doctor" != 1 ]; then
+        die 'export: NAME is required'
+    fi
     is_num "$tool_lines" || die 'export: --tool-output-lines must be a number'
     if [ -n "$lines" ] && { ! is_num "$lines" || [ "$lines" -le 0 ]; }; then
         die 'export: --lines must be a positive number'
@@ -311,6 +436,18 @@ export_chat() {
             [ "$raw" = 1 ] || [ "$format_set" = 1 ]; }; then
         die 'export: --from-record cannot be combined with --chat, --latest, --all, --raw or --format'
     fi
+    if [ "$doctor" = 1 ] &&
+        { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
+            [ "$raw" = 1 ] || [ "$format_set" = 1 ] || [ -n "$out" ] ||
+            [ "$from_record" = 1 ] || [ "$scrollback" = 1 ]; }; then
+        die 'export: --doctor cannot be combined with --chat, --latest, --all, --raw, --format, --out, --from-record or --scrollback'
+    fi
+
+    if [ "$doctor" = 1 ]; then
+        export_doctor "$name" || return $?
+        return 0
+    fi
+
     if [ "$scrollback" = 1 ] &&
         { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
             [ "$raw" = 1 ] || [ "$from_record" = 1 ]; }; then

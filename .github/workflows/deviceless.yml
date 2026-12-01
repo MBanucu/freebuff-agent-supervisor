@@ -68,6 +68,18 @@ jobs:
             "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF"
           ./build.sh --edited "origin/$GITHUB_BASE_REF"
 
+      # The export area reads an undocumented vendor format (#38): the fixture
+      # under testdata/chat/ is what says a Freebuff upgrade moved a file, and
+      # `export --doctor`'s three exit codes (0 store fine, 5 store or layout
+      # missing, 7 layout changed) are what says which. It runs here on every
+      # change, not only when the diff names test/export.sh or src/90-export.sh,
+      # because a renamed vendor file breaks export without touching either. It
+      # goes before the suite so a moved store is named in seconds and the step
+      # still reports when a slower area fails after it. --no-wait: this job
+      # owns its runner, as the suite step does.
+      - name: Check export against the committed chat store
+        run: ./spawn-freebuff-agent-test.sh --no-wait --areas export
+
       - name: Run the deviceless suite
         # --no-wait: the runner's shared lock is for parallel worktrees on one
         # machine; this job has the machine to itself.
