@@ -49,6 +49,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--wake-lock` | off | ask Termux for a partial wake lock before tmux starts, so a run can outlive the screen; optional and never fatal, recorded in .supervisor.log and never released (FREEBUFF_WAKE_LOCK=1 does the same) |
 | `--restart-tmux` | off | replace a running tmux server that outlived a dropped mount, before launching. Such a server is alive but cannot start a shell in the worktree, so every launch in it dies as reason=no-session; this ends every fb-* session of that server, so check `sessions` first. Without it the launch is refused with that reason and this command named |
 | `--dry-run` | off | print the plan, change nothing |
+| `--help` | off | this text |
 
 ## resume
 
@@ -72,6 +73,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--force` | off | resume even though a vendor strike is recorded for today: the day's gate, the same one start reads |
 | `--launch-gap N` | 600 | refuse a resume that lands within N seconds of the last proven launch, as start does (default: 600; 0 disables the spacing) (#401) |
 | `--restart-tmux` | off | as start: replace a running tmux server that outlived a dropped mount before relaunching (its fb-* sessions end, so check `sessions` first) |
+| `--help` | off | this text |
 
 ## status
 
@@ -88,6 +90,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--explain` | off | print the classification decision line by line: every marker checked, the source that won, and when two are present, the losing source and its verdict |
 | `--source SOURCE` | pane | where session_state comes from: pane (default) reads the terminal. log reads the client's per-chat turn log and reports turn_state=working\|finished\|failed with turn_outcome=lastMessage\|error. concord reads the worktree's .concord/WORK_STATE.json and names the task an agent reported. auto prefers the log, then Concord, and falls back to the pane naming the reason (log=<reason>, concord=<reason>) so a missing or corrupt file never becomes `unknown` by accident |
 | `--window N` | 40 | pane lines the classifier reads (default: 40) |
+| `--help` | off | this text |
 
 ## claims
 
@@ -99,6 +102,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | --- | --- | --- |
 | `--base REF` | origin/main | diff to check when FILES is omitted (default: origin/main, then main) |
 | `--task TEXT` | - | exclude this task's own claim (passed to concord check) |
+| `--help` | off | this text |
 
 ## list
 
@@ -106,7 +110,9 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
   spawn-freebuff-agent list
 ```
 
-No flags.
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--help` | off | this text |
 
 ## sessions
 
@@ -122,6 +128,7 @@ No flags.
 | `--json-lines` | off | stream the same read as one object per line |
 | `--phases PHASES` | - | which phases the streamed read runs |
 | `--source SOURCE` | - | the live STATE column's source, as status reads it |
+| `--help` | off | this text |
 
 ## hours
 
@@ -133,6 +140,7 @@ No flags.
 | --- | --- | --- |
 | `--source SOURCE` | pane | ask the account API instead: one GET with the client's default.authToken from ~/.config/manicode/credentials.json, no cookie jar. Prints hours=5/21 reset=2026-11-27T23:00:00Z session=- source=account, where the figures are the daily remaining and limit divided by five, the unit the TUI draws. A token the server rejects is named as hours=unknown source=account status=unauthorized (exit 2); a missing or tokenless credentials file prints account=unconfigured and falls back to the pane. The reading is also appended to the shared .supervisor-hours ledger, at most one line a minute, so `sessions` and `status` follow the account instead of a figure from before the window moved; a ledger reading older than an hour prints `stale=yes`. |
 | `--json` | off | emit the same fields as one JSON object, with remaining, limit and reset_at (null when the pane is the source) |
+| `--help` | off | this text |
 
 ## models
 
@@ -145,6 +153,7 @@ No flags.
 | `--free` | off | only the entries that carry no hour multiplier: the list a launch should pick from when the account's hours are short |
 | `--json` | off | emit the same rows as one JSON object, with free, source and each entry's daily pool (recent_count, limit, reset_at) |
 | `--source SOURCE` | pane | ask the account API instead: one authenticated GET with the client's credentials, which needs no session and no NAME. Prints the same rows and models=<count> free=<n> session=- source=account, where `free` counts the entries that spend no hours and `daily` is a sessions-per-day cap. A rejected token prints model=none source=account status=unauthorized (exit 2); a missing token or curl, a timeout or no model data it can read prints account=<state> and falls back to the pane. |
+| `--help` | off | this text |
 
 ## export
 
@@ -170,6 +179,7 @@ No flags.
 | `--lines N` | - | with --scrollback, capture N lines of history instead of every line the pane kept; asking for more than history-limit warns and prints how to raise it |
 | `--strip` | off | with --from-record or --scrollback, collapse TUI redraws: a carriage return replaces the line it overwrote and a repeated frame prints once, so a spinner settles on its last frame. Without it every frame keeps its own line |
 | `--tool-output-lines N` | 40 | tool output lines to keep in md and txt (default 40) |
+| `--help` | off | this text |
 
 ## recordings
 
@@ -185,6 +195,7 @@ No flags.
 | `--older-than N` | 14 | days --stale and --prune count back |
 | `--prune` | off | delete casts only, oldest first, and print pruned=N bytes=M kept=K. It never deletes a live session's cast, a worktree or .supervisor.log. --older-than N deletes casts older than N days; --max-bytes N deletes oldest first until the casts are under the cap and never deletes the newest one. stop leaves every cast in place: retention is this explicit command, so a cron line such as `recordings --prune --older-than 14` is the operator's choice. |
 | `--max-bytes N` | 0 | with --prune, delete oldest first until the casts fit |
+| `--help` | off | this text |
 
 ## replay
 
@@ -202,6 +213,7 @@ No flags.
 | `--to N` | - | end the clip at T seconds |
 | `--json` | off | emit {name, at, event, duration, cast, lines} for tooling |
 | `--unredacted` | off | print the raw bytes for a local replay. This is never implied by another flag: it warns on stderr, names itself in the first output line and is the only way to reach the raw player (a redacted player would rewrite the cast). |
+| `--help` | off | this text |
 
 ## gui snapshot
 
@@ -217,6 +229,7 @@ No flags.
 | `--no-gh` | off | do not ask gh for the PR |
 | `--source SOURCE` | pane | @SOURCE_LIST@ for the STATE column (see status) |
 | `--progressive` | off | render the skeleton the phased page patches: every phase-2/3 value is an empty element carrying data-field="NAME:FIELD" on an <article data-name="NAME">, and the read is `sessions --json-lines --phases 1`, so the page paints without waiting for tmux or gh. Without the flag the page is byte for byte the one above, still with no script and default-src 'none'. |
+| `--help` | off | this text |
 
 ## gui serve
 
@@ -240,6 +253,7 @@ No flags.
 | `--refresh N` | 0 | reload the page itself every N seconds |
 | `--session-refresh N` | 2 | reload GET /session/<name> every N seconds |
 | `--send-max N` | 2000 | longest text the Send form accepts (default 2000); a longer POST is 413 and types nothing |
+| `--help` | off | this text |
 
 ## attach
 
@@ -254,6 +268,7 @@ No flags.
 | `--detach-on-done` | off | detach the client when the run writes .agent-result or the session is gone; the session and its worktree stay |
 | `--timeout N` | 0 | with --detach-on-done, detach and exit 2 after N seconds (default: 0, never) |
 | `--print` | off | print the tmux argv it would run and exit; needs no terminal, so a caller can compose its own invocation |
+| `--help` | off | this text |
 
 ## tail
 
@@ -269,6 +284,7 @@ No flags.
 | `--interval N` | 1 | seconds between polls (default: 1) |
 | `--timeout N` | 0 | give up after N seconds (default: 0, never) |
 | `--until UNTIL` | - | stop when .agent-result appears or the session is gone; needs --follow |
+| `--help` | off | this text |
 
 ## send text
 
@@ -290,6 +306,7 @@ No flags.
 | `--force` | off | send even though a vendor strike is recorded for today: the day's gate, before any key is typed |
 | `--launch-gap N` | 600 | the spacing a `send --resume` reads, as start does (default: 600; 0 disables it) (#401). A plain send to a live session is the steering channel and is never spaced: it creates no slot and spends no new hour (#412) |
 | `--json` | off | emit one JSON object instead of the key=value line |
+| `--help` | off | this text |
 
 ## send model
 
@@ -302,6 +319,7 @@ No flags.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--model TEXT` | - | the model to leave the parked turn for |
+| `--help` | off | this text |
 
 ## send resume
 
@@ -316,6 +334,7 @@ No flags.
 | `--new-hour` | off | allow a resume after the paid hour expired |
 | `--assume-hour` | off | allow a resume when no paid-hour window is known |
 | `--max-sessions N` | 0 | jitter the send when N > 1, like start |
+| `--help` | off | this text |
 
 ## reuse
 
@@ -343,6 +362,7 @@ No flags.
 | `--max-sessions N` | 0 | jitter the send when N > 1, like start |
 | `--no-gh` | off | do not move the issue's status:* label back |
 | `--json` | off | emit one JSON object instead of the key=value line |
+| `--help` | off | this text |
 
 ## watch
 
@@ -360,6 +380,7 @@ No flags.
 | `--queue-wait N` | 120 | seconds a queue waits before the model is changed (default: 120; 0 switches at once) |
 | `--retry-released` | off | when a poll sees the released-session overlay (its `This session was released` / `Enter: retry` pair), send one Enter and prove the pane left the frame and a turn began. Each attempt is logged as `released=yes retry=N/M` and its outcome as `retried=yes\|no`; an exhausted set is `retried=no reason=exhausted` with `sent=no`. The hours and concurrent-session overlays are refusals and are never typed into. Off by default. |
 | `--max-retries N` | 2 | attempts for --retry-released (default: 2); needs --retry-released |
+| `--help` | off | this text |
 
 ## wait
 
@@ -377,6 +398,7 @@ No flags.
 | `--json` | off | one object with outcome, waited_seconds and a sessions array of the rows, each with waited_seconds and the outcome it ended on (null while it has not ended) |
 | `--quiet` | off | print nothing when the wait ends successfully |
 | `--verbose` | off | print each session's line on every poll |
+| `--help` | off | this text |
 
 ## autostop
 
@@ -391,6 +413,7 @@ No flags.
 | `--poll N` | 5 | seconds between scans |
 | `--timeout N` | 0 | give up after N seconds |
 | `--keep-warm` | off | leave a finished session alive until its paid hour ends |
+| `--help` | off | this text |
 
 ## notify
 
@@ -398,7 +421,9 @@ No flags.
   spawn-freebuff-agent notify NAME
 ```
 
-No flags.
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--help` | off | this text |
 
 ## monitor
 
@@ -422,6 +447,7 @@ No flags.
 | `--max-issues N` | 1 | file at most N issues per run, with --file-issues (default: 1) |
 | `--dry-run` | off | print the title and body --file-issues would send, and file and record nothing |
 | `--ignore-fp TEXT` | - | record FP in .state-monitor-ignore and never file it, so a known benign chrome is silenced without touching code |
+| `--help` | off | this text |
 
 ## stop
 
@@ -435,6 +461,7 @@ No flags.
 | `--graceful` | off | send Escape and wait for the turn before stopping |
 | `--wait N` | 20 | with --graceful, seconds to wait for the turn |
 | `--pr-merged` | off | stop every live session whose PR has merged |
+| `--help` | off | this text |
 
 ## finish
 
@@ -451,6 +478,7 @@ No flags.
 | `--no-build` | off | skip the rebuild and its --check |
 | `--dry-run` | off | print the five steps, with the composed commit subject, and change nothing |
 | `--json` | off | emit one JSON object instead of the key=value line |
+| `--help` | off | this text |
 
 ## rebase
 
@@ -463,6 +491,7 @@ No flags.
 | `--base REF` | the brief's base, main | the ref to replay onto (default: the brief's base, main) |
 | `--no-build` | off | skip the rebuild and its --check |
 | `--json` | off | emit one JSON object instead of the key=value line |
+| `--help` | off | this text |
 
 ## land
 
@@ -477,6 +506,7 @@ No flags.
 | `--base REF` | the brief's base, main | the ref to replay onto (default: the brief's base, main) |
 | `--force` | off | stop a live session even when its run is not over, for the case where the agent is wedged |
 | `--json` | off | emit one JSON object instead of the key=value line |
+| `--help` | off | this text |
 
 ## pool add
 
@@ -493,6 +523,7 @@ No flags.
 | `--name TEXT` | - | name the one slot instead of slot-1 (needs --slots 1) |
 | `--dry-run` | off | print what would be created; create nothing |
 | `--json` | off | emit one array of {slot, worktree, created} |
+| `--help` | off | this text |
 
 ## pool assign
 
@@ -522,6 +553,7 @@ No flags.
 | `--no-gh` | off | do not move the issue label or write .supervisor-gh |
 | `--dry-run` | off | print the plan; change nothing and type nothing |
 | `--json` | off | one JSON object instead of the key=value line |
+| `--help` | off | this text |
 
 ## pool status
 
@@ -532,6 +564,7 @@ No flags.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--json` | off | emit the slots as one JSON object |
+| `--help` | off | this text |
 
 ## gc
 
@@ -547,6 +580,7 @@ No flags.
 | `--dry-run` | off | print what would be stopped; stop nothing |
 | `--keep-warm` | off | skip a warm session while its paid hour is open |
 | `--all` | off | accepted for old callers; worktree-less sessions stop anyway |
+| `--help` | off | this text |
 
 ## completion
 
@@ -557,3 +591,4 @@ No flags.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--command FILE` | - | also register another invocation's word, for a wrapper or a copy installed under a different name; repeat it for more than one |
+| `--help` | off | this text |
