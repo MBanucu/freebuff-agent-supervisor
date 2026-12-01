@@ -679,6 +679,17 @@ check contains "$(cat "$TMP/start.out")" 'holding_slot=test-999,ghost'
 check contains "$(cat "$TMP/start.out")" 'gc'
 check test "$(printf '%s\n' "$(cat "$TMP/start.out")" | grep -c 'holding_slot=' || true)" = 1
 
+# A --wait-slot that runs out names the same holders (#423): the count is how
+# many sessions are in the way, never which, and the wave that waited the
+# whole timeout had nothing to act on.
+if launch_brief test-wait-slot 1019 --max-sessions 1 --wait-slot 1 \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/start.out")" 'holding_slot=test-999,ghost'
+check contains "$(cat "$TMP/start.out")" 'after 1s'
+check contains "$(cat "$TMP/start.out")" 'nothing was created'
+check test ! -e "$REPO/.worktrees/test-wait-slot"
+
 # The issue mirrors the session: the launch labels it status:working, and a
 # stop moves the label on and comments the evidence. GH_BIN is the fake from
 # lib.sh, so this proves the calls without a request leaving the machine.

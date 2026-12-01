@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `start --wait-slot` names the sessions that hold the slots (#423). The count
+  alone said how many were in the way and never which, so a wave that waited
+  out the whole timeout had nothing to act on; the first `waiting-for-slot=`
+  line and the timeout message now carry `holding_slot=NAME,OTHER` for the
+  sessions whose run is over but whose TUI still holds a vendor slot.
+
 - The brief asks for `Closes #N` in the PR body instead of a plain link (#420).
   The closing keyword is what closes the issue on merge, so a brief that only
   linked the issue left it open after the merge, and a wave read that open
