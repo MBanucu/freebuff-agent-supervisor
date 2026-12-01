@@ -88,6 +88,23 @@ check contains "$out" 'ls'
 check contains "$out" '--root'
 check contains "$out" '--help'
 
+# `help TOPIC` takes a command word, so Tab after `help` names the manual's
+# topics: one section per command is only an improvement if the names are
+# reachable from the shell (#414).
+out=$(candidates ./spawn-freebuff-agent help '')
+check contains "$out" 'start'
+check contains "$out" 'completion'
+check contains "$out" 'all'
+check contains "$out" 'env'
+check contains "$out" 'notes'
+# `help ls` is not a section, so an alias is not a topic.
+check test -z "$(printf '%s\n' "$out" | grep -x -e ls -e ps || true)"
+# The prefix narrows the same list, as every other candidate does.
+out=$(candidates ./spawn-freebuff-agent help st)
+check contains "$out" 'start'
+check contains "$out" 'stop'
+check test -z "$(printf '%s\n' "$out" | grep -x 'land' || true)"
+
 # a command's own flags, and never another command's
 out=$(candidates ./spawn-freebuff-agent start --)
 check contains "$out" '--issue'
@@ -268,6 +285,20 @@ dispatch_commands=$(awk '/^case "\$cmd" in$/,/^esac$/' "$ROOT/spawn-freebuff-age
 table_commands=$(printf '%s\n' "$rows" | sed -n 's/^cmd|//p' | sort -u)
 check contains "$dispatch_commands" 'start'
 check test "$table_commands" = "$dispatch_commands"
+
+# The topics `help` answers are the command words plus the three closures, so a
+# command that gains a row without gaining a topic fails here instead of
+# shipping unsuggestible (#414). Three kinds of word are not topics: the
+# aliases (`help ls` is a typo), `help` itself — it reads the manual rather
+# than having a section in it — and the help pair and `--` every command
+# offers.
+topics=$(candidates ./spawn-freebuff-agent help '' | sed '/^-/d')
+topic_want=$(
+    printf '%s\n' "$table_commands" | grep -v -x -e ls -e ps -e help
+    printf '%s\n' all env notes
+)
+check test "$(printf '%s\n' "$topics" | sort)" = \
+    "$(printf '%s\n' "$topic_want" | sort)"
 
 # Every --long flag the help text puts at its column is in the table for that
 # command. The prose wraps, so the column is the rule rather than a parse of

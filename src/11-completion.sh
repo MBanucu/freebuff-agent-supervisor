@@ -16,7 +16,9 @@
 # makes `status <Tab>` list worktrees. A KIND resolves in that order: a
 # `value|KIND@CMD` row, then a `value|KIND` row, then the kinds read at Tab
 # time (`worktree`, `slot`, `ref`, `branch`, `area`), then file completion.
-# `num`, `file` and `default` have no row, so they are files.
+# `num`, `file` and `default` have no row, so they are files. A NAME whose
+# candidates are fixed words is a `value|KIND` row too, which is how
+# `pos|help|topic` names the manual's topics: one list, three shells (#414).
 #
 # The internal verbs are absent on purpose: `record-writer` is not in the
 # help,
@@ -292,12 +294,18 @@ pos|finish|worktree
 pos|rebase|worktree
 pos|land|worktree
 pos|pool assign|slot
+pos|help|topic
 value|format|md json txt
 value|record|auto builtin off
 value|seal|refuse commit stash
 value|until|done
 value|fail-on|unknown
 value|phases|1 2 3
+# The topics `help` answers: every command word (the aliases are not sections,
+# so `help ls` stays a typo), then the three closures. test/completion.sh
+# compares this row against the command rows, so a new command cannot ship
+# unsuggestible.
+value|topic|start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 TABLE
     # The one enum that already has a constant: --source's values come from
     # SOURCE_VALUES, so a fifth value cannot land in one of them only. hours
@@ -506,8 +514,19 @@ _spawn_freebuff_agent_dynamic()
 # What a command's NAME positionals offer, one candidate per line.
 _spawn_freebuff_agent_positions()
 {
-    local key=$1 kind
+    local key=$1 kind values
     for kind in $(_spawn_freebuff_agent_rows "pos|$key"); do
+        # A value row is literal words (`help`'s topics), and splitting it is
+        # the point: one row, one candidate per word. Everything else is a
+        # kind read at Tab time.
+        values=$(_spawn_freebuff_agent_rows "value|$kind")
+        if [ -z "$values" ]; then
+            values=$(_spawn_freebuff_agent_rows "value|$kind@$key")
+        fi
+        if [ -n "$values" ]; then
+            printf '%s\n' $values
+            continue
+        fi
         _spawn_freebuff_agent_dynamic "$kind"
     done
     return 0
@@ -808,9 +827,16 @@ _spawn_freebuff_agent_dynamic() {
 # What a command's NAME positionals offer, one candidate per line.
 _spawn_freebuff_agent_positions() {
     local key=$1 kind
-    local -a kinds
+    local -a kinds vals
     kinds=("${(@f)$(_spawn_freebuff_agent_rows "pos|$key")}")
     for kind in "${(@)kinds:#}"; do
+        # A value row is one candidate per word, as it is for a flag's value.
+        vals=(${(z)$(_spawn_freebuff_agent_rows "value|$kind")})
+        vals=("${(@)vals:#}")
+        if (( ${#vals} )); then
+            print -rl -- "${vals[@]}"
+            continue
+        fi
         _spawn_freebuff_agent_dynamic "$kind"
     done
     return 0
@@ -1102,7 +1128,12 @@ FISHDOC
                 ref) args='(__spawn_freebuff_agent_refs)' ;;
                 branch) args='(__spawn_freebuff_agent_branches)' ;;
                 area) args='(__spawn_freebuff_agent_areas)' ;;
-                *) continue ;;
+                *)
+                    # A literal NAME list (`help`'s topics) is its own row.
+                    args=$(printf '%s\n' "$table" |
+                        sed -n "s/^value|$kind|//p" | head -n 1)
+                    [ -n "$args" ] || continue
+                    ;;
             esac
             printf "    complete -c \$cmd -f -n '%s' -a '%s'\n" "$cond" "$args"
         done <<<"$(printf '%s\n' "$table" | sed -n "s/^pos|$key|//p")"
