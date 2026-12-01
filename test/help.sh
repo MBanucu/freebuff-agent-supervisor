@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Area: `help` (#407, #408, #419) — the index bare `--help` prints, one command's
-# text from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual and
-# the sections it is composed from, the topic closures, and the exit an unknown
-# topic gets.
+# Area: `help` (#407, #408, #419, #430) — the index bare `--help` prints, one
+# command's text from `help COMMAND` / `COMMAND --help`, `help all` as the whole
+# manual and the sections it is composed from, the topic closures, and the exit
+# an unknown topic gets.
 
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
@@ -236,35 +236,112 @@ spec_flags() {
     ' <<<"$json_flags" | sort -u
 }
 
-section_flags() {
-    # section_flags COMMAND -> the option entries the manual prints for it, one
-    # per line. An entry is a flag at the option column, alone on its line (a
-    # value form may follow it), padded away from its text, or followed by an
-    # uppercase argument label; a prose sentence that merely starts with a flag
-    # has none of those, so `--state all` in status is not an entry.
-    "$TOOL" help "$1" 2>&1 | awk '
-        /^ {6,12}--[a-z]/ {
-            line = $0
-            sub(/^ +/, "", line)
-            token = line
-            sub(/ .*/, "", token)
-            flag = token
-            sub(/[\[=].*/, "", flag)
-            if (flag !~ /^--[a-z][a-z0-9-]*$/) next
-            rest = substr(line, length(flag) + 1)
-            if (rest == "" || rest ~ /^[\[=]/ || rest ~ /^  +/ ||
-                rest ~ /^ [A-Z[]/) print flag
+# `usage` is the option column itself (`--name NAME`, `--seal MODE`), so the
+# comparison is a prefix of the printed line instead of a guess about where the
+# usage ends and the description begins — the guess #409 got wrong twice.
+json_usages=$(printf '%s\n' "$json" |
+    sed -e 's/{"command":"/\n@@C@@/g' -e 's/{"flag":"/\n@@F@@/g' \
+        -e 's/,"usage":"/\n@@U@@/g' |
+    awk '
+        /^@@C@@/ {
+            cmd = $0
+            sub(/^@@C@@/, "", cmd)
+            sub(/^"/, "", cmd)
+            sub(/".*$/, "", cmd)
+            next
         }
-    ' | sort -u
+        /^@@U@@/ {
+            usage = $0
+            sub(/^@@U@@/, "", usage)
+            sub(/^"/, "", usage)
+            sub(/".*$/, "", usage)
+            if (cmd != "") print cmd "|" usage
+        }')
+
+spec_usages() {
+    # spec_usages COMMAND -> the usage column of every flag the spec gives that
+    # command, one per line, in the manual's order.
+    awk -F'|' -v want="${1:-}" '
+        $1 == want || index($1, want " ") == 1 { print $2 }
+    ' <<<"$json_usages"
 }
 
-check contains "$(spec_flags status)" '--window'
-check contains "$(spec_flags pool)" '--seal'
-# The manual prints exactly the spec's rows, for a plain command, a group of
-# forms (`gui`, `pool`, `send`) and a command with a single option.
-for name in start status sessions gui pool send gc completion; do
-    check test "$(section_flags "$name")" = "$(spec_flags "$name")"
+usage_mismatch() {
+    # usage_mismatch COMMAND -> one line per disagreement between the manual
+    # and the spec: an option line no usage explains (a label that drifted from
+    # the row) and a usage the section does not print (a row that fell out of
+    # it). Silence is the check, so a failure names the line instead of a diff.
+    local usage_file=$TMP/usage.${1// /-}
+    spec_usages "$1" >"$usage_file"
+    "$TOOL" help "$1" 2>&1 | awk -v want="$usage_file" '
+        BEGIN {
+            n = 0
+            while ((getline row < want) > 0)
+                if (row != "") rows[++n] = row
+        }
+        /^      --/ {
+            line = substr($0, 7)
+            hit = 0
+            for (i = 1; i <= n; i++) {
+                if (line == rows[i] || index(line, rows[i] " ") == 1) {
+                    seen[i] = 1
+                    hit = 1
+                }
+            }
+            if (hit) next
+            # A paragraph can open with a flag (`--json-lines, with ...`), and
+            # that is prose, not an entry: an entry pads its usage away from
+            # the text by two spaces or fills the line on its own.
+            rest = line
+            sub(/^--[a-z][a-z0-9-]*/, "", rest)
+            if (rest == "" || rest ~ /^  /)
+                print "unexplained option line: " line
+        }
+        END {
+            for (i = 1; i <= n; i++)
+                if (!seen[i]) print "not printed: " rows[i]
+        }'
+}
+
+check contains "$(spec_usages status)" '--window N'
+check contains "$(spec_usages pool)" '--seal MODE'
+# The manual prints the spec's rows with the spec's column, for a plain
+# command, a group of forms (`gui`, `pool`, `send`) and a command with a single
+# option.
+for name in start status sessions gui pool send gc completion list notify; do
+    check test -z "$(usage_mismatch "$name")"
 done
+
+# ---- the labels a kind cannot carry (#430) ---------------------------------
+# A kind answers for completion first: `--claims` is a `file` so Tab offers
+# paths, and the label is the word the manual prints. These five are the rows
+# that were hand-tuned before the options became generated, and they read as
+# they did.
+for row in '--name NAME' '--claims PATHS' '--url URL' '--sdk-dir DIR' \
+    '--model NAME'; do
+    check contains "$start" "$row"
+    check contains "$json" "\"usage\":\"$row\""
+done
+check contains "$json" '"label":"PATHS"'
+# A switch takes no argument, so its label is empty rather than a word the
+# reader would look for in the synopsis.
+check contains "$json" '{"flag":"--auto-stop","kind":"","label":"","default":"off",'
+
+# ---- every section ends its options with `--help` --------------------------
+# One shared row in the spec, printed last in every section, including the ones
+# with no options of their own (`list`, `notify`) and the forms whose section
+# is its own (`gui serve`, `pool assign`). It is kept out of the completion
+# table, where the shells already offer `-h`/`--help` for every command.
+help_option=$(printf '      %-18s %s' --help 'this text')
+for name in $help_order; do
+    check test "$("$TOOL" help "$name" 2>&1 |
+        grep '^      --' | tail -n 1)" = "$help_option"
+done
+check contains "$(spec_usages list)" '--help'
+# ...and it stays out of the completion table, where the shells offer it
+# without a row of its own.
+check test -z "$("$TOOL" completion bash |
+    grep -E '^flag\|[^|]*\|--help$' || true)"
 
 # A hand-written synopsis may not name a flag the spec lacks: the options
 # under it are the spec's, so a flag that only the synopsis names would be

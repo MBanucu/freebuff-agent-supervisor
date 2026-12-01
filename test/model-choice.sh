@@ -96,7 +96,7 @@ out=$("$TOOL" --root "$REPO" start --issue 1101 --name test-model-dry \
     --branch test/model-dry --title T --url U --model fast --dry-run)
 check contains "$out" 'model=fast'
 check test ! -e "$REPO/.worktrees/test-model-dry"
-check contains "$help_start" '--model TEXT'
+check contains "$help_start" '--model NAME'
 
 if "$TOOL" --root "$REPO" start --issue 1101 --name test-model-empty \
     --branch test/model-empty --title T --url U --model '' --dry-run \

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The generated manual carries its argument labels again, and every section's
+  options end with `--help` (#430). An option's argument came from the
+  completion kind, and a kind answers for completion first: `--claims` is a
+  `file` so Tab offers paths, so it read `--claims FILE` while its own
+  paragraph calls the list PATHS. A row now has an optional label —
+  `--name NAME`, `--claims PATHS`, `--url URL`, `--sdk-dir DIR`, `--model NAME`
+  and `--seal MODE` read as they did — and the kind's word stays the fallback.
+  `--help` is one shared row printed last in every section and kept out of the
+  completion table, which is unchanged. `help --json` carries each flag's
+  `label` and its rendered `usage` (`--name NAME`, `--seal MODE`), so a test or
+  the GUI no longer rebuilds the option column from the prose, and
+  `test/help.sh` compares the manual through `usage`.
 - `docs/cli.md` is generated from the flag spec, and `--help` pages on a
   terminal (#410). `./build.sh` writes the CLI reference by rendering the spec
   through `help --markdown`, and `--check` fails when the committed file drifts
