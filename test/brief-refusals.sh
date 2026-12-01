@@ -313,6 +313,9 @@ check grep -qF 'strike follow-up' "$FAKE_DIR/sent"
 # before the worktree, the hour or the pane. The refused run has no commit of
 # its own, so give it one to make it resumable.
 RESUME_WT="$REPO/.worktrees/test-refuse-turn"
+# The denied turn left its pane for inspection, so the session is still live;
+# resume is for a stopped one. stop types nothing and only clears the refusal.
+"$TOOL" --root "$REPO" stop test-refuse-turn >/dev/null 2>&1 || true
 git -C "$RESUME_WT" -c user.name=test -c user.email=test@example.test \
     commit --allow-empty -q -m 'wip: make the refused run resumable'
 strike_ready
