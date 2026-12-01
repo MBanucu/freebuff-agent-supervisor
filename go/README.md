@@ -66,7 +66,9 @@ FB_TOOL=$PWD/go/fbgo ./spawn-freebuff-agent-test.sh --no-wait --jobs 4
 
 `parity-smoke.sh` builds a throwaway repository and runs both binaries on the
 same argv, comparing exit codes, stderr and output; `.github/workflows/go.yml`
-runs the whole deviceless suite against `fbgo` instead. `go` is not a
+runs the deviceless suite against `fbgo` instead — the whole set when the diff
+touches `go/`, `src/`, the artifact or `build.sh`, which is where a delegation
+change could hide, and the areas it touches otherwise (#461). `go` is not a
 dependency of the project: this tree is ignored by `build.sh`, by the install
 and by both suites (except as `FB_TOOL`).
 

@@ -55,7 +55,7 @@ starts a real agent.
 | `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It paints `/` from its own [index of the worktrees](browser-gui.md#the-index) — the file-only half of a row, cached by `(mtime, size)` (#458) — and shells out to the CLI for `/full`, the action routes and `/api/live`, which stay the single source of git, `gh` and tmux. |
-| `go/` | The #354 spike, **not shipped**: a throwaway `fbgo` that implements `export --format json` and `recordings --json` and execs the artifact for every other command, plus `parity-smoke.sh` and `.github/workflows/go.yml`, which runs the deviceless suite against it through `FB_TOOL`. Nothing in the artifact or the install reads this tree. The [runtime decision](runtime.md) makes it the seed of the Go migration. |
+| `go/` | The #354 spike, **not shipped**: a throwaway `fbgo` that implements `export --format json` and `recordings --json` and execs the artifact for every other command, plus `parity-smoke.sh` and `.github/workflows/go.yml`, which runs the deviceless suite against it through `FB_TOOL` — the whole set when the diff touches the dispatch surface (`go/`, `src/`, the artifact, `build.sh`), the areas it touches otherwise (#461). Nothing in the artifact or the install reads this tree. The [runtime decision](runtime.md) makes it the seed of the Go migration. |
 | `docs/runtime.md` | The #355 runtime and distribution decision: one Go multicall binary, read paths first, the bash artifact as the oracle, the Termux gate, and what changes for a user and a contributor. |
 | `docs/adr/` | Numbered decision records. [`0002-dashboard-index.md`](adr/0002-dashboard-index.md) is the dashboard's index (#445): the serving process reads the file-only fields natively behind a stat-keyed cache, the measurements behind it, and why Node/TS was rejected. `0001` is [`runtime.md`](runtime.md), which keeps its name. |
 | `docs/freebuff-integration.md` | Research roadmap for MCP, hooks and completion notifications. Nothing in it is implemented. |
@@ -287,7 +287,10 @@ lock and header, prints the area-only `ok N checks` line and exits 1 on a
 failed check. The pair is still the gate when CI cannot answer. CI runs only
 the areas a pull request touches (`--changed "origin/$GITHUB_BASE_REF"`, #220)
 and every area on `main`, where a red run is the signal that an area-only pull
-request missed something.
+request missed something. The `go-port` job selects the same way, except for a
+diff that touches `go/`, `src/`, the artifact or `build.sh`: that is the
+surface fbgo delegates on, and `--changed` maps `go/` to no area at all, so
+those four paths keep its whole set (#461).
 
 Every run also says what it cost, on stderr: one `area=<name> checks=N
 seconds=S` line as each area finishes, then `suite=cli areas=N checks=N
