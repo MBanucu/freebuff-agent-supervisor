@@ -412,6 +412,28 @@ whole run, `--log-failed` only the failed steps. Reproduce locally with the
 same command the workflow runs (`./spawn-freebuff-agent-test.sh` or
 `./gui-test.sh`) before changing anything.
 
+## Continuing a rebase by hand
+
+`rebase NAME` covers the whole loop: it starts the replay, stops on a conflict
+with the files named, and continues the replay when you run it again after
+resolving and `git add`ing them. Both halves run git with `GIT_EDITOR=true`,
+because this environment has no `$EDITOR` and the rewritten message needs no
+edit.
+
+Continuing with plain git needs the same assignment on the command:
+
+```bash
+GIT_EDITOR=true git rebase --continue
+```
+
+A bare `git rebase --continue` reaches for `nano` and stops with `there was a
+problem with the editor 'nano'` / `could not commit staged changes`, which
+reads like a failed commit although the conflict is already resolved. It
+leaves the rebase stopped mid-flight, and a stopped rebase is what `git status`
+shows as uncommitted work. The assignment belongs on the command rather than
+in `core.editor`: an exported `GIT_EDITOR` outranks the config, so a shell
+that exports a failing one still stops.
+
 ## Fixtures and the shared harness
 
 `test/lib.sh` is the one place for:

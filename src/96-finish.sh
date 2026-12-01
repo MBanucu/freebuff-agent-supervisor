@@ -622,7 +622,10 @@ finish() {
 #
 # A stopped rebase is continued by running it again, so the one command covers
 # both halves of the loop the issue describes: the conflict and the tree that
-# is left once the reviewer resolved it.
+# is left once the reviewer resolved it. Both halves run git with
+# GIT_EDITOR=true: the environment has no $EDITOR and the message needs no
+# edit, so a bare `git rebase --continue` stops at `nano` and looks like a
+# failed commit over a conflict that is already resolved (#431).
 REBASE_ARTIFACT='spawn-freebuff-agent'
 REBASE_RESULT=''
 REBASE_REASON=''
@@ -904,7 +907,9 @@ rebase() {
             [ "$json" = 1 ] || note "hint=commit or stash the paths above before rebasing"
             return 2
         fi
-        if ! out=$(cd "$wt" && git rebase "$base_ref" 2>&1); then
+        # No editor, ever: the environment has no $EDITOR, the message needs
+        # no edit, and a prompt here would hang the launch (#431).
+        if ! out=$(cd "$wt" && GIT_EDITOR=true git rebase "$base_ref" 2>&1); then
             [ -z "$out" ] || printf '%s\n' "$out" >&2
             files=$(rebase_unmerged "$wt")
             REBASE_RESULT=no
