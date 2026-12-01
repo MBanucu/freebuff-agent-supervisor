@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The brief asks for `Closes #N` in the PR body instead of a plain link (#420).
+  The closing keyword is what closes the issue on merge, so a brief that only
+  linked the issue left it open after the merge, and a wave read that open
+  issue as work still to do and re-dispatched it.
+
 - A PR GitHub cannot build a merge commit for is named instead of waited on
   (#406). No `pull_request` workflow is created for such a PR, so
   `gh pr checks` answers "no checks reported" and exits 0 forever; the merge
