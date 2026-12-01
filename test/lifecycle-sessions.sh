@@ -309,11 +309,12 @@ out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'state=blocked'
 check test -z "$(printf '%s\n' "$out" | grep -F 'result_check=' || true)"
 
-# ---- the phased --json-lines stream (#240) ----
-# Phase 1 is file reads only, phase 2 the local runtime (tmux), phase 3 the
-# network (gh). The fakes record what ran, so the contract is pinned rather
-# than timed. A repo of its own keeps this area's inventory unchanged, and the
-# shared fake tmux is put back afterwards.
+# ---- the phased --json-lines stream (#240, #443) ----
+# Phase 1 is file reads only, phase 2 the tmux inventory and the local fields,
+# phase 3 git and the network (gh), and phase 4 the per-row pane read. The
+# fakes record what ran, so the contract is pinned rather than timed. A repo
+# of its own keeps this area's inventory unchanged, and the shared fake tmux is
+# put back afterwards.
 merge_ok() {
     # merge_ok JSON STREAM -> 0 when the row lines and the patches together
     # carry every field of `--json` with the same value. python3 parses both
@@ -456,6 +457,11 @@ check test "$(printf '%s\n' "$rows2" | awk -F'"' '$4 == "patch" && $8 == "stream
 # Phase 2 asks git nothing at all: the branch is the worktree's gitdir HEAD
 # read as a file (#230), and the stalled tree's one `git status` is phase 3.
 check test ! -s "$TMP/git-calls"
+# Phase 2 names a live row but does not read its pane (#443): state, idle and
+# the pane hours are phase 4's, so a fill-in that leaves 4 out pays no capture
+# per live row. The live row's phase-2 state is unread, not guessed.
+check test "$(grep -c '^capture-pane$' "$FAKE_DIR/tmux.log" || true)" = 0
+check contains "$rows2" '"name": "stream-live", "phase": 2, "field": "state", "value": null}'
 
 : >"$TMP/git-calls"
 : >"$GH_LOG"
@@ -482,6 +488,24 @@ check test "$(printf '%s\n' "$all" | awk -F'"' '
     $4 == "row" { seen[$8] = 1; next }
     $4 == "patch" && !($8 in seen) { bad = 1 }
     END { printf "%s", bad + 0 }')" = 0
+# The stream is one row at a time (#443): a row's phase-2 patches are not split
+# by another row's, and no row's phase-3 or phase-4 patch precedes its own
+# phase-2 patch. A phase-4 patch is also never in front of its own phase 3.
+check test "$(printf '%s\n' "$all" | awk -F'"' '
+    $4 == "patch" {
+        name = $8
+        phase = $11
+        gsub(/[^0-9]/, "", phase)
+        if (phase == 2) {
+            if (last2 != "" && last2 != name && (name in any2)) bad = 1
+            last2 = name
+            any2[name] = 1
+        }
+        if (phase == 3 && !(name in any2)) bad = 1
+        if (phase == 4 && (!(name in any2) || !(name in any3))) bad = 1
+        if (phase == 3) any3[name] = 1
+    }
+    END { printf "%s", bad + 0 }')" = 0
 check contains "$(printf '%s\n' "$all" | tail -n 1)" '"type": "done"'
 check test "$(printf '%s\n' "$all" | tail -n 1 | sed -n 's/.*"sessions": \([0-9]*\).*/\1/p')" = 3
 check test "$(printf '%s\n' "$all" | awk -F'"' '$4 == "patch" && $8 == "stream-quiet" && $14 == "state" { v = $18 } END { print v }')" = stalled
@@ -492,6 +516,23 @@ check json_ok "$json"
 check merge_ok "$json" "$all"
 check contains "$json" '"name": "stream-live"'
 
+: >"$TMP/git-calls"
+: >"$GH_LOG"
+: >"$FAKE_DIR/tmux.log"
+rows4=$(PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines --phases 4)
+check test ! -s "$TMP/git-calls"
+check test ! -s "$GH_LOG"
+check test "$(grep -c '^capture-pane$' "$FAKE_DIR/tmux.log" || true)" -ge 1
+check test -z "$(printf '%s\n' "$rows4" | grep '"type": "row"' || true)"
+check test -z "$(printf '%s\n' "$rows4" | grep -E '"phase": [23]' || true)"
+# The live row's state and hours are that row's now, and the patches say they
+# are phase 4's rather than a phase-2 guess (#443). The state is the result
+# file's `done`, which the classifier reads only in phase 4; the hours are the
+# pane's footer fraction, which only a capture can answer.
+check contains "$rows4" '"name": "stream-live", "phase": 4, "field": "state", "value": "done"}'
+check contains "$rows4" '"name": "stream-live", "phase": 4, "field": "hours", "value": {"value": "3/4"'
+check test "$(printf '%s\n' "$rows4" | tail -n 1 | sed -n 's/.*"sessions": \([0-9]*\).*/\1/p')" = 3
+
 # the flags that cannot be combined, and the phase that does not exist
 if "$TOOL" --root "$SREPO" sessions --json --phases 1 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
@@ -499,7 +540,7 @@ check contains "$(cat "$TMP/ph.out")" '--phases needs --json-lines'
 if "$TOOL" --root "$SREPO" sessions --json --json-lines >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/ph.out")" 'exclusive'
-if "$TOOL" --root "$SREPO" sessions --json-lines --phases 4 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
+if "$TOOL" --root "$SREPO" sessions --json-lines --phases 5 >"$TMP/ph.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -ne 0
 check contains "$(cat "$TMP/ph.out")" 'unknown phase'
 

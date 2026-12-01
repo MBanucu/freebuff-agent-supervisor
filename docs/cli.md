@@ -118,7 +118,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 
 ```
   spawn-freebuff-agent sessions [--no-gh] [--json | --json-lines]
-                                [--phases 1,2,3] [--source S]
+                                [--phases 1,2,3,4] [--source S]
 ```
 
 | Flag | Default | Description |

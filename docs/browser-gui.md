@@ -63,32 +63,35 @@ running at 86 worktrees, and minutes on a tree with 200 worktrees. That is why
 `/`, the page `gui --serve` prints, is the progressive one: it paints from
 phase 1 and patches the rest in. The phased page splits that same read by what
 a field costs, not by how the card looks (#239): phase 1 is file reads only,
-phase 2 is the local runtime, and phase 3 is the network plus the one expensive
-git call.
+phase 2 is the tmux inventory and the local fields, phase 3 is git and the
+network, and phase 4 is the per-row pane capture (#443).
 
 | field | phase | where it comes from | cost measured on the phone |
 | --- | --- | --- | --- |
 | `name`, `worktree`, `result`, `slot`, `task`, `generation` | 1 | `.worktrees/*`, `.agent-result`, the slot record | file reads, ms |
-| `hours` | 1, upgraded in 2 | the `.supervisor-hours` tail, then the live pane | one file read |
+| `hours` | 1, upgraded in 4 | the `.supervisor-hours` tail, then the live pane | one file read |
 | `branch` | 2 | `.git/worktrees/<dir>/HEAD`, in the table's one pass (#230) | 86 heads = 2.5 s total |
 | `model`, `watcher`, `wake_lock` | 2 | the launch log and the marker files, in that same pass | a few greps per row |
-| `state`, `idle_seconds`, `finished`, `warm` | 2 | `tmux list-sessions`, one `capture-pane` per **live** row | has-session 1.4 s, pane per live row |
+| `warm` | 2 | the warm marker file | one file read |
+| `state`, `idle_seconds`, `finished` | 4 | `tmux list-sessions`, one `capture-pane` per **live** row | has-session 1.4 s, pane per live row |
 | `pr`, `pr_mergeable` | 3 | one `gh pr list` for every branch | ~1 s, network |
 | `hour` window, account hours | 3 | the account API | network |
 | `stalled` | 3 | one `git status --short` per idle stop | 0.94 s each |
 
 `name`, `worktree` and `result` are read from files, and a stopped row's
-`state` is its `.agent-result`, so the phase-2 work scales with the running
+`state` is its `.agent-result`, so the phase-4 work scales with the running
 sessions and not with the 86 worktrees. `sessions --json-lines --phases 1`
 runs that first group only and calls no git, `gh` or tmux; `--phases 2,3`
-reads the rest and emits one patch per field. The wire format is in
+reads the rest except the pane, and `--phases 2,3,4` adds it. Every phase
+emits one patch per field, and a row's patches are sent before the next row's,
+so a card fills in from the top of the table down (#443). The wire format is in
 [machine-readable output](machine-readable-output.md).
 
 ### The progressive card
 
 `gui --snapshot FILE --progressive` renders the same cards from
 `sessions --json-lines --phases 1` instead of the full read, and leaves every
-phase-2/3 value as an empty cell so a patch can fill it without a reload: the
+slow value as an empty cell so a patch can fill it without a reload: the
 `<article>` carries `data-name="NAME"` and each slow cell carries
 `data-field="NAME:FIELD"`. The default path is untouched — without the flag
 the page is byte for byte the one above, and no snapshot ever carries a
@@ -97,9 +100,9 @@ the page is byte for byte the one above, and no snapshot ever carries a
 
 | cell | field | phase | source |
 | --- | --- | --- | --- |
-| the header badge | `state` | 2 | the tmux read |
-| `idle` | `idle` | 2 | the pane's activity stamp |
-| the `state` row | `phrase` | 2 | `.supervisor-transitions.jsonl` |
+| the header badge | `state` | 4 | the pane read |
+| `idle` | `idle` | 4 | the pane's activity stamp |
+| the `state` row | `phrase` | 4 | `.supervisor-transitions.jsonl` |
 | `watcher` | `watcher` | 2 | the autostop marker's pid |
 | `branch` | `branch` | 2 | the worktree's gitdir `HEAD` |
 | `model` and its cost-class tag | `model`, `model_hours` | 2 | the launch record |
@@ -148,8 +151,8 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
   in [the live pane view](#the-live-pane-view) below.
 - `GET /tty/<name>` redirects to a ttyd viewer for that session, with `--ttyd`.
 - `GET /live.js` is that page's patcher, read from `gui/live.js`.
-- `GET /api/live` is the stream it reads: the phase-2 and phase-3 patches as
-  `application/x-ndjson`.
+- `GET /api/live` is the stream it reads: the phase-2, phase-3 and phase-4
+  patches as `application/x-ndjson`.
 - `GET /api/sessions` returns `sessions --json` verbatim, with the server's
   `--source`.
 - `GET /api/session/<name>/pane` returns `status NAME --json` with the same
@@ -218,11 +221,13 @@ empty, as the other optional fields show it. A file that cannot be read is a
 `500` naming the path, not an empty `200`, because a page whose script did not
 load would stay a skeleton with a clean console.
 
-`GET /api/live` runs `sessions --json-lines --phases 2,3` and writes each line
-to the response as it arrives, flushed: `application/x-ndjson`, no
+`GET /api/live` runs `sessions --json-lines --phases 2,3,4` and writes each
+line to the response as it arrives, flushed: `application/x-ndjson`, no
 `Content-Length`, no collect-then-send, and the response ends when the child
 exits. A patch for a row always comes after that row exists in the page,
-because the page was already served when this call began. Both reads are bounded
+because the page was already served when this call began, and a row's local and
+`gh` fields arrive before its pane capture because the CLI emits one row at a
+time (#443). Both reads are bounded
 by `RENDER_TIMEOUT`, the inventory bound from #237 rather than the 30 s action
 cap. A stream that overruns it is killed and ends with one
 `{"type": "error", "error": "timed out after Ns"}` line: the headers are

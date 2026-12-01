@@ -89,20 +89,24 @@ finished_live_names() {
 }
 
 phase_set() {
-    # phase_set LIST -> the phases in LIST as digits in 1,2,3 order ("12"),
-    # and all three for an empty list. A phase can be selected alone (#240):
-    # `1` for the first paint, `2,3` for the fill-in. Anything but 1, 2 or 3
-    # is refused, because a typo that silently dropped a phase would ship a
-    # page that is missing fields.
+    # phase_set LIST -> the phases in LIST as digits in 1,2,3,4 order ("123"),
+    # and all four for an empty list. A phase can be selected alone (#240):
+    # `1` for the first paint, `2,3` for the fill-in without the pane read.
+    # Anything but 1, 2, 3 or 4 is refused, because a typo that silently
+    # dropped a phase would ship a page that is missing fields. Phase 4 is the
+    # per-row pane read (#443): the default set includes it so a bare
+    # `--json-lines` still carries every field `--json` does, and a caller
+    # that names its phases leaves it out until it asks for it, because one
+    # capture per live row is the expensive read.
     local list=${1-} rest out='' p
-    [ -n "$list" ] || list=1,2,3
+    [ -n "$list" ] || list=1,2,3,4
     rest=${list//,/}
     case "$rest" in
-        ''|*[!123]*)
-            die "sessions: unknown phase in: $list (expected 1, 2 or 3)"
+        ''|*[!1234]*)
+            die "sessions: unknown phase in: $list (expected 1, 2, 3 or 4)"
             ;;
     esac
-    for p in 1 2 3; do
+    for p in 1 2 3 4; do
         case ",$list," in
             *",$p,"*) out+=$p ;;
         esac
@@ -997,15 +1001,19 @@ pr_state_gh() {
 }
 
 sessions() {
-    # sessions [--json | --json-lines] [--phases 1,2,3] [--no-gh] [--source S]
+    # sessions [--json | --json-lines] [--phases 1,2,3,4] [--no-gh] [--source S]
     # -> one table over every fb-* session and every worktree, so a session
     # with no worktree is visible before gc reaps it. --json is a
     # serialization of the same rows: one array of objects, `[]` when empty.
     # --json-lines is the same read as a stream, one JSON object per line: a
     # `row` per session from the file-only fields, then a `patch` per slow
     # field as it is read, then a `done` summary. printf flushes, so a reader
-    # paints the rows before the slow reads finish (#240).
-    local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
+    # paints the rows before the slow reads finish (#240), and the patches
+    # are emitted one row at a time: files, then git, then gh, then the pane
+    # of that row, before the next row starts (#443). The table-wide git and
+    # gh reads are asked at the first row that needs them for the same
+    # reason, so no phase read stands in front of the first patch.
+    local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1 p4=1
     local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
@@ -1013,12 +1021,13 @@ sessions() {
     local check_state check_job
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
-    local slot_row task_row task_p1 gen_row
+    local slot_row task_row task_p1 gen_row prs_loaded=0
     local names=() x first=1 started done_checks=0
     local j_name j_source j_worktree j_result j_checks j_job j_task j_gen
     local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
     local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
     local j_verdict j_reason j_pr j_prstate j_prmerge j_result b
+    local state_locked=0 finished_locked=0 pane_state
     local j_root='null' j_root_behind='null'
     local root='' root_word='' root_behind='' root_known=0
     local -A live_set=()
@@ -1048,17 +1057,23 @@ sessions() {
         case "$phases" in *1*) ;; *) p1=0 ;; esac
         case "$phases" in *2*) ;; *) p2=0 ;; esac
         case "$phases" in *3*) ;; *) p3=0 ;; esac
+        case "$phases" in *4*) ;; *) p4=0 ;; esac
     fi
     source_arg sessions "$source"
     started=$(date +%s)
     now=$started
-    # tmux is phase 2's runtime: a phase-1 read must not even look for it.
+    # tmux is the runtime phases' dependency: phase 2 for the inventory and
+    # phase 4 for the pane itself. A phase-1 or phase-3 read must not even
+    # look for it.
     tmux=''
-    [ "$p2" = 0 ] || tmux=$(tmux_bin 2>/dev/null || true)
+    if [ "$p2" = 1 ] || [ "$p4" = 1 ]; then
+        tmux=$(tmux_bin 2>/dev/null || true)
+    fi
 
     # A session with no worktree is only visible through tmux, so the name
-    # list is phase 2's when phase 2 runs and the worktrees alone otherwise.
-    if [ "$p2" = 1 ]; then
+    # list is the runtime phases' when one of them runs, and the worktrees
+    # alone otherwise.
+    if [ "$p2" = 1 ] || [ "$p4" = 1 ]; then
         # One tmux call answers every row's `running`: a has-session client per
         # row is a fork per row, which is most of phase 2 on a hundred rows.
         while IFS= read -r name; do
@@ -1093,43 +1108,6 @@ sessions() {
     # One pass for the per-row files, before any row is printed: the row loop
     # then reads the table instead of calling a helper per field (#233).
     sessions_table
-
-    # The root checkout is the table's one non-worktree row (#402): its
-    # distance from its own origin ref is read once, not per row, and never
-    # fetched. It is phase 3's read because git is phase 3's, so the file and
-    # runtime phases stay free of it; only an ancestor checkout is named
-    # behind, and a level one says nothing at all.
-    if [ "$p3" = 1 ]; then
-        root=$(root_state)
-        root_known=1
-        root_word=${root%% *}
-        case "$root" in
-            behind*)
-                root_behind=${root#behind n=}
-                root_behind=${root_behind%% *}
-                ;;
-        esac
-        json_str_into j_root "$root_word"
-        json_nullable_num_into j_root_behind "$root_behind"
-    fi
-
-    # One gh call for every branch, instead of one per row: phase 3, and the
-    # only place this command asks the network for the PR column.
-    if [ "$p3" = 1 ] && [ "$no_gh" = 0 ]; then
-        slug=$(repo_slug || true)
-        if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
-            # Every state, not only the open ones (#398): a merged PR is
-            # what says the run is over, and the row already pays for this
-            # one read.
-            # The merge state rides in this same read (#406): a PR GitHub
-            # cannot build a merge commit for never gets a pull_request run,
-            # so the row names the conflict with no second call.
-            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state all \
-                --json headRefName,number,url,state,title,mergeable,mergeStateStatus \
-                --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)\t\(.mergeable)\t\(.mergeStateStatus)"' \
-                2>/dev/null || true)
-        fi
-    fi
 
     if [ "$json_lines" = 1 ]; then
         :
@@ -1190,6 +1168,21 @@ sessions() {
             check_state=${SESS_CHECKS[$name]-}
             check_job=${SESS_CHECKS_JOB[$name]-}
         fi
+        state_locked=0
+        finished_locked=0
+
+        # A live row is the inventory's answer, and it is what both runtime
+        # phases key on: phase 2 says it is running, phase 4 reads its pane.
+        # The hold is the marker plus a live session: the marker alone is run
+        # evidence, not a slot anyone is keeping.
+        if [ -n "${live_set[$name]-}" ]; then
+            running=yes
+            live=$((live + 1))
+            if [ "$tree" = yes ] && warm_marked "$wt"; then
+                warm=yes
+                warm_count=$((warm_count + 1))
+            fi
+        fi
 
         # Phase 1: files only. No git, gh or tmux, so a reader can paint these
         # rows before the slow reads finish. The table already read the branch
@@ -1209,7 +1202,7 @@ sessions() {
             fi
             task_p1=$task_row
             # The ledger reading, with its age and source; a live pane
-            # upgrades it in phase 2.
+            # upgrades it in phase 4 (#443).
             if sessions_hours "$name" '' "$now"; then
                 hours=$(hours_read_cell)
             else
@@ -1235,8 +1228,9 @@ sessions() {
             fi
         fi
 
-        # Phase 2: the local runtime. tmux for a live row; the branch, watcher,
-        # wake lock and model come from the table's one pass (#230, #231).
+        # Phase 2: the local runtime, without a pane read. The branch,
+        # watcher, wake lock and model come from the table's one pass (#230,
+        # #231), and a live row is named here but read in phase 4 (#443).
         if [ "$p2" = 1 ]; then
             if [ "$tree" = yes ]; then
                 branch=${SESS_BRANCH[$name]:-?}
@@ -1267,60 +1261,21 @@ sessions() {
                 result=-
                 watcher=-
             fi
-            if [ -n "${live_set[$name]-}" ]; then
-                running=yes
-                live=$((live + 1))
-                # The hold is the marker plus a live session: the marker alone
-                # is run evidence, not a slot anyone is keeping.
-                if [ "$tree" = yes ] && warm_marked "$wt"; then
-                    warm=yes
-                    warm_count=$((warm_count + 1))
-                fi
-                # One classification, read for both the state and the rule:
-                # the same capture session_state made before, and the rule is
-                # what the transition ledger records as its evidence (#261).
-                block=$(classify_state "$name" "$REFUSAL_WINDOW" "$source")
-                state=$(evidence_field "$block" state)
-                rule=$(evidence_field "$block" rule)
-                # A finished run whose TUI is still alive holds a vendor slot.
-                # The count is what a refused start points at; gc frees it.
-                # A done whose PR checks failed, or are still pending, is a
-                # row that needs a look, not a finished one: it is kept out
-                # of the finished set (#320). Pending is never pass.
-                case "$check_state" in
-                    fail|pending) ;;
-                    *)
-                        if state_is_terminal "$state"; then
-                            finished=yes
-                            finished_count=$((finished_count + 1))
-                        fi
-                        ;;
-                esac
-                # A finished run has no idle time, even while its TUI process
-                # is still alive: null in JSON, `-` in the table, no idle on
-                # the card.
-                if ! state_is_terminal "$state"; then
-                    activity=$(session_activity "$name" 2>/dev/null || true)
-                    if is_num "$activity"; then
-                        idle_secs=$((now - activity))
-                        [ "$idle_secs" -ge 0 ] || idle_secs=0
-                        idle="${idle_secs}s"
-                    fi
-                fi
-                # The live pane is read for an hours line; a row whose session
-                # is not running, or whose pane carries none, falls back to the
-                # ledger and says how old that reading is (#108).
-                pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
-            elif [ "$tree" = yes ]; then
+            # A live row's state is the pane read, which phase 4 does last
+            # (#443), so phase 2 leaves it unread instead of paying a capture
+            # for every live row before the next row's fields are out. The
+            # state stays `-` here and the phase-4 patch fills it in.
+            if [ "$running" = no ] && [ "$tree" = yes ]; then
                 state=${SESS_RESULT[$name]-}
                 [ -n "$state" ] || state=stopped
                 [ -z "${SESS_REFUSAL[$name]-}" ] || state=refused
-            else
+            elif [ "$running" = no ]; then
                 state=-
             fi
             # A live pane reading stands alone; the ledger fallback carries
-            # its age and the source it came from (#393).
-            if sessions_hours "$name" "$pane" "$now"; then
+            # its age and the source it came from (#393). Phase 2 has no pane
+            # to read, so it reports the ledger and phase 4 upgrades the row.
+            if sessions_hours "$name" '' "$now"; then
                 hours=$(hours_read_cell)
             else
                 hours=-
@@ -1350,10 +1305,14 @@ sessions() {
                 json_nullable_num_into j_idle "$idle_secs"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "idle_seconds", "value": %s}\n' \
                     "$j_name" "$j_idle"
-                b=false
-                [ "$finished" = yes ] && b=true
-                printf '{"type": "patch", "name": %s, "phase": 2, "field": "finished", "value": %s}\n' \
-                    "$j_name" "$b"
+                # `finished` is a live row's read: phase 2 leaves it to phase
+                # 4 rather than report a `false` it did not measure (#443).
+                if [ "$running" = no ]; then
+                    b=false
+                    [ "$finished" = yes ] && b=true
+                    printf '{"type": "patch", "name": %s, "phase": 2, "field": "finished", "value": %s}\n' \
+                        "$j_name" "$b"
+                fi
                 b=false
                 [ "$warm" = yes ] && b=true
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "warm", "value": %s}\n' \
@@ -1371,29 +1330,19 @@ sessions() {
         # instead of only displaying it. A stopped row never appends, and its
         # phrase appears only when the ledger's last state is the one the row
         # shows, so a stale `released` cannot label a stopped session.
-        if [ "$p2" = 1 ]; then
-            if [ "$running" = yes ]; then
-                transition_observe "$name" "fb-$name" "$state" "$rule"
-            fi
-            # Both JSON shapes print these, so the table path pays one ledger
-            # pass per live row (inside transition_observe) and reads nothing
-            # back. --json-lines patches them like every other phase-2 field,
+        # A stopped row's ledger view is the table's one pass, so it is phase
+        # 2's. A live row's needs the state phase 4 read, so it is patched
+        # there with the rest of that row's pane fields (#443).
+        if [ "$p2" = 1 ] && [ "$running" = no ]; then
+            # --json-lines patches these like every other phase-2 field,
             # because its phases have to merge into the --json row.
             if [ "$json" = 1 ] || [ "$json_lines" = 1 ]; then
-                # A live row just observed may have appended a transition, so
-                # it reads the ledger back; every other row takes the table's
-                # one pass, tail lines included.
-                if [ "$running" = yes ]; then
-                    transition_summary "$name"
-                    transition_tail_json_into tr_json "$name" 3
-                else
-                    TRANSITION_LAST=${SESS_TRANS_LAST[$name]-}
-                    TRANSITION_SINCE=${SESS_TRANS_SINCE[$name]-}
-                    TRANSITION_ATTEMPTS=${SESS_TRANS_ATTEMPTS[$name]-}
-                    TRANSITION_EVIDENCE=${SESS_TRANS_EVIDENCE[$name]-}
-                    transition_tail_json_into tr_json "$name" 3 \
-                        "${SESS_TRANS_LINES[$name]-}"
-                fi
+                TRANSITION_LAST=${SESS_TRANS_LAST[$name]-}
+                TRANSITION_SINCE=${SESS_TRANS_SINCE[$name]-}
+                TRANSITION_ATTEMPTS=${SESS_TRANS_ATTEMPTS[$name]-}
+                TRANSITION_EVIDENCE=${SESS_TRANS_EVIDENCE[$name]-}
+                transition_tail_json_into tr_json "$name" 3 \
+                    "${SESS_TRANS_LINES[$name]-}"
                 transition_phrase_into tr_phrase "$state"
             fi
             if [ "$json_lines" = 1 ]; then
@@ -1415,6 +1364,25 @@ sessions() {
         # network. The branch is a phase-2 read, but a bare `--phases 3` needs
         # it to match a PR, so it is read here when phase 2 did not run.
         if [ "$p3" = 1 ]; then
+            # The root checkout is the table's one non-worktree row (#402):
+            # its distance from its own origin ref is read once, never
+            # fetched, and asked at the first row that needs it so the rows
+            # before it are not behind one git call (#443). It is phase 3's
+            # read because git is phase 3's, so the file and runtime phases
+            # stay free of it; only an ancestor checkout is named behind.
+            if [ "$root_known" = 0 ]; then
+                root=$(root_state)
+                root_known=1
+                root_word=${root%% *}
+                case "$root" in
+                    behind*)
+                        root_behind=${root#behind n=}
+                        root_behind=${root_behind%% *}
+                        ;;
+                esac
+                json_str_into j_root "$root_word"
+                json_nullable_num_into j_root_behind "$root_behind"
+            fi
             # One account answer for the whole table, and only while there is
             # exactly one live session: the API names the account's active
             # session by its window, not by the tool's session name, so with
@@ -1474,6 +1442,7 @@ sessions() {
                     *reason=idle*)
                         if [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]; then
                             state=stalled
+                            state_locked=1
                             if [ "$json_lines" = 1 ]; then
                                 json_nullable_str_into j_state "$state"
                                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
@@ -1490,6 +1459,28 @@ sessions() {
                 hour_window "$name" 1
             else
                 sessions_hour_window "$name" "$now"
+            fi
+            # One gh call for every branch, instead of one per row: the only
+            # place this command asks the network for the PR column, and it is
+            # asked at the first row that reaches it rather than before the
+            # stream starts, so a row's local fields are never behind the
+            # network (#443).
+            if [ "$no_gh" = 0 ] && [ "$prs_loaded" = 0 ]; then
+                prs_loaded=1
+                slug=$(repo_slug || true)
+                if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+                    # Every state, not only the open ones (#398): a merged PR
+                    # is what says the run is over, and the row already pays
+                    # for this one read.
+                    # The merge state rides in this same read (#406): a PR
+                    # GitHub cannot build a merge commit for never gets a
+                    # pull_request run, so the row names the conflict with no
+                    # second call.
+                    prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state all \
+                        --json headRefName,number,url,state,title,mergeable,mergeStateStatus \
+                        --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)\t\(.mergeable)\t\(.mergeStateStatus)"' \
+                        2>/dev/null || true)
+                fi
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 # The state comes back with the same read, so a merged or
@@ -1533,6 +1524,7 @@ sessions() {
                 if ! state_is_terminal "$state"; then
                     state=done
                 fi
+                state_locked=1
                 case "$result" in
                     ''|-) result=done ;;
                 esac
@@ -1547,6 +1539,7 @@ sessions() {
                         finished=yes
                         finished_count=$((finished_count + 1))
                     fi
+                    finished_locked=1
                 fi
                 if [ "$json_lines" = 1 ]; then
                     json_nullable_str_into j_state "$state"
@@ -1596,6 +1589,107 @@ sessions() {
                     "$j_name" "$j_prmerge"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "hour", "value": %s}\n' \
                     "$j_name" "$j_hour"
+            fi
+        fi
+
+        # Phase 4: the pane read (#443). One capture per live row describes
+        # its state, its idle time and the hours it draws, so it is the
+        # expensive read and it goes last: a row's file, local and network
+        # fields are patched before its capture runs. A merged PR already
+        # decided the row in phase 3, and the pane cannot overrule it (#398).
+        if [ "$p4" = 1 ] && [ "$running" = yes ]; then
+            # One classification, read for both the state and the rule: the
+            # same capture session_state made before, and the rule is what
+            # the transition ledger records as its evidence (#261).
+            block=$(classify_state "$name" "$REFUSAL_WINDOW" "$source")
+            pane_state=$(evidence_field "$block" state)
+            rule=$(evidence_field "$block" rule)
+            if [ "$state_locked" = 0 ]; then
+                state=$pane_state
+            fi
+            # A finished run whose TUI is still alive holds a vendor slot.
+            # The count is what a refused start points at; gc frees it. A
+            # done whose PR checks failed, or are still pending, is a row
+            # that needs a look, not a finished one: it is kept out of the
+            # finished set (#320). Pending is never pass.
+            if [ "$finished_locked" = 0 ]; then
+                case "$check_state" in
+                    fail|pending) ;;
+                    *)
+                        if state_is_terminal "$state"; then
+                            finished=yes
+                            finished_count=$((finished_count + 1))
+                            finished_locked=1
+                        fi
+                        ;;
+                esac
+            fi
+            # A finished run has no idle time, even while its TUI process is
+            # still alive: null in JSON, `-` in the table, no idle on the card.
+            if ! state_is_terminal "$state"; then
+                activity=$(session_activity "$name" 2>/dev/null || true)
+                if is_num "$activity"; then
+                    idle_secs=$((now - activity))
+                    [ "$idle_secs" -ge 0 ] || idle_secs=0
+                    idle="${idle_secs}s"
+                fi
+            fi
+            # The live pane is read for an hours line; a row whose pane
+            # carries none falls back to the ledger and says how old that
+            # reading is (#108).
+            pane=$("$tmux" capture-pane -p -t "fb-$name" -S "-$HOURS_WINDOW" 2>/dev/null || true)
+            if sessions_hours "$name" "$pane" "$now"; then
+                hours=$(hours_read_cell)
+            else
+                hours=-
+            fi
+            # The ledger records a live row's verdict when it differs from
+            # the last one, so a dashboard read records history instead of
+            # only displaying it. A narrow `--phases 4` read does not: it is
+            # an inventory, and phase 2 is the read that observes.
+            if [ "$p2" = 1 ]; then
+                transition_observe "$name" "fb-$name" "$pane_state" "$rule"
+            fi
+            # Both JSON shapes print these, so the table path pays one ledger
+            # pass per live row (inside transition_observe) and reads nothing
+            # back. --json-lines patches them like every other phase field,
+            # because its phases have to merge into the --json row.
+            if [ "$json" = 1 ] || [ "$json_lines" = 1 ]; then
+                # A live row just observed may have appended a transition, so
+                # it reads the ledger back. The phrase is the ledger's word,
+                # which is the pane's state even when phase 3 locked the row
+                # to `done` for a merged PR.
+                transition_summary "$name"
+                transition_tail_json_into tr_json "$name" 3
+                transition_phrase_into tr_phrase "$pane_state"
+            fi
+            if [ "$json_lines" = 1 ]; then
+                json_nullable_str_into j_state "$state"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "state", "value": %s}\n' \
+                    "$j_name" "$j_state"
+                json_nullable_num_into j_idle "$idle_secs"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "idle_seconds", "value": %s}\n' \
+                    "$j_name" "$j_idle"
+                b=false
+                [ "$finished" = yes ] && b=true
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "finished", "value": %s}\n' \
+                    "$j_name" "$b"
+                json_nullable_str_into j_hours "$HOURS_VALUE"
+                json_nullable_num_into j_age "$HOURS_AGE"
+                json_nullable_str_into j_hsrc "$HOURS_SOURCE"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "hours", "value": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
+                    "$j_name" "$j_hours" "$j_age" "$j_hsrc"
+                json_nullable_str_into j_since "$TRANSITION_SINCE"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "since", "value": %s}\n' \
+                    "$j_name" "$j_since"
+                json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "attempts", "value": %s}\n' \
+                    "$j_name" "$j_attempts"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "transitions", "value": %s}\n' \
+                    "$j_name" "$tr_json"
+                json_nullable_str_into j_phrase "$tr_phrase"
+                printf '{"type": "patch", "name": %s, "phase": 4, "field": "phrase", "value": %s}\n' \
+                    "$j_name" "$j_phrase"
             fi
         fi
 
