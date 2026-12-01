@@ -2424,6 +2424,10 @@ class Handler(BaseHTTPRequestHandler):
         # No forms: this page paints the file-only rows and offers no button a
         # POST could act on, so --read-only and the nonce rules are the same
         # here as on every other page. The footer says what fills the cells.
+        # One status line per render, the same the frozen page carries: a page
+        # with no links cannot tell "not installed" from "not requested"
+        # (#254).
+        note = ttyd_note(self.server.ttyd_now(), self.server.ttyd_wanted)
         page = (
             "<!DOCTYPE html>\n"
             "<html lang=\"en\">\n<head>\n"
@@ -2438,13 +2442,13 @@ class Handler(BaseHTTPRequestHandler):
             "%s"
             "<p class=\"meta\">repo %s · generated %s · 0 s ago at render · "
             "sessions %d · running 0 · worktrees %d · orphans %d · "
-            "<a href=\"/\">Refresh</a></p>\n"
+            "%s · <a href=\"/\">Refresh</a></p>\n"
             "</header>\n%s"
             "<footer>The slow fields fill in from /api/live; no other "
             "script.</footer>\n"
         ) % (self.server.style, LIVE_NAV.decode("utf-8"),
              html.escape(self.server.root), html.escape(generated),
-             len(rows), trees, len(rows) - trees, main)
+             len(rows), trees, len(rows) - trees, html.escape(note), main)
         self._send(200, (page + LIVE_TAG.decode("utf-8") + "</body>\n"
                          "</html>\n").encode("utf-8"),
                    "text/html; charset=utf-8", extra)

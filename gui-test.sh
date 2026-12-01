@@ -554,6 +554,10 @@ code=$(curl -sS --max-time 10 -o "$TMP/index.html" -D "$TMP/index.headers" \
     -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$index_base/" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/index.html")" 'data-name="test-999"'
+# The page says what it can do about terminal links, as every served page
+# does: started without --ttyd it says so instead of dropping the line (#254).
+check contains "$(cat "$TMP/index.html")" \
+    'terminal links: off (started without --ttyd)'
 check skeleton_ok "$TMP/index.html"
 check header_is "$TMP/index.headers" Content-Security-Policy \
     "$CSP; script-src 'self'"
