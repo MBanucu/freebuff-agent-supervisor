@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports `state=done`. `stop --pr-merged` stops exactly the sessions whose PR
   merged and leaves an open or closed-unmerged one alone. `--no-gh` and a
   deleted PR fall back to the local answer, a branch tip already in
-  `origin/<base>`, and a branch with no commit of its own is a run that has
-  not started rather than one that finished.
+  `origin/<base>` past the point its worktree was created at, so a branch only
+  behind `main` is never read as merged.
 
 - `export NAME --scrollback [--lines N] [--strip]` reads the pane tmux still
   holds when neither the store nor a recording exists (#37): one

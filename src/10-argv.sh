@@ -610,7 +610,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       PR line. A closed, unmerged PR prints pr_state=closed and changes
       nothing else. The newest PR is read with `--state all`, so a merged one
       no longer reads as `pr=none`; --no-gh still answers pr_state=merged from
-      the local ancestry, a branch tip already in origin/<base>.
+      the local ancestry, a branch tip already in origin/<base> that moved
+      past the point its worktree was created at.
       --window N  pane lines the classifier reads (default: 40)
 
   spawn-freebuff-agent claims [--base REF] [--task ID] [FILES...]
@@ -659,9 +660,10 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       when the agent wrote no .agent-result, and CHECK names `merged`; a
       closed, unmerged PR is named `closed` and the row is left alone. The
       state comes back with the `gh pr list` the row already paid for, and
-      --no-gh falls back to the local answer, a branch tip already in
-      origin/<base> that is not origin/<base> itself. --json also carries
-      each row's `hour`
+      --no-gh falls back to the local answer: a branch tip already in
+      origin/<base> that has moved past the point its worktree was created
+      at, so a branch merely behind main is not called merged. --json also
+      carries each row's `hour`
       object, the paid-hour window with its state and source; the table keeps
       its width and does not gain an HOUR column. The last line counts `finished=`
       beside `warm=`: a warm session is still finished, but only the second
@@ -1198,7 +1200,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       session with an open or closed-unmerged PR alone, so a finished run
       cannot keep spending the rest of its paid hour. The PR's state is read
       from gh; a branch with no PR at all is merged when its tip already sits
-      in origin/<base>. It prints one `stop name=... reason=pr-merged` or
+      in origin/<base> and has moved past its worktree's creation point. It
+      prints one `stop name=... reason=pr-merged` or
       `skip name=... reason=pr-...` line per live session and a
       `stopped=N kept=N` total, and takes no NAME.
 
