@@ -120,8 +120,12 @@ check test "$rc" -eq 0
 check test "$out" = 'hours=5/21 reset=2026-11-27T23:00:00Z session=- source=account'
 check grep -qF 'Authorization: Bearer tok-abc' "$FAKE_DIR/curl_args"
 check grep -qF 'https://freebuff.com/api/web/freebuff-session' "$FAKE_DIR/curl_args"
-# The account reading is not a pane observation, so it does not enter the ledger.
-check test ! -e "$REPO/.supervisor-hours"
+# The account's answer is an observation like any other, so it enters the shared
+# ledger every other reader uses (#384): a machine that has not launched since
+# the refill would otherwise keep a pre-refill figure and print it as current.
+check test -f "$REPO/.supervisor-hours"
+check grep -qE '^ts=[0-9]+ hours=5/21 source=account session=-$' "$REPO/.supervisor-hours"
+hours_ledger_before=$(cksum <"$REPO/.supervisor-hours")
 
 if out=$(PATH="$TMP/account-bin:$TMP/bin:$PATH" "$TOOL" --root "$REPO" hours --source account --json); then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
@@ -132,6 +136,9 @@ check contains "$out" '"remaining":25'
 check contains "$out" '"limit":105'
 check contains "$out" '"reset_at":"2026-11-27T23:00:00Z"'
 check contains "$out" '"source":"account"'
+# A second read inside the minute is throttled: reading the account is a network
+# call, and polling must not append a line per call (#384).
+check test "$(cksum <"$REPO/.supervisor-hours")" = "$hours_ledger_before"
 
 # An empty remaining is exactly the refusal the pane shows as 0/21.
 printf '%s\n' '{"freebucks":{"daily":{"limit":105,"spent":105,"remaining":0,"resetAt":"2026-11-28T23:00:00.000Z"}}}' \

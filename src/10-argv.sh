@@ -141,6 +141,15 @@ REFUSAL_FILE='.refusal'
 #   ts=<epoch> hours=N/M source=panel|footer session=fb-X
 # A reading from the ledger is always shown with its age, never as current.
 HOURS_LEDGER='.supervisor-hours'
+# The account's answer is an hours observation too, and this ledger is "every
+# observation, one line each", so it is recorded here as well — throttled,
+# because reading the account is a network call and a polling caller must not
+# grow the file line by line (#384).
+HOURS_ACCOUNT_NOTE_EVERY=60
+# An observation older than this is not a live reading: a window can move while
+# nothing is launched, so a reader names the figure stale instead of printing it
+# as the budget there is (#384).
+HOURS_STALE_AFTER=3600
 # Scrollback read for an hours line: the overlay sits above the resting
 # prompt, and the footer is the last line.
 HOURS_WINDOW=40
@@ -666,7 +675,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                   A token the server rejects is named as hours=unknown
                   source=account status=unauthorized (exit 2); a missing or
                   tokenless credentials file prints account=unconfigured and
-                  falls back to the pane.
+                  falls back to the pane. The reading is also appended to the
+                  shared .supervisor-hours ledger, at most one line a minute,
+                  so `sessions` and `status` follow the account instead of a
+                  figure from before the window moved; a ledger reading older
+                  than an hour prints `stale=yes`.
       --json      emit the same fields as one JSON object, with remaining,
                   limit and reset_at (null when the pane is the source)
       Prints hours=unknown and exits 2 when no live pane can be read.

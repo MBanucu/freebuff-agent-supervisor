@@ -266,11 +266,21 @@ printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
 fake_clear
 out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=1/2 age=47m'
+# 47 minutes is old but not stale, so the reading is not labelled (#384).
+check test -z "$(printf '%s\n' "$out" | grep 'stale=yes' || true)"
 out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
 check contains "$out" '"value": "1/2"'
 check contains "$out" '"source": "panel"'
 check test "$(printf '%s\n' "$out" | sed -n 's/.*"age_seconds": \([0-9][0-9]*\).*/\1/p')" -ge 2820
 check test "$(printf '%s\n' "$out" | sed -n 's/.*"age_seconds": \([0-9][0-9]*\).*/\1/p')" -le 2880
+
+# A reading from before the window moved is named stale instead of printed as
+# the budget there is: the account refills while nothing is launched (#384).
+printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
+    "$(($(date +%s) - 7200))" >"$REPO/.supervisor-hours"
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'hours=1/2'
+check contains "$out" 'stale=yes'
 
 # No history at all is `-` and nulls, not `unknown` dressed as a reading.
 rm -f "$REPO/.supervisor-hours"

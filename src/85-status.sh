@@ -455,6 +455,11 @@ status() {
             hours="hours=$HOURS_VALUE"
         else
             hours="hours=$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
+            # A figure from before the window moved is named, not printed as
+            # the budget there is (#384).
+            if [ "${HOURS_STALE:-0}" = 1 ]; then
+                hours+=" stale=yes"
+            fi
         fi
     else
         hours='hours=-'
