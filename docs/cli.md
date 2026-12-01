@@ -237,7 +237,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
                               [--allow-host NAME] [--ttyd [--interactive]]
                               [--refresh N] [--session-refresh N]
-                              [--source S] [--send-max N]
+                              [--events-gh N] [--source S] [--send-max N]
 ```
 
 | Flag | Default | Description |
@@ -250,7 +250,8 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--allow-host TEXT` | - | also accept this Host name, repeatable |
 | `--ttyd` | off | add a terminal link per session; GET /tty/<name> starts one loopback ttyd of `tmux attach -t fb-<name>` on demand and redirects to it. Read-only unless --interactive, which adds ttyd's -W. |
 | `--interactive` | off | let the browser type into the agent; refused with --read-only |
-| `--refresh N` | 0 | reload /full, the frozen page, every N seconds (the progressive / patches itself and never reloads) |
+| `--refresh N` | 0 | reload /full, the frozen page, every N seconds (the progressive / patches itself and never reloads). This is the no-script fallback: a page that runs /live.js follows GET /api/events instead, so a stop or a merged PR arrives without a reload |
+| `--events-gh N` | 60 | refresh the open page's PR column every N seconds on the event stream; 0 keeps the reading the stream opened with. The stat tick reads no gh at all |
 | `--session-refresh N` | 2 | reload GET /session/<name> every N seconds |
 | `--send-max N` | 2000 | longest text the Send form accepts (default 2000); a longer POST is 413 and types nothing |
 | `--help` | off | this text |

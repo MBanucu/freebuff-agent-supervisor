@@ -377,7 +377,13 @@ flag|gui serve|--ttyd|off|-|add a terminal link per session; GET /tty/<name> sta
 flag|gui serve|--interactive|off|-|let the browser type into the agent; refused with
   --read-only
 flag|gui serve|--refresh:num|0|-|reload /full, the frozen page, every N seconds
-  (the progressive / patches itself and never reloads)
+  (the progressive / patches itself and never reloads). This is
+  the no-script fallback: a page that runs /live.js follows
+  GET /api/events instead, so a stop or a merged PR arrives
+  without a reload
+flag|gui serve|--events-gh:num|60|-|refresh the open page's PR column every N seconds
+  on the event stream; 0 keeps the reading the stream opened
+  with. The stat tick reads no gh at all
 flag|gui serve|--session-refresh:num|2|-|reload GET /session/<name> every N seconds
 flag|gui serve|--send-max:num|2000|-|longest text the Send form accepts (default 2000); a
   longer POST is 413 and types nothing

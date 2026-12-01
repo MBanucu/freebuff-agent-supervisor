@@ -147,6 +147,7 @@ flag|gui|--allow-host:default+
 flag|gui|--ttyd
 flag|gui|--interactive
 flag|gui|--refresh:num
+flag|gui|--events-gh:num
 flag|gui|--session-refresh:num
 flag|gui|--send-max:num
 flag|attach|--read-only

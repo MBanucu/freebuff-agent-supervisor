@@ -155,6 +155,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from gui' -l ttyd
     complete -c $cmd -n '__fish_seen_subcommand_from gui' -l interactive
     complete -c $cmd -n '__fish_seen_subcommand_from gui' -l refresh -r
+    complete -c $cmd -n '__fish_seen_subcommand_from gui' -l events-gh -r
     complete -c $cmd -n '__fish_seen_subcommand_from gui' -l session-refresh -r
     complete -c $cmd -n '__fish_seen_subcommand_from gui' -l send-max -r
     complete -c $cmd -n '__fish_seen_subcommand_from attach' -l read-only

@@ -145,7 +145,7 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
 
 - `GET /` is the progressive dashboard: one card per session from the
   file-only `sessions --json-lines --phases 1` read, every slow value left as
-  a cell for `/api/live` to fill. It is the page `gui --serve` prints and it
+  a cell for the change stream to fill. It is the page `gui --serve` prints and it
   links to the frozen copy. See [the progressive page](#the-progressive-page).
 - `GET /full` is the frozen dashboard: the same cards from one full `sessions`
   read, including `worktree=missing` orphans, with the action forms, the `gc`
@@ -158,8 +158,11 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
   in [the live pane view](#the-live-pane-view) below.
 - `GET /tty/<name>` redirects to a ttyd viewer for that session, with `--ttyd`.
 - `GET /live.js` is that page's patcher, read from `gui/live.js`.
-- `GET /api/live` is the stream it reads: the phase-2, phase-3 and phase-4
+- `GET /api/live` is the one-shot fill: the phase-2, phase-3 and phase-4
   patches as `application/x-ndjson`.
+- `GET /api/events` is the change stream an open page follows: the same patch
+  shape as `text/event-stream`, plus a `row` that appeared and a `remove` that
+  went away. See [the change stream](#the-change-stream-444).
 - `GET /api/sessions` returns `sessions --json` verbatim, with the server's
   `--source`.
 - `GET /api/session/<name>/pane` returns `status NAME --json` with the same
@@ -215,12 +218,14 @@ The page shows no `filled N/M` counter: the skeleton does not know how many
 patches are still coming, and a cell that is still empty simply has not been
 read yet. The skeleton never reflows, so a reader can still tell "not read
 yet" from "no such row". The only line `live.js` adds is a failure note under
-the header (`the slow read stopped: ...`) when the stream ends early; the
-phase-1 values stay on screen and no painted card is blanked.
+the header (`the slow read stopped: ...`, or the reconnect note below) when the
+stream ends early; the phase-1 values stay on screen and no painted card is
+blanked.
 
 `GET /live.js` serves `gui/live.js`, the patcher next to `gui/server.py`, as
 `text/javascript` with `no-store`. It holds no state and fetches nothing but
-`/api/live`: a patch fills the cell it names, `state` moves the badge text and
+this server's own `/api/events` (`/api/live` once, when there is no stream): a
+patch fills the cell it names, `state` moves the badge text and
 the card's colour together (the same mapping as `state_class` in the CLI),
 `pr` becomes a link when its value is one, and `pr_mergeable` fills the tag
 beside it — `conflicting` for a PR GitHub cannot build, `-` when the answer is
@@ -241,6 +246,62 @@ cap. A stream that overruns it is killed and ends with one
 already sent, so the script shows that line instead of the page failing.
 Both pages are GETs, so `--read-only` keeps its meaning, and the nonce and
 `Origin` rules still apply to any form a page renders.
+
+### The change stream (#444)
+
+A filled page is not a frozen one. `GET /api/events` is a `text/event-stream`
+— one connection per open page, no polling loop in the browser — and every
+message is the `/api/live` patch shape, so `live.js` reads one format from
+both. Two message types are the stream's own: `row` for a session that
+appeared and `remove` for one whose worktree is gone, so a new card is added
+in name order and a stale one is dropped without renumbering the cards that
+are already on screen.
+
+The server watches once for every page, not once per page. One thread, and
+only while at least one page is connected, stats the cheap signals a run
+writes about itself — each worktree's `.agent-result`, `.supervisor-record`
+and `.supervisor-hour`, and its gitdir's `HEAD` (found through the worktree's
+`.git` file once, never through a `git` process) — and only a moved signal,
+or the gh interval coming round, runs one `sessions --json-lines` read. That
+read is bounded by `RENDER_TIMEOUT` like every inventory read; its rows and
+patches are diffed against the last values published, and only the ones that
+changed go out. A read that fails or overruns sends nothing, so the page
+keeps what it has. With no page open the thread stats nothing and reads
+nothing.
+
+Measured here, on this phone, with one open page and the same tree for every
+run (the `sessions` read itself alternated with the idle window, and the
+number below is the stream's own cost):
+
+| tree | idle CPU, one page | `sessions` reads while idle | first fill | a stop or a merge to the page |
+| --- | --- | --- | --- | --- |
+| 50 worktrees | 0.02–0.03 s per 5 s (0.4–0.6 % of one core) | 0 | 1.0–1.8 s | 2.2–2.4 s |
+| 200 worktrees | 0.06 s per 5 s (1.2 % of one core) | 0 | 4.5 s | 5.2 s |
+
+The idle figure is the stat tick alone: a guarded `sessions` recorded no call
+between two changes. The latency is one tick (1 s) plus one read, and the
+read is the same one `/api/live` pays — the 50-worktree fill is 1.0–1.8 s
+depending on the page cache, and the ~1 s first-paint target is #442's file
+pass, not this stream's wait. With no
+page open the server cost 0.00–0.01 s over 5 s.
+
+`--events-gh N` (default 60) is the interval of the one signal with no file to
+stat: the PR column's `gh pr list`. `0` keeps the reading the stream opened
+with, so a machine that must not reach the network still gets a live page. A
+`: keep-alive` comment every 15 s is what notices a connection whose browser
+went away: the write raises instead of the stream merely looking quiet. The
+route carries the page's own CSP and none of the action rules — it is a GET,
+so `--read-only` keeps its meaning.
+
+`live.js` reconnects by itself with a doubling delay (1 s up to 30 s, reset
+by a stream that delivers something) and names the wait in the one note under
+the header — `live updates stopped: … — retrying in Ns` — instead of leaving a
+page that looks complete but is stale. The note goes when the stream is back.
+A server with no event stream at all gets one fallback to `/api/live`, the
+one-shot ndjson fill, so an older server still paints its slow values; every
+later retry is `/api/events` again. `--refresh N` stays as the no-script
+fallback — a browser without `/live.js` gets the whole read on a timer —
+which is why the progressive page never carries that tag.
 
 ### Forms, the nonce and Origin
 
@@ -274,10 +335,12 @@ only outcome is a refusal.
 
 ### Staleness and refresh
 
-The dashboard is one render per request, so it is fresh when it loads and
-frozen afterwards. Its header carries the UTC time its data was captured and
-how old that data was at render, plus a `Refresh` link that reloads the page it
-is on — `/` for the progressive page, `/full` for the frozen one. The page sets
+`/full` is one render per request, so it is fresh when it loads and frozen
+afterwards; `/` follows [the change stream](#the-change-stream-444) and only
+freezes if the stream stops, which its note then says. Both headers carry the
+UTC time their data was captured and how old that data was at render, plus a
+`Refresh` link that reloads the page it is on — `/` for the progressive page,
+`/full` for the frozen one. The page sets
 the `fb_token` cookie when it is first reached with `?token=`, and the cookie's
 path is `/`, so the link carries the auth without putting the token back in the
 URL — with an explicit `--token` and with a generated one alike.

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An open dashboard follows its sessions instead of freezing after the first
+  fill (#444). `GET /api/events` is a `text/event-stream` — one connection per
+  page, no polling in the browser — and it carries the `/api/live` patch shape,
+  plus a `row` for a session that appeared and a `remove` for one whose
+  worktree is gone. One shared thread per server stats each worktree's
+  `.agent-result`, `.supervisor-record`, `.supervisor-hour` and gitdir `HEAD`
+  on a 1 s tick and runs one `sessions` read only when a signal moved, so an
+  idle page cost 0.6 % of a core at 50 worktrees and 1.2 % at 200, with no
+  read at all; a stop or a merged PR reached the page in 2.4 s and 5.2 s, one
+  tick plus the read `/api/live` already pays. `--events-gh N` (default 60, `0`
+  keeps the first reading) sets the interval of the PR column's `gh pr list`,
+  a heartbeat comment notices a dead connection, and `/live.js` reconnects
+  with a doubling delay and says so in one note. `--refresh` is now documented
+  as the no-script fallback.
+
 - `sessions --json-lines` sends a row's slow fields as that row is read (#443).
   The table-wide phase-3 reads — the root checkout's reading and `gh pr list` —
   ran before the first line, and a live row's state, idle time and hours were
