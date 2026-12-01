@@ -430,6 +430,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `--json` escapes a pane in one pass per character class instead of one bash
+  iteration per byte (#441): the loop's `${s:i:1}` is quadratic in the length,
+  so `status NAME --json` spent 37 s of user CPU on a 77 KB pane and both
+  `sessions --json` and the dashboard's `GET /` paid it. A quote, a backslash,
+  a tab, a newline, a CR, a backspace and a form feed are now pattern
+  substitutions, and the rest of the control range — which a pane usually does
+  not carry — is one pass per code that is present. The output is unchanged.
+
 - `land` retries a base that moves between the checks and the merge instead of
   refusing the very case it exists for (#438). Another PR merging after a green
   poll leaves GitHub answering "head branch is not up to date" and every other

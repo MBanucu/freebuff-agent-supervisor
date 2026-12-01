@@ -11,28 +11,44 @@ json_str_into() {
     # backslashes. This is not a general JSON writer, only a string escaper for
     # values this tool produces. Byte-wise in the C locale so a multibyte glyph
     # is re-emitted unchanged instead of being split.
-    local __dest=${1:?} s=${2-} buf='' c i
+    #
+    # One pattern substitution per character class, not one bash iteration per
+    # byte (#441): `${s//...}` walks the string in C, while the per-byte loop's
+    # `${s:i:1}` is quadratic in the length and cost a `status --json` 37 s of
+    # user CPU for a 77 KB pane. The seven classes below are the escapes JSON
+    # spells as a character, so only the rest of the control range is left for
+    # a loop.
+    local __dest=${1:?} s=${2-} bs='\' q='"' char esc code
     local LC_ALL=C
-    for ((i = 0; i < ${#s}; i++)); do
-        c=${s:i:1}
-        case "$c" in
-            '\') buf+='\\' ;;
-            '"') buf+='\"' ;;
-            $'\n') buf+='\n' ;;
-            $'\r') buf+='\r' ;;
-            $'\t') buf+='\t' ;;
-            $'\b') buf+='\b' ;;
-            $'\f') buf+='\f' ;;
-            [[:cntrl:]])
-                printf -v c '\\u%04x' "'$c"
-                buf+=$c
-                ;;
-            *) buf+=$c ;;
-        esac
-    done
+    s=${s//"$bs"/"$bs$bs"}
+    s=${s//"$q"/"$bs$q"}
+    s=${s//$'\n'/"${bs}n"}
+    s=${s//$'\r'/"${bs}r"}
+    s=${s//$'\t'/"${bs}t"}
+    s=${s//$'\b'/"${bs}b"}
+    s=${s//$'\f'/"${bs}f"}
+    # The rest of the control range becomes \u00XX, one pass per code that is
+    # there, and the common case has none: the scan below answers that and the
+    # loop never runs. Walking to each match with a substring index instead
+    # re-copied the tail and went quadratic on a pane full of ESC.
+    if [[ $s == *[[:cntrl:]]* ]]; then
+        for ((code = 1; code < 32; code++)); do
+            printf -v char "\\$(printf '%03o' "$code")"
+            [[ $s == *"$char"* ]] || continue
+            printf -v esc '\\u%04x' "$code"
+            s=${s//"$char"/"$esc"}
+        done
+        if [[ $s == *$'\177'* ]]; then
+            # Through a variable: a backslash written into a substitution's
+            # replacement is consumed as an escape, and `\u007f` came out as
+            # `u007f`.
+            printf -v esc '\\u%04x' 127
+            s=${s//$'\177'/"$esc"}
+        fi
+    fi
     # The buffer is not named after the destination: a wrapper that passes its
     # own `out` must not have it shadowed by this function's local (#229).
-    printf -v "$__dest" '"%s"' "$buf"
+    printf -v "$__dest" '"%s"' "$s"
 }
 
 json_str() {
