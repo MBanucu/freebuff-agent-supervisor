@@ -537,6 +537,8 @@ flag|land|--wait:num|1800|-|how long to wait for pending checks (default: 1800)
 flag|land|--base:ref|the brief's base, main|-|the ref to replay onto (default: the brief's base, main)
 flag|land|--force|off|-|stop a live session even when its run is not over, for
   the case where the agent is wedged
+flag|land|--retries:num|2|-|replay and retry at most N times when the base
+  moves between the checks and the merge (default: 2)
 flag|land|--json|off|-|emit one JSON object instead of the key=value line
 
 flag|pool add|--slots:num|1|-|number of slots (default: 1)

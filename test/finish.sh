@@ -637,6 +637,49 @@ SH
     GH_BIN="$TMP/land-gh"
 }
 
+land_push_log() {
+    # land_push_log -> record every push the bare remote receives as
+    # `<ref> <new-head>` in $TMP/land-pushes, so a check can count the
+    # force-pushes a retried land made. A local push runs the same
+    # receive-pack hook the real remote would.
+    : >"$TMP/land-pushes"
+    cat >"$finish_remote/hooks/post-receive" <<SH
+#!/usr/bin/env bash
+while read -r old new ref; do
+    printf '%s %s\n' "\$ref" "\$new" >>"$TMP/land-pushes"
+done
+SH
+    chmod +x "$finish_remote/hooks/post-receive"
+}
+
+land_race() {
+    # land_race -> point $GH_BIN at a gh whose first `pr merge` moves the base
+    # the way another PR landing does: one commit on main, pushed to the same
+    # bare remote land fetches from, then GitHub's refusal for a head that is
+    # no longer up to date. Every other call, and the merge after the retry,
+    # is the suite's stub. The move happens after the checks poll already
+    # answered green, which is the race (#438), and the retry must fetch to
+    # see it because a local origin/main is stale by definition.
+    cat >"$TMP/land-gh-race" <<SH
+#!/usr/bin/env bash
+real=\${FAKE_GH_REAL:?}
+if [ "\${1:-}" = pr ] && [ "\${2:-}" = merge ] && [ ! -e "$TMP/land-raced" ]; then
+    : >"$TMP/land-raced"
+    printf 'race\n' >"$finish_root/race.txt"
+    git -C "$finish_root" add race.txt
+    git -C "$finish_root" commit -qm 'docs: another PR landed'
+    git -C "$finish_root" push -q origin main
+    printf 'X Pull request 7 is not mergeable: the head branch is not up to date with the base branch.\n' >&2
+    exit 1
+fi
+exec "\$real" "\$@"
+SH
+    chmod +x "$TMP/land-gh-race"
+    rm -f "$TMP/land-raced"
+    export FAKE_GH_REAL="$TMP/gh-bin/gh"
+    GH_BIN="$TMP/land-gh-race"
+}
+
 land_setup
 rebase_branch_commit 'feat: branch work' feature.txt
 finish_main_moves
@@ -741,16 +784,78 @@ check contains "$out" 'land=no reason=checks-failed'
 check contains "$out" 'checks=3 checks_failed=1'
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
-# ---- land: a behind PR is refused, and a draft is readied before the merge ----
+# ---- land: a base that moves between the checks poll and the merge (#438) ----
 
+# The rebase did its job; another PR merged between the green poll and the
+# merge, so GitHub answers `not up to date` and the checks that just passed
+# were for a head the base has left behind. One retry replays onto the moved
+# base, force-pushes the new head and waits for its checks, and the PR lands
+# instead of being refused for being parallel.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+land_race
+land_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$(cat "$finish_err")" 'rebase=retry n=2'
+# Two force-pushes: the first head, and the replayed one.
+check test "$(grep -c '^refs/heads/feat/178-finish ' "$TMP/land-pushes")" -eq 2
+# The replayed head is on the base that moved, not the one the first replay
+# saw, which is the whole point of the retry.
+check test -f "$finish_wt/race.txt"
+check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+check grep -q -- 'pr merge 7' "$GH_LOG"
+
+# The retry note is stderr, so a --json run still emits one object.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+land_race
+land_run t178-finish --json
+check test "$rc" -eq 0
+check json_ok "$out"
+check contains "$out" '"land": "merged"'
+check contains "$(cat "$finish_err")" 'rebase=retry n=2'
+
+# ---- land: a behind PR is retried to the cap, then refused ----
+
+# The base never moves and the PR stays BEHIND across every replay: the retry
+# is bounded, each replay is named on stderr, and the capped verdict is the
+# refusal land made before the retry existed. Only one branch update reaches
+# the remote, not one per attempt: replaying onto the same base produces the
+# same head, so the retried `git push` is up-to-date and the hook fires once.
+# The two retry lines are what proves the replays happened.
 land_setup
 rebase_branch_commit 'feat: branch work' feature.txt
 finish_main_moves
 printf 'false\tBEHIND\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_push_log
 land_run t178-finish
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=behind'
+check contains "$out" 'the checks passed and the base moved'
+check contains "$(cat "$finish_err")" 'rebase=retry n=2'
+check contains "$(cat "$finish_err")" 'rebase=retry n=3'
+check test "$(grep -c '^refs/heads/feat/178-finish ' "$TMP/land-pushes")" -eq 1
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# --retries 0 is the behaviour before the retry: one replay, one refusal, and
+# no retry line to mistake for a landed wave.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf 'false\tBEHIND\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_push_log
+land_run t178-finish --retries 0
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=behind'
+check test -z "$(grep 'rebase=retry' "$finish_err" || true)"
+check test "$(grep -c '^refs/heads/feat/178-finish ' "$TMP/land-pushes")" -eq 1
+
+# ---- land: a draft is readied before the merge ----
 
 land_setup
 rebase_branch_commit 'feat: branch work' feature.txt
@@ -883,6 +988,9 @@ check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
 land_run t178-finish --bogus
 check test "$rc" -eq 1
+land_run t178-finish --retries nope
+check test "$rc" -eq 1
+check contains "$(cat "$finish_err")" '--retries must be a number'
 land_run no-such-worktree
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" 'no worktree at'

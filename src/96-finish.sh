@@ -1006,7 +1006,9 @@ rebase() {
 # squash-merge with the subject convention, fast-forward the root checkout and
 # rebuild it, then close the issue. Every failure is a named refusal, so a
 # supervisor can tell "wait" (checks-pending) from "fix" (conflict,
-# checks-failed) without reading git. A live session is not a finished run: one
+# checks-failed) without reading git. A base that moves between the checks and
+# the merge is the parallel case land exists for, so the replay is retried
+# (--retries) instead of refused (#438). A live session is not a finished run: one
 # whose `.agent-result` is absent or says working is an agent mid-task, and it
 # is refused as `working` instead of being stopped (#425).
 #
@@ -1119,9 +1121,23 @@ land_pr_view() {
     LAND_VIEW=$(printf '%s\n' "$LAND_VIEW" | head -n 1)
 }
 
+land_retry() {
+    # land_retry ATTEMPT MAX -> 0 with `rebase=retry n=N` on stderr when
+    # another replay is allowed, 1 when --retries is spent. N is the replay
+    # that follows, so the second rebase of one `land NAME` reads n=2 (#438):
+    # a green run that replayed and force-pushed again must not be mistaken
+    # for one that merged the first head. It goes to stderr rather than the
+    # verdict line so `--json` stays one object.
+    local attempt=$1 max=$2
+    [ "$attempt" -lt "$max" ] || return 1
+    printf 'rebase=retry n=%s\n' "$((attempt + 1))" >&2
+    return 0
+}
+
 land() {
     local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
-    local force=0
+    local force=0 retries=2
+    local attempt=0 max_attempts=0 fetch_base=''
     local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
     local title='' draft='' merge_state='' out='' rc=0 run_state=''
     local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
@@ -1133,6 +1149,7 @@ land() {
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
             --force) force=1; shift ;;
+            --retries) retries=${2:-}; shift 2 ;;
             --json) json=1; shift ;;
             -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
@@ -1146,6 +1163,7 @@ land() {
     [ -n "$name" ] || die "land: NAME is required"
     valid_name "$name" || die "land: invalid name"
     is_num "$wait_s" || die "land: --wait must be a number"
+    is_num "$retries" || die "land: --retries must be a number"
     is_num "$poll" || poll=15
 
     land_reset
@@ -1207,155 +1225,222 @@ land() {
         fi
     fi
 
-    # 2. Rebase onto the base. rebase prints its own line, so it is captured:
-    # land's stdout stays one line. A conflict is land's conflict too, and
-    # names the same files.
+    # 2-5. Replay, push, wait and merge -- the block a moving base makes stale.
+    # Another PR can merge between the green poll and the merge, and GitHub's
+    # "head branch is not up to date" then names a race the rebase lost rather
+    # than a broken PR: the replay worked, it just happened before that merge.
+    # Refusing there is refusing exactly when work is parallel (#438), so the
+    # race is retried -- fetch the base, replay onto the new one, force-push,
+    # wait for the new head's checks, merge again -- bounded by --retries, since
+    # a base under constant traffic can lose every time. The capped attempt is
+    # the `behind` refusal land made before the retry existed.
     [ -z "$base_arg" ] || rebase_args=(--base "$base_arg")
-    # No command substitution: rebase reports its verdict in globals, and a
-    # subshell would lose the reason and the conflicting files with it.
-    rebase "$name" "${rebase_args[@]+"${rebase_args[@]}"}" >/dev/null || rc=$?
-    LAND_COMMIT=$REBASE_COMMIT
-    if [ "$rc" -ne 0 ]; then
-        LAND_FILES=$REBASE_FILES
-        reason=${REBASE_REASON:-rebase}
-        land_stop no "$reason" "$name" "$branch" "$json"
-        [ "$json" = 1 ] ||
-            note "hint=run rebase $name, fix what it names, then land $name again"
-        return 2
-    fi
-
-    # The issue is the branch's own, else the brief's: the same two sources
-    # finish uses for its subject.
-    issue=$(worktree_issue "$wt")
-    if [ -z "$issue" ]; then
-        issue=${branch##*/}
-        is_num "$issue" || issue=''
-    fi
-    if [ -z "$issue" ]; then
-        land_stop no no-issue "$name" "$branch" "$json"
-        [ "$json" = 1 ] || note "hint=the brief and the branch name carry no issue number"
-        return 2
-    fi
-    LAND_ISSUE=$issue
-
-    # 3. Push the replayed branch. --force-with-lease keeps a concurrent push
-    # safe: the rebase rewrote the history the lease names.
-    if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
-        [ -z "$out" ] || printf '%s\n' "$out" >&2
-        land_stop no push "$name" "$branch" "$json"
-        return 2
-    fi
-    LAND_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
-
-    # 4. Wait for the checks. A draft is readied first, the way the manual loop
-    # does; a topology GitHub has not computed yet (UNKNOWN right after a push)
-    # is waited out instead of read as behind, or every fresh push would look
-    # like a refusal.
-    deadline=$(( $(date +%s) + wait_s ))
-    reason=''
+    fetch_base=${base_arg#origin/}
+    [ -n "$fetch_base" ] || fetch_base=$(finish_base_name "$wt")
+    max_attempts=$((retries + 1))
     while :; do
-        land_pr_view "$gh" "$slug" "$pr"
-        IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
-        if [ -z "$title" ]; then
-            reason=pr-view
-            break
+        attempt=$((attempt + 1))
+
+        # A retry has to see the base that moved. rebase merges the ref it
+        # finds and never fetches, so a stale origin/BASE would replay onto
+        # the commit that just made the PR behind and the push would change
+        # nothing.
+        if [ "$attempt" -gt 1 ]; then
+            if ! out=$(git -C "$wt" fetch -q origin "$fetch_base" 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                land_stop no fetch "$name" "$branch" "$json"
+                [ "$json" = 1 ] ||
+                    note "hint=the checks passed; fetching $fetch_base failed, run land $name again"
+                return 2
+            fi
         fi
-        # A PR whose merge commit GitHub cannot build never gets a
-        # pull_request run at all (#406), so its `gh pr checks` answer is
-        # "no checks reported" until --wait expires. The merge state came
-        # back with this same `pr view`, so the refusal is named before the
-        # checks loop instead of after a deadline the run would never meet.
-        case "$merge_state" in
-            DIRTY|CONFLICTING)
-                reason=conflict
+
+        # 2. Rebase onto the base. rebase prints its own line, so it is
+        # captured: land's stdout stays one line. A conflict is land's
+        # conflict too, and names the same files. No command substitution:
+        # rebase reports its verdict in globals, and a subshell would lose the
+        # reason and the conflicting files with it.
+        rc=0
+        rebase "$name" "${rebase_args[@]+"${rebase_args[@]}"}" >/dev/null || rc=$?
+        LAND_COMMIT=$REBASE_COMMIT
+        if [ "$rc" -ne 0 ]; then
+            LAND_FILES=$REBASE_FILES
+            reason=${REBASE_REASON:-rebase}
+            land_stop no "$reason" "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=run rebase $name, fix what it names, then land $name again"
+            return 2
+        fi
+
+        # The issue is the branch's own, else the brief's: the same two
+        # sources finish uses for its subject.
+        issue=$(worktree_issue "$wt")
+        if [ -z "$issue" ]; then
+            issue=${branch##*/}
+            is_num "$issue" || issue=''
+        fi
+        if [ -z "$issue" ]; then
+            land_stop no no-issue "$name" "$branch" "$json"
+            [ "$json" = 1 ] || note "hint=the brief and the branch name carry no issue number"
+            return 2
+        fi
+        LAND_ISSUE=$issue
+
+        # 3. Push the replayed branch. --force-with-lease keeps a concurrent
+        # push safe: the rebase rewrote the history the lease names.
+        if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            land_stop no push "$name" "$branch" "$json"
+            return 2
+        fi
+        LAND_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
+
+        # 4. Wait for the checks. A draft is readied first, the way the manual
+        # loop does; a topology GitHub has not computed yet (UNKNOWN right
+        # after a push) is waited out instead of read as behind, or every
+        # fresh push would look like a refusal. Each replay gets its own
+        # --wait budget, because it has a new head whose run has not registered
+        # yet.
+        deadline=$(( $(date +%s) + wait_s ))
+        reason=''
+        while :; do
+            land_pr_view "$gh" "$slug" "$pr"
+            IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
+            if [ -z "$title" ]; then
+                reason=pr-view
                 break
+            fi
+            # A PR whose merge commit GitHub cannot build never gets a
+            # pull_request run at all (#406), so its `gh pr checks` answer is
+            # "no checks reported" until --wait expires. The merge state came
+            # back with this same `pr view`, so the refusal is named before
+            # the checks loop instead of after a deadline the run would never
+            # meet.
+            case "$merge_state" in
+                DIRTY|CONFLICTING)
+                    reason=conflict
+                    break
+                    ;;
+            esac
+            if [ "$draft" = true ]; then
+                if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
+                    [ -z "$out" ] || printf '%s\n' "$out" >&2
+                    reason=draft
+                    break
+                fi
+                draft=false
+            fi
+            # gh pr checks exits non-zero for pending and failing checks, so
+            # its output is read and its status ignored: the buckets are the
+            # verdict.
+            counts=$("$gh" pr checks "$pr" -R "$slug" --json bucket \
+                --jq '[(map(select(.bucket=="pending"))|length), (map(select(.bucket=="fail"))|length), (map(select(.bucket=="pass"))|length), length] | @tsv' \
+                2>/dev/null || true)
+            IFS=$'\t' read -r p f ok total <<<"$counts"
+            is_num "$p" || p=''
+            is_num "$f" || f=''
+            is_num "$total" || total=''
+            if [ -z "$total" ]; then
+                # No bucket at all means gh answered nothing, which is what
+                # GitHub does between the push and the workflow run it
+                # registers for the new head (#363): that is pending, not
+                # unreadable, so it is polled like a pending count and named
+                # `checks` only once the --wait deadline is reached. A gh that
+                # cannot answer at all was caught by the `pr view` above,
+                # which is the call that reads the PR itself.
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                    reason=checks
+                    break
+                fi
+                sleep "$poll"
+                continue
+            fi
+            LAND_CHECKS=$total
+            LAND_CHECKS_FAILED=$f
+            LAND_PENDING=$p
+            if [ "$f" -gt 0 ]; then
+                reason=checks-failed
+                break
+            fi
+            if [ "$total" -eq 0 ]; then
+                reason=no-checks
+                break
+            fi
+            if [ "$p" -gt 0 ] || [ "$merge_state" = UNKNOWN ]; then
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                    if [ "$p" -gt 0 ]; then
+                        reason=checks-pending
+                    else
+                        reason=merge-state
+                    fi
+                    break
+                fi
+                sleep "$poll"
+                continue
+            fi
+            break
+        done
+        case "$reason" in
+            '')
+                case "$merge_state" in
+                    BEHIND) reason=behind ;;
+                    DIRTY|CONFLICTING|BLOCKED) reason=not-green ;;
+                    DRAFT) reason=draft ;;
+                esac
                 ;;
         esac
-        if [ "$draft" = true ]; then
-            if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
-                [ -z "$out" ] || printf '%s\n' "$out" >&2
-                reason=draft
-                break
+        if [ -n "$reason" ]; then
+            # BEHIND with green checks is the race, not a broken PR: the next
+            # attempt replays onto the base that moved. The capped attempt is
+            # the refusal, and it names the race and the way back in. Hints
+            # stay off stdout in --json mode, where they would break the
+            # object.
+            if [ "$reason" = behind ] && land_retry "$attempt" "$max_attempts"; then
+                continue
             fi
-            draft=false
-        fi
-        # gh pr checks exits non-zero for pending and failing checks, so its
-        # output is read and its status ignored: the buckets are the verdict.
-        counts=$("$gh" pr checks "$pr" -R "$slug" --json bucket \
-            --jq '[(map(select(.bucket=="pending"))|length), (map(select(.bucket=="fail"))|length), (map(select(.bucket=="pass"))|length), length] | @tsv' \
-            2>/dev/null || true)
-        IFS=$'\t' read -r p f ok total <<<"$counts"
-        is_num "$p" || p=''
-        is_num "$f" || f=''
-        is_num "$total" || total=''
-        if [ -z "$total" ]; then
-            # No bucket at all means gh answered nothing, which is what GitHub
-            # does between the push and the workflow run it registers for the
-            # new head (#363): that is pending, not unreadable, so it is polled
-            # like a pending count and named `checks` only once the --wait
-            # deadline is reached. A gh that cannot answer at all was caught by
-            # the `pr view` above, which is the call that reads the PR itself.
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-                reason=checks
-                break
+            land_stop no "$reason" "$name" "$branch" "$json"
+            if [ "$json" != 1 ]; then
+                case "$reason" in
+                    behind)
+                        note "hint=the checks passed and the base moved; retries=$retries spent, run land $name again"
+                        ;;
+                    *)
+                        note "hint=read the PR: $LAND_URL"
+                        ;;
+                esac
             fi
-            sleep "$poll"
-            continue
+            return 2
         fi
-        LAND_CHECKS=$total
-        LAND_CHECKS_FAILED=$f
-        LAND_PENDING=$p
-        if [ "$f" -gt 0 ]; then
-            reason=checks-failed
-            break
-        fi
-        if [ "$total" -eq 0 ]; then
-            reason=no-checks
-            break
-        fi
-        if [ "$p" -gt 0 ] || [ "$merge_state" = UNKNOWN ]; then
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-                if [ "$p" -gt 0 ]; then
-                    reason=checks-pending
-                else
-                    reason=merge-state
-                fi
-                break
-            fi
-            sleep "$poll"
-            continue
-        fi
-        break
-    done
-    case "$reason" in
-        '')
-            case "$merge_state" in
-                BEHIND) reason=behind ;;
-                DIRTY|CONFLICTING|                BLOCKED) reason=not-green ;;
-                DRAFT) reason=draft ;;
-            esac
-            ;;
-    esac
-    if [ -n "$reason" ]; then
-        land_stop no "$reason" "$name" "$branch" "$json"
-        [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
-        return 2
-    fi
 
-    # 5. Merge. The subject is the PR's own title, its issue once and its
-    # number once, which is the `type: sentence (#issue) (#PR)` convention.
-    subject=$title
-    case "$subject" in
-        *"(#$issue)"*) ;;
-        *) subject="$subject (#$issue)" ;;
-    esac
-    subject="$subject (#$pr)"
-    if ! out=$("$gh" pr merge "$pr" -R "$slug" --squash \
-        --delete-branch=false --subject "$subject" 2>&1); then
+        # 5. Merge. The subject is the PR's own title, its issue once and its
+        # number once, which is the `type: sentence (#issue) (#PR)` convention.
+        subject=$title
+        case "$subject" in
+            *"(#$issue)"*) ;;
+            *) subject="$subject (#$issue)" ;;
+        esac
+        subject="$subject (#$pr)"
+        if out=$("$gh" pr merge "$pr" -R "$slug" --squash \
+            --delete-branch=false --subject "$subject" 2>&1); then
+            break
+        fi
         [ -z "$out" ] || printf '%s\n' "$out" >&2
+        # The base can move between the green poll above and this very call,
+        # and GitHub refuses it with the same rule. That is the race too, so
+        # the next attempt replays onto the base it names; a merge that failed
+        # for any other reason is still `merge`.
+        if printf '%s' "$out" | grep -qi 'not up to date'; then
+            if land_retry "$attempt" "$max_attempts"; then
+                continue
+            fi
+            land_stop no behind "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=the checks passed and the base moved; retries=$retries spent, run land $name again"
+            return 2
+        fi
         land_stop no merge "$name" "$branch" "$json"
         return 2
-    fi
+    done
 
     # 6. The root checkout catches up and is rebuilt: the next launch starts
     # from main, and a stale root artifact is what the next branch would build
