@@ -394,6 +394,10 @@ check test "$(grep -cF '<script' "$TMP/plain.html" || true)" = 0
 check contains "$plain_page" '<a href="/">live</a>'
 check contains "$plain_page" '<a href="/full">Refresh</a>'
 check contains "$plain_page" '<h2>ghost</h2>'
+# The frozen page is the whole document a reader can save, not a fragment:
+# its first line is the doctype the renderer writes for `--snapshot`.
+check test "$(head -n 1 "$TMP/plain.html")" = '<!DOCTYPE html>'
+check test "$(tail -n 1 "$TMP/plain.html")" = '</html>'
 
 # The patcher itself: this origin, text/javascript, and no caching surprise.
 code=$(curl -sS --max-time 10 -o "$TMP/live.js" -D "$TMP/livejs.headers" \
