@@ -15350,7 +15350,7 @@ snapshot_html() {
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local session_prefix=${12:-} progressive=${13:-0}
     local line key value name state idle watcher worktree result branch pr
-    local result_check='' model_name model_hours phrase in_model=0
+    local pr_mergeable result_check='' model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
     local cls pr_html refresh='' css_file age=0 rendered
     css_file=$(stylesheet_file)
@@ -15378,8 +15378,8 @@ snapshot_html() {
         case "$line" in
             '  {'*)
                 name='' state='' idle='' watcher='' worktree='' result=''
-                result_check='' branch='' pr='' model_name='' model_hours=''
-                phrase='' in_model=0
+                result_check='' branch='' pr='' pr_mergeable=''
+                model_name='' model_hours='' phrase='' in_model=0
                 continue
                 ;;
             '  }'*)
@@ -15490,9 +15490,13 @@ snapshot_html() {
                     valid_name "$name"; then
                     card+="<dt>terminal</dt><dd><a href=\"$(html_escape "$link_prefix$name")\">open in ttyd</a></dd>"$'\n'
                 fi
+                # The PR and its merge state are phase 3: two empty cells
+                # until gh answers, so the patch for each lands beside the
+                # other (#428). The merge state is a tag, because `conflicting`
+                # is the one word the row has to say and it is not a URL.
                 if [ "$progressive" = 1 ]; then
-                    # The PR is phase 3: an empty cell until gh answers.
-                    card+="<dt>pr</dt><dd $(field_attr "$name" pr)></dd>"$'\n'
+                    card+="<dt>pr</dt><dd><span $(field_attr "$name" pr)></span>"
+                    card+=" <span class=\"tag\" $(field_attr "$name" pr_mergeable)></span></dd>"$'\n'
                 else
                     if [ -n "$pr" ]; then
                         case "$pr" in
@@ -15506,7 +15510,15 @@ snapshot_html() {
                     else
                         pr_html='-'
                     fi
-                    card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
+                    # GitHub cannot build a conflicting PR's merge commit, so
+                    # the row says so instead of looking like CI still to come
+                    # (#406, #428). An empty answer prints nothing, as it
+                    # prints nothing in `status`.
+                    card+="<dt>pr</dt><dd>$pr_html"
+                    if [ -n "$pr_mergeable" ]; then
+                        card+=" <span class=\"tag\">$(html_escape "$pr_mergeable")</span>"
+                    fi
+                    card+="</dd>"$'\n'
                 fi
                 if [ -n "$commit" ]; then
                     card+="<dt>commit</dt><dd><code>$(html_escape "$commit")</code></dd>"$'\n'
@@ -15585,6 +15597,7 @@ snapshot_html() {
             result_check) result_check=$value ;;
             branch) branch=$value ;;
             pr) pr=$value ;;
+            pr_mergeable) pr_mergeable=$value ;;
         esac
     done <<<"$json"
 

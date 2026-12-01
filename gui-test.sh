@@ -168,7 +168,7 @@ import re
 import sys
 
 SLOW = ("state", "idle", "phrase", "watcher", "branch", "model",
-        "model_hours", "pr")
+        "model_hours", "pr", "pr_mergeable")
 
 with open(sys.argv[1], encoding="utf-8") as handle:
     page = handle.read()
@@ -349,6 +349,9 @@ check contains "$live_page" 'data-field="test-999:state"'
 check contains "$live_page" 'data-field="test-999:idle"'
 check contains "$live_page" 'data-field="test-999:branch"'
 check contains "$live_page" 'data-field="test-999:pr"'
+# The merge state is the cell beside the PR's, so a conflicting PR is not a
+# card that looks like it is still waiting for CI (#428).
+check contains "$live_page" 'data-field="test-999:pr_mergeable"'
 # One script, and it is this server's patcher; the policy allows same-origin
 # script and nothing else, and a live page does not add a meta reload that
 # would restart the stream.
@@ -380,6 +383,7 @@ check header_is "$TMP/livejs.headers" Content-Type \
     'text/javascript; charset=utf-8'
 check header_is "$TMP/livejs.headers" Cache-Control no-store
 check contains "$(cat "$TMP/live.js")" 'data-field'
+check contains "$(cat "$TMP/live.js")" 'case "pr_mergeable"'
 # It is a GET like every other route, so the token still gates it.
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
     "$base/live.js" || true)
@@ -1416,6 +1420,34 @@ check contains "$(cat "$TMP/live.js")" 'textContent'
 printf '%s\n' "$head_saved" >"$gitdir/HEAD"
 check test "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = test/999
 check stop_server "$SERVER_PID" "$markup_base"
+
+# ---- a conflicting PR reaches the card and the stream (#428) ----
+# #406 reads GitHub's merge state in the `gh pr list` the row already pays
+# for; the dashboard had no cell for it, so a PR GitHub cannot build looked
+# like one waiting on checks GitHub will never create. The served page writes
+# the tag beside the PR and the stream carries the patch `live.js` fills the
+# skeleton's cell with, from one read and no second `gh` call.
+printf 'test/999\t999\thttps://example.test/pr/999\tOPEN\tfeat: served work\tCONFLICTING\tDIRTY\n' \
+    >"$FAKE_GH_PR_LIST"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+start_server conflict || true
+conflict_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/conflict.html" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$conflict_base/" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/conflict.html")" \
+    'pr/999</a> <span class="tag">conflicting</span>'
+code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/conflict.ndjson" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$conflict_base/api/live" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/conflict.ndjson")" '"field": "pr_mergeable"'
+check test "$(patch_value "$TMP/conflict.ndjson" test-999 pr_mergeable)" = \
+    conflicting
+check stop_server "$SERVER_PID" "$conflict_base"
+: >"$FAKE_GH_PR_LIST"
 
 if [ "$failed" -ne 0 ]; then
     printf '%d/%d gui checks failed\n' "$failed" "$total" >&2
