@@ -893,6 +893,90 @@ sessions_hour_window() {
     return 0
 }
 
+pr_state_name() {
+    # pr_state_name STATE -> the lowercase word gh's PR state reads as:
+    # open, merged or closed. Anything else is no answer at all, so a stub or
+    # a future value cannot label a row.
+    case "${1:-}" in
+        OPEN|open) printf 'open' ;;
+        MERGED|merged) printf 'merged' ;;
+        CLOSED|closed) printf 'closed' ;;
+    esac
+}
+
+pr_merged_local() {
+    # pr_merged_local WORKTREE BASE -> 0 when the branch tip is already in
+    # origin/BASE and the branch has moved past the point the worktree was
+    # created at: the branch's own commit landed. It is the local answer for
+    # a row gh cannot label (#398), so `--no-gh` and a merged-and-deleted PR
+    # still name a finished run.
+    #
+    # Ancestry alone is not enough. A branch frozen at the commit its worktree
+    # was created at has made nothing of its own: once main moves on, its tip
+    # is an ancestor of origin/BASE without being the tip, which is every
+    # session launched before the last merge, not a finished one. The worktree
+    # reflog's first entry is that creation point; a worktree with no reflog
+    # gets no local answer rather than a guess that could stop a live run.
+    # BASE falls back to the local branch when there is no origin ref, so a
+    # repository with no remote still answers.
+    local wt=${1-} base=${2:-main} ref tip main_sha='' gitdir='' first second rest
+    [ -d "$wt" ] || return 1
+    for ref in "refs/remotes/origin/$base" "refs/heads/$base"; do
+        main_sha=$(git -C "$wt" rev-parse --verify --quiet "$ref" 2>/dev/null || true)
+        [ -n "$main_sha" ] && break
+    done
+    [ -n "$main_sha" ] || return 1
+    if [ -f "$wt/.git" ]; then
+        read -r gitdir <"$wt/.git" 2>/dev/null || true
+        gitdir=${gitdir#gitdir: }
+    elif [ -d "$wt/.git" ]; then
+        gitdir="$wt/.git"
+    fi
+    [ -n "$gitdir" ] && [ -f "$gitdir/logs/HEAD" ] || return 1
+    read -r first second rest <"$gitdir/logs/HEAD" 2>/dev/null || true
+    [ -n "$second" ] || return 1
+    tip=$(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null || true)
+    [ -n "$tip" ] || return 1
+    [ "$tip" != "$second" ] || return 1
+    [ "$tip" != "$main_sha" ] || return 1
+    git -C "$wt" merge-base --is-ancestor "$tip" "$main_sha" 2>/dev/null
+}
+
+pr_state_gh() {
+    # pr_state_gh BRANCH -> PR_STATE (open, merged or closed) for the newest
+    # PR whose head is BRANCH, with PR_NUMBER, PR_URL and PR_TITLE beside it;
+    # all four empty when gh cannot answer or the branch has no PR. One `gh pr
+    # list --state all` is the read the row already paid for, and the states
+    # `--state open` used to hide are exactly the ones that say a run is over
+    # (#398). A stub that ignores --head answers every branch, so the branch
+    # gh filters on is filtered here too: the wrong PR never labels a row.
+    local branch=${1-} slug line head number url state title
+    PR_STATE=''
+    PR_NUMBER=''
+    PR_URL=''
+    PR_TITLE=''
+    [ -n "$branch" ] || return 0
+    case "$branch" in '-'|'?'|HEAD) return 0 ;; esac
+    slug=$(repo_slug || true)
+    [ -n "$slug" ] || return 0
+    command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
+    line=$("${GH_BIN:-gh}" pr list -R "$slug" --head "$branch" --state all \
+        --limit 20 --json headRefName,number,url,state,title \
+        --jq '(.[0] // empty) | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)"' \
+        2>/dev/null || true)
+    while IFS=$'\t' read -r head number url state title; do
+        [ "$head" = "$branch" ] || continue
+        case "$number" in ''|*[!0-9]*) continue ;; esac
+        state=$(pr_state_name "$state")
+        [ -n "$state" ] || continue
+        PR_STATE=$state
+        PR_NUMBER=$number
+        PR_URL=$url
+        PR_TITLE=$title
+        return 0
+    done <<<"$line"
+}
+
 sessions() {
     # sessions [--json | --json-lines] [--phases 1,2,3] [--no-gh] [--source S]
     # -> one table over every fb-* session and every worktree, so a session
@@ -904,7 +988,7 @@ sessions() {
     # paints the rows before the slow reads finish (#240).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1
     local name wt tree worktree running state idle activity now idle_secs pid
-    local watcher wake_lock result branch pr prs="" slug="" tmux total=0 live=0 trees=0
+    local watcher wake_lock result branch pr pr_state prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
     local check_state check_job
     local finished=no finished_count=0 source=pane acct=0 acct_done=0
@@ -914,7 +998,7 @@ sessions() {
     local j_name j_source j_worktree j_result j_checks j_job j_task j_gen
     local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
     local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
-    local j_verdict j_reason j_pr b
+    local j_verdict j_reason j_pr j_prstate j_result b
     local -A live_set=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -993,8 +1077,12 @@ sessions() {
     if [ "$p3" = 1 ] && [ "$no_gh" = 0 ]; then
         slug=$(repo_slug || true)
         if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
-            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state open \
-                --json headRefName,url --jq '.[] | "\(.headRefName) \(.url)"' \
+            # Every state, not only the open ones (#398): a merged PR is
+            # what says the run is over, and the row already pays for this
+            # one read.
+            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --state all \
+                --json headRefName,number,url,state,title \
+                --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)"' \
                 2>/dev/null || true)
         fi
     fi
@@ -1016,6 +1104,8 @@ sessions() {
         total=$((total + 1))
         idle_secs=""
         pr=""
+        pr_state=""
+        j_prstate=null
         wake_lock=""
         pane=""
         hours=""
@@ -1354,14 +1444,80 @@ sessions() {
                 sessions_hour_window "$name" "$now"
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
-                pr=$(printf '%s\n' "$prs" |
-                    awk -v b="$branch" '$1 == b { print $2; exit }')
+                # The state comes back with the same read, so a merged or
+                # closed PR names itself on the row (#398).
+                read -r pr pr_state < <(printf '%s\n' "$prs" |
+                    awk -v b="$branch" '$1 == b { print $3, $4; exit }') || true
+            fi
+            pr_state=$(pr_state_name "$pr_state")
+            # gh has no PR to read, so the branch tip's place in origin/<base>
+            # is the local answer: --no-gh, a merged-and-deleted PR and a
+            # branch with no PR at all all read the same way. Only a live row
+            # can be wrong about being finished, so only a live one pays it.
+            if [ -z "$pr_state" ] && [ "$running" = yes ] && [ "$tree" = yes ] &&
+                pr_merged_local "$wt" "${SESS_BASE[$name]:-main}"; then
+                pr_state=merged
+            fi
+            if [ "$tree" = yes ] && [ "$pr_state" = merged ]; then
+                # The PR already landed, so this run has nothing left to
+                # deliver: it stops reading `working` and the RESULT/CHECK
+                # columns say `done`/`merged` instead of a bare `-`, so a
+                # batch loop does not count it in flight (#398). A result
+                # file the agent wrote keeps its own word and its own check.
+                if ! state_is_terminal "$state"; then
+                    state=done
+                fi
+                case "$result" in
+                    ''|-) result=done ;;
+                esac
+                [ -n "$check_val" ] || check_val=merged
+                if [ "$running" = yes ]; then
+                    # A finished run has no idle time, the same rule the
+                    # done rows already follow: `-` in the table, null in
+                    # JSON, so the IDLE cell keeps its place.
+                    idle='-'
+                    idle_secs=''
+                    if [ "$finished" = no ]; then
+                        finished=yes
+                        finished_count=$((finished_count + 1))
+                    fi
+                fi
+                if [ "$json_lines" = 1 ]; then
+                    json_nullable_str_into j_state "$state"
+                    json_nullable_str_into j_result "$result"
+                    json_nullable_str_into j_verdict "$check_val"
+                    json_nullable_num_into j_idle "$idle_secs"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "state", "value": %s}\n' \
+                        "$j_name" "$j_state"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result", "value": %s}\n' \
+                        "$j_name" "$j_result"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
+                        "$j_name" "$j_verdict"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "idle_seconds", "value": %s}\n' \
+                        "$j_name" "$j_idle"
+                    b=false
+                    [ "$finished" = yes ] && b=true
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "finished", "value": %s}\n' \
+                        "$j_name" "$b"
+                fi
+            elif [ "$tree" = yes ] && [ "$pr_state" = closed ]; then
+                # A closed PR is not a landed one: the deliverable was
+                # withdrawn, so the row names it and is otherwise left alone.
+                [ -n "$check_val" ] || check_val=closed
+                if [ "$json_lines" = 1 ]; then
+                    json_nullable_str_into j_verdict "$check_val"
+                    printf '{"type": "patch", "name": %s, "phase": 3, "field": "result_check", "value": %s}\n' \
+                        "$j_name" "$j_verdict"
+                fi
             fi
             if [ "$json_lines" = 1 ]; then
                 json_nullable_str_into j_pr "$pr"
+                json_nullable_str_into j_prstate "$pr_state"
                 hour_window_json_into j_hour
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
                     "$j_name" "$j_pr"
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_state", "value": %s}\n' \
+                    "$j_name" "$j_prstate"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "hour", "value": %s}\n' \
                     "$j_name" "$j_hour"
             fi
@@ -1399,6 +1555,7 @@ sessions() {
             json_nullable_str_into j_reason "$check_reason"
             json_nullable_str_into j_branch "$branch"
             json_nullable_str_into j_pr "$pr"
+            json_nullable_str_into j_prstate "$pr_state"
             json_nullable_str_into j_hours "$HOURS_VALUE"
             json_nullable_num_into j_age "$HOURS_AGE"
             json_nullable_str_into j_hsrc "$HOURS_SOURCE"
@@ -1436,6 +1593,7 @@ sessions() {
             printf '    "result_check_reason": %s,\n' "$j_reason"
             printf '    "branch": %s,\n' "$j_branch"
             printf '    "pr": %s,\n' "$j_pr"
+            printf '    "pr_state": %s,\n' "$j_prstate"
             printf '    "hours": {\n'
             printf '      "value": %s,\n' "$j_hours"
             printf '      "age_seconds": %s,\n' "$j_age"

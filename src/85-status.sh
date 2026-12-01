@@ -186,6 +186,7 @@ status() {
     local result_pr="" result_commit="" result_tests="" result_checks=""
     local result_check_job="" prs="" pr_json=null
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
+    local pr_state="" pr_asked=0 slug=""
     local check_val="" check_reason=""
     local record_name="" record_duration="" record_bytes="" cast_total=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
@@ -240,6 +241,34 @@ status() {
     if [ "$state" = unknown ] && worktree_stalled "$wt"; then
         state=stalled
     fi
+    # The result file's own word, kept before a merged PR can overwrite the
+    # state below: `result_state` is what the agent wrote, not what the PR
+    # says, and it stays null when nothing was written (#398).
+    [ ! -f "$wt/$RESULT_FILE" ] || rstate=$state
+    # The branch's newest PR, merged or closed as well as open (#398). It is
+    # read here because a merged PR is what ends the run: the state line below
+    # says done, the way `sessions` does, so a supervisor polling this row can
+    # stop the session instead of waiting out the rest of its hour. --no-gh
+    # asks the local ancestry instead and spends no network.
+    if [ "$no_gh" = 0 ]; then
+        slug=$(repo_slug || true)
+        if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
+            pr_asked=1
+            pr_state_gh "$branch"
+            pr_state=$PR_STATE
+            if [ -n "$PR_NUMBER" ]; then
+                prs="pr=#$PR_NUMBER $PR_URL $PR_TITLE"
+                pr_json=$(pr_json_array "$prs")
+            fi
+        fi
+    fi
+    if [ -z "$pr_state" ] && ! state_is_terminal "$state" &&
+        pr_merged_local "$wt" "$(finish_base_name "$wt")"; then
+        pr_state=merged
+    fi
+    if [ "$pr_state" = merged ] && ! state_is_terminal "$state"; then
+        state=done
+    fi
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
     # The model is what start recorded at launch, the same evidence the wake
@@ -257,7 +286,6 @@ status() {
             printf 'model=%s hours=%s\n' "$model_name" "$model_hours"
     fi
     if [ -f "$wt/$RESULT_FILE" ]; then
-        rstate=$state
         result_pr=$(result_key "$wt/$RESULT_FILE" pr)
         result_commit=$(result_key "$wt/$RESULT_FILE" commit)
         result_tests=$(result_key "$wt/$RESULT_FILE" tests)
@@ -514,26 +542,19 @@ status() {
     fi
 
     if [ "$no_gh" = 0 ]; then
-        local slug
-        slug=$(repo_slug || true)
-        if [ -n "$slug" ] && command -v "${GH_BIN:-gh}" >/dev/null 2>&1; then
-            prs=$("${GH_BIN:-gh}" pr list -R "$slug" --head "$branch" --state open \
-                --json number,url,title \
-                --jq '.[] | "pr=#\(.number) \(.url) \(.title)"' 2>/dev/null || true)
+        # The PR was read above, where the state line could use it. --no-gh
+        # still names the local answer it found, so a merged row is named with
+        # or without gh.
+        if [ "$json" = 0 ]; then
             if [ -n "$prs" ]; then
-                if [ "$json" = 0 ]; then
-                    printf '%s\n' "$prs"
-                else
-                    pr_json=$(pr_json_array "$prs")
-                fi
-            else
-                if [ "$json" = 0 ]; then
-                    printf 'pr=none\n'
-                else
-                    pr_json='[]'
-                fi
+                printf '%s\n' "$prs"
+            elif [ "$pr_asked" = 1 ]; then
+                printf 'pr=none\n'
             fi
         fi
+    fi
+    if [ "$json" = 0 ] && [ -n "$pr_state" ]; then
+        printf 'pr_state=%s\n' "$pr_state"
     fi
 
     if [ "$json" = 0 ]; then
@@ -611,6 +632,7 @@ status() {
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
+    printf '  "pr_state": %s,\n' "$(json_nullable_str "$pr_state")"
     printf '  "evidence": {\n'
     printf '    "source": %s,\n' "$(json_nullable_str "$ev_source")"
     printf '    "rule": %s,\n' "$(json_nullable_str "$ev_rule")"

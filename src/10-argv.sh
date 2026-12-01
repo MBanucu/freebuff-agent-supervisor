@@ -633,6 +633,13 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       queued or running. status prints them, and --json adds `checks` and
       `checks_job`; a result with no checks= line prints neither and behaves
       exactly as it did before.
+      A PR that already merged ends the run (#398): state reads done the way
+      `sessions` reads it, and pr_state=merged names the evidence beside the
+      PR line. A closed, unmerged PR prints pr_state=closed and changes
+      nothing else. The newest PR is read with `--state all`, so a merged one
+      no longer reads as `pr=none`; --no-gh still answers pr_state=merged from
+      the local ancestry, a branch tip already in origin/<base> that moved
+      past the point its worktree was created at.
       --window N  pane lines the classifier reads (default: 40)
 
   spawn-freebuff-agent claims [--base REF] [--task ID] [FILES...]
@@ -658,7 +665,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       state, what that result claims (CHECK: `ok`, `no-commit`,
       `commit-not-on-branch`, `commit-is-base`, `no-own-commits` or
       `commit-already-merged` for a `done`, `-` otherwise),
-      the branch, the open PR, the model the run was launched with
+      the branch, the branch's newest PR (open, merged or closed), the model
+      the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
       warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
       hours reading (N/M for a live read, N/M age=47m source=footer for the
@@ -675,7 +683,15 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       branch tip and not be the branch point it left its base, and the verdict
       is the CHECK column, `result_check` in --json and a phase-3 patch in
       --json-lines, with `result_check_reason` when it is not `ok`. `state`
-      stays the result file's word. --json also carries each row's `hour`
+      stays the result file's word. A PR that already merged ends the run
+      (#398): the row stops reading `working`, its RESULT column says `done`
+      when the agent wrote no .agent-result, and CHECK names `merged`; a
+      closed, unmerged PR is named `closed` and the row is left alone. The
+      state comes back with the `gh pr list` the row already paid for, and
+      --no-gh falls back to the local answer: a branch tip already in
+      origin/<base> that has moved past the point its worktree was created
+      at, so a branch merely behind main is not called merged. --json also
+      carries each row's `hour`
       object, the paid-hour window with its state and source; the table keeps
       its width and does not gain an HOUR column. The last line counts `finished=`
       beside `warm=`: a warm session is still finished, but only the second
@@ -1218,10 +1234,19 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       once when the fourth arrives: a bound, not a count of polls.
 
   spawn-freebuff-agent stop NAME [--graceful [--wait N]]
+  spawn-freebuff-agent stop --pr-merged
       Kill the tmux session; the worktree and branch are left in place.
       --graceful sends Escape, waits up to N seconds (default: 20) for the turn
       to end, then stops, recording the pane state. It refuses to kill a
       session that is still working when the wait expires.
+      --pr-merged stops every live session whose PR has merged and leaves a
+      session with an open or closed-unmerged PR alone, so a finished run
+      cannot keep spending the rest of its paid hour. The PR's state is read
+      from gh; a branch with no PR at all is merged when its tip already sits
+      in origin/<base> and has moved past its worktree's creation point. It
+      prints one `stop name=... reason=pr-merged` or
+      `skip name=... reason=pr-...` line per live session and a
+      `stopped=N kept=N` total, and takes no NAME.
 
   spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
                                   [--no-build] [--dry-run] [--json]

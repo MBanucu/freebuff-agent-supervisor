@@ -117,7 +117,8 @@
 #     watcher_state, live_sessions, live_session_count, booting_session_count
 #     finished_live, finished_live_names, phase_set, refs_load, ref_sha
 #     ref_resolve, sessions_done_checks, sessions_table, sessions_hours_ledger
-#     sessions_hours, sessions_hour_window, sessions
+#     sessions_hours, sessions_hour_window, pr_state_name, pr_merged_local
+#     pr_state_gh, sessions
 #   hours [src/88-hours.sh]
 #     hours
 #   models [src/89-models.sh]
@@ -145,7 +146,8 @@
 #     hours_leave, queue_policy
 #   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
-#     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
+#     pane_released_proof, pane_type_message, pane_advance, send, reuse
+#     stop_pr_merged, stop
 #   replay: the cast index and its seek [src/95-replay.sh]
 #     record_cast_file, record_cast_meta, record_event_stamp
 #     record_event_matches, record_seek_event, redraw_engine
