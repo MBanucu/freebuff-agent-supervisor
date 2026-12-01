@@ -11,7 +11,7 @@ start() {
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
-    local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt
+    local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt held=''
     local launch_gap=''
     local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
@@ -433,9 +433,18 @@ start() {
             fi
             deadline=$(( $(date +%s) + slot_wait ))
             note "waiting-for-slot=yes live=$live max=$max_sessions timeout=${slot_wait}s"
+            # The count alone says how many sessions are in the way, never
+            # which, so a wave that waited the whole timeout still had to
+            # guess what to stop (#423). The finished ones are named here the
+            # same way the refusal without --wait-slot names them.
+            held=$(finished_live_names "${capacity_tmux:-}")
+            [ -z "$held" ] || note "holding_slot=$held"
             while [ "$live" -ge "$max_sessions" ]; do
                 if [ "$(date +%s)" -ge "$deadline" ]; then
-                    die "start: still $live fb-* session(s) after ${slot_wait}s; nothing was created"
+                    # Re-read at the deadline: a session can finish while it
+                    # waits, and the names must be the ones still holding it.
+                    held=$(finished_live_names "${capacity_tmux:-}")
+                    die "start: still $live fb-* session(s) after ${slot_wait}s${held:+; $held hold a slot with a finished run (gc or stop NAME)}; nothing was created"
                 fi
                 sleep 5
                 live=$(live_session_count)
