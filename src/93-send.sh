@@ -47,7 +47,7 @@ attach() {
     local tmux session watcher='' rc wrc state
     while [ $# -gt 0 ]; do
         case "$1" in
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for attach; exit 0 ;;
             -r|--read-only) readonly=1; shift ;;
             --detach-on-done) detach=1; shift ;;
             --timeout) timeout=${2:-}; shift 2 ;;
@@ -151,7 +151,7 @@ tail_session() {
     local -a prev=() cur=()
     while [ $# -gt 0 ]; do
         case "$1" in
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for tail; exit 0 ;;
             --lines) lines=${2:-}; shift 2 ;;
             --follow) follow=1; shift ;;
             --interval) interval=${2:-}; shift 2 ;;

@@ -168,7 +168,7 @@ pool_assign() {
             --json) json=1; shift ;;
             --force) force=1; shift ;;
             --launch-gap) launch_gap=${2:-}; shift 2 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for 'pool assign'; exit 0 ;;
             -*) die "pool assign: unsupported argument: $1" ;;
             *)
                 if [ -z "$slot" ]; then
@@ -537,7 +537,7 @@ pool_add() {
             --name) name=${2:-}; shift 2 ;;
             --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for 'pool add'; exit 0 ;;
             -*) die "pool add: unsupported argument: $1" ;;
             *) die "pool add: unexpected argument: $1" ;;
         esac
@@ -605,7 +605,7 @@ pool_status() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for 'pool status'; exit 0 ;;
             *) die "pool status: unsupported argument: $1" ;;
         esac
     done
@@ -664,7 +664,8 @@ pool_status() {
 
 pool() {
     # pool add|assign|status -> the slot verbs. `pool` with no verb prints its
-    # own usage line rather than the whole help: it is one namespace.
+    # own usage line, and `pool --help` its three manual blocks, rather than
+    # the whole help.
     local verb=${1:-}
     if [ $# -gt 0 ]; then
         shift
@@ -673,10 +674,11 @@ pool() {
         add) pool_add "$@" ;;
         assign) pool_assign "$@" ;;
         status) pool_status "$@" ;;
-        -h|--help|help|'')
+        -h|--help|help) usage_for pool ;;
+        '')
             printf 'usage: %s pool add --slots N | pool assign SLOT --issue N | pool status\n' \
                 "$(basename "$0")"
-            [ -n "$verb" ] || exit 2
+            exit 2
             ;;
         *) die "pool: unsupported verb: $verb (try add, assign or status)" ;;
     esac

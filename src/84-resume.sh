@@ -52,7 +52,7 @@ resume() {
             --force) force=1; shift ;;
             --launch-gap) launch_gap=${2:-}; shift 2 ;;
             --restart-tmux) restart_tmux=1; shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for resume; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "resume: at most one NAME"

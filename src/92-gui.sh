@@ -430,7 +430,7 @@ gui() {
                 [ $# -ge 2 ] || die "gui: $1 needs a value"
                 passthrough+=("$1" "$2"); shift 2 ;;
             --read-only) passthrough+=(--read-only); shift ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for gui; exit 0 ;;
             *) die "gui: unsupported argument: $1" ;;
         esac
     done

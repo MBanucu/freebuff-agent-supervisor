@@ -2,7 +2,7 @@
 # `completion bash` prints a bash completion script and the words it registers
 # (#346). The table below is the single list every completion reads: the
 # command words, the aliases, each command's flags with their value kind, and
-# the values a kind offers. `usage()` is prose that wraps and carries two
+# the values a kind offers. The help text is prose that wraps and carries two
 # irregular flags, so it is never parsed at run time; the suite compares the
 # two instead, which is what keeps the table honest.
 #
@@ -18,7 +18,8 @@
 # time (`worktree`, `slot`, `ref`, `branch`, `area`), then file completion.
 # `num`, `file` and `default` have no row, so they are files.
 #
-# The internal verbs are absent on purpose: `record-writer` is not in usage,
+# The internal verbs are absent on purpose: `record-writer` is not in the
+# help,
 # and the gui server's own flags are not a user's surface.
 
 completion_table() {
@@ -1133,7 +1134,7 @@ completion() {
                 extra+=("$word")
                 shift
                 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for completion; exit 0 ;;
             *) die "completion: unsupported argument: $1" ;;
         esac
     done

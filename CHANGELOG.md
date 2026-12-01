@@ -276,6 +276,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `--help` prints a short index instead of the 1,166-line manual (#407):
+  `help COMMAND` (and `COMMAND --help`, `COMMAND help`) prints one command's
+  text, `help env` and `help notes` the two closures, and `help all` the whole
+  manual byte for byte. An unknown topic exits 2 with the command it probably
+  meant. The manual is now one section per command in `src/12-help.sh`, and
+  `test/help.sh` is the area that keeps it honest.
+
 - `test/lib.sh` is split into `test/harness.sh` (the temp repo, the check
   helpers, the suite lock and the diff-to-area tables), `test/fake-tools.sh`
   (the fake gh, curl, concord, tmux, stty, freebuff and clock) and

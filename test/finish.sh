@@ -361,7 +361,7 @@ fake_clear
 
 # ---- argument handling ----
 
-check contains "$("$TOOL" --help 2>&1)" 'finish NAME [--issue N]'
+check contains "$("$TOOL" help finish 2>&1)" 'finish NAME [--issue N]'
 if out=$("$TOOL" --root "$finish_root" finish 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
@@ -528,7 +528,7 @@ check contains "$out" '"rebase": "no"'
 check contains "$out" '"reason": "dirty"'
 check contains "$out" '"files": ["notes.txt"]'
 
-check contains "$("$TOOL" --help 2>&1)" 'rebase NAME [--base REF]'
+check contains "$("$TOOL" help rebase 2>&1)" 'rebase NAME [--base REF]'
 if out=$("$TOOL" --root "$finish_root" rebase 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
@@ -768,7 +768,7 @@ check contains "$out" '"stopped": "no"'
 check contains "$out" '"reason": null'
 check contains "$out" '"checks": 3'
 
-check contains "$("$TOOL" --help 2>&1)" 'land NAME [--wait SECONDS]'
+check contains "$("$TOOL" help land 2>&1)" 'land NAME [--wait SECONDS]'
 if out=$("$TOOL" --root "$finish_root" land 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'

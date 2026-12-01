@@ -332,7 +332,9 @@ check test ! -s "$FAKE_DIR/sent"
 
 # ---- the help names the verb and the alias ---- #
 
-out=$("$TOOL" --help 2>&1)
+# The alias is documented in send's block, so the checks span two commands and
+# read the whole manual (#407).
+out=$("$TOOL" help all 2>&1)
 check contains "$out" 'spawn-freebuff-agent reuse NAME'
 check contains "$out" 'alias for reuse'
 check contains "$out" '--allow-issue-change'

@@ -26,7 +26,7 @@ models() {
                 esac
                 shift 2
                 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for models; exit 0 ;;
             -*) die "models: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "models: at most one NAME"

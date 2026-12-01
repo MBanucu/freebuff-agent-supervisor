@@ -240,11 +240,12 @@ check test -d "$REPO/.worktrees/issue-2104"
 
 # ---- the help names the pool verbs ---- #
 
-out=$("$TOOL" --help 2>&1)
+out=$("$TOOL" help pool 2>&1)
 check contains "$out" 'spawn-freebuff-agent pool add'
 check contains "$out" 'spawn-freebuff-agent pool assign'
 check contains "$out" 'spawn-freebuff-agent pool status'
-check contains "$out" '--slot N'
+# --slot is start's flag, so it is documented in start's section (#407).
+check contains "$("$TOOL" help start 2>&1)" '--slot N'
 
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 fake_clear

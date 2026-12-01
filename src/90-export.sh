@@ -390,7 +390,7 @@ export_chat() {
                 tool_lines=$2
                 shift 2
                 ;;
-            -h|--help) usage; exit 0 ;;
+            -h|--help) usage_for export; exit 0 ;;
             -*) die "export: unknown option: $1" ;;
             *)
                 [ -z "$name" ] || die 'export: one NAME'

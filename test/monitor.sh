@@ -449,7 +449,7 @@ if out=$("$TOOL" --root "$REPO" monitor --ledger "$TMP/no-dir/l.jsonl" \
     --once 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'ledger directory does not exist'
-check contains "$("$TOOL" --help 2>&1)" 'monitor [--interval N]'
+check contains "$("$TOOL" help monitor 2>&1)" 'monitor [--interval N]'
 
 fake_clear
 rm -f "$LEDGER" "$LEDGER.1"

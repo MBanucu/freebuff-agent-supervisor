@@ -995,7 +995,7 @@ check contains "$out" '"wake_lock": null'
 
 # The flag is part of the surface, and a dry run names the plan without
 # acquiring anything.
-check contains "$("$TOOL" --help 2>&1)" '--wake-lock'
+check contains "$("$TOOL" help start 2>&1)" '--wake-lock'
 out=$("$TOOL" --root "$REPO" start --issue 1106 --name test-wake-dry \
     --branch test/wake-dry --title T --url U --wake-lock --dry-run)
 check contains "$out" 'wake_lock=requested'

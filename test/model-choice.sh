@@ -8,9 +8,11 @@
 # shellcheck shell=bash
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
-# The usage text is static: one launch answers this area's help checks, and a
-# second launch would print the same block (#221).
-help=$("$TOOL" --help 2>&1)
+# The help text is static: one launch per section answers this area's help
+# checks, and a second launch would print the same block (#221). The checks
+# name `start` and `models`, so they read those sections (#407).
+help_start=$("$TOOL" help start 2>&1)
+help_models=$("$TOOL" help models 2>&1)
 
 PATH="$TMP/bin:$PATH"
 export PATH
@@ -94,7 +96,7 @@ out=$("$TOOL" --root "$REPO" start --issue 1101 --name test-model-dry \
     --branch test/model-dry --title T --url U --model fast --dry-run)
 check contains "$out" 'model=fast'
 check test ! -e "$REPO/.worktrees/test-model-dry"
-check contains "$help" '--model NAME'
+check contains "$help_start" '--model NAME'
 
 if "$TOOL" --root "$REPO" start --issue 1101 --name test-model-empty \
     --branch test/model-empty --title T --url U --model '' --dry-run \
@@ -303,7 +305,7 @@ rm -f "$FAKE_DIR/picker_next_pane"
 
 # ---- models: the list, from the picker the client already has ----
 
-check contains "$help" 'models [NAME]'
+check contains "$help_models" 'models [NAME]'
 picker_on
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/picker_open" "$FAKE_DIR/picker_next_pane"
@@ -338,7 +340,7 @@ check contains "$out" 'model=DeepSeek V4.1 Flash Fast hours=free'
 check test -z "$(printf '%s\n' "$out" | grep 'hours=2x' || true)"
 check test -z "$(printf '%s\n' "$out" | grep 'hours=paid' || true)"
 check contains "$out" 'models=1 session=fb-test-999'
-check contains "$help" '--free'
+check contains "$help_models" '--free'
 
 # A turn in flight, and a session with no picker to read, get no keys at all.
 fake_session test-999 "$BUSY_PANE"
@@ -485,7 +487,7 @@ check contains "$out" 'models: --source account needs no NAME'
 if out=$("$TOOL" --root "$REPO" models --source bogus 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'models: --source must be pane or account'
-check contains "$help" '--source pane|account'
+check contains "$help_models" '--source pane|account'
 rm -f "$FREEBUFF_CONFIG_DIR/credentials.json" "$FAKE_DIR/curl_body" \
     "$FAKE_DIR/curl_http" "$FAKE_DIR/curl_status"
 

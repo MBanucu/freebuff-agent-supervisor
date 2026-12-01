@@ -22,7 +22,7 @@
 #
 # map:begin
 #   argv and usage [src/10-argv.sh]
-#     usage, die, note, is_num, is_duration, valid_name, source_arg
+#     die, note, is_num, is_duration, valid_name, source_arg
 #   completion [src/11-completion.sh]
 #     completion_table, completion_self, completion_table_var, completion_bash
 #     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
@@ -34,6 +34,9 @@
 #     _spawn_freebuff_agent_root, _spawn_freebuff_agent_dynamic
 #     _spawn_freebuff_agent_positions, _spawn_freebuff_agent_value
 #     _spawn_freebuff_agent, completion_fish, completion
+#   help [src/12-help.sh]
+#     usage, usage_for, usage_all, help_entry, help_header, help_render
+#     help_section, help_topic, help_block, help_nearest, help_unknown
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe
