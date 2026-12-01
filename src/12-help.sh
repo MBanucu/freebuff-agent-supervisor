@@ -18,58 +18,46 @@ HELP_ORDER=(start resume status claims list sessions hours models export
 HELP_NAMES='start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
 
 usage() {
-    # What bare `--help` prints: the index, one line per command (#407).
-    # Asking what `stop` takes used to mean scrolling past a 1,166-line manual,
-    # so the flags live behind `help COMMAND` and the whole text behind
-    # `help all`.
+    # What bare `--help` prints: the index, one line per command group (#407,
+    # #408). A reader arrives knowing a task, not a command name, so the groups
+    # are the tasks and every command sits in exactly one of them: the tests
+    # read the dispatch case and fail a missing or repeated name, and a line
+    # wider than 79 columns, because this is read on a phone and in a pipe.
+    # The flags every command shares are named once here rather than repeated
+    # in each section, and the whole text is still `help all`.
     cat <<'HELP'
 Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent COMMAND [ARGS]
 
-Launch and control:
-  start       create a worktree and launch an agent (--issue N)
-  resume      relaunch the agent in a worktree that is already there
-  reuse       send /new into a live session, spending its paid hour
-  send        type a follow-up into a live session
-  attach      attach to the tmux session
-  tail        print the pane without a terminal
-  wait        block until the named sessions are over
-  watch       follow state transitions until a run ends
-  autostop    watch, then stop the session
-  notify      report the next turn end
-  stop        kill the tmux session, keeping the worktree and branch
-  status      one session: state, pane tail, branch and PR
-  list        worktrees with their state
-  sessions    one table over every session and worktree
-  monitor     record what changes, not what is steady
+  launch   start resume reuse send pool
+           create a worktree and run an agent in it
+  observe  status sessions list hours models monitor watch wait tail attach gui
+           read a run, its pane, its hours, or the dashboard
+  review   finish rebase land stop autostop
+           get the work into the base branch, then end the session
+  data     export recordings replay
+           the conversation, the session casts and a replay of one
+  setup    claims gc notify completion
+           the account check, cleanup, and the shell's tab script
 
-The account:
-  hours       the remaining hour budget
-  models      the models the client offers
+Shared flags:
+  --root DIR  accepted before the command: act on that checkout
+  --json      on the read commands: the same fields as one object
+  --no-gh     where gh is asked: answer from local files instead
+  --force     start and resume past a recorded vendor strike
+  --help      a command's own text, the same as `help COMMAND`
 
-The run:
-  export      the conversation from the client's chat store
-  recordings  the session casts
-  replay      play a session cast
+First steps:
+  spawn-freebuff-agent start --issue 42 --name i42
+  spawn-freebuff-agent sessions
+  spawn-freebuff-agent land i42
 
-Finish:
-  finish      commit a dead worktree, merge, rebuild, push and open the PR
-  rebase      replay the branch onto its base
-  land        stop, rebase, wait for the checks, squash-merge and close
-
-Other:
-  claims      check paths against the active Concord claims
-  gui         write the dashboard page or serve it
-  pool        the slot pool: add, assign, status
-  gc          stop finished, idle or stale sessions
-  completion  print a completion script for bash, zsh or fish
-
-Help:
-  spawn-freebuff-agent help COMMAND   one command's text
-  spawn-freebuff-agent help all       the whole manual
-  spawn-freebuff-agent help env       the environment variables
-  spawn-freebuff-agent help notes     the behaviour notes
+More:
+  help all    the whole manual
+  help json   the machine-readable shapes in docs/machine-readable-output.md
+  help env    the environment variables
+  help notes  the behaviour notes
 HELP
 }
 
@@ -116,7 +104,7 @@ help_entry() {
             usage_all
             exit 0
             ;;
-        env|notes)
+        env|notes|json)
             [ -z "$verb" ] || help_unknown "$name $verb"
             help_topic "$name" | help_render
             exit 0
@@ -148,9 +136,11 @@ help_section() {
 }
 
 help_topic() {
-    # help_topic env|notes -> the manual's two closures. They are not command
+    # help_topic env|notes|json -> the manual's closures. They are not command
     # sections: `help env` is the Environment block, `help notes` the behaviour
-    # notes, so neither hides behind `help all`.
+    # notes, and `help json` points at the shapes instead of copying them. Only
+    # env and notes are part of `help all` (#407), so the manual's bytes do not
+    # change as a topic is added (#408).
     case "${1:-}" in
         env) cat <<'HELP'
 Environment:
@@ -287,6 +277,18 @@ Notes:
     tree for a reviewer rather than resolved by picking a side.
   - The tool never deletes a worktree or branch. Use git worktree remove and
     git branch -D explicitly when the PR is done.
+HELP
+            ;;
+        json) cat <<'HELP'
+JSON:
+  Many commands take --json and emit the same fields as their human output
+  in one object: status, sessions, hours, models, export (--format json),
+  recordings, replay, wait, monitor, finish, rebase, land and gui. It is
+  additive, so no table and no key=value line changes.
+
+  The shapes, the string escaper and the null rules are in
+  docs/machine-readable-output.md. `sessions --json-lines` streams the same
+  rows as one object per line instead of one array.
 HELP
             ;;
         *) return 1 ;;
@@ -1436,7 +1438,9 @@ help_nearest() {
     # shared prefix either way (`stopp`/`stop`) is the typo worth a guess;
     # anything else is left unnamed rather than suggested to a wrong command.
     local want=${1,,} name
-    for name in $HELP_NAMES; do
+    # `json` is a help topic, not a command, so it is a suggestion here
+    # without becoming one the dispatch or `COMMAND help` answers (#408).
+    for name in $HELP_NAMES json; do
         case "$want" in
             "$name"*) printf '%s\n' "$name"; return 0 ;;
         esac

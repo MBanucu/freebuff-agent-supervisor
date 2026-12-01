@@ -340,10 +340,11 @@ git -C "$REPO" worktree remove --force "$REPO/.worktrees/test-custom" \
 
 check contains "$help" 'gui --serve'
 check contains "$help" '--source pane|log|concord|auto'
-# The index names the commands and the ways into the manual (#407).
+# The index names the commands, grouped by task, and the ways into the
+# manual (#407, #408).
 index=$("$TOOL" --help 2>&1)
-check contains "$index" '  start'
-check contains "$index" '  stop'
+check contains "$index" 'start resume reuse send pool'
+check contains "$index" 'land stop autostop'
 check contains "$index" 'help all'
 # The server's argparse choices are the CLI's own four --source values (#155),
 # so the API surface cannot accept a value the validator refuses, or the
