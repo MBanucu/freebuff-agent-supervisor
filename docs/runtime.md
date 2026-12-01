@@ -142,3 +142,5 @@ The last slice flips the default, embeds the assets, removes the bash artifact
 and the Python server, and changes the install to the release binary. Until
 then the bash artifact is the oracle: a Go difference is a finding, not a new
 contract.
+
+<!-- measurement probe for #461: docs-only diff against issue/461, closed unmerged -->
