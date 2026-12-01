@@ -2397,19 +2397,26 @@ HELP
             help_flags 'rebase'
             ;;
         'land') cat <<'HELP'
-  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--json]
+  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
+                          [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
-      is still live, rebase onto the base, push the branch, wait for the PR's
-      checks, ready it when it is a draft, squash-merge it with the
-      `type: sentence (#issue) (#PR)` subject, fast-forward the root checkout
-      and run ./build.sh there, then close the issue with `gh issue close`
-      (a squash subject does not close anything). The PR is found from the
-      worktree's branch, so a wrong number cannot merge someone else's work.
+      is still live and its run is over, rebase onto the base, push the branch,
+      wait for the PR's checks, ready it when it is a draft, squash-merge it
+      with the `type: sentence (#issue) (#PR)` subject, fast-forward the root
+      checkout and run ./build.sh there, then close the issue with
+      `gh issue close` (a squash subject does not close anything). The PR is
+      found from the worktree's branch, so a wrong number cannot merge someone
+      else's work.
+            A live session is stopped only when `.agent-result` says done,
+      blocked or failed. One whose result is absent or still working is an
+      agent mid-task, and stopping it would kill the run and merge the branch
+      as it stands, so it is refused as `reason=working` and nothing is
+      rebased or merged; the hint names waiting and --force.
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
-      `checks-failed`, `checks-pending`, `conflict`, `push`, `merge`) and
-      `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is refused as
-      `reason=conflict` before the checks loop: GitHub creates no
+      `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
+      `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
+      refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
@@ -3200,6 +3207,8 @@ flag|rebase|--json|off|emit one JSON object instead of the key=value line
 
 flag|land|--wait:num|1800|how long to wait for pending checks (default: 1800)
 flag|land|--base:ref|the brief's base, main|the ref to replay onto (default: the brief's base, main)
+flag|land|--force|off|stop a live session even when its run is not over, for
+  the case where the agent is wedged
 flag|land|--json|off|emit one JSON object instead of the key=value line
 
 flag|pool add|--slots:num|1|number of slots (default: 1)
@@ -3393,8 +3402,12 @@ flag_kind_arg_set() {
         area) FLAG_ARG=AREA ;;
         topic) FLAG_ARG=TOPIC ;;
         *)
+            # An enumeration's values go in the paragraph, never in the label
+            # column: `--source pane|log|concord|auto` pushes the text onto a
+            # second line and reads as a value, so the label is the kind's own
+            # word and the doc names the choices.
             if flag_kind_values_set "$kind" "${2:-}"; then
-                FLAG_ARG=$FLAG_VALUES
+                FLAG_ARG=${kind^^}
             fi
             ;;
     esac
@@ -15676,7 +15689,7 @@ snapshot_html() {
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local session_prefix=${12:-} progressive=${13:-0}
     local line key value name state idle watcher worktree result branch pr
-    local result_check='' model_name model_hours phrase in_model=0
+    local pr_mergeable result_check='' model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
     local cls pr_html refresh='' css_file age=0 rendered
     css_file=$(stylesheet_file)
@@ -15704,8 +15717,8 @@ snapshot_html() {
         case "$line" in
             '  {'*)
                 name='' state='' idle='' watcher='' worktree='' result=''
-                result_check='' branch='' pr='' model_name='' model_hours=''
-                phrase='' in_model=0
+                result_check='' branch='' pr='' pr_mergeable=''
+                model_name='' model_hours='' phrase='' in_model=0
                 continue
                 ;;
             '  }'*)
@@ -15816,9 +15829,13 @@ snapshot_html() {
                     valid_name "$name"; then
                     card+="<dt>terminal</dt><dd><a href=\"$(html_escape "$link_prefix$name")\">open in ttyd</a></dd>"$'\n'
                 fi
+                # The PR and its merge state are phase 3: two empty cells
+                # until gh answers, so the patch for each lands beside the
+                # other (#428). The merge state is a tag, because `conflicting`
+                # is the one word the row has to say and it is not a URL.
                 if [ "$progressive" = 1 ]; then
-                    # The PR is phase 3: an empty cell until gh answers.
-                    card+="<dt>pr</dt><dd $(field_attr "$name" pr)></dd>"$'\n'
+                    card+="<dt>pr</dt><dd><span $(field_attr "$name" pr)></span>"
+                    card+=" <span class=\"tag\" $(field_attr "$name" pr_mergeable)></span></dd>"$'\n'
                 else
                     if [ -n "$pr" ]; then
                         case "$pr" in
@@ -15832,7 +15849,15 @@ snapshot_html() {
                     else
                         pr_html='-'
                     fi
-                    card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
+                    # GitHub cannot build a conflicting PR's merge commit, so
+                    # the row says so instead of looking like CI still to come
+                    # (#406, #428). An empty answer prints nothing, as it
+                    # prints nothing in `status`.
+                    card+="<dt>pr</dt><dd>$pr_html"
+                    if [ -n "$pr_mergeable" ]; then
+                        card+=" <span class=\"tag\">$(html_escape "$pr_mergeable")</span>"
+                    fi
+                    card+="</dd>"$'\n'
                 fi
                 if [ -n "$commit" ]; then
                     card+="<dt>commit</dt><dd><code>$(html_escape "$commit")</code></dd>"$'\n'
@@ -15911,6 +15936,7 @@ snapshot_html() {
             result_check) result_check=$value ;;
             branch) branch=$value ;;
             pr) pr=$value ;;
+            pr_mergeable) pr_mergeable=$value ;;
         esac
     done <<<"$json"
 
@@ -19525,11 +19551,14 @@ rebase() {
 }
 
 # ---- land ----
-# Landing a green PR without the seven hand steps (#341): stop a live session,
-# rebase onto the base, push, wait for the checks, squash-merge with the
-# subject convention, fast-forward the root checkout and rebuild it, then close
-# the issue. Every failure is a named refusal, so a supervisor can tell "wait"
-# (checks-pending) from "fix" (conflict, checks-failed) without reading git.
+# Landing a green PR without the seven hand steps (#341): stop a live session
+# whose run is over, rebase onto the base, push, wait for the checks,
+# squash-merge with the subject convention, fast-forward the root checkout and
+# rebuild it, then close the issue. Every failure is a named refusal, so a
+# supervisor can tell "wait" (checks-pending) from "fix" (conflict,
+# checks-failed) without reading git. A live session is not a finished run: one
+# whose `.agent-result` is absent or says working is an agent mid-task, and it
+# is refused as `working` instead of being stopped (#425).
 #
 # The merge subject is `type: sentence (#issue) (#PR)`: the PR's own title
 # carries the type and the sentence, so it is reused rather than rebuilt from
@@ -19642,8 +19671,9 @@ land_pr_view() {
 
 land() {
     local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
+    local force=0
     local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
-    local title='' draft='' merge_state='' out='' rc=0
+    local title='' draft='' merge_state='' out='' rc=0 run_state=''
     local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
     local -a rebase_args=()
@@ -19652,6 +19682,7 @@ land() {
         case "$1" in
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
+            --force) force=1; shift ;;
             --json) json=1; shift ;;
             -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
@@ -19706,11 +19737,24 @@ land() {
 
     # 1. A live session writes the worktree the rebase is about to replay, so
     # it is stopped first. stop is also what clears the warm marker and the
-    # recorded refusal, which a merged branch must not keep.
+    # recorded refusal, which a merged branch must not keep. `has-session` says
+    # the session is live, not that the run is over: an agent on its first turn
+    # is exactly as live as a finished one, and stopping it kills the run and
+    # merges whatever the branch holds right now (#425). So the run's own
+    # `.agent-result` decides, and a refusal names both ways on: wait for the
+    # run, or stop it anyway when the agent is wedged.
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
-        out=$(stop "$name" 2>&1) || true
-        LAND_STOPPED=yes
+        run_state=$(result_state "$wt")
+        if [ "$force" = 1 ] || state_is_terminal "$run_state"; then
+            out=$(stop "$name" 2>&1) || true
+            LAND_STOPPED=yes
+        else
+            land_stop no working "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=wait for the run to finish (watch $name), or stop it mid-run with land $name --force"
+            return 2
+        fi
     fi
 
     # 2. Rebase onto the base. rebase prints its own line, so it is captured:

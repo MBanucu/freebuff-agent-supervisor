@@ -189,7 +189,7 @@ check test "$(printf '%s\n' "$("$TOOL" help pool 2>&1)" |
 # default, and it has no nulls a reader would have to explain.
 json=$("$TOOL" help --json 2>&1)
 check json_ok "$json"
-check test -z "$(printf '%s\n' "$json" | grep -c ':null' || true)"
+check test -z "$(printf '%s\n' "$json" | grep -c ':null' | grep -v '^0$' || true)"
 if command -v jq >/dev/null 2>&1; then
     check test "$(printf '%s\n' "$json" | jq -r '.commands | length')" -gt 20
     check test "$(printf '%s\n' "$json" |
@@ -207,42 +207,73 @@ if command -v jq >/dev/null 2>&1; then
         grep -v '^0$' || true)"
 fi
 
-# One object per line, so a section's flag list can be read without python3.
-json_objects=$(printf '%s\n' "$json" |
-    awk '{ gsub(/\{"command":/, "\n{\"command\":"); print }')
+# One `COMMAND|FLAG` line per flag, read without python3: a section opens at
+# `{"command":"` and a flag at `{"flag":"` inside it, so a brace in a doc
+# (`{name, hours}`) cannot end a match early.
+json_flags=$(printf '%s\n' "$json" |
+    sed -e 's/{"command":"/\n@@C@@/g' -e 's/{"flag":"/\n@@F@@/g' |
+    awk '
+        /^@@C@@/ {
+            cmd = $0
+            sub(/^@@C@@/, "", cmd)
+            sub(/^"/, "", cmd)
+            sub(/".*$/, "", cmd)
+            next
+        }
+        /^@@F@@/ {
+            flag = $0
+            sub(/^@@F@@/, "", flag)
+            sub(/^"/, "", flag)
+            sub(/".*$/, "", flag)
+            if (cmd != "") print cmd "|" flag
+        }')
 
 spec_flags() {
-    # spec_flags NAME -> the flags the spec gives that section, one per line.
-    local want=${1:-} line name
-    printf '%s\n' "$json_objects" | while IFS= read -r line; do
-        name=$(printf '%s\n' "$line" |
-            sed -n 's/^{"command":"[^"]*","name":"\([^"]*\)".*/\1/p')
-        [ "$name" = "$want" ] || continue
-        printf '%s\n' "$line" | grep -o '"flag":"--[a-z0-9-]*"' |
-            sed -e 's/^"flag":"//' -e 's/"$//'
-    done | sort -u
+    # spec_flags COMMAND -> every flag the spec gives that command, one per
+    # line, whichever form of it holds the row.
+    awk -F'|' -v want="${1:-}" '
+        $1 == want || index($1, want " ") == 1 { print $2 }
+    ' <<<"$json_flags" | sort -u
 }
 
 section_flags() {
-    # section_flags NAME -> the options the manual prints for it, one per
-    # line: a generated entry is the only line at that column.
-    "$TOOL" help "$1" 2>&1 |
-        sed -n 's/^      --\([a-z][a-z0-9-]*\).*/--\1/p' | sort -u
+    # section_flags COMMAND -> the option entries the manual prints for it, one
+    # per line. An entry is a flag at the option column, alone on its line (a
+    # value form may follow it), padded away from its text, or followed by an
+    # uppercase argument label; a prose sentence that merely starts with a flag
+    # has none of those, so `--state all` in status is not an entry.
+    "$TOOL" help "$1" 2>&1 | awk '
+        /^ {6,12}--[a-z]/ {
+            line = $0
+            sub(/^ +/, "", line)
+            token = line
+            sub(/ .*/, "", token)
+            flag = token
+            sub(/[\[=].*/, "", flag)
+            if (flag !~ /^--[a-z][a-z0-9-]*$/) next
+            rest = substr(line, length(flag) + 1)
+            if (rest == "" || rest ~ /^[\[=]/ || rest ~ /^  +/ ||
+                rest ~ /^ [A-Z[]/) print flag
+        }
+    ' | sort -u
 }
 
 check contains "$(spec_flags status)" '--window'
-check contains "$(spec_flags 'pool assign')" '--seal'
-# Rendered and specified are one list, for every shape of command: a plain
-# one, a `pool` verb, and a `gui`/`send` form.
-for name in start status sessions 'pool assign' 'gui serve' 'send text'; do
+check contains "$(spec_flags pool)" '--seal'
+# The manual prints exactly the spec's rows, for a plain command, a group of
+# forms (`gui`, `pool`, `send`) and a command with a single option.
+for name in start status sessions gui pool send gc completion; do
     check test "$(section_flags "$name")" = "$(spec_flags "$name")"
 done
 
 # A hand-written synopsis may not name a flag the spec lacks: the options
-# under it are generated, so a flag that only the synopsis names would be
+# under it are the spec's, so a flag that only the synopsis names would be
 # documented and rejected by the parser.
-for name in status sessions 'gui serve' 'pool assign' 'send text'; do
-    synopsis=$("$TOOL" help "$name" 2>&1 | sed -n '1,/^$/p')
+for name in status sessions gui pool send; do
+    # The synopsis is the usage line and its continuations; the prose that
+    # follows starts at six spaces and may name a flag of another command
+    # (`gc --all` in sessions), so the capture stops there.
+    synopsis=$("$TOOL" help "$name" 2>&1 | sed -n '1,/^      /p')
     for flag in $(printf '%s\n' "$synopsis" | grep -o -- '--[a-z0-9-]*'); do
         check contains "$(spec_flags "$name")" "$flag"
     done

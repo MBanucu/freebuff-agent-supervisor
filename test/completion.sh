@@ -315,15 +315,30 @@ check contains "$table_flags" 'pool assign|--seal'
 # `help --json` is the same spec, keyed the way the script keys it: `gui` and
 # `send` keep one word for their forms, so the table and the JSON agree row for
 # row (#409).
+# One `COMMAND|FLAG|KIND` line per flag, read without python3: a section
+# opens at `{"command":"` and a flag at `{"flag":"` inside it, so a brace in a
+# doc (`{name, hours}`) cannot end a match early. `-h/--help` is offered by
+# every command without a row of its own, so the table is the spec less it.
 json=$("$TOOL" help --json 2>&1)
-spec_flags=$(printf '%s\n' "$json" |
-    awk '{ gsub(/\{"command":/, "\n{\"command\":"); print }' |
-    while IFS= read -r line; do
-        cmd=$(printf '%s\n' "$line" | sed -n 's/^{"command":"\([^"]*\)".*/\1/p')
-        [ -n "$cmd" ] || continue
-        printf '%s\n' "$line" | grep -o '"flag":"--[a-z0-9-]*"' |
-            sed -e 's/^"flag":"//' -e 's/"$//' -e "s/^/$cmd|/"
-    done | sort -u)
+json_flags=$(printf '%s\n' "$json" |
+    sed -e 's/{"command":"/\n@@C@@/g' -e 's/{"flag":"/\n@@F@@/g' |
+    awk '
+        /^@@C@@/ {
+            cmd = $0
+            sub(/^@@C@@/, "", cmd)
+            sub(/^"/, "", cmd)
+            sub(/".*$/, "", cmd)
+            next
+        }
+        /^@@F@@/ {
+            flag = $0
+            sub(/^@@F@@/, "", flag)
+            sub(/^"/, "", flag)
+            sub(/".*$/, "", flag)
+            if (cmd != "") print cmd "|" flag
+        }')
+spec_flags=$(printf '%s\n' "$json_flags" |
+    awk -F'|' '$2 != "--help" && $2 != "-h" { print $1 "|" $2 }' | sort -u)
 check contains "$spec_flags" 'status|--lines'
 check contains "$spec_flags" 'pool assign|--seal'
 check test "$table_flags" = "$spec_flags"
@@ -379,7 +394,8 @@ for fn in start resume status claims list_agents sessions hours models \
         esac
         printf '%s|%s\n' "$key" "$flag"
     done | sort -u)
-    wanted=$(printf '%s\n' "$spec_flags" | grep -E "^$key\|" | sort -u)
+    wanted=$(printf '%s\n' "$spec_flags" |
+        grep -E "^$key[|]" | sort -u || true)
     unparsed=$(comm -13 <(printf '%s\n' "$wanted") \
         <(printf '%s\n' "$parsed") | tr '\n' ' ')
     unclaimed=$(comm -23 <(printf '%s\n' "$wanted") \

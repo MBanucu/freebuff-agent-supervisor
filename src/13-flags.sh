@@ -720,8 +720,12 @@ flag_kind_arg_set() {
         area) FLAG_ARG=AREA ;;
         topic) FLAG_ARG=TOPIC ;;
         *)
+            # An enumeration's values go in the paragraph, never in the label
+            # column: `--source pane|log|concord|auto` pushes the text onto a
+            # second line and reads as a value, so the label is the kind's own
+            # word and the doc names the choices.
             if flag_kind_values_set "$kind" "${2:-}"; then
-                FLAG_ARG=$FLAG_VALUES
+                FLAG_ARG=${kind^^}
             fi
             ;;
     esac
