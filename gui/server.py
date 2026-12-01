@@ -8,11 +8,13 @@ and the JSON API read the same source as the CLI. Standard library only
 (`http.server`), no third-party packages.
 
 Routes:
-  GET  /                       the progressive page: the cards from the
-                               phase-1 read, as the skeletons
-                               `gui --snapshot --progressive` leaves for a
-                               patch to fill (#242, #442), and one of the
-                               two routes with a script and a
+  GET  /                       the progressive page: the cards painted
+                               from this server's own index of the
+                               worktrees, the file-only half of a row
+                               read natively (#445, #458), with a
+                               `data-field` cell per slow value for
+                               /live.js to fill (#242, #442), and one of
+                               the two routes with a script and a
                                `script-src 'self'` policy
   GET  /full                   the frozen page `gui --snapshot` writes: one
                                full `sessions` read, the action forms and
@@ -141,10 +143,11 @@ NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # A call that changes something, or reads one session, is bounded by this: a
 # hung CLI must not hold a request thread forever.
 CLI_TIMEOUT = 30
-# One inventory read is not one session: `/` shells out to `gui --snapshot`,
-# which runs `sessions` over every worktree, and on a phone with 86 worktrees
-# that measured 95 s. The 30 s cap above would kill the dashboard on every load
-# (#237), so the two inventory routes get their own bound.
+# One inventory read is not one session: `/full` shells out to `gui
+# --snapshot`, which runs `sessions` over every worktree, and on a phone with
+# 86 worktrees that measured 95 s. The 30 s cap above would kill that page on
+# every load (#237), so the two inventory routes get their own bound. `/`
+# paints from the index and pays none of it (#458).
 DEFAULT_RENDER_TIMEOUT = 300.0
 # `send` text is a short follow-up, not a payload; the cap keeps a wrong or
 # hostile Content-Length from turning a request thread into a sink.
@@ -536,6 +539,355 @@ def worktree_branch(worktree):
     return head[:12]
 
 
+# ---- the index (#458) ----
+# The file-only half of a row, read here rather than by
+# `sessions --json-lines --phases 1`: one readdir per worktree, one open
+# per input that exists, and the shared hours ledger once. The dashboard's
+# index decision (docs/adr/0002-dashboard-index.md, #445) measured the
+# CLI's read at 9.9 s for 222 rows against a 1.5 s floor for the same 389
+# opens and 450 KB: the 38 ms per row between them is the shell, not the
+# files, and no cache removes it from a cold read.
+#
+# The ten keys and their precedence are `sessions_table`'s, written down in
+# docs/machine-readable-output.md: the `.task.md` scan, first-wins between the
+# slot, gh and the brief, the `\r` strip on a result line, and the generation
+# bump. That is the one table the CLI, the snapshot and this page render, so
+# the drift check in gui-test.sh compares a row here with a row from
+# `sessions --json-lines --phases 1` field by field: a second reader of one
+# meaning is what #409 fixed in help, and it would return here otherwise.
+SLOT_PREFIX = "slot-"
+SLOT_RECORD = ".supervisor-slot"
+GH_STATE_FILE = ".supervisor-gh"
+TASK_FILE = ".task.md"
+HOURS_LEDGER = ".supervisor-hours"
+INDEX_KEYS = ("name", "source", "worktree", "result", "checks",
+              "checks_job", "slot", "task", "generation", "hours")
+BRANCH_MARK = "Branch: `"
+BASE_MARK = "(based on `"
+ISSUE_MARK = "# Task: issue #"
+HOURS_LINE = re.compile(r"^ts=([0-9]+) hours=([^ ]*) source=([^ ]*)")
+
+
+def is_num(text):
+    """Whether TEXT is a whole number of ASCII digits, like `is_num`.
+
+    `str.isdigit` alone accepts other digits (`\u0661`), which the CLI's
+    `[0-9]` does not, and a number the two read differently is a row that
+    disagrees for no reason.
+    """
+    return bool(text) and text.isascii() and text.isdigit()
+
+
+def state_class(state):
+    """The card's CSS class for a state, like `state_class` in the tool."""
+    return {"done": "done", "working": "working", "idle": "idle",
+            "stopped": "idle", "refused": "refused",
+            "blocked": "failed", "failed": "failed"}.get(state, "other")
+
+
+def stat_key(path):
+    """(mtime, size) of PATH, or None when it is not there.
+
+    The cache's own key is a stat, not a read: the stat pass over every
+    worktree measured 1.0 s cold and 0.29 s warm at 222 rows over sshfs, and
+    found 0 of 222 rows changed in a 10 s window with three live sessions.
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime, st.st_size)
+
+
+def file_lines(path):
+    """PATH's lines without their newlines, or [] when it cannot be read.
+
+    Split on "\n" rather than by `str.splitlines`: a bare CR inside a line is
+    a byte the CLI keeps, and only a result line loses its trailing one.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return []
+    lines = text.split("\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def field(lines, key, last=False, strip_cr=False):
+    """One `KEY=value` field from LINES: the first or the last line wins."""
+    value = ""
+    for line in lines:
+        if not line.startswith(key + "="):
+            continue
+        value = line[len(key) + 1:]
+        if strip_cr and value.endswith("\r"):
+            value = value[:-1]
+        if not last:
+            break
+    return value
+
+
+def result_fields(worktree):
+    """(result, checks, checks_job, commit, tests) from `.agent-result`.
+
+    The pass `sessions_table` makes: the last `state=`, `checks=` and
+    `checks_job=` win and lose their trailing CR, the first `commit=` wins,
+    and a word the tool does not know reads as no line. RESULT is None when
+    the file is missing, which is `null` in the row: absent is not `unknown`,
+    which is a file that says nothing usable.
+    """
+    lines = file_lines(os.path.join(worktree, RESULT_FILE))
+    state = field(lines, "state", last=True, strip_cr=True)
+    if state not in ("done", "blocked", "failed"):
+        state = "unknown"
+    checks = field(lines, "checks", last=True, strip_cr=True)
+    if checks not in ("pass", "fail", "pending"):
+        checks = ""
+    job = field(lines, "checks_job", last=True, strip_cr=True)
+    if checks != "fail":
+        job = ""
+    return (state, checks or None, job or None, field(lines, "commit"),
+            field(lines, "tests"))
+
+
+def brief_fields(worktree):
+    """(issue, generation) from the `.task.md` scan, first line wins.
+
+    The brief's own read in `sessions_table`: `# Task: issue #N` on the
+    header line, and the last `generation=` that is at least one. The branch
+    and its base are phase 2, so the index does not carry them.
+    """
+    issue = generation = ""
+    for line in file_lines(os.path.join(worktree, TASK_FILE)):
+        if not issue and line.startswith(ISSUE_MARK):
+            digits = ""
+            for char in line[len(ISSUE_MARK):]:
+                if not char.isascii() or not char.isdigit():
+                    break
+                digits += char
+            issue = digits
+        elif line.startswith("generation="):
+            value = line[len("generation="):]
+            if is_num(value) and int(value) >= 1:
+                generation = value
+    return issue, generation
+
+
+def row_fields(worktree, key):
+    """One row's file fields, from one open per input that exists.
+
+    This is `sessions_table`'s pass over the same files: first-wins between
+    the slot record, the gh state and the brief, the generation bump, and a
+    result that names no task falling back to `issue-<n>`. A worktree's
+    branch is the gitdir's `HEAD`, a phase-2 read of git's files, so no git
+    runs here.
+    """
+    result = None
+    checks = job = None
+    commit = tests = ""
+    if key[0] is not None:
+        result, checks, job, commit, tests = result_fields(worktree)
+    slot_task = generation = ""
+    if key[1] is not None:
+        slot_lines = file_lines(os.path.join(worktree, SLOT_RECORD))
+        slot_task = field(slot_lines, "task")
+        generation = field(slot_lines, "generation")
+    gh_issue = ""
+    if key[2] is not None:
+        gh_issue = field(file_lines(os.path.join(worktree, GH_STATE_FILE)),
+                         "issue")
+    brief_issue = ""
+    brief_generation = ""
+    if key[3] is not None:
+        brief_issue, brief_generation = brief_fields(worktree)
+    task = slot_task
+    if not task:
+        issue = gh_issue or brief_issue
+        if issue:
+            task = "issue-" + issue
+    if not generation:
+        generation = brief_generation or "1"
+    return {"worktree": "yes", "result": result, "checks": checks,
+            "checks_job": job, "commit": commit, "tests": tests,
+            "task": task, "generation": generation}
+
+
+def hours_reading(root, now):
+    """(value, age, source) from the shared hours ledger, or three Nones.
+
+    One read for the whole table: the last line naming a stamp, a budget and
+    a source is the reading, aged against the clock this read took. A reading
+    the ledger has but no pane does is still shown, with its age, so a stale
+    number is never passed off as current (#384).
+    """
+    stamp = None
+    value = source = None
+    for line in file_lines(os.path.join(root, HOURS_LEDGER)):
+        match = HOURS_LINE.match(line)
+        if match is None:
+            continue
+        stamp = int(match.group(1))
+        value = match.group(2)
+        source = match.group(3)
+    if stamp is None or not value:
+        return None, None, None
+    return value, max(0, int(now) - stamp), source
+
+
+def index_row(name, source, fields, ledger):
+    """One phase-1 row: the ten keys `sessions --json-lines` prints.
+
+    In their order: name, source, worktree, result, checks, checks_job, slot,
+    task, generation, hours. A field the index cannot read is `null`, as it
+    is in the CLI's row, and never a guess: the page shows an empty cell.
+    """
+    value, age, origin = ledger
+    generation = fields["generation"]
+    return {
+        "name": name,
+        "source": source,
+        "worktree": fields["worktree"],
+        "result": fields["result"],
+        "checks": fields["checks"],
+        "checks_job": fields["checks_job"],
+        "slot": name.startswith(SLOT_PREFIX),
+        "task": fields["task"] or None,
+        "generation": int(generation) if is_num(generation) else None,
+        "hours": {"value": value, "age_seconds": age, "source": origin},
+    }
+
+
+class Index:
+    """The dashboard's index (#458): every worktree's file-only row.
+
+    One `readdir` per worktree, at most three opens that matter (the result
+    file, the slot/gh/brief trio, and the shared hours ledger once), folded
+    into a dict keyed by worktree with `(mtime, size)` per input as the
+    cache key. The tick is the stat pass: 0.29 s warm at 222 rows, and a
+    miss re-reads one row rather than the table.
+    """
+
+    def __init__(self, root):
+        self.root = root
+        self.lock = threading.Lock()
+        self.cached = {}    # name -> (key, fields)
+        self.opened = 0     # inputs opened by the last read, for the suite
+
+    def names(self):
+        """Every worktree's name, in the `.worktrees` order, once."""
+        try:
+            with os.scandir(os.path.join(self.root, ".worktrees")) as entries:
+                return sorted(entry.name for entry in entries
+                              if entry.is_dir())
+        except OSError:
+            return []
+
+    def read(self, source="pane", now=None):
+        """({name: row}, {name: extras}): the index, with the rows aged now.
+
+        The lock is held for the whole pass: two requests would otherwise
+        read and cache the same rows twice, and the later one would answer
+        with the rows the earlier one read. EXTRAS holds the commit and
+        tests line from the same `.agent-result` open, which a card writes
+        and the ten-key row does not carry.
+        """
+        if now is None:
+            now = time.time()
+        ledger = hours_reading(self.root, now)
+        with self.lock:
+            rows = {}
+            extras = {}
+            cache = {}
+            opened = 0
+            for name in self.names():
+                worktree = os.path.join(self.root, ".worktrees", name)
+                key = tuple(stat_key(os.path.join(worktree, part)) for part in
+                            (RESULT_FILE, SLOT_RECORD, GH_STATE_FILE,
+                             TASK_FILE))
+                cached = self.cached.get(name)
+                if cached is not None and cached[0] == key:
+                    fields = cached[1]
+                else:
+                    fields = row_fields(worktree, key)
+                    opened += sum(1 for part in key if part is not None)
+                cache[name] = (key, fields)
+                rows[name] = index_row(name, source, fields, ledger)
+                extras[name] = {"commit": fields["commit"],
+                                "tests": fields["tests"]}
+            self.cached = cache
+            self.opened = opened
+            return rows, extras
+
+
+def field_attr(name, field):
+    """The `data-field` attribute a progressive card leaves for its patch.
+
+    `NAME:FIELD`, escaped like every value so the attribute cannot end early
+    (#241). This is `field_attr` in the tool, so a patch from /api/live
+    lands on the cell the page painted.
+    """
+    return 'data-field="%s"' % html.escape("%s:%s" % (name, field))
+
+
+def live_card(name, row, session_prefix="", link_prefix="", extras=None):
+    """One progressive card, from one index row (#241).
+
+    Every slow field is one empty cell, so a patch fills a card the page
+    already painted instead of inserting one. The phase-1 values the row has
+    (its worktree and its result) are written, the class colours from the
+    result, and a worktree's heading links to its live view (#248). EXTRAS
+    is the commit and tests line the index read from `.agent-result` for
+    free; the git fallback for a commit no result names stays on `/full`,
+    which owns the only git read.
+    """
+    escaped = html.escape(name)
+    heading = escaped
+    linked = row["worktree"] == "yes" and valid_name(name)
+    if session_prefix and linked:
+        heading = '<a href="%s">%s</a>' % (
+            html.escape(session_prefix + name), escaped)
+    card = ['<article class="card state-%s" data-name="%s">\n'
+            % (state_class(row["result"] or ""), escaped),
+            '<header><h2>%s</h2>' % heading]
+    if row["worktree"] != "yes":
+        card.append('<span class="tag">no worktree</span>')
+    card.append('<span class="badge" %s></span></header>\n'
+                % field_attr(name, "state"))
+    card.append('<dl>\n'
+                '<dt>idle</dt><dd %s></dd>\n'
+                '<dt>state</dt><dd %s></dd>\n'
+                '<dt>watcher</dt><dd %s></dd>\n'
+                '<dt>worktree</dt><dd>%s</dd>\n'
+                '<dt>result</dt><dd>%s</dd>\n'
+                '<dt>branch</dt><dd><code %s></code></dd>\n'
+                '<dt>model</dt><dd><span %s></span> '
+                '<span class="tag" %s></span></dd>\n'
+                % (field_attr(name, "idle"), field_attr(name, "phrase"),
+                   field_attr(name, "watcher"),
+                   html.escape(row["worktree"]),
+                   html.escape(row["result"] or "-"),
+                   field_attr(name, "branch"), field_attr(name, "model"),
+                   field_attr(name, "model_hours")))
+    if link_prefix and linked:
+        card.append('<dt>terminal</dt><dd><a href="%s">open in ttyd</a>'
+                    '</dd>\n' % html.escape(link_prefix + name))
+    card.append('<dt>pr</dt><dd><span %s></span> '
+                '<span class="tag" %s></span></dd>\n'
+                % (field_attr(name, "pr"), field_attr(name, "pr_mergeable")))
+    extras = extras or {}
+    if extras.get("commit"):
+        card.append('<dt>commit</dt><dd><code>%s</code></dd>\n'
+                    % html.escape(extras["commit"]))
+    if extras.get("tests"):
+        card.append('<dt>tests</dt><dd>%s</dd>\n'
+                    % html.escape(extras["tests"]))
+    card.append('</dl>\n</article>\n')
+    return "".join(card)
+
+
 def form_html(nonce, action, label):
     """One server-rendered POST form, the markup action_form emits (#247)."""
     return (
@@ -872,6 +1224,10 @@ class Server(ThreadingHTTPServer):
                  events_gh=DEFAULT_EVENTS_GH):
         super().__init__(address, handler)
         self.root = root
+        # The dashboard's index (#458): the file-only rows `/` paints from,
+        # one stat-keyed read for the whole page. `/full` and /api/live still
+        # shell out to the CLI, which stays the one owner of git, gh and tmux.
+        self.index = Index(root)
         self.token = token
         self.style = style
         self.allowed_hosts = allowed_hosts
@@ -1290,9 +1646,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET":
             if not segments:
                 # `/` is the progressive page (#442): first paint from the
-                # phase-1 read, then one patch per slow field. It is the URL
-                # `gui --serve` prints, so the cheap read is the one a reader
-                # waits for.
+                # index, then one patch per slow field. It is the URL `gui
+                # --serve` prints, so the native read is the one a reader
+                # waits for (#458).
                 return self._live(extra)
             # The frozen page (#442): one full `sessions` read, the forms and
             # the gc report, which is what `/` used to serve. The report from
@@ -2046,23 +2402,65 @@ class Handler(BaseHTTPRequestHandler):
     def _live(self, extra):
         """The progressive page, at `/` and its `/live` alias (#242, #442).
 
-        The renderer paints one card per session from `sessions --json-lines
-        --phases 1` and leaves every slow value as an empty cell carrying
-        `data-field="NAME:FIELD"`; this route adds the one script tag that
-        fills them from /api/live and the link to the frozen copy, and
-        nothing else about the page changes.
+        The phase-1 rows come from this server's own index (#458), every slow
+        value is an empty cell carrying `data-field="NAME:FIELD"` and the one
+        script tag fills them from /api/live. The frozen copy's link and the
+        header are the renderer's own literals, so the two routes share one
+        markup and one stylesheet.
         """
-        return self._render(extra, progressive=True, nav=LIVE_NAV)
+        now = time.time()
+        rows, extras = self.server.index.read(self.server.source, now)
+        generated = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now))
+        trees = sum(1 for row in rows.values() if row["worktree"] == "yes")
+        # A terminal link exists only for a server started with --ttyd.
+        link_prefix = "/tty/" if self.server.ttyd_now() else ""
+        cards = "".join(live_card(name, row, "/session/", link_prefix,
+                                  extras.get(name))
+                        for name, row in rows.items())
+        if cards:
+            main = '<main class="grid">\n%s</main>\n' % cards
+        else:
+            main = '<main class="grid">\n<p class="empty">no sessions</p>\n</main>\n'
+        # No forms: this page paints the file-only rows and offers no button a
+        # POST could act on, so --read-only and the nonce rules are the same
+        # here as on every other page. The footer says what fills the cells.
+        # One status line per render, the same the frozen page carries: a page
+        # with no links cannot tell "not installed" from "not requested"
+        # (#254).
+        note = ttyd_note(self.server.ttyd_now(), self.server.ttyd_wanted)
+        page = (
+            "<!DOCTYPE html>\n"
+            "<html lang=\"en\">\n<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, "
+            "initial-scale=1\">\n"
+            "<meta name=\"referrer\" content=\"no-referrer\">\n"
+            "<title>freebuff agents</title>\n<style>\n%s</style>\n</head>\n"
+            "<body>\n"
+            "<header class=\"page\">\n"
+            "<h1>freebuff agents</h1>\n"
+            "%s"
+            "<p class=\"meta\">repo %s · generated %s · 0 s ago at render · "
+            "sessions %d · running 0 · worktrees %d · orphans %d · "
+            "%s · <a href=\"/\">Refresh</a></p>\n"
+            "</header>\n%s"
+            "<footer>The slow fields fill in from /api/live; no other "
+            "script.</footer>\n"
+        ) % (self.server.style, LIVE_NAV.decode("utf-8"),
+             html.escape(self.server.root), html.escape(generated),
+             len(rows), trees, len(rows) - trees, html.escape(note), main)
+        self._send(200, (page + LIVE_TAG.decode("utf-8") + "</body>\n"
+                         "</html>\n").encode("utf-8"),
+                   "text/html; charset=utf-8", extra)
 
-    def _render(self, extra, progressive=False, flash_text="", nav=b"",
-                refresh_href=None):
-        """Render a dashboard page through `gui --snapshot` and send it.
+    def _render(self, extra, flash_text="", nav=b"", refresh_href=None):
+        """Render the frozen page through `gui --snapshot` and send it.
 
-        PROGRESSIVE asks for the skeleton the phased page patches (#241),
-        which is the only mode that carries the /live.js tag. NAV is the link
-        to the other dashboard page (#442; empty when nobody serves this
-        markup) and REFRESH_HREF makes the Refresh link reload that page
-        instead of `/`.
+        NAV is the link to the other dashboard page (#442; empty when nobody
+        serves this markup) and REFRESH_HREF makes the Refresh link reload
+        that page instead of `/`. The progressive page is painted from the
+        index instead (#458): its one script tag never reaches this renderer,
+        because a file `gui --snapshot` writes carries none.
         """
         with tempfile.TemporaryDirectory(prefix="freebuff-gui-") as tmp:
             path = os.path.join(tmp, "dashboard.html")
@@ -2090,12 +2488,7 @@ class Handler(BaseHTTPRequestHandler):
             # Every tile's heading opens its live view here; a `--snapshot`
             # file has no /session route, so it keeps the plain heading (#248).
             argv.append("--session-links")
-            if progressive:
-                # The skeleton: phase-1 rows and the empty cells the stream
-                # fills (#241, #242). No meta refresh: a reload would restart
-                # the stream, and this page updates itself.
-                argv.append("--progressive")
-            elif self.server.refresh:
+            if self.server.refresh:
                 argv += ["--meta-refresh", str(self.server.refresh)]
             if flash_text:
                 flash_path = os.path.join(tmp, "flash.txt")
@@ -2130,15 +2523,6 @@ class Handler(BaseHTTPRequestHandler):
                         REFRESH_LINK,
                         ('<a href="%s">Refresh</a>'
                          % refresh_href).encode("utf-8"), 1)
-            if progressive:
-                # The renderer stays script-free, so a snapshot's bytes cannot
-                # change; the route that serves the skeleton adds its patcher.
-                if b"</body>" not in page:
-                    self._json(
-                        500, {"error": "live: the page has no </body>"},
-                        extra=extra)
-                    return
-                page = page.replace(b"</body>", LIVE_TAG + b"</body>", 1)
         self._send(200, page, "text/html; charset=utf-8", extra)
 
 
