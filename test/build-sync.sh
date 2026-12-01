@@ -163,6 +163,23 @@ check test "$rc" -eq 1
 check contains "$(cat "$TMP/edited.out")" 'build=artifact-edited'
 check contains "$(cat "$TMP/edited.out")" 'the change falls in: src/10-argv.sh'
 
+# A long list is the same answer (#452): the names go in on a here-string,
+# not a pipe into `grep -q`, which exits at the first match and leaves the
+# printf writing into a closed pipe -- under pipefail that failed the
+# pipeline, which reads as "the artifact did not change", and 7 of 10 runs
+# called this hand edit unchanged. The 300 names sort after the artifact, so
+# the match is the list's first line and the rest is still being written.
+long=$(printf 'z%.0s' {1..240})
+mkdir -p "$TMP/edited/zz-many"
+for i in {1..300}; do
+    : >"$TMP/edited/zz-many/$long-$i"
+done
+git -C "$TMP/edited" add zz-many
+if bash "$TMP/edited/build.sh" --edited HEAD >"$TMP/edited.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/edited.out")" 'build=artifact-edited'
+check contains "$(cat "$TMP/edited.out")" 'the change falls in: src/10-argv.sh'
+
 # the same edit is fine once a part carries it
 printf '\n# part edit\n' >>"$TMP/edited/src/10-argv.sh"
 out=$(bash "$TMP/edited/build.sh" --edited HEAD 2>&1) || true

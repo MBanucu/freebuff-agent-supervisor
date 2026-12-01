@@ -147,11 +147,15 @@ if [ "$mode" = edited ]; then
     [ -n "$base" ] || base=$(git -C "$repo" rev-parse --verify --quiet "$edited_ref^{commit}") ||
         die "unknown base: $edited_ref"
     changed=$(git -C "$repo" diff --name-only "$base" 2>/dev/null) || die "cannot diff $base"
-    if ! printf '%s\n' "$changed" | grep -qx 'spawn-freebuff-agent'; then
+    # The list goes in on a here-string, as the manual's render does (#443): a
+    # pipe lets `grep -q` exit at the first match, and under `set -o pipefail`
+    # a printf still writing fails the pipeline. That read as "the artifact did
+    # not change", and 7 of 10 runs missed a hand edit on a long diff (#452).
+    if ! grep -qx 'spawn-freebuff-agent' <<<"$changed"; then
         printf 'edited=ok artifact=unchanged\n'
         exit 0
     fi
-    if printf '%s\n' "$changed" | grep -q '^src/.*\.sh$'; then
+    if grep -q '^src/.*\.sh$' <<<"$changed"; then
         printf 'edited=ok artifact=spawn-freebuff-agent parts-changed=yes\n'
         exit 0
     fi

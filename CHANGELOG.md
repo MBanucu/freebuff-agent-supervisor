@@ -491,8 +491,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The proof is the same: a real area, run on its own through the real
   runner, printing `source=areas` and its own count of 39 checks rather
   than the suite's. The nested run is now told the artifact check this run
-  already answered, as a `--jobs` child is, so it repeats no render, and
-  the area no longer waits on one.
+  already answered, as a `--jobs` child is, so it repeats no render.
+
+- `build.sh --edited` reads the changed names on a here-string instead of a
+  pipe (#452): `printf ... | grep -q` let the reader exit at the first
+  match, and under `set -o pipefail` a printf still writing failed the
+  pipeline — which read as "the artifact did not change". 7 of 10 runs on a
+  long diff called a hand edit unchanged and passed the commit, and the same
+  tree passed on a retry. The manual's render already reads its text that
+  way (#443) and its failure was the CI log that named this issue.
 
 - `--json` escapes a pane in one pass per character class instead of one bash
   iteration per byte (#441): the loop's `${s:i:1}` is quadratic in the length,
