@@ -9,9 +9,8 @@
 # ---- the index: short, grouped by task, every command once ----------------
 index=$("$TOOL" --help 2>&1)
 check test "$(printf '%s\n' "$index" | wc -l)" -le 80
-check contains "$index" '  start'
-check contains "$index" '  stop'
-check contains "$index" '  land'
+check contains "$index" 'land stop autostop'
+check contains "$index" 'export recordings replay'
 check contains "$index" 'help all'
 # The groups are the reader's tasks, so each one is named.
 for group in launch observe review data setup; do
@@ -117,7 +116,7 @@ notes=$("$TOOL" help notes 2>&1)
 check test "$(printf '%s\n' "$notes" | sed -n '1p')" = 'Notes:'
 check test "$(printf '%s\n' "$notes" | wc -l)" -eq 112
 check contains "$notes" 'git branch -D explicitly when the PR is done.'
-check test -z "$(printf '%s\n' "$env_help" | grep -F -- 'Notes:' || true)
+check test -z "$(printf '%s\n' "$env_help" | grep -F -- 'Notes:' || true)"
 
 # `help json` points at the shapes instead of copying them, and stays a topic:
 # the manual is untouched, so `help all` keeps its bytes and line count (#408).
