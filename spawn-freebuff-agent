@@ -9023,27 +9023,36 @@ record_cast_text() {
 }
 
 record_disk_bytes() {
-    # record_disk_bytes -> the bytes every worktree's cast occupies. One cast
-    # per worktree: the gzip copy is what stop leaves, and the bare one is a
-    # session that is still live or a stop without gzip.
-    local wt file total=0 bytes
-    [ -d "$ROOT/.worktrees" ] || {
-        printf '0'
+    # record_disk_bytes -> RECORD_DISK_BYTES, the bytes every worktree's cast
+    # occupies, on stdout too. One cast per worktree: the gzip copy is what
+    # stop leaves, and the bare one is a session that is still live or a stop
+    # without gzip. The walk is the most load-sensitive part of a read — 1.1 s
+    # when quiet and 4.7 s under load on a hundred casts (#450) — so the answer
+    # is kept for the rest of the process and one `wc -c` reads every file:
+    # a fork per cast is what made it cost seconds. A caller in a loop reads
+    # RECORD_DISK_BYTES after the call instead of `$(record_disk_bytes)`, since
+    # a command substitution is a subshell and would forget the answer.
+    [ -z "${RECORD_DISK_BYTES:-}" ] || {
+        printf '%s' "$RECORD_DISK_BYTES"
         return 0
     }
+    local wt total=0 files=()
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
-        file=''
         if [ -f "$wt/$RECORD_FILE.gz" ]; then
-            file="$wt/$RECORD_FILE.gz"
+            files+=("$wt/$RECORD_FILE.gz")
         elif [ -f "$wt/$RECORD_FILE" ]; then
-            file="$wt/$RECORD_FILE"
+            files+=("$wt/$RECORD_FILE")
         fi
-        [ -n "$file" ] || continue
-        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
-        is_num "$bytes" || continue
-        total=$((total + bytes))
     done
+    if [ ${#files[@]} -gt 0 ]; then
+        # `wc -c` sums its arguments on a last `total` line, and prints the
+        # size alone for a single file; the last line's first field is the
+        # answer either way.
+        total=$(wc -c -- "${files[@]}" 2>/dev/null | awk 'END { print $1 }' || true)
+        is_num "$total" || total=0
+    fi
+    RECORD_DISK_BYTES=$total
     printf '%s' "$total"
 }
 
@@ -10869,7 +10878,7 @@ status() {
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
     local pr_state="" pr_asked=0 slug="" pr_mergeable=""
     local check_val="" check_reason=""
-    local record_name="" record_duration="" record_bytes="" cast_total=""
+    local record_name="" record_duration="" record_bytes=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -11018,9 +11027,11 @@ status() {
     record_name=$RECORD_NAME
     record_duration=$RECORD_DURATION
     record_bytes=$RECORD_BYTES
-    # The disk report: every worktree's cast, not just this one, so a phone
-    # filling up is visible before a launch fails on space (#182).
-    cast_total=$(record_disk_bytes)
+    # The project-wide disk report (#182) is not this row's: walking every
+    # worktree's cast was 4.7 s of one `status` on a hundred of them, so this
+    # read never pays it (#450). `recordings` is the one read that reports the
+    # total, in one pass. The key stays for the shape and says null, which is
+    # already the "not read" value these objects use.
     if [ "$json" = 0 ] && [ -n "$record_name" ]; then
         printf 'record=%s duration=%s bytes=%s\n' \
             "$record_name" "${record_duration:--}" "${record_bytes:--}"
@@ -11311,7 +11322,7 @@ status() {
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
-    printf '  "cast_total_bytes": %s,\n' "$(json_nullable_num "$cast_total")"
+    printf '  "cast_total_bytes": null,\n'
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
@@ -18631,7 +18642,10 @@ recordings() {
     fi
     count=$(printf '%s\n' "$rows" | grep -c . || true)
     is_num "$count" || count=0
-    total=$(record_disk_bytes)
+    # The total is read once and kept in RECORD_DISK_BYTES (#450); the call is
+    # not a command substitution, because that subshell would lose the memo.
+    record_disk_bytes >/dev/null
+    total=$RECORD_DISK_BYTES
     is_num "$total" || total=0
 
     if [ "$prune" = 1 ]; then

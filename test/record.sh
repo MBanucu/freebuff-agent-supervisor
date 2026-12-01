@@ -447,10 +447,12 @@ out=$("$TOOL" --root "$REPO" recordings test-redact)
 check contains "$out" 'name=test-redact branch='
 check contains "$out" 'events='
 check contains "$out" 'casts=1 total_bytes='
+# The project-wide total is one pass of the casts, not one fork per cast (#450).
+check test "$(sed -n 's/.*casts=1 total_bytes=\([0-9][0-9]*\).*/\1/p' <<<"$out")" -gt 0
 out=$("$TOOL" --root "$REPO" status test-redact --no-gh --json)
 check json_ok "$out"
-check contains "$out" '"cast_total_bytes": '
-check test "$(sed -n 's/.*"cast_total_bytes": \([0-9][0-9]*\).*/\1/p' <<<"$out")" -gt 0
+# The one row keeps the key and does not go looking: null is "not read" (#450).
+check contains "$out" '"cast_total_bytes": null'
 if "$TOOL" --root "$REPO" stop test-redact >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 

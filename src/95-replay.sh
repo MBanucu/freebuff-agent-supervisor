@@ -445,7 +445,10 @@ recordings() {
     fi
     count=$(printf '%s\n' "$rows" | grep -c . || true)
     is_num "$count" || count=0
-    total=$(record_disk_bytes)
+    # The total is read once and kept in RECORD_DISK_BYTES (#450); the call is
+    # not a command substitution, because that subshell would lose the memo.
+    record_disk_bytes >/dev/null
+    total=$RECORD_DISK_BYTES
     is_num "$total" || total=0
 
     if [ "$prune" = 1 ]; then

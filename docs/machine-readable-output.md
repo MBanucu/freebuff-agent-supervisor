@@ -165,9 +165,10 @@ length in seconds and its size; all three are `null` for a run launched with
 `--record=off` or a worktree that never recorded. They are the same three
 fields `stop` writes into `.agent-result`, so a reviewer finds the recording
 from either file, and the human view prints them as one `record=... duration=...
-bytes=...` line when there is one. `cast_total_bytes` is the disk every
-worktree's cast occupies together, so a phone filling up is visible from one
-`status --json`.
+bytes=...` line when there is one. `cast_total_bytes` is `null`: the key keeps
+the object's shape, and the project-wide disk — every worktree's cast together
+— is what `recordings` reports as `total_bytes`, because walking every cast
+for one row made `status` the slowest read on a full tree (#450).
 
 `recordings [NAME] --json` is one object: `recordings` is an array of
 `{name, branch, issue, start, duration, bytes, events, result, cast, record,
