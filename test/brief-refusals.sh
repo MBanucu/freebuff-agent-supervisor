@@ -197,10 +197,35 @@ check contains "$(cat "$TURN_WT/.supervisor.log")" 'sent over and over'
 check contains "$(cat "$REPO/.supervisor-briefs.jsonl")" '"refused": true'
 check test -z "$(grep -F 'pane:' "$TURN_WT/.supervisor.log" || true)"
 
+# A strike is the account's, not the worktree's (#388): the refusal lands in
+# the root ledger with the sentence that earned it, so a launch from anywhere
+# in the repository can read it.
+check test -f "$REPO/.supervisor-strike"
+check contains "$(cat "$REPO/.supervisor-strike")" 'count=1'
+check contains "$(cat "$REPO/.supervisor-strike")" 'sent over and over'
+check grep -qxF '.supervisor-strike' "$REPO/.git/info/exclude"
+check contains "$(cat "$TURN_WT/.supervisor.log")" 'strike=1 day='
+
+# One strike is a day-wide warning, not one session's bad luck: the next
+# launch is refused before a worktree is spent and before any key is typed.
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+: >"$FAKE_DIR/sent"
+if launch_brief test-refuse-gate 1018 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check contains "$(cat "$TMP/start.out")" '--force'
+check test ! -e "$REPO/.worktrees/test-refuse-gate"
+check test ! -s "$FAKE_DIR/sent"
+
 # the pane is back at the resting prompt, but the refusal survives it
 printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
 out=$("$TOOL" --root "$REPO" status --no-gh test-refuse-turn)
 check contains "$out" 'session_state=refused'
+# The day's strike is named where the hours reading is read, so the operator
+# sees the risk in the command that reports the budget.
+check contains "$out" 'strike=1'
+out=$("$TOOL" --root "$REPO" hours 2>&1 || true)
+check contains "$out" 'strike=1'
 
 # A refused brief is kept in the #48 ledger past the 20-entry window, so a
 # later retry with the same text is refused locally with nothing sent.
@@ -208,17 +233,29 @@ for i in $(seq 1 25); do
     printf '{"at": "seed2", "name": "seed2", "branch": "seed2", "hash": "seed2%s"}\n' \
         "$i" >>"$REPO/.supervisor-briefs.jsonl"
 done
-if launch_brief test-refuse-next 1010 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+# --force is the only way past the day's gate, and the launch it lets through
+# is a normal one: the ledger and the send path are unchanged behind it.
+if launch_brief test-refuse-next 1010 --force >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$(grep -c . "$REPO/.supervisor-briefs.jsonl" || true)" = 21
 : >"$FAKE_DIR/sent"
-if launch_brief test-refuse-retry 1011 --prompt 'strike me once' \
+if launch_brief test-refuse-retry 1011 --force --prompt 'strike me once' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" 'already refused'
 check contains "$(cat "$TMP/start.out")" 'never resent'
 check test ! -s "$FAKE_DIR/sent"
 check test ! -e "$REPO/.worktrees/test-refuse-retry"
+
+# A strike whose window has passed is yesterday's: the gate reads the reset the
+# refusal named, not the file's existence.
+printf 'count=1\nday=1999-01-01\nat=1999-01-01T00:00:00Z\nreset=1999-01-02T00:00:00Z\nreset_epoch=915235200\nsentence=It counts as strike 1 today.\n' \
+    >"$REPO/.supervisor-strike"
+if launch_brief test-strike-expired 1020 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'started=yes'
+check test -z "$(grep 'strike=' "$TMP/start.out" || true)"
+rm -f "$REPO/.supervisor-strike"
 
 # send never types into the overlay either
 fake_session test-refuse-send "$REFUSED_PANE"
