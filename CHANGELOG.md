@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `spawn-freebuff-agent help <Tab>` lists the help topics, so the per-command
+  sections are reachable from the shell without reading the index first
+  (#414). The topics are one `value|topic` row beside the command rows in the
+  completion table — every command word is one, plus `all`, `env` and
+  `notes` — so a command cannot ship unsuggestible, and bash, zsh and fish all
+  read the same row.
 - `--launch-gap N` spaces the launches of a wave (#401). The time of every
   proven launch is recorded in `.supervisor-launch` at the root, and `start`,
   `resume`, `reuse`, `send` and `pool assign` refuse a call that lands within
