@@ -49,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it is installed and prints `skip` when it is not, and the bash output is
   unchanged.
 
+- `export NAME --from-record [--strip]` reads the session back from the cast
+  `start --record` piped from the pane instead of the vendor's chat store,
+  which can be pruned, renamed or absent on another Freebuff build (#36). The
+  transcript drops ANSI escapes and needs no python3; `--strip` collapses the
+  TUI's redraws (a carriage return replaces its line, a repeated frame prints
+  once), while without it every frame keeps a line of its own so a tool output
+  that only quotes an escape keeps its content. The raw cast is never
+  rewritten, a cap the writer hit comes through as its `# truncated at N
+  bytes` marker, and `--strip` alone is refused.
+
 - `land NAME [--wait SECONDS] [--base REF] [--json]` lands a green PR without
   the seven hand steps: stop a live session, rebase, push, wait for the
   checks, ready a draft, squash-merge with the `(#issue) (#PR)` subject,
