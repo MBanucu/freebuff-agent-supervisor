@@ -1070,13 +1070,10 @@ sessions() {
                 [ -n "$result" ] || result=-
             fi
             task_p1=$task_row
-            # The ledger reading; a live pane upgrades it in phase 2.
+            # The ledger reading, with its age and source; a live pane
+            # upgrades it in phase 2.
             if sessions_hours "$name" '' "$now"; then
-                if [ "$HOURS_FRESH" = 1 ]; then
-                    hours=$HOURS_VALUE
-                else
-                    hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
-                fi
+                hours=$(hours_read_cell)
             else
                 hours=-
             fi
@@ -1183,12 +1180,10 @@ sessions() {
             else
                 state=-
             fi
+            # A live pane reading stands alone; the ledger fallback carries
+            # its age and the source it came from (#393).
             if sessions_hours "$name" "$pane" "$now"; then
-                if [ "$HOURS_FRESH" = 1 ]; then
-                    hours=$HOURS_VALUE
-                else
-                    hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
-                fi
+                hours=$(hours_read_cell)
             else
                 hours=-
             fi

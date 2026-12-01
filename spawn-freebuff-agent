@@ -51,9 +51,10 @@
 #     account_hours_div, account_price_slug, account_slug_same, account_price
 #     account_read, hours_over_budget, hours_remaining, account_model_values
 #     account_pool_body, account_price_hours, account_daily_json
-#     account_models, hours_read, hours_note, hours_note_account, hour_iso
-#     hour_epoch, hour_record, hour_window, hour_reuse_verdict
-#     hour_reuse_reason, warm_record, warm_marked, warm_clear, refusal_notes
+#     account_models, hours_read, hours_read_cell, hours_note
+#     hours_note_account, hour_iso, hour_epoch, hour_record, hour_window
+#     hour_reuse_verdict, hour_reuse_reason, warm_record, warm_marked
+#     warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
 #     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
@@ -750,7 +751,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       the run was launched with, absent when it chose none. hours=N/M is
       this run's reading of the account usage;
       when the pane carries none, the last ledger line is shown with its age
-      (hours=N/M age=47m), and no history at all is hours=-.
+      and the source it came from (hours=N/M age=47m source=footer), and no
+      history at all is hours=-.
       hour=active|expired|unknown is the paid hour the session bought at its
       first message, and reuse=yes|no|unknown is that window as a verdict for
       /new: yes while it is open (remaining=1234s), no with reason=expired
@@ -808,7 +810,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       the branch, the open PR, the model the run was launched with
       (`Name (free)`, `Name (2x)` or -), the wake lock recorded at start, the
       warm hold (`yes until=<hour.ends_at>` or `no`) and the last account
-      hours reading (N/M for a live read, N/M age=47m for the
+      hours reading (N/M for a live read, N/M age=47m source=footer for the
       .supervisor-hours ledger, - when there is neither).
       A worktree the watcher stopped on its idle window, with no result file
       and uncommitted work, reads `stalled` rather than `done` or `stopped`:
@@ -4022,6 +4024,23 @@ hours_read() {
         HOURS_STALE=1
     fi
     return 0
+}
+
+hours_read_cell() {
+    # hours_read_cell -> the one-line reading a caller prints, from what the
+    # last hours_read set. A figure the pane drew this run stands alone, while
+    # a ledger line carries its age and the source it was drawn from: one
+    # pane's own drawing of a refused launch is not the account's daily pool,
+    # and a bare `0/21 age=1d` reads as one (#393). Empty when hours_read found
+    # nothing.
+    [ -n "${HOURS_VALUE:-}" ] || return 0
+    if [ "${HOURS_FRESH:-0}" = 1 ]; then
+        printf '%s' "$HOURS_VALUE"
+    else
+        printf '%s age=%s' "$HOURS_VALUE" \
+            "$(hours_age_label "${HOURS_AGE:-0}")"
+        [ -z "${HOURS_SOURCE:-}" ] || printf ' source=%s' "$HOURS_SOURCE"
+    fi
 }
 
 hours_note() {
@@ -9729,18 +9748,16 @@ status() {
     fi
 
     # The hours reading is the live pane when it carries one, otherwise the
-    # ledger's last line with its age. A live read is what this run observed;
-    # a cached one is never printed without that age (#108).
+    # ledger's last line with its age and the source it came from. A live read
+    # is what this run observed; a cached one is never printed without that
+    # age, and a pane's own drawing is never printed as the account's pool
+    # (#108, #393).
     if hours_read "$session" "$pane"; then
-        if [ "$HOURS_FRESH" = 1 ]; then
-            hours="hours=$HOURS_VALUE"
-        else
-            hours="hours=$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
-            # A figure from before the window moved is named, not printed as
-            # the budget there is (#384).
-            if [ "${HOURS_STALE:-0}" = 1 ]; then
-                hours+=" stale=yes"
-            fi
+        hours="hours=$(hours_read_cell)"
+        # A figure from before the window moved is named, not printed as
+        # the budget there is (#384).
+        if [ "${HOURS_FRESH:-0}" != 1 ] && [ "${HOURS_STALE:-0}" = 1 ]; then
+            hours+=" stale=yes"
         fi
     else
         hours='hours=-'
@@ -11054,13 +11071,10 @@ sessions() {
                 [ -n "$result" ] || result=-
             fi
             task_p1=$task_row
-            # The ledger reading; a live pane upgrades it in phase 2.
+            # The ledger reading, with its age and source; a live pane
+            # upgrades it in phase 2.
             if sessions_hours "$name" '' "$now"; then
-                if [ "$HOURS_FRESH" = 1 ]; then
-                    hours=$HOURS_VALUE
-                else
-                    hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
-                fi
+                hours=$(hours_read_cell)
             else
                 hours=-
             fi
@@ -11167,12 +11181,10 @@ sessions() {
             else
                 state=-
             fi
+            # A live pane reading stands alone; the ledger fallback carries
+            # its age and the source it came from (#393).
             if sessions_hours "$name" "$pane" "$now"; then
-                if [ "$HOURS_FRESH" = 1 ]; then
-                    hours=$HOURS_VALUE
-                else
-                    hours="$HOURS_VALUE age=$(hours_age_label "$HOURS_AGE")"
-                fi
+                hours=$(hours_read_cell)
             else
                 hours=-
             fi

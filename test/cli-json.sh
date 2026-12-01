@@ -257,6 +257,8 @@ check test ! -e "$REPO/.supervisor-hours"
 out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=3/4'
 check test -z "$(printf '%s\n' "$out" | grep '^hours=.*age=' || true)"
+# A live read is not labelled with a source: only a ledger reading is (#393).
+check test -z "$(printf '%s\n' "$out" | grep '^hours=.*source=' || true)"
 check test ! -e "$REPO/.supervisor-hours"
 
 # Without a live reading the ledger's last line is shown with its age, so
@@ -266,6 +268,10 @@ printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
 fake_clear
 out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=1/2 age=47m'
+# The ledger reading names where it came from, so a pane's own drawing of a
+# refused launch is not read as the account's budget (#393).
+check test "$(printf '%s\n' "$out" | grep '^hours=')" = \
+    'hours=1/2 age=47m source=panel'
 # 47 minutes is old but not stale, so the reading is not labelled (#384).
 check test -z "$(printf '%s\n' "$out" | grep 'stale=yes' || true)"
 out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
@@ -280,7 +286,15 @@ printf 'ts=%s hours=1/2 source=panel session=fb-old\n' \
     "$(($(date +%s) - 7200))" >"$REPO/.supervisor-hours"
 out=$("$TOOL" --root "$REPO" status --no-gh test-999)
 check contains "$out" 'hours=1/2'
-check contains "$out" 'stale=yes'
+check contains "$out" 'source=panel stale=yes'
+
+# An account line in the ledger is the account's own figure and is labelled
+# with the source the ledger recorded, exactly when the read came from it.
+printf 'ts=%s hours=21/21 source=account session=-\n' \
+    "$(($(date +%s) - 120))" >"$REPO/.supervisor-hours"
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check test "$(printf '%s\n' "$out" | grep '^hours=')" = \
+    'hours=21/21 age=2m source=account'
 
 # No history at all is `-` and nulls, not `unknown` dressed as a reading.
 rm -f "$REPO/.supervisor-hours"
