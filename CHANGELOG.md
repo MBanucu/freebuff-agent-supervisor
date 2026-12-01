@@ -385,6 +385,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the last job every refresh waited on. A push to `main` and a manual run still
   check every area.
 
+- `main` takes GitHub's merge queue instead of strict required checks and a
+  hand rebase per merge, decided in
+  [`docs/adr/0003-merge-queue.md`](docs/adr/0003-merge-queue.md) (#475). A
+  queued PR is replayed onto the queue's own `gh-readonly-queue/main/pr-N`
+  branch and `deviceless` + `gui` run once against the combined tip, so eight
+  parallel PRs cost eight runs per workflow instead of the thirty-six the
+  strictly-up-to-date ruleset spent on the night of 2026-12-01. The rule is not
+  enabled by this change: the record carries the one `gh api` call, the
+  `merge_group` trigger the two required workflows still need, and the
+  `reason=queued` refusal `finish` and `land` must gain before an agent is
+  allowed near a queued branch.
+
 - The dashboard's index is decided in
   [`docs/adr/0002-dashboard-index.md`](docs/adr/0002-dashboard-index.md) (#445):
   the process that serves the page owns the file-only half of a row
