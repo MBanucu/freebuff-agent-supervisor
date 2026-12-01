@@ -136,7 +136,7 @@ that changes one of them is a bug, not a port.
 | 3 (done) | spike: `export --format json` and `recordings --json`, hybrid delegate, suite parity | PR #368 green |
 | 4 (this) | ADR and first slice filed | this page |
 | 5 ([#370](https://github.com/MBanucu/freebuff-agent-supervisor/issues/370)) | promote `export --format json`; `test/export.sh`; arm64 on Termux | export area green with `FB_TOOL`, same document, phone run |
-| next | `recordings --json`, then the Python GUI, then `status --json` and the classifier, then the lifecycle commands | each slice keeps the suite and the count |
+| next | `recordings --json`, then the Python GUI, which inherits the [dashboard index](adr/0002-dashboard-index.md), then `status --json` and the classifier, then the lifecycle commands | each slice keeps the suite and the count |
 
 The last slice flips the default, embeds the assets, removes the bash artifact
 and the Python server, and changes the install to the release binary. Until

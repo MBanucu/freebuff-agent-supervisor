@@ -57,6 +57,7 @@ starts a real agent.
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It shells out to the CLI, which stays the single source of state. |
 | `go/` | The #354 spike, **not shipped**: a throwaway `fbgo` that implements `export --format json` and `recordings --json` and execs the artifact for every other command, plus `parity-smoke.sh` and `.github/workflows/go.yml`, which runs the deviceless suite against it through `FB_TOOL`. Nothing in the artifact or the install reads this tree. The [runtime decision](runtime.md) makes it the seed of the Go migration. |
 | `docs/runtime.md` | The #355 runtime and distribution decision: one Go multicall binary, read paths first, the bash artifact as the oracle, the Termux gate, and what changes for a user and a contributor. |
+| `docs/adr/` | Numbered decision records. [`0002-dashboard-index.md`](adr/0002-dashboard-index.md) is the dashboard's index (#445): the serving process reads the file-only fields natively behind a stat-keyed cache, the measurements behind it, and why Node/TS was rejected. `0001` is [`runtime.md`](runtime.md), which keeps its name. |
 | `docs/freebuff-integration.md` | Research roadmap for MCP, hooks and completion notifications. Nothing in it is implemented. |
 | `.github/workflows/deviceless.yml` | CI job `deviceless`: stubs `freebuff` on `PATH`, runs `./spawn-freebuff-agent-test.sh`. |
 | `.github/workflows/gui.yml` | CI job `gui`: same stub, runs `./gui-test.sh`. |

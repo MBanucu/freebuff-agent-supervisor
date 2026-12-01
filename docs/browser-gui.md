@@ -84,7 +84,10 @@ sessions and not with the 86 worktrees. `sessions --json-lines --phases 1`
 runs that first group only and calls no git, `gh` or tmux; `--phases 2,3`
 reads the rest except the pane, and `--phases 2,3,4` adds it. Every phase
 emits one patch per field, and a row's patches are sent before the next row's,
-so a card fills in from the top of the table down (#443). The wire format is in
+so a card fills in from the top of the table down (#443). That phase-1 read is
+the dashboard's index: which process owns it, what it caches and what a Node or
+Go server would have cost instead is recorded in
+[ADR 0002](adr/0002-dashboard-index.md). The wire format is in
 [machine-readable output](machine-readable-output.md).
 
 The renderer over that stream is one pass per card, not one command per value
