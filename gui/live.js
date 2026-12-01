@@ -4,7 +4,7 @@
  * `sessions --json-lines --phases 1`: every slow value is an empty element
  * carrying
  * `data-field="NAME:FIELD"` inside an `<article data-name="NAME">`. This
- * script reads `GET /api/live` — the phase-2 and phase-3 patches, one JSON
+ * script reads `GET /api/live` — the phase-2, phase-3 and phase-4 patches, one JSON
  * object per line, streamed as the CLI reads them — and fills each cell the
  * moment its patch arrives, so the slow reads never hold the first paint.
  *

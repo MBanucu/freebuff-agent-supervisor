@@ -280,7 +280,7 @@ value|record|auto builtin off
 value|seal|refuse commit stash
 value|until|done
 value|fail-on|unknown
-value|phases|1 2 3
+value|phases|1 2 3 4
 # The topics `help` answers: every command word (the aliases are not sections,
 # so `help ls` stays a typo), then the three closures. test/completion.sh
 # compares this row against the command rows, so a new command cannot ship

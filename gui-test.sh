@@ -1340,7 +1340,7 @@ START_TOOL="$TOOL"
 stream_base=$SERVER_BASE
 check test -n "$SERVER_PID"
 # The skeleton is served before the stream starts, and its phase-1 read is
-# the real one (the guard only paces `--phases 2,3`), so every patch has a
+# the real one (the guard only paces `--phases 2,3,4`), so every patch has a
 # row to land on rather than a card it would have to invent.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/stream-skeleton.html" \
     -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \

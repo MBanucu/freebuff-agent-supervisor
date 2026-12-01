@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sessions --json-lines` sends a row's slow fields as that row is read (#443).
+  The table-wide phase-3 reads — the root checkout's reading and `gh pr list` —
+  ran before the first line, and a live row's state, idle time and hours were
+  read with a `capture-pane` in phase 2, before the next row started. Both now
+  happen where they are needed: the git and `gh` reads at the first row that
+  asks for them, and the pane read as its own `--phases 4`, which the default
+  phase set includes and a list that does not name it leaves out. A
+  `--phases 2,3` fill-in therefore paints every card before spending a capture
+  per live row, and `--json` is unchanged.
+
 - `help --json` is documented (#436): `docs/machine-readable-output.md` now
   describes the object it emits — `commands` in the manual's order, each
   section's `flags` with `kind`, `label`, `usage`, `default` and `doc` — and

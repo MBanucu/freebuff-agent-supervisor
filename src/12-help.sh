@@ -273,7 +273,10 @@ help_markdown() {
             # paragraph: the same shape the manual prints under the heading.
             # A continuation line is indented deeper than the six columns a
             # paragraph starts at, so the first paragraph ends the synopsis.
-            synopsis=$(printf '%s\n' "$text" | awk '/^ {6}[^ ]/ { exit } { print }')
+            # The text goes in on a here-string rather than a pipe: awk stops
+            # at that line, and under `set -o pipefail` a printf still writing
+            # into the closed pipe fails the whole render (#443).
+            synopsis=$(awk '/^ {6}[^ ]/ { exit } { print }' <<<"$text")
             if [ -n "$synopsis" ]; then
                 printf '```\n%s\n```\n\n' "$synopsis"
             fi
@@ -585,7 +588,7 @@ HELP
             ;;
         'sessions') cat <<'HELP'
   spawn-freebuff-agent sessions [--no-gh] [--json | --json-lines]
-                                [--phases 1,2,3] [--source S]
+                                [--phases 1,2,3,4] [--source S]
       One table over every fb-* session and every worktree: live state, idle
       time, attached autostop watcher, whether a worktree exists,       the result state, what that result claims (CHECK: `ok`, `no-commit`,
       `commit-not-on-branch`, `commit-is-base`, `no-own-commits` or
@@ -631,16 +634,23 @@ HELP
       a `row` per session with the fields a file read answers (name, source,
       worktree, result, checks, checks_job, slot, task, generation, ledger
       hours), then a `patch`
-      per slow field as it is read with its `phase` (2 or 3), then a `done`
+      per slow field as it is read with its `phase` (2, 3 or 4), then a `done`
       summary with the row count and the seconds. Each line is flushed as it
-      is written, so a reader paints the rows before the slow reads finish.
+      is written, so a reader paints the rows before the slow reads finish,
+      and one row is read at a time: its files, git, gh and pane are patched
+      before the next row starts, with git before gh. The table-wide git and
+      gh reads are asked at the first row that needs them, so no phase read
+      stands in front of the first patch (#443).
       --phases selects the phases: `1` is files only and calls no git, gh or
-      tmux, `2` is tmux, `3` is gh and the one git status for `stalled`; all
-      three by default. A phase can be selected alone (`--phases 1` for a
+      tmux, `2` is the tmux inventory and the local fields, `3` is git and gh
+      plus the one git status for `stalled`, and `4` is the per-row pane read
+      that answers a live row's state, idle time, hours and ledger view; all
+      four by default. A phase can be selected alone (`--phases 1` for a
       first paint, `--phases 2,3` for the fill-in), and `--phases` needs
-      --json-lines. `branch` and `model` arrive as phase-2 patches until
-      #230 and #231 make them file reads, because they are still one git call
-      and one log grep per row.
+      --json-lines. A list that does not name 4 leaves a live row's `state`,
+      `idle_seconds`, `finished` and pane `hours` to phase 4, since one
+      capture per live row is the expensive read; `--phases 4` alone reads
+      the panes and changes nothing.
       A result whose check verdict is not pass is named beside the table
       (`checks=fail name=<name> job=<job>`, or `checks=pending` with `job=-`),
       counts as not finished and is left out of `finished=`; --json adds

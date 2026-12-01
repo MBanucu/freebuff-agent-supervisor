@@ -1207,11 +1207,17 @@ which is what the GUI card renders.
 
 `sessions --json-lines` streams the inventory instead of waiting for the
 slowest field: one `{"type": "row"}` per session from the file-only fields, a
-`{"type": "patch", "phase": 2|3, "field": ...}` per field as it is read, and
-a final `{"type": "done", "sessions": N, "seconds": S}`. `--phases 1` is
-file reads only and calls no git, `gh` or tmux, so a reader can paint before
-the slow reads finish; `--phases 2` is the tmux runtime and `--phases 3` is
-`gh` plus the one `git status` behind `stalled`. The protocol is in
+`{"type": "patch", "phase": 2|3|4, "field": ...}` per field as it is read, and
+a final `{"type": "done", "sessions": N, "seconds": S}`. The patches go one
+row at a time — a row's local fields, then its git and `gh` fields, then its
+pane — so the card a reader is looking at fills in before the rest of the
+inventory is read. `--phases 1` is file reads only and calls no git, `gh` or
+tmux, so a reader can paint before the slow reads finish; `--phases 2` is the
+tmux inventory and the local fields, `--phases 3` is git and `gh` plus the one
+`git status` behind `stalled`, and `--phases 4` is the per-row pane read that
+answers a live row's state, idle time and hours (in the default set, and left
+out of a list that does not name it, because one capture per live row is the
+expensive read). The protocol is in
 [machine-readable output](docs/machine-readable-output.md).
 
 ## Static snapshot and browser GUI

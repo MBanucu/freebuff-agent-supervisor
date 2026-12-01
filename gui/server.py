@@ -20,7 +20,7 @@ Routes:
   GET  /live                   the progressive page, kept as an alias
   GET  /live.js                the patcher both progressive routes carry,
                                from gui/live.js
-  GET  /api/live               the phase-2/3 patches as a stream of ndjson
+  GET  /api/live               the phase-2/3/4 patches as a stream of ndjson
                                lines, one per field as the CLI reads it
   GET  /api/sessions           `sessions --json`, verbatim
   GET  /tty/N                  302 to a ttyd viewing `tmux attach -t fb-N`
@@ -70,9 +70,10 @@ the route a reader lands on paints from `sessions --json-lines --phases 1`
 (files only, no git, gh or tmux) through `gui --snapshot --progressive`,
 which leaves every slow value as an empty cell carrying
 `data-field="NAME:FIELD"`. The page carries one
-`<script src="/live.js"></script>`, and `GET /api/live` runs `--phases 2,3`
+`<script src="/live.js"></script>`, and `GET /api/live` runs `--phases 2,3,4`
 and writes each line to the response as it arrives, so the cells fill in
-place and nothing is collected first. Both reads are bounded by
+place and nothing is collected first, one row at a time (#443). Both reads
+are bounded by
 RENDER_TIMEOUT: they are inventory reads, not actions. A stream that overruns
 its bound is killed and ends with one `{"type": "error"}` line the script
 can show, because the headers are already sent. `GET /live` is the same page
@@ -1505,7 +1506,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, result.stdout, "application/json", extra)
 
     def _live_stream(self, extra):
-        """GET /api/live: the phase-2/3 patches, one JSON line at a time.
+        """GET /api/live: the phase-2/3/4 patches, one JSON line at a time.
 
         `/live` paints the rows from the file-only read, so this is the
         fill-in: every patch names the row it belongs to, and a patch for a
@@ -1514,7 +1515,7 @@ class Handler(BaseHTTPRequestHandler):
         RENDER_TIMEOUT, the one on an inventory read (#237), not the action
         cap: this read is `sessions` over every worktree too.
         """
-        self._stream(["sessions", "--json-lines", "--phases", "2,3",
+        self._stream(["sessions", "--json-lines", "--phases", "2,3,4",
                       "--source", self.server.source], extra)
 
     def _stream(self, argv, extra, timeout=None):

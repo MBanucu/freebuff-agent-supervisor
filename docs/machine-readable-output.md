@@ -322,15 +322,20 @@ written:
 {"type": "patch", "name": "test-999", "phase": 2, "field": "model", "value": {"name": "DeepSeek V4.1 Flash Fast", "hours": "free"}}
 {"type": "patch", "name": "test-999", "phase": 3, "field": "pr", "value": null}
 {"type": "patch", "name": "test-999", "phase": 3, "field": "pr_mergeable", "value": null}
+{"type": "patch", "name": "test-999", "phase": 4, "field": "state", "value": "idle"}
 {"type": "done", "sessions": 1, "seconds": 12, "root": "clean", "root_behind": null}
 ```
 
 A `row` carries the fields a file read answers: `name`, `source`, `worktree`,
 `result`, `slot`, `task`, `generation` and the `.supervisor-hours` reading as
 `hours`. A `patch` carries one field and its final value, and every patch for a
-row comes after that row's line. A later patch for the same field wins: `task`
-and `hours` are patched by phase 2 when the branch or a live pane answers
-better than the file-only read did. `done` counts the rows and says how many
+row comes after that row's line. The patches are emitted one row at a time:
+all of a row's patches come before the next row's, and within a row they are
+phase 2, then phase 3, then phase 4, so the card a reader is looking at fills
+in without waiting for the rest of the inventory (#443). A later patch for the
+same field wins: `task` is patched by phase 2 when the branch answers it,
+`hours` by phase 4 when a live pane answers better than the ledger did, and a
+merged row's `state` by phase 3, which the pane cannot overrule. `done` counts the rows and says how many
 seconds the run took, and carries the table-wide `root` reading (the root
 checkout's `clean`/`dirty`/`behind` and `root_behind`, #402) in the phases that
 answer it — `null` when phase 3 did not run. The phases together carry every field `--json` carries,
@@ -340,21 +345,33 @@ with the same value; it is the same read, not a second source.
 
 - `1` — `.worktrees/*`, `.agent-result`, the slot record and the hours ledger.
   **No git, gh or tmux**, so this is the contract the suite pins.
-- `2` — the tmux runtime: `state`, `idle_seconds`, `finished` and `warm`, the
-  pane hours reading, and the per-row `branch` and `model` reads until #230
-  and #231 turn them into one file read and one awk pass.
-- `3` — `gh pr list` once for every branch, which also carries each PR's
-  state and merge state (`pr`, `pr_state` and `pr_mergeable`), the merged
-  row's `state`, `result`,
-  `result_check`, `idle_seconds` and `finished` patches, the account answer
-  behind the `hour` window, and the one `git status` that turns a stopped row
-  into `stalled`.
+- `2` — the tmux inventory (one `list-sessions`) and the local fields:
+  `branch`, `model`, `watcher`, `wake_lock`, `warm`, a stopped row's `state`
+  and the ledger `hours` reading. No capture, no git and no gh.
+- `3` — git first, then gh, for the row being read: the done check's one git
+  pass, the root checkout's reading, the one `git status` that turns a stopped
+  row into `stalled`, then `gh pr list` once for every branch, which also
+  carries each PR's state and merge state (`pr`, `pr_state` and
+  `pr_mergeable`), the merged row's `state`, `result`, `result_check`,
+  `idle_seconds` and `finished` patches, and the account answer behind the
+  `hour` window.
+- `4` — the pane read of a live row: `state`, `idle_seconds`, `finished`, the
+  pane `hours` reading and the row's transition-ledger patches. One capture
+  per live row is the expensive read, so it is last in the row and a list
+  that does not name it leaves it out.
+
+The table-wide phase-3 reads — the root checkout and `gh pr list` — are asked
+at the first row that needs them, not before the stream starts, so no phase
+read stands in front of the first patch (#443).
 
 A phase can be selected alone: `--phases 1` for the first paint and
-`--phases 2,3` for the fill-in. `--phases 3` alone cannot count the live
-sessions, so it reports the local hour window and no account answer; `2,3`
-together do. `--json` and `--json-lines` are exclusive, and `--json` is
-unchanged.
+`--phases 2,3` for the fill-in without a pane capture; `--phases 2,3,4` is
+the same fill-in with a live row's state. A list without 4 leaves a live
+row's `state`, `idle_seconds`, `finished` and pane `hours` to phase 4, and `4`
+on its own reads only the panes. `--phases 3` alone cannot count the live sessions, so it reports the
+local hour window and no account answer; `2,3` together do. `--json` and
+`--json-lines` are exclusive, and `--json` is unchanged: it runs every phase,
+so each row carries the value the four phases patch.
 
 ## `help --json`: the flag spec as data
 
