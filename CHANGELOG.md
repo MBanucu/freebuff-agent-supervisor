@@ -430,6 +430,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `start` adopts the worktree a failed launch left behind (#434): a launch
+  that dies before the client starts keeps its worktree and branch, and both
+  commands then refused it — `start` because the worktree existed, `resume`
+  because a clean tree with no commit of its own has nothing to finish — so
+  the name stayed unusable until someone removed the worktree by hand. A
+  worktree on the requested branch with a clean tree, no commit of its own, no
+  `.supervisor-hour` record, no `.agent-result`, no warm marker and no live
+  `fb-*` session is adopted by the same `--name` and `--branch`, since nothing
+  ever ran in it; anything else still refuses, naming `resume`. The
+  stale-tmux refusal, the failure that produces that state, now says the kept
+  worktree is adopted by the retry instead of only saying it is kept.
+
 - `rebase` never asks for an editor (#431): the environment has no `$EDITOR`,
   so a hand `git rebase --continue` stopped at `nano` with `there was a problem
   with the editor` even though the conflict was resolved, and left the replay

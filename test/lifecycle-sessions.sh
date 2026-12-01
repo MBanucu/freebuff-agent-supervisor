@@ -638,6 +638,96 @@ git -C "$REPO" worktree remove --force "$REPO/.worktrees/reuse-holder" \
     >/dev/null 2>&1 || true
 git -C "$REPO" branch -D test/reused >/dev/null 2>&1 || true
 
+# ---- the worktree a failed launch left behind is adopted (#434) ----
+
+# A launch that dies before the client starts keeps its worktree and branch,
+# and the name then used to be unusable: start refused the existing worktree
+# and resume refused a clean tree with no commit of its own. Neither is true of
+# a worktree nothing ever ran in, so start adopts it on the same name and
+# branch. leftover NAME BRANCH ISSUE leaves exactly the state that failure
+# leaves: created, clean, no commit, no record of a run.
+# The adopted launch reaches the send, so the fake tools answer it.
+PATH="$TMP/bin:$PATH"
+export PATH
+
+leftover() {
+    "$TOOL" --root "$REPO" start --issue "$3" --name "$1" --branch "$2" \
+        --title T --url U --no-start >/dev/null
+}
+
+leftover test-adopt test/adopt 1009
+check test -z "$(git -C "$REPO/.worktrees/test-adopt" status --short)"
+check test ! -e "$REPO/.worktrees/test-adopt/.supervisor-hour"
+# the plan says what the real start will do with it
+if "$TOOL" --root "$REPO" start --issue 1009 --name test-adopt \
+    --branch test/adopt --title T --url U --dry-run >"$TMP/adopt.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/adopt.out")" 'adopt=yes reason=no-record'
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+: >"$FAKE_DIR/ready"
+if "$TOOL" --root "$REPO" start --issue 1009 --name test-adopt \
+    --branch test/adopt --title T --url U >"$TMP/adopt.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/adopt.out")" "adopted=$REPO/.worktrees/test-adopt"
+check test -z "$(grep -F 'created=' "$TMP/adopt.out" || true)"
+check contains "$(cat "$TMP/adopt.out")" 'started=yes'
+check contains "$(cat "$TMP/adopt.out")" 'sent=yes'
+check test "$(git -C "$REPO/.worktrees/test-adopt" branch --show-current)" = test/adopt
+check grep -qF -- "$REPO/.worktrees/test-adopt" "$FAKE_DIR/launch"
+check test -f "$REPO/.worktrees/test-adopt/.supervisor-hour"
+
+# A worktree a run did touch still refuses and names resume: a result, a dirty
+# tree, a commit of its own, a paid-hour record or a live session each mean
+# there is something to finish rather than something to reuse.
+leftover test-held-result test/held-result 1010
+printf 'state=done\npr=none\n' >"$REPO/.worktrees/test-held-result/.agent-result"
+if "$TOOL" --root "$REPO" start --issue 1010 --name test-held-result \
+    --branch test/held-result --title T --url U >"$TMP/held.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/held.out")" 'worktree already exists'
+check contains "$(cat "$TMP/held.out")" 'resume test-held-result'
+
+leftover test-held-dirty test/held-dirty 1011
+printf 'work in progress\n' >"$REPO/.worktrees/test-held-dirty/wip.txt"
+if "$TOOL" --root "$REPO" start --issue 1011 --name test-held-dirty \
+    --branch test/held-dirty --title T --url U >"$TMP/held.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/held.out")" 'worktree already exists'
+check contains "$(cat "$TMP/held.out")" 'resume test-held-dirty'
+
+leftover test-held-commit test/held-commit 1012
+printf 'committed work\n' >"$REPO/.worktrees/test-held-commit/work.txt"
+git -C "$REPO/.worktrees/test-held-commit" add work.txt
+git -C "$REPO/.worktrees/test-held-commit" commit -qm 'test: committed work'
+if "$TOOL" --root "$REPO" start --issue 1012 --name test-held-commit \
+    --branch test/held-commit --title T --url U >"$TMP/held.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/held.out")" 'worktree already exists'
+check contains "$(cat "$TMP/held.out")" 'resume test-held-commit'
+
+leftover test-held-hour test/held-hour 1013
+printf 'started_epoch=1\nends_epoch=2\n' >"$REPO/.worktrees/test-held-hour/.supervisor-hour"
+if "$TOOL" --root "$REPO" start --issue 1013 --name test-held-hour \
+    --branch test/held-hour --title T --url U >"$TMP/held.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/held.out")" 'worktree already exists'
+check contains "$(cat "$TMP/held.out")" 'resume test-held-hour'
+
+leftover test-held-live test/held-live 1014
+fake_session test-held-live "$IDLE_PANE"
+: >"$FAKE_DIR/sent"
+if "$TOOL" --root "$REPO" start --issue 1014 --name test-held-live \
+    --branch test/held-live --title T --url U >"$TMP/held.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/held.out")" 'worktree already exists'
+check contains "$(cat "$TMP/held.out")" 'resume test-held-live'
+check test ! -s "$FAKE_DIR/sent"
+
+# The next block expects no live session and no readiness opt-in.
+fake_clear
+rm -f "$FAKE_DIR/ready"
+
 # a launch that never takes input is stopped; the worktree is kept
 if "$TOOL" --root "$REPO" start --issue 1001 --name test-dead \
     --branch test/dead --title T --url U >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
@@ -840,8 +930,12 @@ check test "$rc" -ne 0
 check contains "$(cat "$TMP/stale.out")" 'reason=stale-tmux'
 check contains "$(cat "$TMP/stale.out")" 'tmux kill-server'
 check contains "$(cat "$TMP/stale.out")" '--restart-tmux'
+# The refusal names the recovery for the name it keeps (#434): this is the
+# failure that strands a worktree, and a retry on the same name adopts it.
+check contains "$(cat "$TMP/stale.out")" '--name test-stale'
+check contains "$(cat "$TMP/stale.out")" 'adopts it'
 # The probe ran, the launch never did and nothing was typed: the worktree is
-# kept for the resume after the restart.
+# kept for the adoption or the resume after the restart.
 check test -s "$FAKE_DIR/probe_session"
 check test -z "$(cat "$FAKE_DIR/launch")"
 check test ! -s "$FAKE_DIR/sent"
