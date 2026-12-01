@@ -133,3 +133,32 @@ git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com commit -qa
 printf '\n# build edit\n' >>"$TMP/edited/build.sh"
 out=$(bash "$TMP/edited/build.sh" --edited HEAD 2>&1) || true
 check contains "$out" 'edited=ok artifact=unchanged'
+
+# A checkout behind its own origin builds an artifact that lacks the commits it
+# has not pulled (#402). The check warns and names both commits, but does not
+# fail: CI checks out a fresh tree, and a local checkout may be behind on
+# purpose. Nothing here fetches either.
+mkdir -p "$TMP/behind/src" "$TMP/behind/docs"
+cp "$ROOT/build.sh" "$TMP/behind/build.sh"
+cp "$ROOT/spawn-freebuff-agent" "$TMP/behind/spawn-freebuff-agent"
+cp "$ROOT/src/"*.sh "$TMP/behind/src/"
+cp -R "$ROOT/scripts" "$TMP/behind/scripts"
+cp "$ROOT/docs/development.md" "$TMP/behind/docs/"
+git init -q "$TMP/behind"
+git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com add -A
+git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com commit -qm init
+git clone -q "$TMP/behind" "$TMP/behind-remote"
+git -C "$TMP/behind-remote" -c user.name=test -c user.email=test@example.com \
+    commit -q --allow-empty -m 'test: ahead one'
+git -C "$TMP/behind-remote" -c user.name=test -c user.email=test@example.com \
+    commit -q --allow-empty -m 'test: ahead two'
+git -C "$TMP/behind" remote add origin "$TMP/behind-remote"
+if bash "$TMP/behind/build.sh" --check >"$TMP/behind.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/behind.out")" 'build=ok'
+check test -z "$(grep -F 'build=warn' "$TMP/behind.out" || true)"
+git -C "$TMP/behind" fetch -q origin
+if bash "$TMP/behind/build.sh" --check >"$TMP/behind.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/behind.out")" 'build=warn behind n=2'
+check contains "$(cat "$TMP/behind.out")" 'build=ok'

@@ -678,6 +678,10 @@ approval chrome are in
 
 ```
 state=done                  # from .agent-result
+root=dirty paths=src/x      # the root checkout itself: absent when it is
+                            # clean and level, `behind n=4` when it is behind
+                            # its own origin/<branch> (#402), plus
+                            # `dirty paths=...` when it has uncommitted paths
 result_check=ok             # a done is checked against its own branch: ok,
                             # no-commit, commit-not-on-branch or
                             # commit-is-base, plus reason= when not ok (#310)
@@ -1090,7 +1094,10 @@ orphans.
 the same way `status` does. The last line counts what was listed —
 `sessions=`, `running=`, `worktrees=`, `orphans=`, `finished=` (the live
 sessions whose run is already over) and `warm=` (the live finished sessions
-whose slot is deliberately kept). The two counts describe different things:
+whose slot is deliberately kept). When the root checkout is behind its own
+`origin/<branch>` it is named once beside those counts, `root=behind n=4`,
+because the artifact built from it lacks the merges it has not pulled (#402);
+a checkout level with its ref prints no `root=` line at all. The two counts describe different things:
 a warm session is still finished. Freebuff counts live TUIs against its
 concurrent-session limit, not runs, so a `done` session still holds a slot
 until `gc` stops it. A `start` refused by that overlay names them

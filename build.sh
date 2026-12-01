@@ -69,10 +69,38 @@ Build the one shipped file from src/.
 
   ./build.sh              rewrite the generated regions and the artifact
   ./build.sh --check      compare it with src/ and fail on a difference
+                          (warns when this checkout is behind its origin)
   ./build.sh --edited REF fail when the artifact changed against REF but no
                           src/ part did, naming the part the edit belongs in
   ./build.sh --out FILE   write the build to FILE instead
 USAGE
+}
+
+# A checkout that is behind its own origin builds an artifact that lacks the
+# commits it has not pulled (#402): `./spawn-freebuff-agent` then runs code no
+# one merged, and nothing said so. This is a warning rather than a failure:
+# CI checks out a fresh tree, and a local checkout may be behind on purpose.
+# Nothing here fetches, so the answer is only as fresh as the last fetch.
+warn_behind() {
+    local repo branch head up counts ahead behind
+    repo=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || return 0
+    branch=$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    case "$branch" in
+        ''|HEAD) branch=main ;;
+    esac
+    head=$(git -C "$repo" rev-parse --verify --quiet HEAD 2>/dev/null) || return 0
+    up=$(git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null) || return 0
+    [ "$head" != "$up" ] || return 0
+    counts=$(git -C "$repo" rev-list --left-right --count "$head...$up" 2>/dev/null) || return 0
+    ahead=$(printf '%s' "$counts" | cut -f1)
+    behind=$(printf '%s' "$counts" | cut -f2)
+    case "$ahead$behind" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    [ "$ahead" -eq 0 ] && [ "$behind" -gt 0 ] || return 0
+    printf 'build=warn behind n=%s checkout=%s origin/%s=%s\n' \
+        "$behind" "${head:0:7}" "$branch" "${up:0:7}" >&2
+    return 0
 }
 
 mode=build
@@ -218,6 +246,7 @@ done
 bash -n "$tmp" || die 'the concatenated parts do not parse'
 
 if [ "$mode" = check ]; then
+    warn_behind
     # A stale region is reported on its own: a hand-built artifact could match
     # the stale source, and the next build would rewrite the source, so the
     # regions are judged apart from the artifact.
