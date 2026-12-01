@@ -240,6 +240,18 @@ check contains "$out" '\"'
 check contains "$out" '\u0001'
 check test "$(printf '%s' "$out" | grep -c $'\t')" = 0
 
+# The escaper replaces a whole character class in one pass instead of looping
+# per byte (#441), so the bytes it is load-bearing for are the contract: a
+# quote, a backslash, a tab, a newline, a CR, a backspace, a form feed, a
+# control byte, DEL and a multibyte glyph all escape exactly as they always
+# did.
+printf 'q" b\\ t\t n\n r\r bs\b ff\f c\001 d\177 g é漢\n' >"$FAKE_DIR/pane"
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
+check json_ok "$out"
+check test "$(printf '%s\n' "$out" |
+    grep -cF '"pane": "q\" b\\ t\t n\n r\r bs\b ff\f c\u0001 d\u007f g é漢"')" = 1
+check test "$(printf '%s' "$out" | grep -c $'\001')" = 0
+
 rm -f "$WT/.agent-result"
 fake_clear
 
