@@ -439,6 +439,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   phone's CPU on the pair again "for the commit". The pair stays the local
   fallback for when CI cannot answer, and the resume prompt and
   `--help` say the same (#287).
+- `status` no longer walks every worktree's cast for the project-wide total
+  (#450). One row paid for every cast on the tree — 1.1 s when the machine was
+  quiet and 4.7 s under load, on a hundred casts — so `status --json` keeps
+  `cast_total_bytes` and reports `null` (the "not read" value these objects
+  already use). `recordings` still reports the disk as `casts=<n>
+  total_bytes=<n>` and in `--json`, read in one `wc -c` pass instead of a fork
+  per cast, and `record_disk_bytes` keeps its answer for the rest of the
+  process.
 
 ### Fixed
 

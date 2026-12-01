@@ -598,27 +598,36 @@ record_cast_text() {
 }
 
 record_disk_bytes() {
-    # record_disk_bytes -> the bytes every worktree's cast occupies. One cast
-    # per worktree: the gzip copy is what stop leaves, and the bare one is a
-    # session that is still live or a stop without gzip.
-    local wt file total=0 bytes
-    [ -d "$ROOT/.worktrees" ] || {
-        printf '0'
+    # record_disk_bytes -> RECORD_DISK_BYTES, the bytes every worktree's cast
+    # occupies, on stdout too. One cast per worktree: the gzip copy is what
+    # stop leaves, and the bare one is a session that is still live or a stop
+    # without gzip. The walk is the most load-sensitive part of a read — 1.1 s
+    # when quiet and 4.7 s under load on a hundred casts (#450) — so the answer
+    # is kept for the rest of the process and one `wc -c` reads every file:
+    # a fork per cast is what made it cost seconds. A caller in a loop reads
+    # RECORD_DISK_BYTES after the call instead of `$(record_disk_bytes)`, since
+    # a command substitution is a subshell and would forget the answer.
+    [ -z "${RECORD_DISK_BYTES:-}" ] || {
+        printf '%s' "$RECORD_DISK_BYTES"
         return 0
     }
+    local wt total=0 files=()
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
-        file=''
         if [ -f "$wt/$RECORD_FILE.gz" ]; then
-            file="$wt/$RECORD_FILE.gz"
+            files+=("$wt/$RECORD_FILE.gz")
         elif [ -f "$wt/$RECORD_FILE" ]; then
-            file="$wt/$RECORD_FILE"
+            files+=("$wt/$RECORD_FILE")
         fi
-        [ -n "$file" ] || continue
-        bytes=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
-        is_num "$bytes" || continue
-        total=$((total + bytes))
     done
+    if [ ${#files[@]} -gt 0 ]; then
+        # `wc -c` sums its arguments on a last `total` line, and prints the
+        # size alone for a single file; the last line's first field is the
+        # answer either way.
+        total=$(wc -c -- "${files[@]}" 2>/dev/null | awk 'END { print $1 }' || true)
+        is_num "$total" || total=0
+    fi
+    RECORD_DISK_BYTES=$total
     printf '%s' "$total"
 }
 

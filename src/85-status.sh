@@ -189,7 +189,7 @@ status() {
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
     local pr_state="" pr_asked=0 slug="" pr_mergeable=""
     local check_val="" check_reason=""
-    local record_name="" record_duration="" record_bytes="" cast_total=""
+    local record_name="" record_duration="" record_bytes=""
     local evidence="" ev_rule="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -338,9 +338,11 @@ status() {
     record_name=$RECORD_NAME
     record_duration=$RECORD_DURATION
     record_bytes=$RECORD_BYTES
-    # The disk report: every worktree's cast, not just this one, so a phone
-    # filling up is visible before a launch fails on space (#182).
-    cast_total=$(record_disk_bytes)
+    # The project-wide disk report (#182) is not this row's: walking every
+    # worktree's cast was 4.7 s of one `status` on a hundred of them, so this
+    # read never pays it (#450). `recordings` is the one read that reports the
+    # total, in one pass. The key stays for the shape and says null, which is
+    # already the "not read" value these objects use.
     if [ "$json" = 0 ] && [ -n "$record_name" ]; then
         printf 'record=%s duration=%s bytes=%s\n' \
             "$record_name" "${record_duration:--}" "${record_bytes:--}"
@@ -631,7 +633,7 @@ status() {
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
-    printf '  "cast_total_bytes": %s,\n' "$(json_nullable_num "$cast_total")"
+    printf '  "cast_total_bytes": null,\n'
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"
     printf '  "session_state": %s,\n' "$(json_str "$sstate")"
