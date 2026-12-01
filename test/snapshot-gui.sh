@@ -198,11 +198,15 @@ prog_card=$(printf '%s\n' "$PROG" | card_of test-999)
 check test -n "$prog_card"
 check contains "$prog_card" '<article class="card state-failed" data-name="test-999">'
 # one cell per slow field on every card, and every cell is empty
-for field in state idle phrase watcher branch model model_hours pr; do
+for field in state idle phrase watcher branch model model_hours pr pr_mergeable; do
     check test "$(printf '%s' "$prog_card" | grep -cF "data-field=\"test-999:$field\"")" = 1
 done
 check test "$(printf '%s' "$prog_card" |
-    grep -oE 'data-field="test-999:[a-z_]+"></' | wc -l)" = 8
+    grep -oE 'data-field="test-999:[a-z_]+"></' | wc -l)" = 9
+# The merge state is a tag beside the PR cell, not a row of its own: the
+# patch fills the cell next to the URL link.js writes (#428).
+check contains "$prog_card" \
+    '<dd><span data-field="test-999:pr"></span> <span class="tag" data-field="test-999:pr_mergeable"></span></dd>'
 # the phase-1 values are written as on the full page, and escaped there too
 check contains "$prog_card" '<dt>worktree</dt><dd>yes</dd>'
 check contains "$prog_card" '<dt>result</dt><dd>blocked</dd>'
@@ -227,6 +231,30 @@ check test "$(printf '%s' "$FULL" | grep -c 'data-name\|data-field')" = 0
 check test "$(printf '%s' "$PROG" | grep -c '<script')" = 0
 check test "$(printf '%s' "$PROG" | grep -c 'script-src')" = 0
 check contains "$PROG" "default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'"
+
+# ---- a conflicting PR on the card (#428) ----
+# #406 reads GitHub's merge state in the `gh pr list` the row already pays
+# for, but the card had no cell for it: a PR GitHub cannot build looked like
+# one still waiting on checks that will never be created. The tag says so
+# beside the PR, and an UNKNOWN merge state (GitHub still computing) is not a
+# conflict and leaves the row as it was.
+printf 'test/two\t18\thttps://example.test/pr/18\tOPEN\tfeat: live work\tCONFLICTING\tDIRTY\ntest/999\t19\thttps://example.test/pr/19\tOPEN\tfeat: done work\tUNKNOWN\tUNKNOWN\n' \
+    >"$FAKE_GH_PR_LIST"
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/conflict.html" >/dev/null
+CONFLICT=$(cat "$TMP/conflict.html")
+conflict_card=$(printf '%s\n' "$CONFLICT" | card_of test-two)
+check test -n "$conflict_card"
+check contains "$conflict_card" \
+    'https://example.test/pr/18</a> <span class="tag">conflicting</span>'
+unknown_card=$(printf '%s\n' "$CONFLICT" | card_of test-999)
+check test -n "$unknown_card"
+check contains "$unknown_card" '<a href="https://example.test/pr/19">'
+check test -z "$(printf '%s' "$unknown_card" | grep 'conflicting' || true)"
+# `--no-gh` reads no merge state, so it writes no tag either: the card names
+# only what was read, as `status` does.
+: >"$FAKE_GH_PR_LIST"
+"$TOOL" --root "$REPO" gui --snapshot "$TMP/no-gh.html" --no-gh >/dev/null
+check test "$(grep -c 'conflicting' "$TMP/no-gh.html" || true)" = 0
 # an empty root renders the same sentence from a done-only stream
 "$TOOL" --root "$TMP/empty-gui" gui --snapshot "$TMP/empty-prog.html" \
     --no-gh --progressive >/dev/null

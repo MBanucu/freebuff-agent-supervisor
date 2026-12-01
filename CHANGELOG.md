@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The browser GUI names a conflicting PR on its card (#428). `sessions` has
+  carried `pr_mergeable` since #406, but the dashboard had no cell for it, so
+  a card whose PR GitHub cannot build looked exactly like one waiting for CI.
+  The card now carries a `conflicting` tag beside the PR — written on the
+  static page and as the `pr_mergeable` cell in the progressive skeleton, which
+  `gui/live.js` fills from the patch the stream already sent.
+
 - `start --wait-slot` names the sessions that hold the slots (#423). The count
   alone said how many were in the way and never which, so a wave that waited
   out the whole timeout had nothing to act on; the first `waiting-for-slot=`

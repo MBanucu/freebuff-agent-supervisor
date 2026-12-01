@@ -7,7 +7,11 @@
 the session can still take a turn), watcher, worktree, result, branch, the
 model it was launched with and its cost class (`free`, `2x`, ...), PR, and
 — for a session with a worktree — the
-commit and the result file's `tests` line. A done session is green, a working
+commit and the result file's `tests` line. A PR GitHub cannot merge carries a
+`conflicting` tag beside its PR link — the same `pr_mergeable=conflicting`
+`status` prints (#406, #428) — so a card that needs a rebase does not look
+like one waiting for checks that will never be created. A PR whose merge
+state GitHub is still computing, or a read without `gh`, prints no tag. A done session is green, a working
 one amber, a failed or refused one red, and a session with no worktree carries
 a `no worktree` tag. A `done` whose result check failed — it named no commit
 of its own branch, or only the branch point (#310) — is amber with a dashed
@@ -66,7 +70,7 @@ the local runtime, and phase 3 is the network plus the one expensive git call.
 | `branch` | 2 | `.git/worktrees/<dir>/HEAD`, in the table's one pass (#230) | 86 heads = 2.5 s total |
 | `model`, `watcher`, `wake_lock` | 2 | the launch log and the marker files, in that same pass | a few greps per row |
 | `state`, `idle_seconds`, `finished`, `warm` | 2 | `tmux list-sessions`, one `capture-pane` per **live** row | has-session 1.4 s, pane per live row |
-| `pr` | 3 | one `gh pr list` for every branch | ~1 s, network |
+| `pr`, `pr_mergeable` | 3 | one `gh pr list` for every branch | ~1 s, network |
 | `hour` window, account hours | 3 | the account API | network |
 | `stalled` | 3 | one `git status --short` per idle stop | 0.94 s each |
 
@@ -96,7 +100,7 @@ the page is byte for byte the one above, and no snapshot ever carries a
 | `watcher` | `watcher` | 2 | the autostop marker's pid |
 | `branch` | `branch` | 2 | the worktree's gitdir `HEAD` |
 | `model` and its cost-class tag | `model`, `model_hours` | 2 | the launch record |
-| `pr` | `pr` | 3 | one `gh pr list` |
+| `pr` and its merge-state tag | `pr`, `pr_mergeable` | 3 | one `gh pr list` |
 
 `warm`, `wake_lock` and the account `hours` are phase-2/3 patches that today's
 card draws no row for, so the skeleton has no cell for them and a patch for one
@@ -186,8 +190,10 @@ phase-1 values stay on screen and no painted card is blanked.
 `GET /live.js` serves `gui/live.js`, the patcher next to `gui/server.py`, as
 `text/javascript` with `no-store`. It holds no state and fetches nothing but
 `/api/live`: a patch fills the cell it names, `state` moves the badge text and
-the card's colour together (the same mapping as `state_class` in the CLI), and
-`pr` becomes a link when its value is one. A file that cannot be read is a
+the card's colour together (the same mapping as `state_class` in the CLI),
+`pr` becomes a link when its value is one, and `pr_mergeable` fills the tag
+beside it — `conflicting` for a PR GitHub cannot build, `-` when the answer is
+empty, as the other optional fields show it. A file that cannot be read is a
 `500` naming the path, not an empty `200`, because a page whose script did not
 load would stay a skeleton with a clean console.
 

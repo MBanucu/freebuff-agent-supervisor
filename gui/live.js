@@ -122,6 +122,11 @@
         case "pr":
             setPr(name, value);
             break;
+        // The merge state beside the PR, so a conflicting PR is not a card
+        // that looks like it is waiting for CI (#428). Empty is `-`.
+        case "pr_mergeable":
+            setText(name, "pr_mergeable", value);
+            break;
         case "branch":
         case "phrase":
         case "watcher":
