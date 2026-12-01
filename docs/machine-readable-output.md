@@ -354,3 +354,47 @@ A phase can be selected alone: `--phases 1` for the first paint and
 sessions, so it reports the local hour window and no account answer; `2,3`
 together do. `--json` and `--json-lines` are exclusive, and `--json` is
 unchanged.
+
+## `help --json`: the flag spec as data
+
+`help --json` emits the one table that `help COMMAND`, `completion
+bash|zsh|fish` and the generated `docs/cli.md` all render (#409), so a GUI or a
+script reads the rows the terminal prints instead of parsing the manual.
+
+```json
+{
+  "commands": [
+    {
+      "command": "start",
+      "name": "start",
+      "flags": [
+        {
+          "flag": "--name",
+          "kind": "default",
+          "label": "NAME",
+          "default": "issue-N",
+          "usage": "--name NAME",
+          "doc": "worktree/session name (default: issue-N)"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`commands` is in the manual's order, one entry per section, so `command` is the
+word completion answers for (`gui serve`, `pool assign`) while `name` is the
+section it is printed under — a group form and its heading share a `name`.
+`flags` is that section's own rows in printing order, with the shared `--help`
+row last.
+
+Every field is a string. `kind` is the completion kind, `label` is the word the
+manual prints in the option column, and `usage` is that column rendered
+(`--name NAME`) — print or compare `usage` and carry `label` separately. The
+two differ where completion wants one thing and a reader another: `--claims` is
+a `file` so Tab offers paths, and its label is `PATHS`. A switch has an empty
+`kind` and an empty `label`, and a flag with no default says `-` rather than
+`null`, so a reader never has to tell null from absent (#430).
+
+A line of the manual is `usage`, two spaces, `doc`, so neither is a second copy
+of the prose.
