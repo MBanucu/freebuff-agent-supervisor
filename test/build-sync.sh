@@ -67,7 +67,7 @@ cp "$ROOT/build.sh" "$TMP/stale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/stale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/stale/src/"
 cp -R "$ROOT/scripts" "$TMP/stale/scripts"
-cp "$ROOT/docs/development.md" "$TMP/stale/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/stale/docs/"
 printf '\n# stale marker\n' >>"$TMP/stale/src/99-dispatch.sh"
 if bash "$TMP/stale/build.sh" --check >"$TMP/stale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -82,7 +82,7 @@ cp "$ROOT/build.sh" "$TMP/mapstale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/mapstale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/mapstale/src/"
 cp "$ROOT/scripts/map.sh" "$TMP/mapstale/scripts/"
-cp "$ROOT/docs/development.md" "$TMP/mapstale/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/mapstale/docs/"
 printf '\nmap_new_function() {\n    :\n}\n' >>"$TMP/mapstale/src/50-refusal.sh"
 if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -115,7 +115,7 @@ check test "$(printf '%s\n' "$cli_docs" | grep -c '^| --- | --- | --- |$')" -gt 
 
 # A spec edit without a rebuild is a stale reference, and one rebuild writes it
 # and the check passes again.
-mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs" "$TMP/clistale/scripts"
+mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs"
 cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/clistale/"
 cp "$ROOT/src/"*.sh "$TMP/clistale/src/"
 cp -R "$ROOT/scripts" "$TMP/clistale/scripts"
@@ -145,7 +145,7 @@ cp "$ROOT/build.sh" "$TMP/edited/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/edited/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/edited/src/"
 cp -R "$ROOT/scripts" "$TMP/edited/scripts"
-cp "$ROOT/docs/development.md" "$TMP/edited/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/edited/docs/"
 git init -q "$TMP/edited"
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com commit -qm init
@@ -184,7 +184,7 @@ cp "$ROOT/build.sh" "$TMP/behind/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/behind/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/behind/src/"
 cp -R "$ROOT/scripts" "$TMP/behind/scripts"
-cp "$ROOT/docs/development.md" "$TMP/behind/docs/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$TMP/behind/docs/"
 git init -q "$TMP/behind"
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com commit -qm init
