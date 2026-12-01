@@ -230,8 +230,8 @@ values = [message.get("value")
           and message.get("name") == sys.argv[2]
           and message.get("field") == sys.argv[3]]
 assert len(values) == 1, (sys.argv[2], sys.argv[3], len(values))
-    value = values[0]
-    sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
+value = values[0]
+sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
 PY
 }
 
@@ -541,6 +541,9 @@ ln -sfn "$ROOT/gui" "$index_tool/gui"
     tail -n +2 "$TOOL"
 } >"$index_tool/spawn-freebuff-agent"
 chmod +x "$index_tool/spawn-freebuff-agent"
+# The dashboard's own server stays up: it is the one the next block stops
+# with `$base`, so its pid is put back after this one is stopped.
+main_pid=$SERVER_PID
 fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
 START_TOOL="$index_tool/spawn-freebuff-agent"
 start_server index || true
@@ -556,6 +559,7 @@ check header_is "$TMP/index.headers" Content-Security-Policy \
     "$CSP; script-src 'self'"
 check test "$(grep -cE '(^| )sessions( |$)' "$TMP/index-calls.log" || true)" = 0
 check stop_server "$SERVER_PID" "$index_base"
+SERVER_PID=$main_pid
 
 # The same inventory, fully read at /full: the values are written and no cell
 # is left for a patch, because the frozen page is not the one that is patched.
