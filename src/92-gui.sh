@@ -1,19 +1,22 @@
 # ---- the GUI ----
 # The static snapshot and the served page, both over `sessions --json`.
-json_line_field() {
-    # json_line_field LINE KEY -> the bare value of KEY in one line of
-    # `sessions --json-lines`, empty when the key is absent. A row line is flat
-    # except its trailing hours object, and the keys a phase-1 row carries
-    # into the card (name, worktree, result) are words: the name is validated,
-    # worktree is yes|missing and result is a `.agent-result` state, so a scan
-    # to the comma or the closing quote is exact. The value comes back
-    # unquoted for the caller's json_str.
-    local line=$1 key=$2 rest
+json_line_field_into() {
+    # json_line_field_into VAR LINE KEY -> VAR gets the bare value of KEY in
+    # one line of `sessions --json-lines`, empty when the key is absent. A row
+    # line is flat except its trailing hours object, and the keys a phase-1 row
+    # carries into the card (name, worktree, result) are words: the name is
+    # validated, worktree is yes|missing and result is a `.agent-result` state,
+    # so a scan to the comma or the closing quote is exact. The value comes
+    # back unquoted for the caller's json_str, and into a variable because a
+    # row asks this three times and a `$(...)` per key was three forks per
+    # card (#449).
+    local __dest=${1:?} line=$2 key=$3 rest
+    printf -v "$__dest" '%s' ''
     rest=${line#*\"$key\": }
     [ "$rest" != "$line" ] || return 0
     case "$rest" in
-        \"*) rest=${rest#\"}; printf '%s' "${rest%%\"*}" ;;
-        *) rest=${rest%%,*}; printf '%s' "${rest%\}}" ;;
+        \"*) rest=${rest#\"}; printf -v "$__dest" '%s' "${rest%%\"*}" ;;
+        *) rest=${rest%%,*}; printf -v "$__dest" '%s' "${rest%\}}" ;;
     esac
 }
 
@@ -22,8 +25,10 @@ json_rows_to_records() {
     # `--json-lines` stream, so a progressive page and a full page share one
     # card path (#241). Only the phase-1 fields the card writes are kept; a
     # patch or the done summary carries no row and is skipped, so a
-    # `--phases 1` stream and a complete one both render.
-    local line field value
+    # `--phases 1` stream and a complete one both render. Every field is
+    # decoded and escaped into a variable, so a 200-row stream costs one
+    # subshell for the whole function and not one per value (#449).
+    local line field value value_json
     while IFS= read -r line; do
         case "$line" in
             '{"type": "row"'*) ;;
@@ -31,21 +36,54 @@ json_rows_to_records() {
         esac
         printf '  {\n'
         for field in name worktree result; do
-            value=$(json_line_field "$line" "$field")
+            json_line_field_into value "$line" "$field"
             case "$value" in
                 ''|null) ;;
-                *) printf '    "%s": %s,\n' "$field" "$(json_str "$value")" ;;
+                *)
+                    json_str_into value_json "$value"
+                    printf '    "%s": %s,\n' "$field" "$value_json"
+                    ;;
             esac
         done
         printf '  }\n'
     done
 }
 
-field_attr() {
-    # field_attr NAME FIELD -> the data-field attribute a progressive card
-    # leaves for the patcher (#241): `NAME:FIELD`, escaped like every value so
-    # the attribute cannot end early.
-    printf 'data-field="%s"' "$(html_escape "$1:$2")"
+field_attr_into() {
+    # field_attr_into VAR ESCAPED_NAME FIELD -> VAR gets the data-field
+    # attribute a progressive card leaves for the patcher (#241):
+    # `NAME:FIELD`, where NAME is already escaped so the attribute cannot end
+    # early and a value is not escaped twice. The caller fills a variable
+    # because a card has nine of these cells (#449).
+    printf -v "$1" 'data-field="%s:%s"' "$2" "$3"
+}
+
+card_result() {
+    # card_result FILE -> sets CARD_TESTS and CARD_COMMIT from one read of the
+    # result file, the first `tests=` and `commit=` lines, so the card answers
+    # the same as result_key would for each key. A card asked for both through
+    # `$(grep|cut)`, two of the twenty forks a card cost, and 216 cards made
+    # that the page's whole cost (#449).
+    local file=$1 line key value seen_tests=0 seen_commit=0
+    CARD_TESTS=''
+    CARD_COMMIT=''
+    [ -f "$file" ] || return 0
+    while IFS='=' read -r key value; do
+        case "$key" in
+            tests)
+                [ "$seen_tests" = 1 ] || {
+                    seen_tests=1
+                    CARD_TESTS=${value%$'\r'}
+                }
+                ;;
+            commit)
+                [ "$seen_commit" = 1 ] || {
+                    seen_commit=1
+                    CARD_COMMIT=${value%$'\r'}
+                }
+                ;;
+        esac
+    done <"$file"
 }
 
 snapshot_html() {
@@ -81,10 +119,13 @@ snapshot_html() {
     local form_nonce=${6:-} flash_text=${7:-} send_max=${8:-2000}
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local session_prefix=${12:-} progressive=${13:-0}
-    local line key value name state idle watcher worktree result branch pr
-    local pr_mergeable result_check='' model_name model_hours phrase in_model=0
+    local line key value decoded name state idle watcher worktree
+    local result branch pr pr_mergeable result_check=''
+    local model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
     local cls pr_html refresh='' css_file age=0 rendered
+    local esc_name esc_href esc_state esc esc_check esc_model esc_hours
+    local esc_pr esc_merge attr
     css_file=$(stylesheet_file)
     [ -f "$css_file" ] ||
         die "gui: missing $css_file (the shared stylesheet next to the tool)"
@@ -122,10 +163,9 @@ snapshot_html() {
                 commit=''
                 if [ "$worktree" = yes ] && valid_name "$name"; then
                     wt="$ROOT/.worktrees/$name"
-                    if [ -f "$wt/$RESULT_FILE" ]; then
-                        tests=$(result_key "$wt/$RESULT_FILE" tests)
-                        commit=$(result_key "$wt/$RESULT_FILE" commit)
-                    fi
+                    card_result "$wt/$RESULT_FILE"
+                    tests=$CARD_TESTS
+                    commit=$CARD_COMMIT
                     if [ -z "$commit" ]; then
                         commit=$(git -C "$wt" log -1 --format='%h %s' \
                             2>/dev/null || true)
@@ -134,9 +174,9 @@ snapshot_html() {
                 # A progressive card colours from the phase-1 result and
                 # leaves the badge empty: the state patch moves both (#241).
                 if [ "$progressive" = 1 ]; then
-                    cls=$(state_class "${result:-}")
+                    state_class_into cls "${result:-}"
                 else
-                    cls=$(state_class "$state")
+                    state_class_into cls "$state"
                 fi
                 # A done the result check could not verify is not the green a
                 # reviewer trusts without reading the diff (#310): same word,
@@ -145,9 +185,12 @@ snapshot_html() {
                 if [ -n "$result_check" ] && [ "$result_check" != ok ]; then
                     cls=unverified
                 fi
+                # One escape of the name serves the attribute, the heading and
+                # every data-field cell (#449).
+                html_escape_into esc_name "$name"
                 card="<article class=\"card state-$cls\""
                 if [ "$progressive" = 1 ]; then
-                    card+=" data-name=\"$(html_escape "$name")\""
+                    card+=" data-name=\"$esc_name\""
                 fi
                 card+=">"$'\n'
                 # A tile is a door on the served page (#248). A row with no
@@ -155,9 +198,10 @@ snapshot_html() {
                 # heading whatever the page is.
                 if [ -n "$session_prefix" ] && [ "$worktree" = yes ] &&
                     valid_name "$name"; then
-                    heading="<a href=\"$(html_escape "$session_prefix$name")\">$(html_escape "$name")</a>"
+                    html_escape_into esc_href "$session_prefix$name"
+                    heading="<a href=\"$esc_href\">$esc_name</a>"
                 else
-                    heading=$(html_escape "$name")
+                    heading=$esc_name
                 fi
                 card+="<header><h2>$heading</h2>"
                 if [ "$worktree" != yes ]; then
@@ -165,21 +209,26 @@ snapshot_html() {
                 fi
                 card+="<span class=\"badge\""
                 if [ "$progressive" = 1 ]; then
-                    card+=" $(field_attr "$name" state)"
+                    field_attr_into attr "$esc_name" state
+                    card+=" $attr"
                 fi
                 card+=">"
                 if [ "$progressive" = 1 ]; then
                     card+="</span></header>"$'\n'
                 else
-                    card+="$(html_escape "${state:-unknown}")</span></header>"$'\n'
+                    html_escape_into esc_state "${state:-unknown}"
+                    card+="$esc_state</span></header>"$'\n'
                 fi
                 card+="<dl>"$'\n'
                 if [ "$progressive" = 1 ]; then
                     # The slow rows exist before their values do, so a patch
                     # fills a cell instead of inserting a row (#241).
-                    card+="<dt>idle</dt><dd $(field_attr "$name" idle)></dd>"$'\n'
-                    card+="<dt>state</dt><dd $(field_attr "$name" phrase)></dd>"$'\n'
-                    card+="<dt>watcher</dt><dd $(field_attr "$name" watcher)></dd>"$'\n'
+                    field_attr_into attr "$esc_name" idle
+                    card+="<dt>idle</dt><dd $attr></dd>"$'\n'
+                    field_attr_into attr "$esc_name" phrase
+                    card+="<dt>state</dt><dd $attr></dd>"$'\n'
+                    field_attr_into attr "$esc_name" watcher
+                    card+="<dt>watcher</dt><dd $attr></dd>"$'\n'
                 else
                     if [ -n "$idle" ]; then
                         card+="<dt>idle</dt><dd>${idle}s</dd>"$'\n'
@@ -189,55 +238,68 @@ snapshot_html() {
                     # has never seen gets no row at all, so its card is
                     # unchanged.
                     if [ -n "$phrase" ]; then
-                        card+="<dt>state</dt><dd>$(html_escape "$phrase")</dd>"$'\n'
+                        html_escape_into esc "$phrase"
+                        card+="<dt>state</dt><dd>$esc</dd>"$'\n'
                     fi
-                    card+="<dt>watcher</dt><dd>$(html_escape "${watcher:--}")</dd>"$'\n'
+                    html_escape_into esc "${watcher:--}"
+                    card+="<dt>watcher</dt><dd>$esc</dd>"$'\n'
                 fi
-                card+="<dt>worktree</dt><dd>$(html_escape "$worktree")</dd>"$'\n'
-                card+="<dt>result</dt><dd>$(html_escape "${result:--}")"
+                html_escape_into esc "$worktree"
+                card+="<dt>worktree</dt><dd>$esc</dd>"$'\n'
+                html_escape_into esc "${result:--}"
+                card+="<dt>result</dt><dd>$esc"
                 if [ -n "$result_check" ] && [ "$result_check" != ok ]; then
-                    card+=" <span class=\"tag\">$(html_escape "$result_check")</span>"
+                    html_escape_into esc_check "$result_check"
+                    card+=" <span class=\"tag\">$esc_check</span>"
                 fi
                 card+="</dd>"$'\n'
                 if [ "$progressive" = 1 ]; then
-                    card+="<dt>branch</dt><dd><code $(field_attr "$name" branch)></code></dd>"$'\n'
+                    field_attr_into attr "$esc_name" branch
+                    card+="<dt>branch</dt><dd><code $attr></code></dd>"$'\n'
                 else
-                    card+="<dt>branch</dt><dd><code>$(html_escape "${branch:--}")</code></dd>"$'\n'
+                    html_escape_into esc "${branch:--}"
+                    card+="<dt>branch</dt><dd><code>$esc</code></dd>"$'\n'
                 fi
                 # The model and its cost class are one row, so `free` and
                 # `2x` are visible at a glance next to the hours reading (#136).
                 # The phase-2 patch carries both, so the skeleton has one
                 # cell each (#241).
                 if [ "$progressive" = 1 ]; then
-                    card+="<dt>model</dt><dd><span $(field_attr "$name" model)></span>"
-                    card+=" <span class=\"tag\" $(field_attr "$name" model_hours)></span></dd>"$'\n'
+                    field_attr_into attr "$esc_name" model
+                    card+="<dt>model</dt><dd><span $attr></span>"
+                    field_attr_into attr "$esc_name" model_hours
+                    card+=" <span class=\"tag\" $attr></span></dd>"$'\n'
                 elif [ -n "$model_name" ]; then
-                    card+="<dt>model</dt><dd>$(html_escape "$model_name")"
+                    html_escape_into esc_model "$model_name"
+                    html_escape_into esc_hours "$model_hours"
+                    card+="<dt>model</dt><dd>$esc_model"
                     card+=" <span class=\"tag\">"
-                    card+="$(html_escape "$model_hours")</span></dd>"$'\n'
+                    card+="$esc_hours</span></dd>"$'\n'
                 fi
                 # A terminal link exists only for a served page with ttyd
                 # behind it, and only for a name the tool accepts.
                 if [ -n "$link_prefix" ] && [ "$worktree" = yes ] &&
                     valid_name "$name"; then
-                    card+="<dt>terminal</dt><dd><a href=\"$(html_escape "$link_prefix$name")\">open in ttyd</a></dd>"$'\n'
+                    html_escape_into esc_href "$link_prefix$name"
+                    card+="<dt>terminal</dt><dd><a href=\"$esc_href\">open in ttyd</a></dd>"$'\n'
                 fi
                 # The PR and its merge state are phase 3: two empty cells
                 # until gh answers, so the patch for each lands beside the
                 # other (#428). The merge state is a tag, because `conflicting`
                 # is the one word the row has to say and it is not a URL.
                 if [ "$progressive" = 1 ]; then
-                    card+="<dt>pr</dt><dd><span $(field_attr "$name" pr)></span>"
-                    card+=" <span class=\"tag\" $(field_attr "$name" pr_mergeable)></span></dd>"$'\n'
+                    field_attr_into attr "$esc_name" pr
+                    card+="<dt>pr</dt><dd><span $attr></span>"
+                    field_attr_into attr "$esc_name" pr_mergeable
+                    card+=" <span class=\"tag\" $attr></span></dd>"$'\n'
                 else
                     if [ -n "$pr" ]; then
                         case "$pr" in
                             http://*|https://*)
-                                pr_html="<a href=\"$(html_escape "$pr")\">"
-                                pr_html+=$(html_escape "$pr")
-                                pr_html+='</a>'
+                                html_escape_into esc_pr "$pr"
+                                pr_html="<a href=\"$esc_pr\">$esc_pr</a>"
                                 ;;
-                            *) pr_html=$(html_escape "$pr") ;;
+                            *) html_escape_into pr_html "$pr" ;;
                         esac
                     else
                         pr_html='-'
@@ -248,15 +310,18 @@ snapshot_html() {
                     # prints nothing in `status`.
                     card+="<dt>pr</dt><dd>$pr_html"
                     if [ -n "$pr_mergeable" ]; then
-                        card+=" <span class=\"tag\">$(html_escape "$pr_mergeable")</span>"
+                        html_escape_into esc_merge "$pr_mergeable"
+                        card+=" <span class=\"tag\">$esc_merge</span>"
                     fi
                     card+="</dd>"$'\n'
                 fi
                 if [ -n "$commit" ]; then
-                    card+="<dt>commit</dt><dd><code>$(html_escape "$commit")</code></dd>"$'\n'
+                    html_escape_into esc "$commit"
+                    card+="<dt>commit</dt><dd><code>$esc</code></dd>"$'\n'
                 fi
                 if [ -n "$tests" ]; then
-                    card+="<dt>tests</dt><dd>$(html_escape "$tests")</dd>"$'\n'
+                    html_escape_into esc "$tests"
+                    card+="<dt>tests</dt><dd>$esc</dd>"$'\n'
                 fi
                 card+='</dl>'$'\n'
                 # Actions only for a running session the action could end.
@@ -300,14 +365,14 @@ snapshot_html() {
                 [ "$in_model" = 1 ] || continue
                 value=${line#*: }
                 value=${value%,}
-                model_name=$(json_scalar "$value")
+                json_scalar_into model_name "$value"
                 continue
                 ;;
             '      "hours": '*)
                 [ "$in_model" = 1 ] || continue
                 value=${line#*: }
                 value=${value%,}
-                model_hours=$(json_scalar "$value")
+                json_scalar_into model_hours "$value"
                 continue
                 ;;
             '    "'*) ;;
@@ -317,19 +382,19 @@ snapshot_html() {
         key=${key%%\"*}
         value=${line#*: }
         value=${value%,}
-        value=$(json_scalar "$value")
+        json_scalar_into decoded "$value"
         case "$key" in
-            name) name=$value ;;
-            state) state=$value ;;
-            phrase) phrase=$value ;;
-            idle_seconds) idle=$value ;;
-            watcher) watcher=$value ;;
-            worktree) worktree=$value ;;
-            result) result=$value ;;
-            result_check) result_check=$value ;;
-            branch) branch=$value ;;
-            pr) pr=$value ;;
-            pr_mergeable) pr_mergeable=$value ;;
+            name) name=$decoded ;;
+            state) state=$decoded ;;
+            phrase) phrase=$decoded ;;
+            idle_seconds) idle=$decoded ;;
+            watcher) watcher=$decoded ;;
+            worktree) worktree=$decoded ;;
+            result) result=$decoded ;;
+            result_check) result_check=$decoded ;;
+            branch) branch=$decoded ;;
+            pr) pr=$decoded ;;
+            pr_mergeable) pr_mergeable=$decoded ;;
         esac
     done <<<"$json"
 

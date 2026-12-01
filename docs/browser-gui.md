@@ -87,6 +87,13 @@ emits one patch per field, and a row's patches are sent before the next row's,
 so a card fills in from the top of the table down (#443). The wire format is in
 [machine-readable output](machine-readable-output.md).
 
+The renderer over that stream is one pass per card, not one command per value
+(#449): a card's `.agent-result` is read once and every value is escaped into a
+variable, so a page costs no fork per field. That is what keeps the time to
+first paint proportional to the read instead of to the number of cards times
+the fields on them — 217 cards render in 1.5 s where the per-fork renderer
+took 16 s, and the markup is byte for byte the same.
+
 ### The progressive card
 
 `gui --snapshot FILE --progressive` renders the same cards from

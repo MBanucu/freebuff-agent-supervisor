@@ -68,8 +68,9 @@
 #     warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
-#     json_nullable_num_into, json_nullable_num, html_escape, json_unescape
-#     json_scalar, state_class, action_form, send_form, stylesheet_file
+#     json_nullable_num_into, json_nullable_num, html_escape_into, html_escape
+#     json_unescape_into, json_unescape, json_scalar_into, json_scalar
+#     state_class_into, state_class, action_form, send_form, stylesheet_file
 #     pr_json_array, hour_window_json_into, hour_window_json, hour_reuse_json
 #   state classification and evidence [src/70-evidence.sh]
 #     sha256_hex, normalise_window, first_match, refusal_verdict
@@ -150,7 +151,8 @@
 #     state_issue_known_fps, state_issue_version, state_issue_body
 #     state_issue_file, monitor_scan, monitor
 #   the GUI [src/92-gui.sh]
-#     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
+#     json_line_field_into, json_rows_to_records, field_attr_into, card_result
+#     snapshot_html, gui
 #   attach, tail, send and stop [src/93-send.sh]
 #     attach_watcher, attach, tail_session, worktree_issue, queue_leave
 #     hours_leave, queue_policy

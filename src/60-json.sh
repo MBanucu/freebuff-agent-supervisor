@@ -97,12 +97,12 @@ json_nullable_num() {
     printf '%s' "$out"
 }
 
-html_escape() {
-    # html_escape STRING -> text that cannot leave its element. Branch names,
-    # PR URLs, commit subjects and result text are arbitrary, so every value
-    # in the snapshot goes through here; session names are constrained but
-    # are escaped too so no value is trusted.
-    local s=${1-}
+html_escape_into() {
+    # html_escape_into VAR STRING -> VAR gets the text html_escape returns,
+    # without the subshell `$(html_escape ...)` costs. A snapshot escapes a
+    # dozen values per card and has one card per session, so a fork per value
+    # was most of a large page's render (#449).
+    local __dest=${1:?} s=${2-}
     # The ampersands are backslash-quoted: bash 5.2 replaces an unquoted `&`
     # in a substitution's replacement with the matched text.
     s=${s//&/\&amp;}
@@ -110,14 +110,25 @@ html_escape() {
     s=${s//>/\&gt;}
     s=${s//\"/\&quot;}
     s=${s//\'/\&#39;}
-    printf '%s' "$s"
+    printf -v "$__dest" '%s' "$s"
 }
 
-json_unescape() {
-    # json_unescape STRING -> the decoded content of a JSON string, for
-    # display. Only the escapes json_str emits are decoded; a \uXXXX sequence
-    # is left as written, which is safe because html_escape runs afterwards.
-    local s=${1-} out='' c i
+html_escape() {
+    # html_escape STRING -> text that cannot leave its element. Branch names,
+    # PR URLs, commit subjects and result text are arbitrary, so every value
+    # in the snapshot goes through here; session names are constrained but
+    # are escaped too so no value is trusted.
+    local out
+    html_escape_into out "${1-}"
+    printf '%s' "$out"
+}
+
+json_unescape_into() {
+    # json_unescape_into VAR STRING -> VAR gets the decoded content of a JSON
+    # string, for display. Only the escapes json_str emits are decoded; a
+    # \uXXXX sequence is left as written, which is safe because html_escape
+    # runs afterwards.
+    local __dest=${1:?} s=${2-} out='' c i
     for ((i = 0; i < ${#s}; i++)); do
         c=${s:i:1}
         if [ "$c" = '\' ] && [ $((i + 1)) -lt ${#s} ]; then
@@ -132,33 +143,59 @@ json_unescape() {
         fi
         out+=$c
     done
+    printf -v "$__dest" '%s' "$out"
+}
+
+json_unescape() {
+    # json_unescape STRING -> the decoded content of a JSON string, for display
+    local out
+    json_unescape_into out "${1-}"
     printf '%s' "$out"
 }
 
-json_scalar() {
-    # json_scalar VALUE -> a decoded value, empty for null
-    local v=${1-}
+json_scalar_into() {
+    # json_scalar_into VAR VALUE -> VAR gets the decoded value json_scalar
+    # returns, empty for null, without a subshell per key line. The snapshot's
+    # reader asks this of every key of every card (#449).
+    local __dest=${1:?} v=${2-}
+    printf -v "$__dest" '%s' ''
     [ "$v" != null ] || return 0
     case "$v" in
         \"*\")
             v=${v:1:${#v}-2}
-            json_unescape "$v"
+            json_unescape_into "$__dest" "$v"
             return 0
             ;;
     esac
-    printf '%s' "$v"
+    printf -v "$__dest" '%s' "$v"
+}
+
+json_scalar() {
+    # json_scalar VALUE -> a decoded value, empty for null
+    local out
+    json_scalar_into out "${1-}"
+    printf '%s' "$out"
+}
+
+state_class_into() {
+    # state_class_into VAR STATE -> VAR gets the CSS class state_class
+    # returns, without a subshell per card (#449).
+    local __dest=${1:?}
+    case "${2:-}" in
+        done) printf -v "$__dest" '%s' done ;;
+        working) printf -v "$__dest" '%s' working ;;
+        idle|stopped) printf -v "$__dest" '%s' idle ;;
+        refused) printf -v "$__dest" '%s' refused ;;
+        blocked|failed) printf -v "$__dest" '%s' failed ;;
+        *) printf -v "$__dest" '%s' other ;;
+    esac
 }
 
 state_class() {
     # state_class STATE -> a CSS class, so only known words reach the markup
-    case "${1:-}" in
-        done) printf 'done' ;;
-        working) printf 'working' ;;
-        idle|stopped) printf 'idle' ;;
-        refused) printf 'refused' ;;
-        blocked|failed) printf 'failed' ;;
-        *) printf 'other' ;;
-    esac
+    local out
+    state_class_into out "${1-}"
+    printf '%s' "$out"
 }
 
 action_form() {
