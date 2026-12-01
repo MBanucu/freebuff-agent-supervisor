@@ -122,7 +122,7 @@
 #   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
 #     chat_meta_mtime, chat_latest, chat_message_count, export_fail
-#     export_raw, export_from_record, export_chat
+#     export_raw, export_from_record, export_scrollback, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
 #     probe_state, wait_terminal, wait_code, wait_worst, wake_channel
@@ -144,8 +144,9 @@
 #     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
 #   replay: the cast index and its seek [src/95-replay.sh]
 #     record_cast_file, record_cast_meta, record_event_stamp
-#     record_event_matches, record_seek_event, record_cast_transcript
-#     record_cast_clip, is_offset, recordings_rows, recordings, replay
+#     record_event_matches, record_seek_event, redraw_engine
+#     record_cast_transcript, record_cast_clip, is_offset, recordings_rows
+#     recordings, replay
 #   finish [src/96-finish.sh]
 #     finish_reset, finish_task_title, finish_base_name, finish_base_ref
 #     finish_areas, finish_subject, finish_pr_body, finish_emit, finish

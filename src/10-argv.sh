@@ -713,6 +713,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
   spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
                                 [--format md|json|txt] [--out FILE] [--raw]
                                 [--tool-output-lines N] [--from-record [--strip]]
+                                [--scrollback [--lines N] [--strip]]
       Read a session's conversation from the client's local chat store, which
       is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
       TUI, no network and no gh. NAME is the worktree/session name, and the
@@ -737,17 +738,31 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                         store was pruned, renamed or never written still
                         exports. ANSI escapes are removed and no python3 is
                         needed; the raw cast is never rewritten
-      --strip           with --from-record, collapse TUI redraws: a carriage
-                        return replaces the line it overwrote and a repeated
-                        frame prints once, so a spinner settles on its last
-                        frame. Without it every frame keeps its own line
+      --scrollback      read what tmux still holds instead: one capture-pane
+                        of the live session's own pane, for the run that
+                        ended before any record existed. Lossy by
+                        construction — TUI redraws repeat lines and anything
+                        scrolled past the pane's history-limit is gone — so
+                        the transcript opens with a header naming the source,
+                        that limitation and the history-limit, and the chat
+                        store is never read. Needs the session to be live; a
+                        stopped one has no pane. No python3
+      --lines N         with --scrollback, capture N lines of history instead
+                        of every line the pane kept; asking for more than
+                        history-limit warns and prints how to raise it
+      --strip           with --from-record or --scrollback, collapse TUI
+                        redraws: a carriage return replaces the line it
+                        overwrote and a repeated frame prints once, so a
+                        spinner settles on its last frame. Without it every
+                        frame keeps its own line
       --tool-output-lines N
                         tool output lines to keep in md and txt (default 40)
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
       and a final chats=N line. Exit 3 when the session has no chat (or has
-      no recording with --from-record), 4 when
+      no recording with --from-record, or is not running with --scrollback),
+      4 when
       NAME is not one of this repository's worktrees, 5 when the store or
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief

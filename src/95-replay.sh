@@ -159,75 +159,88 @@ record_seek_event() {
     return 0
 }
 
+redraw_engine() {
+    # redraw_engine -> the awk functions that turn terminal bytes into lines:
+    # an escape sequence is dropped, a carriage return redraws the current
+    # line, a repeated line prints once and every line is trimmed. One stripper
+    # for both readers (#36, #37): record_cast_transcript hands it the bytes a
+    # cast recorded, and `export --scrollback` hands it a captured pane, so a
+    # TUI redraw collapses the same way in both. `strip` is the caller's awk
+    # -v; this text holds no policy of its own.
+    cat <<'AWK'
+function hex(h,   i, n, d) {
+    n = 0
+    h = tolower(h)
+    for (i = 1; i <= length(h); i++) {
+        d = index("0123456789abcdef", substr(h, i, 1)) - 1
+        if (d < 0) return -1
+        n = n * 16 + d
+    }
+    return n
+}
+function emit(line) {
+    sub(/[ \t]+$/, "", line)
+    if (line == "") return
+    if (strip + 0 && line == prev) return
+    print line
+    prev = line
+}
+function feed(c) {
+    if (esc == 1) {
+        if (c == "[") esc = 2
+        else if (c == "]") esc = 3
+        else if (c == "(") esc = 5
+        else esc = 0
+        return
+    }
+    if (esc == 2) {
+        if (c ~ /[@-~]/) esc = 0
+        return
+    }
+    if (esc == 3) {
+        if (c == "\007") esc = 0
+        else if (c == "\033") esc = 4
+        return
+    }
+    if (esc == 4) {
+        if (c == "\\") esc = 0
+        return
+    }
+    if (esc == 5) { esc = 0; return }
+    if (c == "\033") { esc = 1; return }
+    # A redraw replaces its line only when it is asked to be collapsed;
+    # otherwise the frame the terminal drew stays readable on its own
+    # line instead of vanishing into the next one.
+    if (c == "\r") {
+        if (strip + 0) buf = ""
+        else emit(buf)
+        buf = ""
+        return
+    }
+    if (c == "\n") { emit(buf); buf = ""; return }
+    if (c == "\b") { buf = substr(buf, 1, length(buf) - 1); return }
+    if (c == "\t") { buf = buf "\t"; return }
+    if (c ~ /[\001-\037\177]/) return
+    buf = buf c
+}
+AWK
+}
+
 record_cast_transcript() {
     # record_cast_transcript FILE LO HI [STRIP] -> a stripped transcript of the
-    # cast events in [LO,HI]. The asciicast strings are decoded here and ANSI
-    # sequences are dropped. With STRIP (the default, and what replay prints)
-    # a carriage return redraws the current line and repeated lines collapse,
-    # so a spinner settles on its last frame; without it every redraw stays on
-    # a line of its own, which is what `export --from-record` shows when the
-    # caller did not ask for the redraw artifacts to be collapsed (#36).
-    # Marker events print as `# text`. No python3 and no jq. This is the
-    # replay reader; record_cast_text stays the excerpt reader status and the
-    # index use.
+    # cast events in [LO,HI]. The asciicast strings are decoded here and the
+    # bytes are handed to redraw_engine, the one stripper, so ANSI sequences
+    # are dropped here exactly as they are from a pane (`--scrollback`). With
+    # STRIP (the default, and what replay prints) a carriage return redraws the
+    # current line and repeated lines collapse, so a spinner settles on its
+    # last frame; without it every redraw stays on a line of its own, which is
+    # what `export --from-record` shows when the caller did not ask for the
+    # redraw artifacts to be collapsed (#36). Marker events print as `# text`.
+    # No python3 and no jq. This is the replay reader; record_cast_text stays
+    # the excerpt reader status and the index use.
     local file=${1-} lo=${2:-0} hi=${3:-0} strip=${4:-1}
     record_cast_read "$file" 2>/dev/null |
-        awk -v lo="$lo" -v hi="$hi" -v strip="$strip" '
-        function hex(h,   i, n, d) {
-            n = 0
-            h = tolower(h)
-            for (i = 1; i <= length(h); i++) {
-                d = index("0123456789abcdef", substr(h, i, 1)) - 1
-                if (d < 0) return -1
-                n = n * 16 + d
-            }
-            return n
-        }
-        function emit(line) {
-            sub(/[ \t]+$/, "", line)
-            if (line == "") return
-            if (strip + 0 && line == prev) return
-            print line
-            prev = line
-        }
-        function feed(c) {
-            if (esc == 1) {
-                if (c == "[") esc = 2
-                else if (c == "]") esc = 3
-                else if (c == "(") esc = 5
-                else esc = 0
-                return
-            }
-            if (esc == 2) {
-                if (c ~ /[@-~]/) esc = 0
-                return
-            }
-            if (esc == 3) {
-                if (c == "\007") esc = 0
-                else if (c == "\033") esc = 4
-                return
-            }
-            if (esc == 4) {
-                if (c == "\\") esc = 0
-                return
-            }
-            if (esc == 5) { esc = 0; return }
-            if (c == "\033") { esc = 1; return }
-            # A redraw replaces its line only when it is asked to be collapsed;
-            # otherwise the frame the terminal drew stays readable on its own
-            # line instead of vanishing into the next one.
-            if (c == "\r") {
-                if (strip + 0) buf = ""
-                else emit(buf)
-                buf = ""
-                return
-            }
-            if (c == "\n") { emit(buf); buf = ""; return }
-            if (c == "\b") { buf = substr(buf, 1, length(buf) - 1); return }
-            if (c == "\t") { buf = buf "\t"; return }
-            if (c ~ /[\001-\037\177]/) return
-            buf = buf c
-        }
+        awk -v lo="$lo" -v hi="$hi" -v strip="$strip" "$(redraw_engine)"'
         /^\[/ {
             s = $0
             if (!match(s, /^\[[0-9]+(\.[0-9]+)?,[[:space:]]*"[^"]*",[[:space:]]*"/)) next

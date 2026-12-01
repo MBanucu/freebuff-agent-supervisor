@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `export NAME --scrollback [--lines N] [--strip]` reads the pane tmux still
+  holds when neither the store nor a recording exists (#37): one
+  `capture-pane` of the live session, stripped through the same redraw
+  collapser `--from-record` uses, in the `md|json|txt` shape of the store
+  export. The transcript is labelled in every format — pane scrollback, not the
+  store, lossy and truncated to `history-limit` — a request larger than that
+  limit warns and prints the `tmux set-option -g history-limit` that raises it,
+  and a stopped session is exit `3` with no file written.
+
 - `attach NAME` grew the view-only and unattended forms (#29): `-r` /
   `--read-only` attaches with tmux's `-r` so no keystroke reaches the agent,
   `--detach-on-done [--timeout N]` detaches the client when the run writes
