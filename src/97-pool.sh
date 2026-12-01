@@ -148,7 +148,7 @@ pool_assign() {
     # worktree, write the new task, send `/new <brief>`, record the slot.
     local slot='' issue='' branch='' base=main pr_base='' name=''
     local prompt_text='' seal=refuse submit_timeout="$SUBMIT_TIMEOUT"
-    local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0
+    local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0 force=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -165,6 +165,7 @@ pool_assign() {
             --no-gh) no_gh=1; shift ;;
             --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
+            --force) force=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "pool assign: unsupported argument: $1" ;;
             *)
@@ -198,6 +199,11 @@ pool_assign() {
         die "pool assign: --submit-timeout must be at least 1 second"
     is_duration "$poll" ||
         die "pool assign: --poll must be a positive number of seconds"
+
+    # An assignment types `/new <brief>`, so it is the day's gate, not this
+    # slot's: refused before the seal, the checkout or a key, the first
+    # refusal ends a batch loop instead of taking the next slot (#391).
+    strike_gate 'pool assign' "$force"
 
     branch=${branch:-"issue/$issue"}
     name=${name:-"issue-$issue"}

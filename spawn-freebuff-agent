@@ -45,7 +45,7 @@
 #   state files and refusals [src/50-refusal.sh]
 #     result_key, result_state, result_checks, result_check, state_is_terminal
 #     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
-#     clear_refusal, strike_count_in, strike_read, strike_record
+#     clear_refusal, strike_count_in, strike_read, strike_record, strike_gate
 #     refusal_is_hours, hours_quota, hours_panel, hours_footer, hours_source
 #     hours_age_label, account_credentials_file, account_token
 #     account_hours_div, account_price_slug, account_slug_same, account_price
@@ -603,8 +603,12 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --force            launch even though a vendor strike is recorded for
                          today. A strike is the account's: the refusal names
                          `strike N today`, strikes reset with the daily hours,
-                         and start refuses the next launch while it stands, so
-                         a batch is not fed into the same detector (#388).
+                         and every path that types a brief refuses while it
+                         stands -- start, its --slot and --reuse forms,
+                         `pool assign`, `reuse`, `resume` and `send` -- so a
+                         batch is not fed into the same detector (#388,
+                         #391). --slot and --reuse forward it to the command
+                         they delegate to.
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
@@ -728,6 +732,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --new-hour         allow a resume after the paid hour expired, which
                          is a new admission and a new charge
       --assume-hour      allow a resume when no paid-hour window is known
+      --force            resume even though a vendor strike is recorded for
+                         today: the day's gate, the same one start reads
       --max-sessions N   jitter the send when N > 1, like start
       --ready-timeout N  as start (default: 120)
       --ready-poll N     as start (default: 0.5)
@@ -1129,6 +1135,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           changed (default: 120; 0 switches at once). The
                           queue's ETA on the first sighting short-circuits
                           it, and at most 2 switches are spent per session.
+      --force             send even though a vendor strike is recorded for
+                          today: the day's gate, before any key is typed
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent send NAME --model TARGET TEXT
@@ -1188,6 +1196,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           is a new admission and a new charge
       --assume-hour       allow a reuse when no paid-hour window is known,
                           treating the hour as open
+      --force             reuse even though a vendor strike is recorded for
+                          today: the day's gate, before any key is typed
       --submit-timeout N  seconds after the Enter to see the turn begin or
                           the chat title change (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
@@ -1439,6 +1449,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --seal=MODE refuse (default) when the slot is dirty and name the files;
                   commit records `wip: <task> (sealed for slot reuse)` on the
                   old branch; stash keeps the work in a labelled stash
+      --force     assign even though a vendor strike is recorded for today.
+                  The gate is the account's day, not this slot, so the first
+                  refusal stops a batch instead of taking the next slot
       --branch B  branch for the new task (default: issue/N)
       --name T    task/review name (default: issue-N)
       --base REF  ref a new branch is cut from (default: main)
@@ -1779,6 +1792,7 @@ flag|resume|--ready-poll:num
 flag|resume|--submit-timeout:num
 flag|resume|--no-check
 flag|resume|--no-local-suite
+flag|resume|--force
 flag|status|--lines:num
 flag|status|--no-gh
 flag|status|--json
@@ -1850,6 +1864,7 @@ flag|send|--stdin
 flag|send|--submit-timeout:num
 flag|send|--poll:num
 flag|send|--queue-wait:num
+flag|send|--force
 flag|send|--json
 flag|send|--model:default
 flag|send|--resume
@@ -1861,6 +1876,7 @@ flag|reuse|--prompt:default
 flag|reuse|--allow-issue-change
 flag|reuse|--new-hour
 flag|reuse|--assume-hour
+flag|reuse|--force
 flag|reuse|--submit-timeout:num
 flag|reuse|--poll:num
 flag|reuse|--queue-wait:num
@@ -1921,6 +1937,7 @@ flag|pool assign|--base:ref
 flag|pool assign|--pr-base:ref
 flag|pool assign|--name:default
 flag|pool assign|--seal:seal
+flag|pool assign|--force
 flag|pool assign|--prompt:default
 flag|pool assign|--submit-timeout:num
 flag|pool assign|--poll:num
@@ -3408,6 +3425,21 @@ strike_record() {
             "$count" "$day" "${reset:--}" "${at:--}" >>"$wt/.supervisor.log"
     fi
     return 0
+}
+
+strike_gate() {
+    # strike_gate COMMAND [FORCE] -> die while the account's strike is in
+    # force, unless FORCE is 1. Every path that types a brief calls this
+    # before its first key, so the day's gate, its count and its reset live in
+    # one place and a new send path cannot forget them (#391). `start` was the
+    # only caller in #388, which left the delegated forms (`start --slot`,
+    # `start --reuse`), `pool assign`, `reuse`, `resume` and `send` typing
+    # into the same detector. COMMAND names the refusal so the message says
+    # which command stopped.
+    local command=${1:-spawn-freebuff-agent} force=${2:-0}
+    [ "$force" = 0 ] || return 0
+    strike_read || return 0
+    die "$command: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last send as scripted or automated use, so nothing was typed and the session was left alone; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to send anyway."
 }
 
 refusal_is_hours() {
@@ -8091,6 +8123,7 @@ start() {
         [ "$no_gh" = 0 ] || pool_flags+=(--no-gh)
         [ "$dry" = 0 ] || pool_flags+=(--dry-run)
         [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
+        [ "$force" = 0 ] || pool_flags+=(--force)
         pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
         pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
         return 0
@@ -8125,6 +8158,7 @@ start() {
             --queue-wait "$queue_wait")
         [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
+        [ "$force" = 0 ] || reuse_flags+=(--force)
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
     fi
@@ -8132,11 +8166,11 @@ start() {
     # A strike is the account's and the vendor says strikes reset with the
     # daily hours, so one refusal is a warning about the whole day: the next
     # launch is refused here, before a worktree is spent and before any key is
-    # typed, instead of being fed into the same detector (#388). The ledger is
-    # the day's, not this worktree's, and --force is the only way past it.
-    if [ "$force" = 0 ] && strike_read; then
-        die "start: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last launch as scripted or automated use, so nothing was created and no hour was spent; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to launch anyway."
-    fi
+    # typed, instead of being fed into the same detector (#388). The delegated
+    # forms return above and gate in the command they hand the brief to, with
+    # --force forwarded; the ledger is the day's, not this worktree's, and
+    # --force is the only way past it (#391).
+    strike_gate start "$force"
 
     # A warm hold without a bound is allowed, but it is the case the budget
     # warns about: the session keeps a slot the next launch may need.
@@ -9010,7 +9044,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
-    local no_local_suite=0
+    local no_local_suite=0 force=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local generation hour_state jitter_max jitter
@@ -9025,6 +9059,7 @@ resume() {
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
+            --force) force=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -9041,6 +9076,10 @@ resume() {
     is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
     [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
     is_num "$max_sessions" || die "resume: --max-sessions must be a number"
+
+    # A resume types a brief, so the day's gate covers it too, before the
+    # worktree, the hour and the pane are touched (#391).
+    strike_gate resume "$force"
 
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
@@ -15494,6 +15533,7 @@ send() {
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
     local new_hour=0 assume_hour=0 max_sessions=0 model_want='' model_mode=0
+    local force=0
     for arg in "$@"; do
         [ "$arg" = -- ] && break
         [ "$arg" != --resume ] || resume_seen=1
@@ -15525,6 +15565,7 @@ send() {
             --resume) resume_mode=1; shift ;;
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
+            --force) force=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
             --model)
                 model_want=${2:-}
@@ -15576,6 +15617,9 @@ send() {
     is_duration "$poll" || die "send: --poll must be a positive number of seconds"
     is_num "$queue_wait" ||
         die "send: --queue-wait must be a number of seconds (0 switches at once)"
+    # Every send types text, so the day's gate runs before the session, the
+    # pane or a key is touched (#391).
+    strike_gate send "$force"
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -15587,6 +15631,7 @@ send() {
         local -a resume_flags=(--prompt "$text")
         [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
         [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
+        [ "$force" = 0 ] || resume_flags+=(--force)
         [ "$max_sessions" = 0 ] ||
             resume_flags+=(--max-sessions "$max_sessions")
         RESUME_REPORT=send
@@ -15857,6 +15902,7 @@ reuse() {
     # finished (#128).
     local name='' issue='' prompt_text='' allow_issue=0 new_hour=0 assume_hour=0
     local json=0 no_gh=0 poll="$READY_POLL" submit_timeout="$SUBMIT_TIMEOUT"
+    local force=0
     local max_sessions=0 queue_wait="$QUEUE_WAIT" queue_rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -15865,6 +15911,7 @@ reuse() {
             --allow-issue-change) allow_issue=1; shift ;;
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
+            --force) force=1; shift ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --queue-wait) queue_wait=${2:-}; shift 2 ;;
@@ -15899,6 +15946,10 @@ reuse() {
     is_duration "$poll" || die "reuse: --poll must be a positive number of seconds"
     is_num "$queue_wait" ||
         die "reuse: --queue-wait must be a number of seconds (0 switches at once)"
+
+    # `/new <brief>` is a brief, so the day's gate covers reuse too, before
+    # the worktree, the generation or the pane is touched (#391).
+    strike_gate reuse "$force"
 
     local tmux wt session state pane current_issue generation previous_result
     local branch brief brief_hash_value hour_state reason refusal
@@ -18404,7 +18455,7 @@ pool_assign() {
     # worktree, write the new task, send `/new <brief>`, record the slot.
     local slot='' issue='' branch='' base=main pr_base='' name=''
     local prompt_text='' seal=refuse submit_timeout="$SUBMIT_TIMEOUT"
-    local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0
+    local poll="$READY_POLL" max_sessions=0 no_gh=0 dry=0 json=0 force=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --issue) issue=${2:-}; shift 2 ;;
@@ -18421,6 +18472,7 @@ pool_assign() {
             --no-gh) no_gh=1; shift ;;
             --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
+            --force) force=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "pool assign: unsupported argument: $1" ;;
             *)
@@ -18454,6 +18506,11 @@ pool_assign() {
         die "pool assign: --submit-timeout must be at least 1 second"
     is_duration "$poll" ||
         die "pool assign: --poll must be a positive number of seconds"
+
+    # An assignment types `/new <brief>`, so it is the day's gate, not this
+    # slot's: refused before the seal, the checkout or a key, the first
+    # refusal ends a batch loop instead of taking the next slot (#391).
+    strike_gate 'pool assign' "$force"
 
     branch=${branch:-"issue/$issue"}
     name=${name:-"issue-$issue"}

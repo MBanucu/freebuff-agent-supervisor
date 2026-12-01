@@ -430,6 +430,7 @@ send() {
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
     local new_hour=0 assume_hour=0 max_sessions=0 model_want='' model_mode=0
+    local force=0
     for arg in "$@"; do
         [ "$arg" = -- ] && break
         [ "$arg" != --resume ] || resume_seen=1
@@ -461,6 +462,7 @@ send() {
             --resume) resume_mode=1; shift ;;
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
+            --force) force=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift ;;
             --model)
                 model_want=${2:-}
@@ -512,6 +514,9 @@ send() {
     is_duration "$poll" || die "send: --poll must be a positive number of seconds"
     is_num "$queue_wait" ||
         die "send: --queue-wait must be a number of seconds (0 switches at once)"
+    # Every send types text, so the day's gate runs before the session, the
+    # pane or a key is touched (#391).
+    strike_gate send "$force"
     if [ "$resume_mode" = 1 ]; then
         is_num "$max_sessions" || die "send: --max-sessions must be a number"
         tmux=$(tmux_bin) || die "send: tmux not found"
@@ -523,6 +528,7 @@ send() {
         local -a resume_flags=(--prompt "$text")
         [ "$new_hour" = 0 ] || resume_flags+=(--new-hour)
         [ "$assume_hour" = 0 ] || resume_flags+=(--assume-hour)
+        [ "$force" = 0 ] || resume_flags+=(--force)
         [ "$max_sessions" = 0 ] ||
             resume_flags+=(--max-sessions "$max_sessions")
         RESUME_REPORT=send
@@ -793,6 +799,7 @@ reuse() {
     # finished (#128).
     local name='' issue='' prompt_text='' allow_issue=0 new_hour=0 assume_hour=0
     local json=0 no_gh=0 poll="$READY_POLL" submit_timeout="$SUBMIT_TIMEOUT"
+    local force=0
     local max_sessions=0 queue_wait="$QUEUE_WAIT" queue_rc=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -801,6 +808,7 @@ reuse() {
             --allow-issue-change) allow_issue=1; shift ;;
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
+            --force) force=1; shift ;;
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --poll) poll=${2:-}; shift 2 ;;
             --queue-wait) queue_wait=${2:-}; shift 2 ;;
@@ -835,6 +843,10 @@ reuse() {
     is_duration "$poll" || die "reuse: --poll must be a positive number of seconds"
     is_num "$queue_wait" ||
         die "reuse: --queue-wait must be a number of seconds (0 switches at once)"
+
+    # `/new <brief>` is a brief, so the day's gate covers reuse too, before
+    # the worktree, the generation or the pane is touched (#391).
+    strike_gate reuse "$force"
 
     local tmux wt session state pane current_issue generation previous_result
     local branch brief brief_hash_value hour_state reason refusal

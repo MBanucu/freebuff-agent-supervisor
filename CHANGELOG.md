@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store, lossy and truncated to `history-limit` — a request larger than that
   limit warns and prints the `tmux set-option -g history-limit` that raises it,
   and a stopped session is exit `3` with no file written.
+- The day's strike gate covers every path that types a brief (#391).
+  `start --issue` refused the launch after a recorded strike, but
+  `start --slot`, `start --reuse`, `pool assign`, `reuse`, `resume` and `send`
+  built their own briefs and typed them into the same detector. One
+  `strike_gate` in the refusal helpers now answers for all of them, `--force`
+  reaches the delegated forms, and a `pool assign` refusal stops a batch
+  before the seal, the checkout or a key instead of taking the next slot.
 
 - `start --force` launches past a recorded vendor strike (#388). A refusal that
   names `strike N today` is the account's, so `start` records it in

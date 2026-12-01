@@ -341,6 +341,9 @@ evidence, checks the new branch out in the same directory, adds the old branch
 as a review worktree at `.worktrees/<old-task>` with the old `.task.md` and
 `.agent-result`, writes the new brief and sends `/new <brief>` to the
 still-live TUI. A stopped slot is relaunched in the same directory first. The
+day's strike gate covers the assignment too: a recorded strike refuses it
+before the seal, the checkout or a key, and `--force` assigns anyway, so a
+batch stops on the first refusal instead of taking the next slot. The
 branch is free before the review worktree is added because the slot switched
 away from it. A same-issue assignment bumps the generation in place instead of
 creating a second review worktree; an old issue whose branch is already in its
@@ -1092,6 +1095,10 @@ reason=released` for that chooser. The re-admitting released frame is not a
 refusal: `send` presses its Enter, then types the message, exactly as `watch
 --retry-released` does, and reports the turn it started.
 
+`send --force` (and `resume --force`, `reuse --force`, `pool assign --force`)
+sends past a recorded vendor strike for the day, exactly as `start --force`
+does. Without it the day's gate refuses the call before any key is typed.
+
 `send NAME --resume TEXT` follows up a finished run: the session is relaunched
 in its existing worktree and branch, and TEXT is typed as its first message
 instead of the resume brief. That is the case a plain `send` cannot reach,
@@ -1470,7 +1477,11 @@ Freebuff polices scripted or automated use and counts a strike against the
 account for a repeated message. The tool makes every stock brief unique by
 construction, keeps a ledger of sent hashes, jitters launches and records a
 refused send instead of retrying it; that avoids tripping the filter by
-accident and does not make automation permissible. See [vendor
+accident and does not make automation permissible. A refusal that names
+`strike N today` is the account's and stops the day's next send on every
+path that types a brief -- `start` and its `--slot`/`--reuse` forms,
+`pool assign`, `reuse`, `resume` and `send` -- until the reset the refusal
+named; each takes `--force` to send anyway. See [vendor
 policy](docs/vendor-policy.md).
 
 ## Safety

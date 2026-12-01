@@ -155,6 +155,7 @@ start() {
         [ "$no_gh" = 0 ] || pool_flags+=(--no-gh)
         [ "$dry" = 0 ] || pool_flags+=(--dry-run)
         [ "$max_sessions" = 0 ] || pool_flags+=(--max-sessions "$max_sessions")
+        [ "$force" = 0 ] || pool_flags+=(--force)
         pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
         pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
         return 0
@@ -189,6 +190,7 @@ start() {
             --queue-wait "$queue_wait")
         [ -z "$prompt_text" ] || reuse_flags+=(--prompt "$prompt_text")
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
+        [ "$force" = 0 ] || reuse_flags+=(--force)
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
     fi
@@ -196,11 +198,11 @@ start() {
     # A strike is the account's and the vendor says strikes reset with the
     # daily hours, so one refusal is a warning about the whole day: the next
     # launch is refused here, before a worktree is spent and before any key is
-    # typed, instead of being fed into the same detector (#388). The ledger is
-    # the day's, not this worktree's, and --force is the only way past it.
-    if [ "$force" = 0 ] && strike_read; then
-        die "start: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last launch as scripted or automated use, so nothing was created and no hour was spent; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to launch anyway."
-    fi
+    # typed, instead of being fed into the same detector (#388). The delegated
+    # forms return above and gate in the command they hand the brief to, with
+    # --force forwarded; the ledger is the day's, not this worktree's, and
+    # --force is the only way past it (#391).
+    strike_gate start "$force"
 
     # A warm hold without a bound is allowed, but it is the case the budget
     # warns about: the session keeps a slot the next launch may need.

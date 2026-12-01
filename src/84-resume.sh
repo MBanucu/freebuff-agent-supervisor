@@ -33,7 +33,7 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
-    local no_local_suite=0
+    local no_local_suite=0 force=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local generation hour_state jitter_max jitter
@@ -48,6 +48,7 @@ resume() {
             --submit-timeout) submit_timeout=${2:-}; shift 2 ;;
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
+            --force) force=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -64,6 +65,10 @@ resume() {
     is_num "$submit_timeout" || die "resume: --submit-timeout must be a number of seconds"
     [ "$submit_timeout" -ge 1 ] || die "resume: --submit-timeout must be at least 1 second"
     is_num "$max_sessions" || die "resume: --max-sessions must be a number"
+
+    # A resume types a brief, so the day's gate covers it too, before the
+    # worktree, the hour and the pane are touched (#391).
+    strike_gate resume "$force"
 
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"

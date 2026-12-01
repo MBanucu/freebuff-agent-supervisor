@@ -30,6 +30,12 @@ this repository, not a policy argument.
   ledger. Refused hashes are kept past the 20-entry window and are never sent
   again.
 
+- **The day's gate on every send path.** A refusal that names `strike N
+today` is recorded once for the account, and every path that types a brief
+  reads it before its first key: `start` (including `--slot` and `--reuse`),
+  `pool assign`, `reuse`, `resume` and `send`. `--force` sends anyway; a batch
+  stops at the first refusal instead of taking the next slot.
+
 If Freebuff refuses a send anyway, the strike is the vendor's decision and the
 account's cost; this tool cannot undo it. Do not add randomised filler or
 prompt churn to get around the filter — that is the behaviour the policy

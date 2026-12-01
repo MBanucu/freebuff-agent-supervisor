@@ -435,8 +435,12 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --force            launch even though a vendor strike is recorded for
                          today. A strike is the account's: the refusal names
                          `strike N today`, strikes reset with the daily hours,
-                         and start refuses the next launch while it stands, so
-                         a batch is not fed into the same detector (#388).
+                         and every path that types a brief refuses while it
+                         stands -- start, its --slot and --reuse forms,
+                         `pool assign`, `reuse`, `resume` and `send` -- so a
+                         batch is not fed into the same detector (#388,
+                         #391). --slot and --reuse forward it to the command
+                         they delegate to.
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
@@ -560,6 +564,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --new-hour         allow a resume after the paid hour expired, which
                          is a new admission and a new charge
       --assume-hour      allow a resume when no paid-hour window is known
+      --force            resume even though a vendor strike is recorded for
+                         today: the day's gate, the same one start reads
       --max-sessions N   jitter the send when N > 1, like start
       --ready-timeout N  as start (default: 120)
       --ready-poll N     as start (default: 0.5)
@@ -961,6 +967,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           changed (default: 120; 0 switches at once). The
                           queue's ETA on the first sighting short-circuits
                           it, and at most 2 switches are spent per session.
+      --force             send even though a vendor strike is recorded for
+                          today: the day's gate, before any key is typed
       --json              emit one JSON object instead of the key=value line
 
   spawn-freebuff-agent send NAME --model TARGET TEXT
@@ -1020,6 +1028,8 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                           is a new admission and a new charge
       --assume-hour       allow a reuse when no paid-hour window is known,
                           treating the hour as open
+      --force             reuse even though a vendor strike is recorded for
+                          today: the day's gate, before any key is typed
       --submit-timeout N  seconds after the Enter to see the turn begin or
                           the chat title change (default: 20)
       --poll N            seconds between submission checks (default: 0.5)
@@ -1271,6 +1281,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --seal=MODE refuse (default) when the slot is dirty and name the files;
                   commit records `wip: <task> (sealed for slot reuse)` on the
                   old branch; stash keeps the work in a labelled stash
+      --force     assign even though a vendor strike is recorded for today.
+                  The gate is the account's day, not this slot, so the first
+                  refusal stops a batch instead of taking the next slot
       --branch B  branch for the new task (default: issue/N)
       --name T    task/review name (default: issue-N)
       --base REF  ref a new branch is cut from (default: main)
