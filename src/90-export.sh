@@ -132,9 +132,106 @@ export_from_record() {
     return 0
 }
 
+export_scrollback() {
+    # export_scrollback NAME STRIP LINES FORMAT OUT -> the transcript tmux
+    # still holds (#37). This is the last resort: a session that ended before
+    # any record existed, or a Freebuff build whose store layout differs,
+    # leaves only its pane, and the pane lives inside the tmux server drawing
+    # it. capture-pane returns the screen and as much history as the pane kept,
+    # so no store is read and nothing is invented: the header names the source,
+    # the loss and the history-limit, and a request for more lines than the
+    # pane can hold says so on stderr instead of returning a short transcript
+    # quietly. The bytes go through redraw_engine, the same stripper
+    # record_cast_transcript uses (#36), so a TUI redraw collapses the same way
+    # in both readers. No python3.
+    local name=${1-} strip=${2:-0} lines=${3-} format=${4:-md} out=${5-}
+    local tmux session start='-' limit requested='' trunc=0
+    local pane text doc bytes count note_source note_lossy note_raise note_redraw
+    local note_note
+    session="fb-$name"
+    tmux=$(tmux_bin 2>/dev/null || true)
+    [ -n "$tmux" ] ||
+        export_fail 3 "export: tmux not found; --scrollback reads the pane only a live tmux can capture"
+    # A stopped session has no pane: tmux destroyed it with the session, so
+    # there is nothing to capture and the error says that instead of leaving
+    # an empty file behind.
+    "$tmux" has-session -t "$session" 2>/dev/null ||
+        export_fail 3 "export: $name is not running (no tmux session $session): a stopped session has no pane to capture"
+    # tmux's own default is 2000 lines per pane, and a tmux that cannot answer
+    # still exports; only the figure in the warning is that default then.
+    limit=$("$tmux" show-options -gv history-limit 2>/dev/null | head -n 1 || true)
+    is_num "$limit" || limit=2000
+    if [ -n "$lines" ]; then
+        start="-$lines"
+        requested=$lines
+        if [ "$lines" -gt "$limit" ]; then
+            trunc=$((lines - limit))
+            printf 'export: --lines %s is more than history-limit %s: tmux keeps only the last %s lines of a pane, so the transcript is %s lines short\n' \
+                "$lines" "$limit" "$limit" "$trunc" >&2
+            printf 'export: raise it with: tmux set-option -g history-limit %s, then start a new session (a pane keeps the size it started with)\n' \
+                "$lines" >&2
+        fi
+    fi
+    # `-S -` is the start of the history, which is every line the pane kept
+    # without asking for a count that could be larger than the pane holds.
+    pane=$("$tmux" capture-pane -p -t "$session" -S "$start" 2>/dev/null || true)
+    [ -n "$pane" ] ||
+        export_fail 3 "export: the pane of $name is empty: there is no scrollback to write"
+    text=$(printf '%s\n' "$pane" | awk -v strip="$strip" "$(redraw_engine)"'
+        {
+            for (i = 1; i <= length($0); i++) feed(substr($0, i, 1))
+            feed("\n")
+        }
+        END { emit(buf) }
+    ' 2>/dev/null || true)
+    [ -n "$text" ] ||
+        export_fail 3 "export: the pane of $name holds no readable lines: there is no scrollback to write"
+
+    note_source="Source: tmux capture-pane, the pane's own scrollback. The chat store was not used."
+    note_lossy="Lossy: TUI redraws repeat lines, and anything scrolled past history-limit ($limit lines) is gone."
+    note_raise="Raise it with: tmux set-option -g history-limit N, before the session starts."
+    if [ "$strip" = 1 ]; then
+        note_redraw="Redraws are collapsed: a carriage return replaced its line and a repeated frame printed once."
+    else
+        note_redraw="Every redraw frame keeps its own line; --strip collapses them."
+    fi
+    note_note="pane scrollback from tmux capture-pane; the chat store was not used; lossy: TUI redraws repeat lines and anything scrolled past history-limit ($limit lines) is gone"
+
+    if [ "$format" = json ]; then
+        doc=$(printf '{\n  "source": "scrollback",\n  "session": %s,\n  "store": "unused",\n  "lossy": true,\n  "pane": %s,\n  "history_limit": %s,\n  "requested_lines": %s,\n  "truncated": %s,\n  "strip": %s,\n  "note": %s,\n  "text": %s\n}' \
+            "$(json_str "$name")" "$(json_str "$session")" "$limit" \
+            "$(json_nullable_num "$requested")" \
+            "$([ "$trunc" -gt 0 ] && printf true || printf false)" \
+            "$([ "$strip" = 1 ] && printf true || printf false)" \
+            "$(json_str "$note_note")" "$(json_str "$text")")
+    elif [ "$format" = txt ]; then
+        doc=$(printf '# Transcript %s from pane scrollback\n# %s\n# %s\n# %s\n# %s\n\n%s' \
+            "$name" "$note_source" "$note_lossy" "$note_raise" "$note_redraw" "$text")
+    else
+        doc=$(printf '# Transcript %s from pane scrollback\n\n> %s\n> %s\n> %s\n> %s\n\n%s' \
+            "$name" "$note_source" "$note_lossy" "$note_raise" "$note_redraw" "$text")
+    fi
+    bytes=$(printf '%s\n' "$doc" | wc -c | tr -d ' ' || true)
+    is_num "$bytes" || bytes=0
+    count=$(printf '%s\n' "$doc" | wc -l | tr -d ' ' || true)
+    is_num "$count" || count=0
+    if [ -n "$out" ]; then
+        (umask 077 && printf '%s\n' "$doc" >"$out") ||
+            die "export: cannot write $out"
+        chmod 600 "$out" 2>/dev/null || true
+    else
+        printf '%s\n' "$doc" || die 'export: cannot write the transcript'
+    fi
+    printf 'path=%s lines=%s bytes=%s pane=%s name=%s strip=%s history_limit=%s%s\n' \
+        "${out:-stdout}" "$count" "$bytes" "$session" "$name" \
+        "$([ "$strip" = 1 ] && printf yes || printf no)" "$limit" \
+        "$([ "$trunc" -gt 0 ] && printf ' truncated=%s' "$trunc")" >&2
+    return 0
+}
+
 export_chat() {
     local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
-    local from_record=0 strip=0
+    local from_record=0 scrollback=0 strip=0 lines=''
     local tool_lines=40 projects chats d n attempt rc=0 partial=''
     local -a chat_names=() py_args=()
     while [ $# -gt 0 ]; do
@@ -159,6 +256,12 @@ export_chat() {
                 ;;
             --raw) raw=1; shift ;;
             --from-record) from_record=1; shift ;;
+            --scrollback) scrollback=1; shift ;;
+            --lines)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --lines needs a number'
+                lines=$2
+                shift 2
+                ;;
             --strip) strip=1; shift ;;
             --tool-output-lines)
                 [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
@@ -178,6 +281,9 @@ export_chat() {
     [ -n "$name" ] || die 'export: NAME is required'
     valid_name "$name" || die 'export: invalid name'
     is_num "$tool_lines" || die 'export: --tool-output-lines must be a number'
+    if [ -n "$lines" ] && { ! is_num "$lines" || [ "$lines" -le 0 ]; }; then
+        die 'export: --lines must be a positive number'
+    fi
     case "$format" in
         md|json|txt) ;;
         *) die 'export: --format must be md, json or txt' ;;
@@ -194,20 +300,33 @@ export_chat() {
     if [ "$raw" = 1 ] && [ "$all" = 1 ]; then
         die 'export: --raw cannot be combined with --all'
     fi
-    if [ "$strip" = 1 ] && [ "$from_record" = 0 ]; then
-        die 'export: --strip needs --from-record'
+    if [ "$strip" = 1 ] && [ "$from_record" = 0 ] && [ "$scrollback" = 0 ]; then
+        die 'export: --strip needs --from-record or --scrollback'
+    fi
+    if [ -n "$lines" ] && [ "$scrollback" = 0 ]; then
+        die 'export: --lines needs --scrollback'
     fi
     if [ "$from_record" = 1 ] &&
         { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
             [ "$raw" = 1 ] || [ "$format_set" = 1 ]; }; then
         die 'export: --from-record cannot be combined with --chat, --latest, --all, --raw or --format'
     fi
+    if [ "$scrollback" = 1 ] &&
+        { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
+            [ "$raw" = 1 ] || [ "$from_record" = 1 ]; }; then
+        die 'export: --scrollback cannot be combined with --chat, --latest, --all, --raw or --from-record'
+    fi
 
     chat_known "$name" ||
         export_fail 4 "export: unknown session: $name (no worktree at $ROOT/.worktrees/$name)"
 
-    # The recording is read before the store is looked for, so a machine with
-    # no vendor store at all still exports a recorded session.
+    # The pane and the recording are read before the store is looked for, so a
+    # machine with no vendor store at all still exports a live or a recorded
+    # session.
+    if [ "$scrollback" = 1 ]; then
+        export_scrollback "$name" "$strip" "$lines" "$format" "$out"
+        return 0
+    fi
     if [ "$from_record" = 1 ]; then
         export_from_record "$name" "$strip" "$out"
         return 0

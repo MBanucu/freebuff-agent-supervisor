@@ -518,6 +518,15 @@ case "${1:-}" in
             done
         fi
         ;;
+    show-options)
+        # The pane history-limit `export --scrollback` reads (#37). tmux
+        # answers its own default until a test writes $d/history_limit, which
+        # is how the warning for a request larger than the pane can be driven.
+        case "${2:-}" in
+            -gv) cat "$d/history_limit" 2>/dev/null || printf '2000\n' ;;
+            *) exit 0 ;;
+        esac
+        ;;
     list-sessions)
         cat "$d/session" 2>/dev/null || true
         ;;

@@ -69,7 +69,11 @@ type ChatDoc struct {
 
 // isJSONExport decides whether this argv is the ported path: --format json
 // without --raw (where --raw wins and the file is copied untouched) and
-// without -h. Everything else goes to the artifact unchanged.
+// without -h. Everything else goes to the artifact unchanged, and so does any
+// argv carrying a selector this spike does not port: the store renderer is
+// the path it measures, while --from-record and --scrollback read a cast or a
+// pane the Go side has no reader for, and --strip/--lines only mean something
+// with one of them.
 func isJSONExport(args []string) bool {
 	format := ""
 	raw := false
@@ -79,6 +83,8 @@ func isJSONExport(args []string) bool {
 			return false
 		case "--raw":
 			raw = true
+		case "--from-record", "--scrollback", "--strip", "--lines":
+			return false
 		case "--format":
 			if i+1 < len(args) {
 				format = args[i+1]

@@ -128,6 +128,8 @@ flag|export|--format:format
 flag|export|--out:file
 flag|export|--raw
 flag|export|--from-record
+flag|export|--scrollback
+flag|export|--lines:num
 flag|export|--strip
 flag|export|--tool-output-lines:num
 flag|recordings|--json

@@ -1212,7 +1212,8 @@ live session is refused (`reason=live`): finish or stop the turn first.
 ## Exporting a conversation
 
 `export NAME [--chat TIMESTAMP] [--latest] [--all] [--format md|json|txt]
-[--out FILE] [--raw] [--tool-output-lines N] [--from-record [--strip]]` reads
+[--out FILE] [--raw] [--tool-output-lines N] [--from-record [--strip]]
+[--scrollback [--lines N] [--strip]]` reads
 the conversation the
 client already wrote under `<config>/projects/<name>/chats/<timestamp>/`, with
 no TUI, network call or `gh`. The config root is
@@ -1246,6 +1247,21 @@ the `--record-max-bytes` cap ended carries its `# truncated at N bytes`
 marker in the transcript. `--strip` without `--from-record` is refused, as is
 `--from-record` with the store selectors, and exit `3` also covers a worktree
 with no recording.
+
+`--scrollback` is the last resort, for a session that ended before any record
+existed or a Freebuff build whose store layout differs: one `capture-pane` of
+the pane the live session still draws into, keeping the screen plus as much
+history as the pane holds, with the store never read. It is lossy by
+construction — TUI redraws repeat lines and anything scrolled past the pane's
+`history-limit` is gone — so the transcript opens, in every format, with a
+header naming the source, that limitation and the limit; `json` also carries
+`source`, `store`, `lossy`, `history_limit`, `truncated` and `lines`.
+`--lines N` captures N lines of history instead of all of them, and asking for
+more than `history-limit` warns with the limit and the `tmux set-option -g
+history-limit` that raises it rather than returning a short transcript
+quietly. A stopped session has no pane left to read, which is exit `3` and no
+file; the same `--strip` collapses redraws here as in `--from-record`, the
+bytes go through that one stripper, and no python3 is needed.
 
 ## Machine-readable output
 
