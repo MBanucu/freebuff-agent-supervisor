@@ -273,7 +273,10 @@ help_markdown() {
             # paragraph: the same shape the manual prints under the heading.
             # A continuation line is indented deeper than the six columns a
             # paragraph starts at, so the first paragraph ends the synopsis.
-            synopsis=$(printf '%s\n' "$text" | awk '/^ {6}[^ ]/ { exit } { print }')
+            # The text goes in on a here-string rather than a pipe: awk stops
+            # at that line, and under `set -o pipefail` a printf still writing
+            # into the closed pipe fails the whole render (#443).
+            synopsis=$(awk '/^ {6}[^ ]/ { exit } { print }' <<<"$text")
             if [ -n "$synopsis" ]; then
                 printf '```\n%s\n```\n\n' "$synopsis"
             fi
