@@ -996,11 +996,14 @@ rebase() {
 }
 
 # ---- land ----
-# Landing a green PR without the seven hand steps (#341): stop a live session,
-# rebase onto the base, push, wait for the checks, squash-merge with the
-# subject convention, fast-forward the root checkout and rebuild it, then close
-# the issue. Every failure is a named refusal, so a supervisor can tell "wait"
-# (checks-pending) from "fix" (conflict, checks-failed) without reading git.
+# Landing a green PR without the seven hand steps (#341): stop a live session
+# whose run is over, rebase onto the base, push, wait for the checks,
+# squash-merge with the subject convention, fast-forward the root checkout and
+# rebuild it, then close the issue. Every failure is a named refusal, so a
+# supervisor can tell "wait" (checks-pending) from "fix" (conflict,
+# checks-failed) without reading git. A live session is not a finished run: one
+# whose `.agent-result` is absent or says working is an agent mid-task, and it
+# is refused as `working` instead of being stopped (#425).
 #
 # The merge subject is `type: sentence (#issue) (#PR)`: the PR's own title
 # carries the type and the sentence, so it is reused rather than rebuilt from
@@ -1113,8 +1116,9 @@ land_pr_view() {
 
 land() {
     local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
+    local force=0
     local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
-    local title='' draft='' merge_state='' out='' rc=0
+    local title='' draft='' merge_state='' out='' rc=0 run_state=''
     local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
     local -a rebase_args=()
@@ -1123,6 +1127,7 @@ land() {
         case "$1" in
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
+            --force) force=1; shift ;;
             --json) json=1; shift ;;
             -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
@@ -1177,11 +1182,24 @@ land() {
 
     # 1. A live session writes the worktree the rebase is about to replay, so
     # it is stopped first. stop is also what clears the warm marker and the
-    # recorded refusal, which a merged branch must not keep.
+    # recorded refusal, which a merged branch must not keep. `has-session` says
+    # the session is live, not that the run is over: an agent on its first turn
+    # is exactly as live as a finished one, and stopping it kills the run and
+    # merges whatever the branch holds right now (#425). So the run's own
+    # `.agent-result` decides, and a refusal names both ways on: wait for the
+    # run, or stop it anyway when the agent is wedged.
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
-        out=$(stop "$name" 2>&1) || true
-        LAND_STOPPED=yes
+        run_state=$(result_state "$wt")
+        if [ "$force" = 1 ] || state_is_terminal "$run_state"; then
+            out=$(stop "$name" 2>&1) || true
+            LAND_STOPPED=yes
+        else
+            land_stop no working "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=wait for the run to finish (watch $name), or stop it mid-run with land $name --force"
+            return 2
+        fi
     fi
 
     # 2. Rebase onto the base. rebase prints its own line, so it is captured:

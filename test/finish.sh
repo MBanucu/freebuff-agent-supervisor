@@ -721,16 +721,57 @@ check contains "$out" 'land=merged'
 check grep -q -- 'pr ready 7' "$GH_LOG"
 check grep -q -- 'pr merge 7' "$GH_LOG"
 
-# ---- land: a live session is stopped first, not a refusal ----
+# ---- land: a live session whose run is over is stopped, not a refusal ----
 
 land_setup
 rebase_branch_commit 'feat: branch work' feature.txt
 finish_main_moves
 fake_session t178-finish "$IDLE_PANE"
+printf 'state=done\n' >"$finish_wt/.agent-result"
 land_run t178-finish
 check test "$rc" -eq 0
 check contains "$out" 'land=merged'
 check contains "$out" 'stopped=yes'
+rm -f "$finish_wt/.agent-result"
+fake_clear
+
+# ---- land: a live session whose run is not over is refused (#425) ----
+
+# `tmux has-session` says the session is live, not that the agent is finished:
+# a run with no `.agent-result` is mid-task, and stopping it would kill the run
+# and merge the half-finished branch. So it is refused as `working`, nothing is
+# rebased or merged, the session is left alone, and the hint names both ways
+# on: wait for the run, or --force the stop.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+fake_session t178-finish "$IDLE_PANE"
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=working'
+check contains "$out" 'pr=7'
+check contains "$out" 'stopped=no'
+check contains "$out" 'wait for the run to finish'
+check contains "$out" 'land t178-finish --force'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+check test -z "$(grep 'issue close' "$GH_LOG" || true)"
+check contains "$(cat "$FAKE_DIR/session")" 'fb-t178-finish'
+
+# `state=working` is the same run said out loud: only a terminal result lets
+# land stop a live session.
+printf 'state=working\n' >"$finish_wt/.agent-result"
+land_run t178-finish
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=working'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# --force stops it anyway, for the case where the agent is wedged.
+land_run t178-finish --force
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'stopped=yes'
+check grep -q -- 'pr merge 7' "$GH_LOG"
+rm -f "$finish_wt/.agent-result"
 fake_clear
 
 # ---- land: no PR, and a rebase conflict, are named refusals ----
