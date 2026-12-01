@@ -320,8 +320,9 @@ suite_changed_areas() {
                 fi
                 ;;
             # The generated regions are the build's business too (#139): the
-            # map's generator, and the docs table it writes.
-            scripts/*|docs/development.md) out+='build-sync'$'\n' ;;
+            # map's generator, the docs table it writes, and the generated
+            # CLI reference (#410).
+            scripts/*|docs/development.md|docs/cli.md) out+='build-sync'$'\n' ;;
             build.sh|spawn-freebuff-agent) out+='build-sync'$'\n' ;;
             # The GUI suite is the other half of the pair and the CLI runner's
             # areas do not cover it.

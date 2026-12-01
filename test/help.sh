@@ -319,3 +319,64 @@ check contains "$out" 'stop --pr-merged'
 out=$(CDPATH='' cd -- "$TMP" && "$TOOL" help --json 2>&1)
 check json_ok "$out"
 check contains "$out" '"name":"stop"'
+
+# ---- help --search names the sections that mention a word (#410) ----------
+# "Which command takes --base" is one call: the match is literal and
+# case-insensitive, and the section names come before the lines they matched.
+found=$("$TOOL" help --search base 2>&1)
+names=$(printf '%s\n' "$found" | grep -E '^[a-z][a-z -]*$')
+for name in start resume rebase land pool; do
+    check contains "$names" "$name"
+done
+check contains "$found" '--base REF'
+check contains "$found" 'onto its base'
+# Nothing found is an exit 1 with no output, so a script can ask.
+if out=$("$TOOL" help --search zzz 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check test -z "$out"
+# A term is required: no term is a usage error, not a match of everything.
+if out=$("$TOOL" help --search 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$out" '--search needs a term'
+
+# ---- a terminal pages, a pipe never does (#410) ---------------------------
+# The pager is a script that marks its input, so the output says whether it
+# ran. `script -qec` is the pty; every other check in this suite reads a pipe,
+# which is exactly what must never reach a pager.
+pager=$TMP/pager
+cat >"$pager" <<'SH'
+#!/usr/bin/env bash
+sed 's/^/PAGED: /'
+SH
+chmod +x "$pager"
+check test -z "$(PAGER="$pager" "$TOOL" --help 2>&1 | grep -F 'PAGED:' || true)"
+check test -z "$(PAGER="$pager" "$TOOL" help start 2>&1 | grep -F 'PAGED:' || true)"
+check test -z "$(PAGER="$pager" "$TOOL" help all 2>&1 | grep -F 'PAGED:' || true)"
+if script -qec true /dev/null >/dev/null 2>&1; then
+    out=$(PAGER="$pager" script -qec "$TOOL --help" /dev/null 2>&1)
+    check contains "$out" 'PAGED: Spawn parallel Freebuff agents'
+    out=$(PAGER="$pager" script -qec "$TOOL help stop" /dev/null 2>&1)
+    check contains "$out" 'PAGED:   spawn-freebuff-agent stop'
+    # `help all` is one pager run, not one per section.
+    out=$(PAGER="$pager" script -qec "$TOOL help all" /dev/null 2>&1)
+    check test "$(printf '%s\n' "$out" |
+        grep -c 'PAGED: Spawn parallel Freebuff agents')" -eq 1
+    check contains "$out" 'PAGED: Notes:'
+    # --no-pager and PAGER=cat both print the manual itself.
+    out=$(PAGER="$pager" script -qec "$TOOL --help --no-pager" /dev/null 2>&1)
+    check contains "$out" 'Spawn parallel Freebuff agents'
+    check test -z "$(printf '%s\n' "$out" | grep -F 'PAGED:' || true)"
+    out=$(PAGER=cat script -qec "$TOOL help start" /dev/null 2>&1)
+    check contains "$out" 'spawn-freebuff-agent start --issue N'
+    check test -z "$(printf '%s\n' "$out" | grep -F 'PAGED:' || true)"
+fi
+
+# ---- help --markdown is the reference the build commits (#410) -------------
+reference=$("$TOOL" help --markdown 2>&1)
+check contains "$reference" 'Generated from the flag spec in `src/13-flags.sh`'
+check contains "$reference" '## start'
+check contains "$reference" '## pool assign'
+check contains "$reference" '| `--issue N` | required |'
+check test "$(printf '%s\n' "$reference" | grep -c '^## ')" -gt 30
+# A value that carries a pipe cannot end its table cell early.
+check contains "$reference" 'price=<free\|Nx\|paid\|daily>'

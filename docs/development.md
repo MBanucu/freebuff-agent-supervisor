@@ -14,8 +14,9 @@ starts a real agent.
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: the help index and its sections (`usage`, `help all`), shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them; the generated table below names every part and the areas it owns. |
-| `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, warns when the checkout is behind its own `origin/<branch>` (#402), `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere. Bash only; the order of parts is the `PARTS` array. |
+| `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, warns when the checkout is behind its own `origin/<branch>` (#402), `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere, and it renders `docs/cli.md` from the flag spec, failing `--check` when that reference is stale (#410). Bash only; the order of parts is the `PARTS` array. |
 | `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
+| `docs/cli.md` | The generated CLI reference (#410): one section per command, the flag spec's rows as a table. `./build.sh` writes it by running `help --markdown` on the artifact it just built, and `--check` fails when the committed file is not what `src/13-flags.sh` renders. Never edit it by hand. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then starts each area file in a process of its own, in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218, #200). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). Before the first area it runs `./build.sh --check`, because every area calls the built artifact: an edit that was never built would otherwise test the old code and print `ok N checks` (#283). |
 | `test/lib.sh` | The one file an area sources (#141): the `FREEBUFF_SUITE_CI_ONLY` gate, then `test/harness.sh`, `test/panes.sh` and `test/fake-tools.sh` in that order. |
 | `test/harness.sh` | The harness: a temporary git repo per area process, `$TMP`/`$REPO`/`$WT`, the executable the areas run (`$TOOL`, overridable with `FB_TOOL`), `check`/`contains`/`json_ok`, the cleanup trap, the suite lock and the tables that turn a diff into areas. |
@@ -28,7 +29,7 @@ starts a real agent.
 | `src/13-flags.sh` | The flag spec (#409): one row per flag, the single list behind completion, the manual's options and `help --json`. |
 | `test/fixtures/completion/` | The three generated completion scripts, byte for byte, so a rendering change is a reviewed diff (#409). |
 | `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `help all` documents. |
-| `test/help.sh` | Area: `help` (#407) — the index bare `--help` prints, one command's section from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual and the sections it is composed from byte for byte (`HELP_ORDER` plus the two closures, #419), a section for every command the dispatch answers, the `env` and `notes` closures, and the exit an unknown topic gets. |
+| `test/help.sh` | Area: `help` (#407) — the index bare `--help` prints, one command's section from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual and the sections it is composed from byte for byte (`HELP_ORDER` plus the two closures, #419), a section for every command the dispatch answers, the `env` and `notes` closures, the exit an unknown topic gets, `help --search` (#410), and the pager: a terminal pages, a pipe never does. |
 | `test/export.sh` | Area: `export` — the committed fixture store, chat selection, the three formats, tool truncation, `--raw`, `--doctor` and its three outcomes, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
@@ -50,7 +51,7 @@ starts a real agent.
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`; also `rebase` — the replay onto the base, the artifact it drops, the conflict it leaves and the rebuild it commits. |
 | `test/pool.sh` | Area: the slot pool (#131) — `pool add`, the in-place branch swap, the seal gate, the per-task review worktree and its evidence, the generation bump, the finish gate and `pool status`. |
-| `test/build-sync.sh` | Area: the artifact is what `src/` builds, and the check fails when it is stale. |
+| `test/build-sync.sh` | Area: the artifact is what `src/` builds, the check fails when it is stale, and `docs/cli.md` is what the flag spec renders (#410). |
 | `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It shells out to the CLI, which stays the single source of state. |
@@ -121,6 +122,20 @@ parts and the two suites are still the rules for the shipped artifact. A Go
 slice reads that page first, runs its area with `FB_TOOL`, and leaves the bash
 artifact and the check count alone.
 
+## Startup, measured
+
+A bash script is parsed before its dispatch runs, so no `help` answer can be
+printed before the rest of the artifact has been read: `--help`, `help
+COMMAND`, `help all` and `help --search` all pay the same 732 KB parse first
+(#351). #410 measured it instead of moving anything. On the four-core phone
+this tree is developed on, `--help` took 0.07–0.10 s before the paging and
+0.09–0.10 s after it, so the pager did not change what it costs; `help all`
+takes 2.6 s and the build's `help --markdown` render about 4.2 s, the one new
+cost, paid once per build. Paging itself adds one fork on a terminal and none
+in a pipe, which is the only place it could have shown. A faster answer needs
+the dispatch in front of the parts it serves — the Go multicall binary's job
+in [`runtime.md`](runtime.md), not a bash reordering.
+
 ## How to add a subcommand
 
 The tool is one shipped file built from `src/`, so a subcommand touches four
@@ -152,7 +167,9 @@ places:
    `help_flags 'SECTION'`, a fresh command to `HELP_ORDER` and `HELP_NAMES`,
    and a group line in `usage()` naming the task the command serves. The
    index's checks compare its words with the dispatch case, so a command that
-   skips the group line fails `test/help.sh` (#408). `usage_all` composes the
+   skips the group line fails `test/help.sh` (#408). Those rows also render
+   into `docs/cli.md`, which `./build.sh` regenerates, so the reference needs
+   no third edit. `usage_all` composes the
    same blocks, so `help COMMAND` and `help all` cannot drift apart, and
    `usage()` is the index bare `--help` prints. The parsers stay hand-written:
    `test/completion.sh` walks each command's case arms and names a flag the
