@@ -238,6 +238,118 @@ done
 if launch_brief test-refuse-next 1010 --force >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check test "$(grep -c . "$REPO/.supervisor-briefs.jsonl" || true)" = 21
+
+# ---- the day's gate reaches every path that types a brief (#391) ----
+# `start --issue` is not the only sender: `start --slot`, `start --reuse`,
+# `pool assign`, `reuse`, `resume` and `send` all type a brief, so each one
+# must refuse at the same gate before a key and let --force through. The
+# strike recorded above is still in force for the whole section.
+
+strike_ready() {
+    # strike_ready -> an idle pane whose Enter begins a turn, nothing sent
+    printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+    printf '%s\n' "$TURN_PANE" >"$FAKE_DIR/pane_after_send"
+    : >"$FAKE_DIR/sent"
+    : >"$FAKE_DIR/killed"
+}
+
+# start --slot delegates to pool assign, which builds its own flags: the gate
+# is the pool's, and --force has to reach it or the delegated form is a way
+# around the day's stop.
+strike_ready
+if launch_brief test-strike-slot 1022 --slot 3 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check contains "$(cat "$TMP/start.out")" 'reset='
+check test ! -e "$REPO/.worktrees/slot-3"
+check test ! -s "$FAKE_DIR/sent"
+strike_ready
+if launch_brief test-strike-slot 1022 --slot 3 --force \
+    --submit-timeout 5 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'assigned=slot-3 task=test-strike-slot issue=1022'
+check grep -qF 'Issue #1022' "$FAKE_DIR/sent"
+
+# start --reuse is the same delegation through reuse: mark the live session
+# warm so the warm-pool check passes, then the gate is the only thing left.
+printf 'warm=yes\nsince=2026-12-01T00:00:00Z\n' \
+    >"$REPO/.worktrees/test-refuse-next/.supervisor-warm"
+strike_ready
+if "$TOOL" --root "$REPO" start --reuse test-refuse-next --issue 1010 \
+    --branch test/test-refuse-next >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check test ! -s "$FAKE_DIR/sent"
+strike_ready
+if "$TOOL" --root "$REPO" start --reuse test-refuse-next --issue 1010 \
+    --branch test/test-refuse-next --force --submit-timeout 5 --ready-poll 0.5 \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'reuse=fb-test-refuse-next'
+check grep -qF '/new ' "$FAKE_DIR/sent"
+
+# reuse itself is a send path: /new <brief> must stop at the gate too.
+strike_ready
+if "$TOOL" --root "$REPO" reuse test-refuse-next >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check test ! -s "$FAKE_DIR/sent"
+
+# send types a follow-up into a live session, so it reads the same ledger.
+strike_ready
+if "$TOOL" --root "$REPO" send test-refuse-next 'strike follow-up' \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check test ! -s "$FAKE_DIR/sent"
+strike_ready
+if "$TOOL" --root "$REPO" send test-refuse-next 'strike follow-up' --force \
+    --submit-timeout 5 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'sent=yes'
+check grep -qF 'strike follow-up' "$FAKE_DIR/sent"
+
+# resume relaunches a stopped tree and types the missing finish, so it gates
+# before the worktree, the hour or the pane. The refused run has no commit of
+# its own, so give it one to make it resumable.
+RESUME_WT="$REPO/.worktrees/test-refuse-turn"
+# The denied turn left its pane for inspection, so the session is still live;
+# resume is for a stopped one. stop types nothing and only clears the refusal.
+"$TOOL" --root "$REPO" stop test-refuse-turn >/dev/null 2>&1 || true
+git -C "$RESUME_WT" -c user.name=test -c user.email=test@example.test \
+    commit --allow-empty -q -m 'wip: make the refused run resumable'
+strike_ready
+if "$TOOL" --root "$REPO" resume test-refuse-turn --assume-hour \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check test ! -s "$FAKE_DIR/sent"
+check test -z "$(grep 'resume=start' "$RESUME_WT/.supervisor.log" || true)"
+strike_ready
+if "$TOOL" --root "$REPO" resume test-refuse-turn --assume-hour --force \
+    --submit-timeout 5 --ready-poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'resumed=yes'
+check test -s "$FAKE_DIR/sent"
+
+# pool assign stops on the refusal instead of taking the next slot: the
+# branch it holds is untouched and no key is typed, and --force assigns it.
+strike_ready
+if "$TOOL" --root "$REPO" pool assign slot-3 --issue 1023 --no-gh \
+    --submit-timeout 5 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'strike=1 today'
+check contains "$(cat "$TMP/start.out")" 'reset='
+check test "$(git -C "$REPO/.worktrees/slot-3" rev-parse --abbrev-ref HEAD)" \
+    = test/test-strike-slot
+check test ! -s "$FAKE_DIR/sent"
+strike_ready
+if "$TOOL" --root "$REPO" pool assign slot-3 --issue 1023 --force --no-gh \
+    --submit-timeout 5 --poll 0.5 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/start.out")" 'assigned=slot-3 task=issue-1023'
+check grep -qF '/new ' "$FAKE_DIR/sent"
+
 : >"$FAKE_DIR/sent"
 if launch_brief test-refuse-retry 1011 --force --prompt 'strike me once' \
     >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi

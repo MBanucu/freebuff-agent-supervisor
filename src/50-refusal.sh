@@ -280,6 +280,21 @@ strike_record() {
     return 0
 }
 
+strike_gate() {
+    # strike_gate COMMAND [FORCE] -> die while the account's strike is in
+    # force, unless FORCE is 1. Every path that types a brief calls this
+    # before its first key, so the day's gate, its count and its reset live in
+    # one place and a new send path cannot forget them (#391). `start` was the
+    # only caller in #388, which left the delegated forms (`start --slot`,
+    # `start --reuse`), `pool assign`, `reuse`, `resume` and `send` typing
+    # into the same detector. COMMAND names the refusal so the message says
+    # which command stopped.
+    local command=${1:-spawn-freebuff-agent} force=${2:-0}
+    [ "$force" = 0 ] || return 0
+    strike_read || return 0
+    die "$command: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last send as scripted or automated use, so nothing was typed and the session was left alone; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to send anyway."
+}
+
 refusal_is_hours() {
     # refusal_is_hours SENTENCE -> 0 for the hours overlay, which is a refusal
     # with its own next step instead of the concurrent-session one.

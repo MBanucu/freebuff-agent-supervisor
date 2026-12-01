@@ -103,6 +103,7 @@ flag|resume|--ready-poll:num
 flag|resume|--submit-timeout:num
 flag|resume|--no-check
 flag|resume|--no-local-suite
+flag|resume|--force
 flag|status|--lines:num
 flag|status|--no-gh
 flag|status|--json
@@ -174,6 +175,7 @@ flag|send|--stdin
 flag|send|--submit-timeout:num
 flag|send|--poll:num
 flag|send|--queue-wait:num
+flag|send|--force
 flag|send|--json
 flag|send|--model:default
 flag|send|--resume
@@ -185,6 +187,7 @@ flag|reuse|--prompt:default
 flag|reuse|--allow-issue-change
 flag|reuse|--new-hour
 flag|reuse|--assume-hour
+flag|reuse|--force
 flag|reuse|--submit-timeout:num
 flag|reuse|--poll:num
 flag|reuse|--queue-wait:num
@@ -245,6 +248,7 @@ flag|pool assign|--base:ref
 flag|pool assign|--pr-base:ref
 flag|pool assign|--name:default
 flag|pool assign|--seal:seal
+flag|pool assign|--force
 flag|pool assign|--prompt:default
 flag|pool assign|--submit-timeout:num
 flag|pool assign|--poll:num
