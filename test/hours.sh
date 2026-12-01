@@ -35,27 +35,37 @@ rm -f "$REPO/.supervisor-hours"
 # hours cell through a `$(...)` that held a second `$(hours_age_label ...)`:
 # two process spawns a card, and the progressive page pays them before its
 # first paint. The cell and its label are written into variables now. Where
-# strace can trace, the check counts the clones of a 12-row read; where it
+# strace can trace, the check compares a 12-row read with a 2-row one, so a
+# tool's own constant drops out and only a fork per row can fail it; where it
 # cannot, the same fixture asks the reading those rows are built from, so the
 # check counts on either machine.
 for i in $(seq 1 12); do
-    mkdir -p "$TMP/fork-root/.worktrees/row-$i"
+    mkdir -p "$TMP/many-root/.worktrees/row-$i"
+done
+for i in 1 2; do
+    mkdir -p "$TMP/few-root/.worktrees/row-$i"
 done
 printf 'ts=%s hours=5/21 source=footer session=fb-row-1\n' \
-    "$(($(date +%s) - 120))" >"$TMP/fork-root/.supervisor-hours"
-out=$("$TOOL" --root "$TMP/fork-root" sessions --json-lines --phases 1)
+    "$(($(date +%s) - 120))" >"$TMP/many-root/.supervisor-hours"
+cp "$TMP/many-root/.supervisor-hours" "$TMP/few-root/.supervisor-hours"
+out=$("$TOOL" --root "$TMP/many-root" sessions --json-lines --phases 1)
 if command -v strace >/dev/null 2>&1; then
-    strace -f -qq -e trace=clone,clone3,fork,vfork,execve \
-        -o "$TMP/fork.trace" \
-        "$TOOL" --root "$TMP/fork-root" sessions --json-lines --phases 1 \
-        >/dev/null 2>&1 || true
+    for root in many few; do
+        strace -f -qq -e trace=clone,clone3,fork,vfork,execve \
+            -o "$TMP/$root.trace" \
+            "$TOOL" --root "$TMP/$root-root" sessions --json-lines --phases 1 \
+            >/dev/null 2>&1 || true
+    done
 fi
-if [ -s "$TMP/fork.trace" ]; then
-    clones=$(grep -cE 'clone|fork' "$TMP/fork.trace" || true)
-    # Two forks a row before #463 plus the read's own constant, which is a
-    # dozen or so: a ceiling, not a count, so a tool that spawns more of its
-    # own does not red the check while a fork a row does.
-    check test "${clones:-0}" -lt 24
+if [ -s "$TMP/many.trace" ] && [ -s "$TMP/few.trace" ]; then
+    # The count grows with the rows only when something forks a row, and the
+    # cell forked twice: ten rows more were twenty spawns. A tool that spawns
+    # more of its own costs the same on both roots, so the difference is what
+    # is compared, and only a `clone(...)` line counts — an execve's arguments
+    # carry the root's own path, which may spell `fork`.
+    many=$(grep -cE '\b(clone|clone3|fork|vfork)\(' "$TMP/many.trace" || true)
+    few=$(grep -cE '\b(clone|clone3|fork|vfork)\(' "$TMP/few.trace" || true)
+    check test "$(( ${many:-0} - ${few:-0} ))" -lt 6
 else
     check contains "$out" '"value": "5/21"'
 fi
