@@ -699,7 +699,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
                                 [--format md|json|txt] [--out FILE] [--raw]
-                                [--tool-output-lines N]
+                                [--tool-output-lines N] [--from-record [--strip]]
       Read a session's conversation from the client's local chat store, which
       is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
       TUI, no network and no gh. NAME is the worktree/session name, and the
@@ -719,12 +719,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                         0600 because a transcript can carry secrets
       --raw             copy chat-messages.json untouched instead of
                         rendering it; needs no python3
+      --from-record     read the recording `start --record` piped from the
+                        pane instead of the chat store, so a session whose
+                        store was pruned, renamed or never written still
+                        exports. ANSI escapes are removed and no python3 is
+                        needed; the raw cast is never rewritten
+      --strip           with --from-record, collapse TUI redraws: a carriage
+                        return replaces the line it overwrote and a repeated
+                        frame prints once, so a spinner settles on its last
+                        frame. Without it every frame keeps its own line
       --tool-output-lines N
                         tool output lines to keep in md and txt (default 40)
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
-      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      and a final chats=N line. Exit 3 when the session has no chat (or has
+      no recording with --from-record), 4 when
       NAME is not one of this repository's worktrees, 5 when the store or
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief
@@ -850,8 +860,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --send-max N    longest text the Send form accepts (default 2000); a
                       longer POST is 413 and types nothing
 
-  spawn-freebuff-agent attach NAME
-      Attach to the tmux session (detach with Ctrl-b d).
+  spawn-freebuff-agent attach NAME [-r|--read-only] [--detach-on-done]
+                              [--timeout N] [--print]
+      Attach to the tmux session (detach with Ctrl-b d). A session the tool
+      reads as working is named on stderr first, because typing into a
+      working agent corrupts its turn; the warning never enters the pane.
+      --read-only   attach with tmux -r: the pane renders and every keystroke
+                    is dropped, so watching cannot type into the agent
+      --detach-on-done
+                    detach the client when the run writes .agent-result or
+                    the session is gone; the session and its worktree stay
+      --timeout N   with --detach-on-done, detach and exit 2 after N seconds
+                    (default: 0, never)
+      --print       print the tmux argv it would run and exit; needs no
+                    terminal, so a caller can compose its own invocation
 
   spawn-freebuff-agent tail NAME [--lines N] [--follow] [--interval N]
                               [--timeout N] [--until done]

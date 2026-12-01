@@ -122,7 +122,7 @@
 #   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
 #     chat_meta_mtime, chat_latest, chat_message_count, export_fail
-#     export_raw, export_chat
+#     export_raw, export_from_record, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
 #     reap, retries_from_log, result_record_retries, watch_run, watch
 #     probe_state, wait_terminal, wait_code, wait_worst, wake_channel
@@ -137,8 +137,8 @@
 #   the GUI [src/92-gui.sh]
 #     json_line_field, json_rows_to_records, field_attr, snapshot_html, gui
 #   attach, tail, send and stop [src/93-send.sh]
-#     attach, tail_session, worktree_issue, queue_leave, hours_leave
-#     queue_policy
+#     attach_watcher, attach, tail_session, worktree_issue, queue_leave
+#     hours_leave, queue_policy
 #   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
 #     pane_released_proof, pane_type_message, pane_advance, send, reuse, stop
@@ -865,7 +865,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
 
   spawn-freebuff-agent export NAME [--chat TIMESTAMP] [--latest] [--all]
                                 [--format md|json|txt] [--out FILE] [--raw]
-                                [--tool-output-lines N]
+                                [--tool-output-lines N] [--from-record [--strip]]
       Read a session's conversation from the client's local chat store, which
       is <config>/projects/<name>/chats/<timestamp>/chat-messages.json. No
       TUI, no network and no gh. NAME is the worktree/session name, and the
@@ -885,12 +885,22 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                         0600 because a transcript can carry secrets
       --raw             copy chat-messages.json untouched instead of
                         rendering it; needs no python3
+      --from-record     read the recording `start --record` piped from the
+                        pane instead of the chat store, so a session whose
+                        store was pruned, renamed or never written still
+                        exports. ANSI escapes are removed and no python3 is
+                        needed; the raw cast is never rewritten
+      --strip           with --from-record, collapse TUI redraws: a carriage
+                        return replaces the line it overwrote and a repeated
+                        frame prints once, so a spinner settles on its last
+                        frame. Without it every frame keeps its own line
       --tool-output-lines N
                         tool output lines to keep in md and txt (default 40)
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
-      and a final chats=N line. Exit 3 when the session has no chat, 4 when
+      and a final chats=N line. Exit 3 when the session has no chat (or has
+      no recording with --from-record), 4 when
       NAME is not one of this repository's worktrees, 5 when the store or
       its layout is missing (the message names the expected path), and 6 as
       state=partial when chat-messages.json cannot be parsed after a brief
@@ -1016,8 +1026,20 @@ Spawn parallel Freebuff agents in isolated git worktrees.
       --send-max N    longest text the Send form accepts (default 2000); a
                       longer POST is 413 and types nothing
 
-  spawn-freebuff-agent attach NAME
-      Attach to the tmux session (detach with Ctrl-b d).
+  spawn-freebuff-agent attach NAME [-r|--read-only] [--detach-on-done]
+                              [--timeout N] [--print]
+      Attach to the tmux session (detach with Ctrl-b d). A session the tool
+      reads as working is named on stderr first, because typing into a
+      working agent corrupts its turn; the warning never enters the pane.
+      --read-only   attach with tmux -r: the pane renders and every keystroke
+                    is dropped, so watching cannot type into the agent
+      --detach-on-done
+                    detach the client when the run writes .agent-result or
+                    the session is gone; the session and its worktree stay
+      --timeout N   with --detach-on-done, detach and exit 2 after N seconds
+                    (default: 0, never)
+      --print       print the tmux argv it would run and exit; needs no
+                    terminal, so a caller can compose its own invocation
 
   spawn-freebuff-agent tail NAME [--lines N] [--follow] [--interval N]
                               [--timeout N] [--until done]
@@ -1738,6 +1760,8 @@ flag|export|--all
 flag|export|--format:format
 flag|export|--out:file
 flag|export|--raw
+flag|export|--from-record
+flag|export|--strip
 flag|export|--tool-output-lines:num
 flag|recordings|--json
 flag|recordings|--stale
@@ -1767,6 +1791,10 @@ flag|gui|--interactive
 flag|gui|--refresh:num
 flag|gui|--session-refresh:num
 flag|gui|--send-max:num
+flag|attach|--read-only
+flag|attach|--detach-on-done
+flag|attach|--timeout:num
+flag|attach|--print
 flag|tail|--lines:num
 flag|tail|--follow
 flag|tail|--interval:num
@@ -11672,8 +11700,50 @@ export_raw() {
     fi
 }
 
+export_from_record() {
+    # export_from_record NAME STRIP OUT -> render the cast `start --record`
+    # piped from the pane (#36). The vendor's store is authoritative but it
+    # belongs to the vendor: it can be pruned, renamed or absent on another
+    # Freebuff build, while the bytes we recorded ourselves are ours. The raw
+    # cast is never rewritten, so stripping is a rendering concern, not a
+    # storage one; WITHOUT strip every redraw frame keeps its own line, and
+    # with it a carriage return replaces its line and a repeated frame prints
+    # once. The marker a --record-max-bytes cap writes comes through as the
+    # transcript's `# truncated at N bytes` line.
+    local name=${1-} strip=${2:-0} out=${3-} wt file text bytes lines end=0
+    wt="$ROOT/.worktrees/$name"
+    file=$(record_cast_file "$wt" 2>/dev/null || true)
+    [ -n "$file" ] ||
+        export_fail 3 "export: no recording for $name at $wt/$RECORD_FILE (start it with --record)"
+    # The whole cast is the range, so the upper bound is the last event's own
+    # time: a zero would cut every event but the first, and the bound is a
+    # decimal, which is not what is_num counts.
+    record_cast_meta "$file" || true
+    end=${CAST_END:-0}
+    text=$(record_cast_transcript "$file" 0 "$end" "$strip")
+    if [ -z "$text" ]; then
+        export_fail 3 "export: the recording for $name holds no output yet"
+    fi
+    bytes=$(printf '%s\n' "$text" | wc -c | tr -d ' ' || true)
+    is_num "$bytes" || bytes=0
+    lines=$(printf '%s\n' "$text" | wc -l | tr -d ' ' || true)
+    is_num "$lines" || lines=0
+    if [ -n "$out" ]; then
+        (umask 077 && printf '%s\n' "$text" >"$out") ||
+            die "export: cannot write $out"
+        chmod 600 "$out" 2>/dev/null || true
+    else
+        printf '%s\n' "$text" || die 'export: cannot write the transcript'
+    fi
+    printf 'path=%s lines=%s bytes=%s cast=%s name=%s strip=%s\n' \
+        "${out:-stdout}" "$lines" "$bytes" "$(basename -- "$file")" "$name" \
+        "$([ "$strip" = 1 ] && printf yes || printf no)" >&2
+    return 0
+}
+
 export_chat() {
     local name='' chat='' latest=0 all=0 format=md format_set=0 out='' raw=0
+    local from_record=0 strip=0
     local tool_lines=40 projects chats d n attempt rc=0 partial=''
     local -a chat_names=() py_args=()
     while [ $# -gt 0 ]; do
@@ -11697,6 +11767,8 @@ export_chat() {
                 shift 2
                 ;;
             --raw) raw=1; shift ;;
+            --from-record) from_record=1; shift ;;
+            --strip) strip=1; shift ;;
             --tool-output-lines)
                 [ $# -ge 2 ] && [ -n "$2" ] || die 'export: --tool-output-lines needs a number'
                 tool_lines=$2
@@ -11731,9 +11803,24 @@ export_chat() {
     if [ "$raw" = 1 ] && [ "$all" = 1 ]; then
         die 'export: --raw cannot be combined with --all'
     fi
+    if [ "$strip" = 1 ] && [ "$from_record" = 0 ]; then
+        die 'export: --strip needs --from-record'
+    fi
+    if [ "$from_record" = 1 ] &&
+        { [ -n "$chat" ] || [ "$latest" = 1 ] || [ "$all" = 1 ] ||
+            [ "$raw" = 1 ] || [ "$format_set" = 1 ]; }; then
+        die 'export: --from-record cannot be combined with --chat, --latest, --all, --raw or --format'
+    fi
 
     chat_known "$name" ||
         export_fail 4 "export: unknown session: $name (no worktree at $ROOT/.worktrees/$name)"
+
+    # The recording is read before the store is looked for, so a machine with
+    # no vendor store at all still exports a recorded session.
+    if [ "$from_record" = 1 ]; then
+        export_from_record "$name" "$strip" "$out"
+        return 0
+    fi
 
     projects=$(chat_store_dir)
     [ -d "$projects" ] ||
@@ -14131,13 +14218,126 @@ gui() {
 # ---- attach, tail, send and stop ----
 # The terminal actions: attach to the pane, read it without a terminal, send a
 # follow-up, stop explicitly.
+
+# How often the detach-on-done watcher looks at the run, in seconds (#29).
+ATTACH_POLL=1
+
+attach_watcher() {
+    # attach_watcher TMUX SESSION NAME TIMEOUT -> the detach-on-done helper:
+    # 0 when the run is over and the client was detached, 2 when TIMEOUT ran
+    # out (the client is detached there too). It reads the result file and the
+    # session, and it ends the view, never the run: no kill-session and no
+    # worktree change. A session that is gone ends it without a detach, because
+    # there is no client left to detach, and TIMEOUT 0 is no bound. The caller
+    # kills it when its own client goes first (Ctrl-b d), so it cannot outlive
+    # the attach.
+    local tmux=$1 session=$2 name=$3 timeout=$4 started now
+    started=$(date +%s)
+    while :; do
+        if state_is_terminal "$(result_state "$ROOT/.worktrees/$name")"; then
+            "$tmux" detach-client -s "$session" 2>/dev/null || true
+            return 0
+        fi
+        "$tmux" has-session -t "$session" 2>/dev/null || return 0
+        now=$(date +%s)
+        if [ "$timeout" -gt 0 ] && [ $((now - started)) -ge "$timeout" ]; then
+            "$tmux" detach-client -s "$session" 2>/dev/null || true
+            return 2
+        fi
+        sleep "$ATTACH_POLL"
+    done
+}
+
 attach() {
-    local name=${1:-} tmux
+    # attach NAME [-r|--read-only] [--detach-on-done] [--timeout N] [--print]
+    # The pane in a tmux client, for a human at a keyboard (#29). -r/--read-only
+    # attaches with tmux's -r, which renders the session and drops every
+    # keystroke, so looking at a working agent cannot type into it.
+    # --detach-on-done starts attach_watcher, which detaches the client when the
+    # run writes .agent-result or the session is gone; --timeout N detaches and
+    # exits 2 or nothing kills the session or its worktree. --print writes the
+    # argv it would run and exits, so the construction is readable without a
+    # terminal and a caller can compose its own invocation. A session the tool
+    # reads as working is named on stderr before the client starts: the warning
+    # is advice, and stderr keeps it out of the pane.
+    local name='' readonly=0 detach=0 timeout=0 print=0
+    local tmux session watcher='' rc wrc state
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -r|--read-only) readonly=1; shift ;;
+            --detach-on-done) detach=1; shift ;;
+            --timeout) timeout=${2:-}; shift 2 ;;
+            --print) print=1; shift ;;
+            -*) die "attach: unsupported argument: $1" ;;
+            *)
+                if [ -z "$name" ]; then
+                    name=$1
+                else
+                    die "attach: unexpected argument: $1"
+                fi
+                shift
+                ;;
+        esac
+    done
     [ -n "$name" ] || die "attach: NAME is required"
     valid_name "$name" || die "attach: invalid name"
-    [ -t 0 ] && [ -t 1 ] || die "attach: needs a terminal"
+    is_num "$timeout" || die "attach: --timeout must be a number"
+    if [ "$detach" = 0 ] && [ "$timeout" -gt 0 ]; then
+        die "attach: --timeout needs --detach-on-done"
+    fi
     tmux=$(tmux_bin) || die "attach: tmux not found"
-    exec "$tmux" attach -t "fb-$name"
+    session="fb-$name"
+    # The state read happens before any client exists, so the warning is the
+    # last thing the terminal shows before the pane takes it: typing into a
+    # working agent corrupts its turn.
+    state=$(session_state "$name")
+    if [ "$state" = working ]; then
+        printf 'attach: %s is working; typing corrupts its turn (-r watches read-only)\n' \
+            "$name" >&2
+    fi
+    if [ "$print" = 1 ]; then
+        if [ "$readonly" = 1 ]; then
+            printf '%s attach -r -t %s\n' "$tmux" "$session"
+        else
+            printf '%s attach -t %s\n' "$tmux" "$session"
+        fi
+        exit 0
+    fi
+    [ -t 0 ] && [ -t 1 ] || die "attach: needs a terminal"
+    if [ "$detach" = 0 ]; then
+        # Delegation stays exec, so the client is the process and its signals
+        # are its own.
+        if [ "$readonly" = 1 ]; then
+            exec "$tmux" attach -r -t "$session"
+        fi
+        exec "$tmux" attach -t "$session"
+    fi
+    # --detach-on-done needs a live parent while the client runs, so this path
+    # cannot exec: the watcher is a child and the client runs in the
+    # foreground. Its stdin is /dev/null, so the helper cannot take a keystroke.
+    attach_watcher "$tmux" "$session" "$name" "$timeout" </dev/null &
+    watcher=$!
+    if [ "$readonly" = 1 ]; then
+        "$tmux" attach -r -t "$session"
+    else
+        "$tmux" attach -t "$session"
+    fi
+    rc=$?
+    # The client is gone, by the user or by the watcher: the helper has nothing
+    # left to detach, so it must not outlive the attach. Its 2 is the one
+    # verdict the caller still needs.
+    if kill -0 "$watcher" 2>/dev/null; then
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+        exit "$rc"
+    fi
+    wait "$watcher" 2>/dev/null
+    wrc=$?
+    if [ "$wrc" = 2 ]; then
+        exit 2
+    fi
+    exit "$rc"
 }
 
 # The pane tail `tail` prints and polls (default 40), and how far a window may
@@ -15850,15 +16050,19 @@ record_seek_event() {
 }
 
 record_cast_transcript() {
-    # record_cast_transcript FILE LO HI -> a stripped transcript of the cast
-    # events in [LO,HI]. The asciicast strings are decoded here, ANSI
-    # sequences are dropped, a carriage return redraws the current line and
-    # repeated lines collapse, so a spinner settles on its last frame. Marker
-    # events print as `# text`. No python3 and no jq. This is the replay
-    # reader; record_cast_text stays the excerpt reader status and the index
-    # use.
-    local file=${1-} lo=${2:-0} hi=${3:-0}
-    record_cast_read "$file" 2>/dev/null | awk -v lo="$lo" -v hi="$hi" '
+    # record_cast_transcript FILE LO HI [STRIP] -> a stripped transcript of the
+    # cast events in [LO,HI]. The asciicast strings are decoded here and ANSI
+    # sequences are dropped. With STRIP (the default, and what replay prints)
+    # a carriage return redraws the current line and repeated lines collapse,
+    # so a spinner settles on its last frame; without it every redraw stays on
+    # a line of its own, which is what `export --from-record` shows when the
+    # caller did not ask for the redraw artifacts to be collapsed (#36).
+    # Marker events print as `# text`. No python3 and no jq. This is the
+    # replay reader; record_cast_text stays the excerpt reader status and the
+    # index use.
+    local file=${1-} lo=${2:-0} hi=${3:-0} strip=${4:-1}
+    record_cast_read "$file" 2>/dev/null |
+        awk -v lo="$lo" -v hi="$hi" -v strip="$strip" '
         function hex(h,   i, n, d) {
             n = 0
             h = tolower(h)
@@ -15872,7 +16076,7 @@ record_cast_transcript() {
         function emit(line) {
             sub(/[ \t]+$/, "", line)
             if (line == "") return
-            if (line == prev) return
+            if (strip + 0 && line == prev) return
             print line
             prev = line
         }
@@ -15899,7 +16103,15 @@ record_cast_transcript() {
             }
             if (esc == 5) { esc = 0; return }
             if (c == "\033") { esc = 1; return }
-            if (c == "\r") { buf = ""; return }
+            # A redraw replaces its line only when it is asked to be collapsed;
+            # otherwise the frame the terminal drew stays readable on its own
+            # line instead of vanishing into the next one.
+            if (c == "\r") {
+                if (strip + 0) buf = ""
+                else emit(buf)
+                buf = ""
+                return
+            }
             if (c == "\n") { emit(buf); buf = ""; return }
             if (c == "\b") { buf = substr(buf, 1, length(buf) - 1); return }
             if (c == "\t") { buf = buf "\t"; return }

@@ -454,6 +454,87 @@ check test "$(sed -n 's/.*"cast_total_bytes": \([0-9][0-9]*\).*/\1/p' <<<"$out")
 if "$TOOL" --root "$REPO" stop test-redact >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
+# ---- export --from-record: the pane's own bytes, no vendor store needed ---- #
+
+# The store is authoritative but belongs to the vendor, so a run whose store
+# was pruned, renamed or never written still exports from the cast the launch
+# piped itself (#36). Without --strip every redraw keeps its own line; with it
+# the carriage returns and repeated frames collapse into what the user read.
+if launch_brief test-strip 2121 --no-gh --record=builtin \
+    >"$TMP/strip-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_STRIP="$REPO/.worktrees/test-strip"
+esc=$(printf '\033')
+fake_pipe_write "$(printf '%s[2KDownloading 10%%\r%s[2KDownloading 20%%\rall done\n' \
+    "$esc" "$esc")"
+# A tool output that only quotes an escape is text, not a control sequence,
+# so it must survive the stripper whole.
+fake_pipe_write 'sed -n s/\n// p; printf "\033[31m"'$'\n'
+# The writer reads the fifo on its own clock, so wait for the last bytes to
+# reach the cast: the read below is what a reviewer runs after the fact, not a
+# race with a pipe that is still open.
+i=0
+while [ "$i" -lt 100 ]; do
+    grep -qF '033[31m' "$WT_STRIP/$RECORD_FILE" 2>/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+done
+check test "$i" -lt 100
+
+if "$TOOL" --root "$REPO" export test-strip --from-record \
+    >"$TMP/from-record.out" 2>"$TMP/from-record.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/from-record.err")" \
+    'cast=session.cast name=test-strip strip=no'
+check contains "$(cat "$TMP/from-record.out")" 'Downloading 10%'
+check contains "$(cat "$TMP/from-record.out")" 'Downloading 20%'
+check contains "$(cat "$TMP/from-record.out")" 'all done'
+check contains "$(cat "$TMP/from-record.out")" \
+    'sed -n s/\n// p; printf "\033[31m"'
+check test -z "$(grep -F "$esc" "$TMP/from-record.out" || true)"
+
+if "$TOOL" --root "$REPO" export test-strip --from-record --strip \
+    >"$TMP/from-strip.out" 2>"$TMP/from-strip.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/from-strip.err")" 'strip=yes'
+check contains "$(cat "$TMP/from-strip.out")" 'all done'
+check test -z "$(grep -F 'Downloading 10%' "$TMP/from-strip.out" || true)"
+check test -z "$(grep -F 'Downloading 20%' "$TMP/from-strip.out" || true)"
+check test -z "$(grep -F "$esc" "$TMP/from-strip.out" || true)"
+check contains "$(cat "$TMP/from-strip.out")" 'printf "\033[31m"'
+
+# --out writes the transcript 0600, because it carries whatever the pane did.
+if "$TOOL" --root "$REPO" export test-strip --from-record --out "$TMP/from-record.txt" \
+    >"$TMP/from-out.out" 2>"$TMP/from-out.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/from-out.err")" "path=$TMP/from-record.txt"
+check contains "$(cat "$TMP/from-record.txt")" 'all done'
+check test "$(stat -c %a "$TMP/from-record.txt" 2>/dev/null ||
+    stat -f %Lp "$TMP/from-record.txt" 2>/dev/null)" = 600
+
+# A cap the writer hit is readable through the same read, marker included.
+if "$TOOL" --root "$REPO" export test-max2 --from-record \
+    >"$TMP/from-max.out" 2>/dev/null; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/from-max.out")" 'truncated at 4096 bytes'
+
+# A worktree with no cast is exit 3, and --strip alone is refused rather than
+# silently ignored.
+mkdir -p "$REPO/.worktrees/test-nocast"
+if "$TOOL" --root "$REPO" export test-nocast --from-record \
+    >"$TMP/nocast.out" 2>"$TMP/nocast.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 3
+check contains "$(cat "$TMP/nocast.err")" 'no recording for test-nocast'
+if "$TOOL" --root "$REPO" export test-strip --strip \
+    >"$TMP/strip-alone.out" 2>"$TMP/strip-alone.err"; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/strip-alone.err")" '--strip needs --from-record'
+if "$TOOL" --root "$REPO" export test-strip --from-record --all \
+    >/dev/null 2>"$TMP/from-all.err"; then rc=0; else rc=$?; fi
+check test "$rc" -ne 0
+check contains "$(cat "$TMP/from-all.err")" \
+    '--from-record cannot be combined with'
+
 # ---- recordings --prune: older-than deletes old casts, keeps a live one ---- #
 
 PRUNE_REPO="$TMP/prune-repo"

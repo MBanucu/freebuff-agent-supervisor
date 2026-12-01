@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `attach NAME` grew the view-only and unattended forms (#29): `-r` /
+  `--read-only` attaches with tmux's `-r` so no keystroke reaches the agent,
+  `--detach-on-done [--timeout N]` detaches the client when the run writes
+  `.agent-result` or the session is gone (exit `2` on the timeout) and never
+  kills the session or its worktree, `--print` writes the tmux argv and exits
+  so the construction needs no terminal, and a session read as `working` is
+  named on stderr before the client starts.
+
 - `wait NAME` wakes on a tmux channel instead of sleeping through its
   `--interval` (#31): `stop`, `gc` and the autostop reap signal
   `fb-done-NAME` after the kill, and a single-name wait blocks on it under
@@ -48,6 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the three and exits 2. A suite area parses each script with its own shell
   when it is installed and prints `skip` when it is not, and the bash output is
   unchanged.
+
+- `export NAME --from-record [--strip]` reads the session back from the cast
+  `start --record` piped from the pane instead of the vendor's chat store,
+  which can be pruned, renamed or absent on another Freebuff build (#36). The
+  transcript drops ANSI escapes and needs no python3; `--strip` collapses the
+  TUI's redraws (a carriage return replaces its line, a repeated frame prints
+  once), while without it every frame keeps a line of its own so a tool output
+  that only quotes an escape keeps its content. The raw cast is never
+  rewritten, a cap the writer hit comes through as its `# truncated at N
+  bytes` marker, and `--strip` alone is refused.
 
 - `land NAME [--wait SECONDS] [--base REF] [--json]` lands a green PR without
   the seven hand steps: stop a live session, rebase, push, wait for the
@@ -177,6 +195,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a row per session from the file-only fields, a patch per slow field as it is
   read, then a summary — so a reader can paint before the slow reads finish;
   `--phases 1|2|3` selects which reads run (#240).
+- The README documents Concord as a second local store (#71): what
+  `.concord/` holds, that it is local but not private, the `.gitignore` and
+  `.git/info/exclude` rules that keep it out of commits, the telemetry that is
+  on by default and the environment variables that turn it off, why prompting
+  through Concord stays disabled, and what the `curl | sh` installer writes so
+  it can be removed.
 
 ### Changed
 

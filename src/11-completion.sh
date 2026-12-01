@@ -126,6 +126,8 @@ flag|export|--all
 flag|export|--format:format
 flag|export|--out:file
 flag|export|--raw
+flag|export|--from-record
+flag|export|--strip
 flag|export|--tool-output-lines:num
 flag|recordings|--json
 flag|recordings|--stale
@@ -155,6 +157,10 @@ flag|gui|--interactive
 flag|gui|--refresh:num
 flag|gui|--session-refresh:num
 flag|gui|--send-max:num
+flag|attach|--read-only
+flag|attach|--detach-on-done
+flag|attach|--timeout:num
+flag|attach|--print
 flag|tail|--lines:num
 flag|tail|--follow
 flag|tail|--interval:num

@@ -137,6 +137,8 @@ The other files in the config directory, and what each is:
 ## 4. MCP: Freebuff is a client, not a host
 
 This is the headline finding, and it is the opposite of what #66 assumes.
+The user-facing version of this section, for wiring one server into one
+worktree, is [MCP in the README](../README.md#mcp).
 
 ### It consumes MCP servers
 

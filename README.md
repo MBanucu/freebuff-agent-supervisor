@@ -12,11 +12,13 @@ git checkout, or point it at one with `--root`.
 - [Requirements](#requirements)
 - [Install](#install)
 - [Usage](#usage)
+- [MCP](#mcp)
 - [Completion](#completion)
 - [Inspect and control](#inspect-and-control)
 - [Machine-readable output](#machine-readable-output)
 - [Static snapshot and browser GUI](#static-snapshot-and-browser-gui)
 - [Threat model and deployment](#threat-model-and-deployment)
+- [Concord: a second local store](#concord-a-second-local-store)
 - [The 180x55 rule](#the-180x55-rule)
 - [Vendor policy](#vendor-policy)
 - [Safety](#safety)
@@ -480,6 +482,111 @@ worktree, and the run's own result file still decides the outcome. `--no-gh` on
 `start` and `FREEBUFF_GH_SYNC=0` turn it off; `GH_BIN` selects a different
 executable.
 
+## MCP
+
+Freebuff is an MCP **client**: it starts the servers a `mcp.json` lists and
+adds their tools to the agent's own tool list. This tool hosts nothing and has
+no server of its own, so the tools a spawned session has are exactly the ones
+the client loaded from the files below.
+
+The file format is the familiar Claude Code / Cursor shape — `mcpServers`, one
+entry per server, `stdio` with `command`/`args`/`env` or `http`/`sse` with
+`url`/`headers`:
+
+```json
+{
+  "mcpServers": {
+    "concord": {
+      "type": "stdio",
+      "command": "concord-mcp",
+      "args": ["--workspace", "."],
+      "env": { "CONCORD_TOKEN": "$CONCORD_TOKEN" }
+    }
+  }
+}
+```
+
+A `$VAR` inside `env` is resolved from the client's own environment.
+
+### Where the file is read
+
+`mcp.json` lives in an `.agents/` directory, and the client reads three of them
+in this order, with **later winning**:
+
+| # | Path | Scope |
+| --- | --- | --- |
+| 1 | `<cwd>/.agents/mcp.json` | the worktree the session runs in |
+| 2 | `<cwd>/../.agents/mcp.json` | its parent — `.worktrees/.agents` for a worktree |
+| 3 | `~/.agents/mcp.json` | every session on the machine |
+
+Later winning means a home entry overrides a worktree entry that names the same
+server: a worktree file adds tools, and cannot take away one the home file
+gives.
+
+### Getting tools into `.worktrees/<name>`
+
+The parent lookup is what makes the intuitive answer wrong. A worktree sits at
+`.worktrees/<name>`, so its parent is `.worktrees/`, **not** the repository
+root: a `.agents/mcp.json` committed at the root is never read by a spawned
+session. There are two working options:
+
+- **Home config.** Put the server in `~/.agents/mcp.json`. Every worktree gets
+  it, nothing in the repository changes, and no trust question is asked because
+  the directory is yours. This is the right choice for a tool every session
+  should have.
+- **A worktree's own `.agents/`.** Create
+  `.worktrees/<name>/.agents/mcp.json` to give one session extra tools. It
+  loads only after that directory is trusted, which is a decision about
+  running repository-supplied code (below).
+
+### The trust gate
+
+A directory holding an `mcp.json` — or an executable agent file — is
+*untrusted* until it is recorded, because loading it runs repository-supplied
+code with your permissions. The trusted directories are kept in
+`<config>/trusted-agent-dirs.json`, keyed by realpath with
+`{"trustedAt": "<iso>"}`, where `<config>` is `~/.config/manicode` unless
+`FREEBUFF_CONFIG_DIR` moves it.
+
+- An interactive launch (stdin and stdout are TTYs, which is what tmux gives
+  it) prints `Load and run these? [y/N]` in the plain terminal **before** the
+  TUI mounts and waits for an answer. `start` never types one: it prints
+  `trust_prompt=yes` and `trust_dir=<dir>`, stops the session and keeps the
+  worktree.
+- A non-interactive launch skips the directory with `Not loading agents or
+  mcp.json from <dir>: it has not been trusted and this is not an interactive
+  terminal.`
+- `--trust-agents` loads it without asking, and so does
+  `CODEBUFF_TRUST_AGENT_DIRS=1` (also `true` or `yes`). Note the prefix: the
+  variable is Codebuff's, `CODEBUFF_TRUST_AGENT_DIRS`, even in the Freebuff
+  build, so a guessed `FREEBUFF_TRUST_AGENT_DIRS` is silently ignored. `start`
+  forwards the flag, not the variable, and `--dry-run` prints
+  `trust_agents=yes|no`.
+- `~/.agents` is your own directory and never prompts, which is why the home
+  option above needs no gate.
+
+Answer `y` once in an interactive launch there (`freebuff --cwd <worktree>`) to
+record the directory, or pass `--trust-agents`; the [Usage](#usage) section has
+the flags. Prefer the home file where it will do: trusting a repository means
+running its code, because an `mcp.json` names a command the client spawns and
+an agent file is instructions to the agent.
+
+### Verifying that a session loaded its servers
+
+There is no `/mcp` command in the TUI, so the client's per-chat debug log is
+the only check. A load writes `Loaded MCP servers from mcp.json` with the
+server names and the source path:
+
+```bash
+grep -F 'Loaded MCP servers' \
+  "${FREEBUFF_CONFIG_DIR:-$HOME/.config/manicode}"/projects/103-example/chats/*/log.jsonl
+```
+
+`103-example` is the worktree's directory name (the project directory is
+`basename` of the cwd, not the full path). A directory that failed writes
+`Failed to load MCP config from .agents directories` with the error instead,
+which is the diagnosis the pane does not show.
+
 ## Completion
 
 Freebuff 0.2.38 is a TUI and has no one-shot or headless mode; the process
@@ -601,7 +708,9 @@ source. `--source auto` uses Concord when it has a verdict and the pane
 otherwise, printing `concord=missing|corrupt|no-task|unknown-status` (and the
 rule in `--explain` or the `evidence` object) so a fallback is never silent.
 `--source pane` is the default. The export is read, never written, and
-reading it adds no dependency: `status` works without Concord installed.
+reading it adds no dependency: `status` works without Concord installed. What
+the workspace stores, what its installer writes and what its telemetry sends
+are in [Concord: a second local store](#concord-a-second-local-store).
 
 When both a live pane and Concord have a verdict and disagree, `--explain`
 names the source that won and the loser's verdict (`explain: source=concord`,
@@ -645,6 +754,9 @@ spawn-freebuff-agent hours --json
 spawn-freebuff-agent models --free         # entries that spend no hours
 spawn-freebuff-agent gui --snapshot ${TMPDIR:-/tmp}/agents.html --source concord
 spawn-freebuff-agent attach 103-example   # detach with Ctrl-b d
+spawn-freebuff-agent attach 103-example --read-only  # watch, no keystrokes land
+spawn-freebuff-agent attach 103-example --detach-on-done --timeout 900
+spawn-freebuff-agent attach 103-example --print      # the tmux argv, no terminal
 spawn-freebuff-agent tail 103-example              # last 40 lines, no TTY
 spawn-freebuff-agent tail 103-example --follow     # changed lines until Ctrl-C
 spawn-freebuff-agent tail 103-example --follow --until done --timeout 600
@@ -669,6 +781,18 @@ spawn-freebuff-agent pool status --json
 spawn-freebuff-agent claims --base origin/main  # CI / pre-push overlap check
 spawn-freebuff-agent gc --dry-run
 ```
+
+`attach` is the same pane in a tmux client, for a human at a keyboard, so it
+needs a terminal; `--print` is how the construction is read without one, and
+it writes the tmux argv the tool would run and exits, so a caller can compose
+its own invocation. `-r`/`--read-only` attaches with tmux's `-r`: the pane
+renders and every keystroke is dropped, so watching a working agent cannot type
+into it. `--detach-on-done` detaches the client when the run writes
+`.agent-result` or the session is gone; it never kills the session or its
+worktree, and the client goes with `Ctrl-b d` as usual. `--timeout N` detaches
+and exits `2` after N seconds. Before the client starts, a session the tool
+reads as `working` is named on stderr: the warning is advice, not a refusal,
+and stderr keeps it out of the pane.
 
 `tail` is the pane for a caller that is not a human at a keyboard: plain pane
 text on stdout, no tmux client and no TTY, so a script, a log file or a CI
@@ -1088,7 +1212,8 @@ live session is refused (`reason=live`): finish or stop the turn first.
 ## Exporting a conversation
 
 `export NAME [--chat TIMESTAMP] [--latest] [--all] [--format md|json|txt]
-[--out FILE] [--raw] [--tool-output-lines N]` reads the conversation the
+[--out FILE] [--raw] [--tool-output-lines N] [--from-record [--strip]]` reads
+the conversation the
 client already wrote under `<config>/projects/<name>/chats/<timestamp>/`, with
 no TUI, network call or `gh`. The config root is
 `${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/manicode}`. The
@@ -1109,6 +1234,18 @@ layout (the message names the path), and `6` `state=partial` when a file
 that is still being written does not parse after a brief retry; that path
 never leaves a truncated document behind. The renderer needs python3 (the
 same optional dependency as `gui --serve`); `--raw` does not.
+
+`--from-record` reads the session's own cast instead — the one `start
+--record` piped from the pane — so a run whose vendor store was pruned,
+renamed or never written still exports. The transcript is the recorded bytes
+with ANSI escapes removed, and `--strip` collapses TUI redraws: a carriage
+return replaces the line it overwrote and a repeated frame prints once, so a
+spinner settles on its last frame; without it every frame keeps its own line.
+The raw cast on disk is never rewritten and the read needs no python3. A cast
+the `--record-max-bytes` cap ended carries its `# truncated at N bytes`
+marker in the transcript. `--strip` without `--from-record` is refused, as is
+`--from-record` with the store selectors, and exit `3` also covers a worktree
+with no recording.
 
 ## Machine-readable output
 
@@ -1163,6 +1300,146 @@ the token is not encryption and leaks through URLs, a `0.0.0.0` bind exposes
 every pane, the response headers and the CSP, Host validation and DNS
 rebinding — and how to put TLS and auth in a proxy in front.
 
+## Concord: a second local store
+
+[Concord](https://github.com/Get-Concord-AI/concord-mcp) is an optional
+coordination layer whose state lives in the repository, under `.concord/`. This
+tool neither installs nor drives it: `start --claims` and `claims` run
+`concord check` when the binary is there, `status --source concord` reads
+`.concord/WORK_STATE.json`, and without the binary both paths skip by name.
+What follows is what the second store costs when it is there, and how to turn
+each part off.
+
+### What `.concord/` holds, and why it stays out of git
+
+`concord setup` creates `.concord/` at the repository root: `concord.db` (the
+SQLite store of agents, tasks, claims and messages), `HANDOFF.md` and
+`REVIEW_PACKET.md` (the latest handoff and review packet as markdown),
+`WORK_STATE.json` and `events.jsonl` (a snapshot and an append-only log of the
+work state), and `.gitignore` — Concord's local-mode file table lists its entry
+as `*`. Linked git worktrees share the primary checkout's store, so one
+repository has one `.concord/` however many `fb-*` sessions run in it, and
+`status` picks the run by the worktree's branch.
+
+It is local: `concord setup` writes nothing else and `concord cloud login` does
+not upload the store. Local is not private, though. The files are plaintext,
+owned by your user and readable by any process running as you, and
+`concord.db`, the handoff and the review packet hold messages, task text and
+whatever an agent put there, exactly as the pane and `export` do; most of it is
+another agent's view of this repository's work. The files outside the
+repository are `~/.concord/global.db` (global mode), `~/.concord/config.json`,
+`~/.concord/credentials.json` (mode `0600`, Cloud only), `~/.concord/machine.json`
+and the telemetry identity below.
+
+Concord's own setup writes `.concord/.gitignore`, so a setup tree commits none
+of it. This tool does not rely on that: `start`, `resume`, `watch`, `finish`
+and `pool` append `.concord/` to `.git/info/exclude` in the repository's common
+git dir (#154), so every linked worktree inherits the exclusion and a session
+that used its work-state tools is never reported dirty or committed by
+`finish`. Verify the rule in your own checkout:
+
+```bash
+git check-ignore -v .concord/concord.db
+```
+
+If it prints nothing, no rule matches: add `.concord/` to `.gitignore` before
+the next commit. A committed database is the whole coordination history, not a
+file an agent meant to share.
+
+### Telemetry is on by default; turn it off in the environment
+
+Every `concord` and `concord-mcp` process sends product telemetry to
+`getconcord.ai/api/telemetry/v2` and prints a one-time notice the first time it
+runs. It sends random installation and invocation ids; irreversible per-install
+pseudonyms for workspaces and task flows; Concord, Node and platform versions;
+normalized client metadata; operation names, outcomes and durations; aggregate
+overlap and edit-guard results; message delivery stages and latencies; task
+lifecycle transitions and elapsed time; and any acceptance, integration,
+human-intervention or rework outcome that was reported. It never sends code,
+file or repository paths, remotes, usernames, raw task or agent ids, message
+ids or content, command arguments, tool inputs or outputs, or task content. The
+receiving server records the request's IP address and a derived country code,
+with no automatic expiry. `concord cloud` commands send no telemetry, and
+neither does a machine linked to Cloud.
+
+Off is one variable, inherited by every child:
+
+```bash
+export CONCORD_TELEMETRY_DISABLED=1   # or: export DO_NOT_TRACK=1
+export CONCORD_NO_UPDATE_CHECK=1      # the daily update check is its own request
+```
+
+Put it in your shell profile rather than on one command line: `start --claims`
+and `claims` run `concord check` as a child of this tool and pass the
+environment they inherit, so a variable exported in the shell that launched
+`spawn-freebuff-agent` reaches the check. The installer above is the exception
+— it only downloads the archive — so the variable matters from the first
+`concord` command on. The identity lives in `~/.config/concord/telemetry.json`
+(`$XDG_CONFIG_HOME/concord/` when set); deleting it resets the installation
+id, it does not disable anything. To confirm the setting took, point
+`CONCORD_TELEMETRY_URL` at a listener you control on a first run: the notice is
+printed once, so its absence alone is not proof.
+
+### Prompting stays disabled
+
+Concord can prompt an agent: a reachable session can be sent a direct prompt or
+reply, and its OpenCode adapter queues a prompt that starts a turn while the
+session is idle. Freebuff is an MCP client, not a Concord-reachable host (the
+open question in #64), so this tool cannot wire that path up — and it does not
+try. Nothing here sends a message *through* Concord: `--claims` only runs
+`concord check`, `--source concord` only reads an export, and both are absent
+whenever the binary is. That is deliberate. A brief reaches a session through
+this tool's hashed brief ledger (#48) and its refusal vocabulary (#47), which
+see every character this tool types and refuse a duplicate before Enter; a
+prompt Concord types into a TUI bypasses both. Prompting therefore stays off:
+do not run `concord message` or a Concord adapter harness against an `fb-*`
+session. If it is ever wanted, the prompt has to go through the same ledger
+first — that is #48's work — rather than around it.
+
+### What the installer puts on disk, and how to remove it
+
+This tool has no Concord installer and never runs one. The documented one is
+`curl -fsSL https://getconcord.ai/install.sh | sh`, which redirects to the
+latest GitHub Release's `install.sh`, downloads `concord-<os>-<arch>.tar.gz`
+plus a `.sha256` from the same release, verifies the checksum, and unpacks a
+build that bundles its own Node runtime. It writes:
+
+- `~/.concord/standalone/versions/<version>/` — the release, including
+  `node/bin/node`, and a `lib/standalone.json` marker naming the install and
+  bin directories;
+- `~/.concord/standalone/current` — a symlink to that version; the previous
+  version is kept for an MCP server that is still running;
+- `~/.local/bin/concord` and `~/.local/bin/concord-mcp` — two-line `sh`
+  launchers that `exec` the bundled node.
+
+`CONCORD_INSTALL_DIR`, `CONCORD_BIN_DIR` and `CONCORD_VERSION` move or pin
+those locations. The script needs `curl` and `tar`, refuses musl Linux (such as
+Alpine) and any OS or architecture it has no build for, and is a pipe to `sh`
+with no signature: the only integrity check is a checksum fetched from the same
+origin, so it trusts getconcord.ai and GitHub Releases, not this repository.
+Read it first if that matters:
+
+```bash
+curl -fsSL https://getconcord.ai/install.sh | less
+```
+
+Remove what it created, then what `concord setup` added:
+
+```bash
+rm -rf ~/.concord/standalone                        # or $CONCORD_INSTALL_DIR
+rm -f ~/.local/bin/concord ~/.local/bin/concord-mcp # or $CONCORD_BIN_DIR
+rm -rf <repo>/.concord ~/.concord/global.db ~/.config/concord
+```
+
+`concord setup` also merges an MCP entry into the client configs it finds
+(`.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, `.grok/config.toml`,
+`~/.codex/config.toml`) and a Concord block into `CLAUDE.md`; `concord setup
+--global` writes user-level instruction files too, and `--no-global` removes
+what it added. Review those with `git diff` and your client's config after
+setup, and remove the block by hand if you uninstall. `~/.concord/config.json`,
+`machine.json` and `credentials.json` are left by global mode and Cloud login
+and can go with the rest once Concord is gone.
+
 ## The 180x55 rule
 
 At 120x40 the Freebuff TUI stays in canonical mode and silently ignores the
@@ -1195,9 +1472,13 @@ policy](docs/vendor-policy.md).
   with its evidence and attempt, rotated to `.supervisor-transitions.jsonl.1`),
   `.supervisor-record`, `session.cast`,
   `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
-  `.state-monitor-ignore` and `local.properties`. With `--file-issues` the
-  redacted chrome window is sent to `gh`, which is the only other thing that
-  leaves the machine. A refusal also writes `.worktrees/<name>/.refusal`,
+  `.state-monitor-ignore`, `.concord/` (the work-state export a Concord
+  workspace writes) and `local.properties`. With `--file-issues` the redacted
+  chrome window is sent to `gh`. `--claims` and `claims` run `concord check`,
+  the only other process this tool starts that talks to the network; see
+  [Concord: a second local store](#concord-a-second-local-store) for what it
+  sends and how to turn it off. A refusal also writes
+  `.worktrees/<name>/.refusal`,
   which `stop` removes. The session cast is the pane's own bytes, so it stays
   local like `.supervisor.log`. `replay` and `recordings` read it; a cast is
   never attached to an issue.
@@ -1217,7 +1498,9 @@ This is a TUI supervisor, not a headless API: status is a pane capture by
 default, the markers are tied to the Freebuff release, and a session throttled
 mid-run reads as `idle`. The Concord source is opt-in and reads only an export
 another tool wrote; it does not install or drive Concord, and its `unknown`
-map means the pane stays the fallback. What the deviceless suite covers, and
+map means the pane stays the fallback. The store that export comes from, its
+telemetry and its installer are in
+[Concord: a second local store](#concord-a-second-local-store). What the deviceless suite covers, and
 the rest of the known limits, are in
 [limitations](docs/tui-constraints.md#limitations).
 
