@@ -106,10 +106,12 @@ print("\n".join(s["name"] for s in json.load(sys.stdin)))' \
 print("\n".join(s["name"] for s in json.load(sys.stdin)))')
     check test "$api_names" = "$cli_names"
 
-    # the dashboard is one page, escaped, with the orphan visibly worktree-less;
-    # it shells out to `sessions` too, so it gets the same bound
+    # The frozen dashboard is one page, escaped, with the orphan visibly
+    # worktree-less: `/` is the progressive page now (#442) and only paints
+    # what the file-only read knows, so the whole page lives at `/full`. It
+    # shells out to `sessions` too, so it gets the same bound.
     code=$(curl -sS --max-time "$slow_max" -o "$TMP/gui.body" -w '%{http_code}' \
-        -H 'Authorization: Bearer s3cret' "$base/" || true)
+        -H 'Authorization: Bearer s3cret' "$base/full" || true)
     check test "$code" = 200
     check contains "$(cat "$TMP/gui.body")" 'freebuff agents'
     check contains "$(cat "$TMP/gui.body")" 'no worktree'

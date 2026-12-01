@@ -84,7 +84,7 @@ because a refusal is still a document a browser renders.
 
 | Header | Value | What it stops, and what it does not |
 | --- | --- | --- |
-| `Content-Security-Policy` | `default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` (only `/live` appends `; script-src 'self'`) | Injected markup cannot load or run anything: no script, no object, no external style, no framing, and no injected `<base>` retargeting a form. `style-src 'unsafe-inline'` is required by the page's single inline `<style>`; there is no `unsafe-inline` for script and no `unsafe-eval`. The one route with a script is `GET /live` (#242): its policy admits this server's own `/live.js` patcher and nothing else — no inline script, no eval, no third-party origin — and every other response, `/` included, keeps the value in this row. It does **not** stop a token holder — a holder can read every pane and POST every action without a browser — and it does not replace HTML-escaping: escaping is still what keeps pane text from being markup. |
+| `Content-Security-Policy` | `default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` (only the progressive page, `/` and its `/live` alias, appends `; script-src 'self'`) | Injected markup cannot load or run anything: no script, no object, no external style, no framing, and no injected `<base>` retargeting a form. `style-src 'unsafe-inline'` is required by the page's single inline `<style>`; there is no `unsafe-inline` for script and no `unsafe-eval`. The routes with a script are `GET /` and its `/live` alias (#242, #442): their policy admits this server's own `/live.js` patcher and nothing else — no inline script, no eval, no third-party origin — and every other response, `/full` included, keeps the value in this row. It does **not** stop a token holder — a holder can read every pane and POST every action without a browser — and it does not replace HTML-escaping: escaping is still what keeps pane text from being markup. |
 | `X-Content-Type-Options` | `nosniff` | A browser may not re-interpret a JSON or text answer as HTML or script by sniffing; `Content-Type` is the only type. |
 | `X-Frame-Options` | `DENY` | The older clickjacking control, for a browser that ignores `frame-ancestors`; both are sent. |
 | `Referrer-Policy` | `no-referrer` | No `Referer` leaves the page. A card links to the PR on github.com, and the URL may still carry the bootstrap `?token=` when that link is clicked; without this header the full dashboard URL, secret included, would travel to a third party. |
@@ -95,9 +95,9 @@ suite asserts it on the wire. The static `--snapshot` page keeps its narrower
 `<meta>` policy, because a file opened over `file://` has no headers; where
 both apply the two policies agree, so the intersection changes nothing.
 
-### Why `/live` may run one script
+### Why the progressive page may run one script
 
-The `script-src 'self'` on `/live` admits exactly one file: `gui/live.js`, which
+The `script-src 'self'` on `/` and `/live` admits exactly one file: `gui/live.js`, which
 this server reads from its own directory, serves with `text/javascript` and
 `no-store`, and references with one tag it wrote itself. That is the difference
 between an asset the server ships and injected markup: `gui/page.css` is the
@@ -106,7 +106,7 @@ branch name or a PR URL. Nothing a reader or a token holder controls becomes a
 script URL, because no value is ever interpolated into the tag and `'self'`
 admits no other origin. Inline script and `eval` remain blocked — there is no
 `unsafe-inline` and no `unsafe-eval` for script, and the page's only inline
-block is still `<style>` — and `/`, every `--snapshot` file and every other
+block is still `<style>` — and `/full`, every `--snapshot` file and every other
 route carry neither the tag nor the allowance.
 
 Injected markup is different in kind from that asset: it is text the page did
@@ -121,9 +121,10 @@ patched value is text even when it contains a tag.
 The limits are the token's, not the script's. `live.js` reads `/api/live` and
 fills cells; both that stream and the endpoints behind it are the same
 authenticated reads a token holder could make with curl, so the script grants
-nothing a holder did not already have. It adds no mutation — `/live` is a GET,
-so `--read-only` keeps its meaning and every POST keeps its nonce, `Origin` and
-token checks — and it computes nothing: the CLI stays the only source of state.
+nothing a holder did not already have. It adds no mutation — both routes are
+GETs, so `--read-only` keeps its meaning and every POST keeps its nonce,
+`Origin` and token checks — and it computes nothing: the CLI stays the only
+source of state.
 A foreign page still cannot frame the dashboard (`frame-ancestors 'none'` and
 `X-Frame-Options: DENY`) or read its body, and a `Host` it does not serve is
 still `421`, so the same-origin script is not a way in for a rebinding name.

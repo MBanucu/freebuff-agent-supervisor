@@ -1228,14 +1228,16 @@ says otherwise (`0` off), and takes at most `?lines=` (55 by default, 300 at
 most) lines from one `capture-pane`; once the session ends the view keeps its
 last frame, or its result file's evidence, and says so instead of reloading. `--source` is forwarded to `sessions` and to the pane route's `status`,
 so the cards, `/api/sessions` and `/api/session/<name>/pane` name the same
-source and the same loser. `GET /live` is the progressive page: it paints the
+source and the same loser. `GET /` is the progressive page: it paints the
 same cards from the file-only `sessions --json-lines --phases 1` read and
 streams the slow fields from `/api/live` into them, one flushed ndjson line per
-field, through `/live.js`; it is the only route that carries a script and a
-`script-src 'self'` policy, and `/` keeps the strict policy and no script. It
-is at `http://127.0.0.1:7788/live` on a default `gui --serve` (or at the URL
-`--port` prints); `gui --snapshot FILE --progressive` writes the same skeleton
-as a file, still with no script and no `script-src`. Headers, the nonce and
+field, through `/live.js`; it and its `/live` alias are the only routes that
+carry a script and a `script-src 'self'` policy, and that is the page a default
+`gui --serve` prints. `GET /full` is the frozen page — one full `sessions`
+read, the action forms, `--refresh` and the strict policy with no script — and
+the two link to each other in the header (`frozen copy` from `/`, `live` from
+`/full`). `gui --snapshot FILE --progressive` writes the same skeleton as a
+file, still with no script and no `script-src`. Headers, the nonce and
 `Origin` rules, ttyd and the routes are in
 [static snapshot and browser GUI](docs/browser-gui.md).
 

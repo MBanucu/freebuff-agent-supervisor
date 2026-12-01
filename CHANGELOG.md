@@ -351,6 +351,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `GET /` is the progressive page, and the frozen one moved to `GET /full`
+  (#442). The URL `gui --serve` prints used to be one full `sessions` read —
+  minutes on a tree with 200 worktrees — with nothing painted until the last
+  row; it now serves the phase-1 skeleton and its `/live.js` patcher, so the
+  first card lands with the file-only read and the slow fields fill in place.
+  The frozen page is not gone: `/full` is what `/` was, with the action forms,
+  the `?gc=<key>` report and `--refresh`, and the two link to each other in the
+  header (`frozen copy` from `/`, `live` from `/full`). `/live` stays as an
+  alias, `--refresh N` now names the page it reloads (`refresh_page=/full` at
+  startup) because `/` patches itself, and the gc report redirects to
+  `/full?gc=<key>`.
+
 - The `--help` index is grouped by the task a reader has — `launch`,
   `observe`, `review`, `data`, `setup` — with every dispatch command named
   once, the five flags every command shares (`--root`, `--json`, `--no-gh`,
