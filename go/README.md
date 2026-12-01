@@ -133,3 +133,5 @@ The bash assumptions the port had to reproduce, in the order they bit:
   runs started around a second boundary report ages one apart. It is a
   measurement artefact, not a field difference; `parity-smoke.sh` drops the
   value before comparing and prints both.
+
+<!-- measurement probe for #461: go/ diff, keeps the full set; closed unmerged -->
