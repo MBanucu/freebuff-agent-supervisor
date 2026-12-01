@@ -1063,17 +1063,60 @@ reuse() {
     fi
 }
 
+stop_pr_merged() {
+    # stop_pr_merged -> stop every live session whose PR has already merged,
+    # and leave every other one alone. The PR's own state is the evidence when
+    # gh can answer; a branch with no PR at all is merged when its tip already
+    # sits in origin/<base>, the local answer `--no-gh` degrades to. A session
+    # whose PR is open or closed-unmerged keeps its slot: a closed PR is
+    # withdrawn work, not delivered work, and stopping it would throw away a
+    # run that may still produce something. The worktree and branch stay, as
+    # stop always leaves them (#398).
+    local tmux name wt branch stopped=0 kept=0
+    tmux=$(tmux_bin) || die "stop: tmux not found"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        name=${name#fb-}
+        wt="$ROOT/.worktrees/$name"
+        branch=''
+        [ ! -d "$wt" ] || branch=$(worktree_branch "$wt")
+        pr_state_gh "$branch"
+        if [ -z "$PR_STATE" ] && [ -d "$wt" ] &&
+            pr_merged_local "$wt" "$(finish_base_name "$wt")"; then
+            PR_STATE=merged
+        fi
+        if [ "$PR_STATE" = merged ]; then
+            # reap records the stop and signals everything waiting on the
+            # session, exactly as a named stop does.
+            note "stop name=$name reason=pr-merged"
+            reap "$name" pr-merged
+            stopped=$((stopped + 1))
+        else
+            note "skip name=$name reason=pr-${PR_STATE:-none}"
+            kept=$((kept + 1))
+        fi
+    done <<<"$(live_sessions)"
+    note "stopped=$stopped kept=$kept reason=pr-merged"
+}
+
 stop() {
     local name="" tmux graceful=0 wait=20 initial state deadline interrupted=no
+    local pr_merged=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --graceful) graceful=1; shift ;;
             --wait) wait=${2:-}; shift 2 ;;
+            --pr-merged) pr_merged=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "stop: unsupported argument: $1" ;;
             *) name=$1; shift ;;
         esac
     done
+    if [ "$pr_merged" = 1 ]; then
+        [ -z "$name" ] || die "stop: --pr-merged takes no NAME"
+        stop_pr_merged
+        return 0
+    fi
     [ -n "$name" ] || die "stop: NAME is required"
     valid_name "$name" || die "stop: invalid name"
     is_num "$wait" || die "stop: --wait must be a number"

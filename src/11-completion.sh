@@ -221,6 +221,7 @@ flag|monitor|--dry-run
 flag|monitor|--ignore-fp:default+
 flag|stop|--graceful
 flag|stop|--wait:num
+flag|stop|--pr-merged
 flag|finish|--issue:num
 flag|finish|--area:area
 flag|finish|--no-merge

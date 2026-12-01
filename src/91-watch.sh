@@ -93,6 +93,9 @@ reap() {
             ;;
         blocked) gstate=blocked ;;
         failed) gstate=failed ;;
+        # The PR landed, so the issue is delivered: `stop --pr-merged` ends the
+        # run as a done, not as work someone abandoned (#398).
+        pr-merged) gstate=done ;;
         *) gstate=stopped ;;
     esac
     gh_state "$wt" "$gstate" "🤖 **subagent $gstate** — reason \`$reason\`${branch:+, branch \`$branch\`}, pr=${pr}, dirty=${dirty}. Evidence: \`${log#"$ROOT"/}\`${extra:+

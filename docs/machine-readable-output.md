@@ -41,6 +41,7 @@ from `finished` (the agent is done). Its boundary is the same `hour` object.
     "result_check_reason": null,
     "branch": "test/999",
     "pr": null,
+    "pr_state": null,
     "hours": {
       "value": null,
       "age_seconds": null,
@@ -278,7 +279,14 @@ including for a session that has already stopped.
 `result_state`, which is `null` in that case, so a consumer can tell "nothing
 written yet" from "unusable state". `pr` in `sessions` is the row's PR URL;
 in `status` it is an array of `{"number", "url", "title"}`, empty when the
-branch has no open PR and `null` with `--no-gh` or no `gh`.
+branch has no PR at all and `null` with `--no-gh` or no `gh`. `pr_state` is
+that PR's own state, `open`, `merged` or `closed` (#398): a merged one ends the
+run, so `state` reads `done`, a `result` that was null reads `done` in
+`sessions`, and `result_check` names `merged` where it was null. A closed,
+unmerged PR names `closed` and changes nothing else. `pr_state` is also the
+local answer when gh has no PR to read: `merged` when the branch tip is
+already in `origin/<base>` without being that tip itself, which is what
+`--no-gh` prints.
 
 ## The phased line stream
 
@@ -311,9 +319,11 @@ with the same value; it is the same read, not a second source.
 - `2` — the tmux runtime: `state`, `idle_seconds`, `finished` and `warm`, the
   pane hours reading, and the per-row `branch` and `model` reads until #230
   and #231 turn them into one file read and one awk pass.
-- `3` — `gh pr list` once for every branch, the account answer behind the
-  `hour` window, and the one `git status` that turns a stopped row into
-  `stalled`.
+- `3` — `gh pr list` once for every branch, which also carries each PR's
+  state (`pr` and `pr_state`), the merged row's `state`, `result`,
+  `result_check`, `idle_seconds` and `finished` patches, the account answer
+  behind the `hour` window, and the one `git status` that turns a stopped row
+  into `stalled`.
 
 A phase can be selected alone: `--phases 1` for the first paint and
 `--phases 2,3` for the fill-in. `--phases 3` alone cannot count the live

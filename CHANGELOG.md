@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A merged PR ends its session's row instead of leaving it reading `working`
+  for the rest of the paid hour (#398). `sessions` asks `gh pr list --state
+  all` for the PR the row already showed, so `pr_state` names `merged` or
+  `closed`; a merged row's RESULT says `done` when the agent wrote no
+  `.agent-result`, its CHECK says `merged`, and its STATE stops reading
+  `working`. `status` prints the same `pr_state` beside the PR line and
+  reports `state=done`. `stop --pr-merged` stops exactly the sessions whose PR
+  merged and leaves an open or closed-unmerged one alone. `--no-gh` and a
+  deleted PR fall back to the local answer, a branch tip already in
+  `origin/<base>`, and a branch with no commit of its own is a run that has
+  not started rather than one that finished.
+
 - `export NAME --scrollback [--lines N] [--strip]` reads the pane tmux still
   holds when neither the store nor a recording exists (#37): one
   `capture-pane` of the live session, stripped through the same redraw
