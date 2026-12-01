@@ -1194,7 +1194,8 @@ live session is refused (`reason=live`): finish or stop the turn first.
 ## Exporting a conversation
 
 `export NAME [--chat TIMESTAMP] [--latest] [--all] [--format md|json|txt]
-[--out FILE] [--raw] [--tool-output-lines N]` reads the conversation the
+[--out FILE] [--raw] [--tool-output-lines N] [--from-record [--strip]]` reads
+the conversation the
 client already wrote under `<config>/projects/<name>/chats/<timestamp>/`, with
 no TUI, network call or `gh`. The config root is
 `${FREEBUFF_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/manicode}`. The
@@ -1215,6 +1216,18 @@ layout (the message names the path), and `6` `state=partial` when a file
 that is still being written does not parse after a brief retry; that path
 never leaves a truncated document behind. The renderer needs python3 (the
 same optional dependency as `gui --serve`); `--raw` does not.
+
+`--from-record` reads the session's own cast instead — the one `start
+--record` piped from the pane — so a run whose vendor store was pruned,
+renamed or never written still exports. The transcript is the recorded bytes
+with ANSI escapes removed, and `--strip` collapses TUI redraws: a carriage
+return replaces the line it overwrote and a repeated frame prints once, so a
+spinner settles on its last frame; without it every frame keeps its own line.
+The raw cast on disk is never rewritten and the read needs no python3. A cast
+the `--record-max-bytes` cap ended carries its `# truncated at N bytes`
+marker in the transcript. `--strip` without `--from-record` is refused, as is
+`--from-record` with the store selectors, and exit `3` also covers a worktree
+with no recording.
 
 ## Machine-readable output
 
