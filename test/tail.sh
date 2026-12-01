@@ -358,6 +358,9 @@ help_attach=$("$TOOL" help attach 2>&1)
 check contains "$help_tail" 'tail NAME [--lines N] [--follow]'
 check contains "$help_tail" '--until done'
 check contains "$help_attach" 'attach NAME [-r|--read-only] [--detach-on-done]'
-check contains "$help_attach" '--print       print the tmux argv'
+# The option column is the renderer's (the spec's longest usage), so the
+# entry and its text are two needles rather than one padding-exact line.
+check contains "$help_attach" '--print'
+check contains "$help_attach" 'print the tmux argv'
 
 fake_clear

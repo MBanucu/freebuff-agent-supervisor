@@ -300,33 +300,112 @@ topic_want=$(
 check test "$(printf '%s\n' "$topics" | sort)" = \
     "$(printf '%s\n' "$topic_want" | sort)"
 
-# Every --long flag the help text puts at its column is in the table for that
-# command. The prose wraps, so the column is the rule rather than a parse of
-# the paragraphs: a flag documented on a continuation line is not checked, and
-# -h/--help is offered by every command without a row of its own. The whole
-# manual is `help all`; the index bare --help prints has no flags (#407).
-"$TOOL" help all >"$TMP/help.txt"
-usage_flags=$(awk '
-    /^  spawn-freebuff-agent / {
-        cmd = $2
-        if (cmd == "pool") cmd = "pool " $3
-        next
-    }
-    /^      --[a-z]/ {
-        flag = $1
-        sub(/[^a-z-].*/, "", flag)
-        if (flag == "--help") next
-        print cmd "|" flag
-    }
-' "$TMP/help.txt" | sort -u)
+# ---- one spec behind the table and the parsers (#409) ----------------------
+# The `flag|` rows above are the spec's, not a copy of it: a flag's spelling,
+# its value kind and its default are written once, in `src/13-flags.sh`, and
+# completion, the manual and `help --json` all render that row. These checks
+# keep the hand-written parsers on the same table: a flag a parser accepts
+# without a row fails naming the flag and the command, and a row no parser
+# accepts fails the other way.
 table_flags=$(printf '%s\n' "$rows" |
     sed -n 's/^flag|\([^|]*\)|\(--[a-z0-9-]*\).*/\1|\2/p' | sort -u)
-check contains "$usage_flags" 'status|--lines'
-check contains "$usage_flags" 'pool assign|--seal'
 check contains "$table_flags" 'status|--lines'
-missing=$(comm -23 <(printf '%s\n' "$usage_flags") \
-    <(printf '%s\n' "$table_flags"))
-check test -z "$missing"
+check contains "$table_flags" 'pool assign|--seal'
+
+# `help --json` is the same spec, keyed the way the script keys it: `gui` and
+# `send` keep one word for their forms, so the table and the JSON agree row for
+# row (#409).
+# One `COMMAND|FLAG|KIND` line per flag, read without python3: a section
+# opens at `{"command":"` and a flag at `{"flag":"` inside it, so a brace in a
+# doc (`{name, hours}`) cannot end a match early. `-h/--help` is offered by
+# every command without a row of its own, so the table is the spec less it.
+json=$("$TOOL" help --json 2>&1)
+json_flags=$(printf '%s\n' "$json" |
+    sed -e 's/{"command":"/\n@@C@@/g' -e 's/{"flag":"/\n@@F@@/g' |
+    awk '
+        /^@@C@@/ {
+            cmd = $0
+            sub(/^@@C@@/, "", cmd)
+            sub(/^"/, "", cmd)
+            sub(/".*$/, "", cmd)
+            next
+        }
+        /^@@F@@/ {
+            flag = $0
+            sub(/^@@F@@/, "", flag)
+            sub(/^"/, "", flag)
+            sub(/".*$/, "", flag)
+            if (cmd != "") print cmd "|" flag
+        }')
+spec_flags=$(printf '%s\n' "$json_flags" |
+    awk -F'|' '$2 != "--help" && $2 != "-h" { print $1 "|" $2 }' | sort -u)
+check contains "$spec_flags" 'status|--lines'
+check contains "$spec_flags" 'pool assign|--seal'
+check test "$table_flags" = "$spec_flags"
+
+# The arms of a command's argument loop, from the artifact: every word in
+# `--flag)` and `--flag=*)` before the `)`. The function body is read to its
+# closing brace, and an arm is a line whose first word ends in `)`, so a `gh`
+# call that wraps a `--json ... --jq ...` argv is not mistaken for one.
+parser_flags() {
+    awk -v fn="$1" '
+        $0 == fn "() {" { on = 1; next }
+        on && /^}$/ { exit }
+        on && $1 ~ /^-/ && $1 ~ /\)$/ {
+            arm = $1
+            sub(/\).*/, "", arm)
+            n = split(arm, parts, "|")
+            for (i = 1; i <= n; i++) {
+                flag = parts[i]
+                sub(/=.*/, "", flag)
+                if (flag ~ /^--[a-z][a-z0-9-]*$/) print flag
+            }
+        }
+    ' "$ROOT/spawn-freebuff-agent"
+}
+
+# The command word a parser answers with: the alias-spelled functions and the
+# three `pool` verbs that are their own parsers.
+parser_command() {
+    case $1 in
+        list_agents) printf 'list' ;;
+        export_chat) printf 'export' ;;
+        tail_session) printf 'tail' ;;
+        wait_for) printf 'wait' ;;
+        pool_add) printf 'pool add' ;;
+        pool_assign) printf 'pool assign' ;;
+        pool_status) printf 'pool status' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# Flags a parser accepts and a user never types: the `gui` server's own
+# plumbing, which `src/92-gui.sh` passes to itself, plus the pair and the
+# terminator every parser offers without a row of their own.
+internal=' --terminal-links --session-links --terminal-note --form-nonce --flash-file --meta-refresh --refresh-link --help --root -- '
+for fn in start resume status claims list_agents sessions hours models \
+    export_chat recordings replay gui attach tail_session send reuse watch \
+    wait_for autostop monitor stop finish rebase land pool_add pool_assign \
+    pool_status gc completion; do
+    key=$(parser_command "$fn")
+    parsed=$(parser_flags "$fn" | while IFS= read -r flag; do
+        case "$internal" in
+            *" $flag "*) continue ;;
+        esac
+        printf '%s|%s\n' "$key" "$flag"
+    done | sort -u)
+    wanted=$(printf '%s\n' "$spec_flags" |
+        grep -E "^$key[|]" | sort -u || true)
+    unparsed=$(comm -13 <(printf '%s\n' "$wanted") \
+        <(printf '%s\n' "$parsed") | tr '\n' ' ')
+    unclaimed=$(comm -23 <(printf '%s\n' "$wanted") \
+        <(printf '%s\n' "$parsed") | tr '\n' ' ')
+    if [ -n "$unparsed$unclaimed" ]; then
+        printf 'parser %s: spec lacks=%s parser lacks=%s\n' \
+            "$fn" "${unparsed:--}" "${unclaimed:--}" >&2
+    fi
+    check test -z "$unparsed$unclaimed"
+done
 
 # ---- zsh and fish are emitted from the same table (#348) -------------------
 # `completion` names the three shells it writes; anything else is the unknown
@@ -371,6 +450,33 @@ check contains "$zsh_script" '_spawn_freebuff_agent_rows cmd'
 check contains "$zsh_script" 'value|$kind@$key'
 check contains "$zsh_script" '.worktrees/*(N/:t)'
 check contains "$fish_script" 'refs/heads refs/remotes refs/tags'
+
+# ---- the three scripts are the rendering, byte for byte (#409) -------------
+# One spec renders the table, and the table renders each script, so a change to
+# a row or to the rendering shows up as a diff against the committed copy
+# instead of as a new script nobody reviewed. The absolute path this checkout
+# registers is normalised: it belongs to the machine, not to the rendering.
+for shell in bash zsh fish; do
+    if "$TOOL" completion "$shell" >"$TMP/spec.$shell" 2>"$TMP/spec-$shell.err"
+    then
+        rc=0
+    else
+        rc=$?
+    fi
+    check test "$rc" -eq 0
+    check test ! -s "$TMP/spec-$shell.err"
+    sed -e "s|$ROOT/spawn-freebuff-agent|<tool>|g" -e "s|$TOOL|<tool>|g" \
+        "$TMP/spec.$shell" >"$TMP/norm.$shell"
+    if diff -u "$ROOT/test/fixtures/completion/$shell.txt" \
+        "$TMP/norm.$shell" >"$TMP/$shell.diff" 2>&1; then
+        : >"$TMP/$shell.diff"
+    else
+        printf 'completion %s changed against test/fixtures/completion:\n' \
+            "$shell" >&2
+        sed -n '1,20p' "$TMP/$shell.diff" >&2
+    fi
+    check test ! -s "$TMP/$shell.diff"
+done
 
 # Each script is parsed by the shell it is for, and a shell that is not
 # installed is skipped out loud: a skipped shell is never a pass.

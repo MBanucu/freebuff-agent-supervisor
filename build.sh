@@ -26,6 +26,7 @@ PARTS=(
     10-argv.sh
     11-completion.sh
     12-help.sh
+    13-flags.sh
     20-discovery.sh
     30-preflight.sh
     40-wakelock.sh
