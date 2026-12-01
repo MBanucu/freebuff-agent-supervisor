@@ -906,23 +906,38 @@ pr_state_name() {
 
 pr_merged_local() {
     # pr_merged_local WORKTREE BASE -> 0 when the branch tip is already in
-    # origin/BASE without being that tip itself: the branch's commit landed.
-    # It is the local answer for a row gh cannot label (#398), so `--no-gh`
-    # and a merged-and-deleted PR still name a finished run.
+    # origin/BASE and the branch has moved past the point the worktree was
+    # created at: the branch's own commit landed. It is the local answer for
+    # a row gh cannot label (#398), so `--no-gh` and a merged-and-deleted PR
+    # still name a finished run.
     #
-    # A branch with no commit of its own sits exactly at origin/BASE, which is
-    # a run that has not started yet, not one that finished, so equality is
-    # not a merge. BASE falls back to the local branch when there is no
-    # origin ref, so a repository with no remote still answers.
-    local wt=${1-} base=${2:-main} ref tip main_sha=''
+    # Ancestry alone is not enough. A branch frozen at the commit its worktree
+    # was created at has made nothing of its own: once main moves on, its tip
+    # is an ancestor of origin/BASE without being the tip, which is every
+    # session launched before the last merge, not a finished one. The worktree
+    # reflog's first entry is that creation point; a worktree with no reflog
+    # gets no local answer rather than a guess that could stop a live run.
+    # BASE falls back to the local branch when there is no origin ref, so a
+    # repository with no remote still answers.
+    local wt=${1-} base=${2:-main} ref tip main_sha='' gitdir='' first second rest
     [ -d "$wt" ] || return 1
     for ref in "refs/remotes/origin/$base" "refs/heads/$base"; do
         main_sha=$(git -C "$wt" rev-parse --verify --quiet "$ref" 2>/dev/null || true)
         [ -n "$main_sha" ] && break
     done
     [ -n "$main_sha" ] || return 1
+    if [ -f "$wt/.git" ]; then
+        read -r gitdir <"$wt/.git" 2>/dev/null || true
+        gitdir=${gitdir#gitdir: }
+    elif [ -d "$wt/.git" ]; then
+        gitdir="$wt/.git"
+    fi
+    [ -n "$gitdir" ] && [ -f "$gitdir/logs/HEAD" ] || return 1
+    read -r first second rest <"$gitdir/logs/HEAD" 2>/dev/null || true
+    [ -n "$second" ] || return 1
     tip=$(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null || true)
     [ -n "$tip" ] || return 1
+    [ "$tip" != "$second" ] || return 1
     [ "$tip" != "$main_sha" ] || return 1
     git -C "$wt" merge-base --is-ancestor "$tip" "$main_sha" 2>/dev/null
 }
@@ -1458,8 +1473,9 @@ sessions() {
                 [ -n "$check_val" ] || check_val=merged
                 if [ "$running" = yes ]; then
                     # A finished run has no idle time, the same rule the
-                    # done rows already follow.
-                    idle=''
+                    # done rows already follow: `-` in the table, null in
+                    # JSON, so the IDLE cell keeps its place.
+                    idle='-'
                     idle_secs=''
                     if [ "$finished" = no ]; then
                         finished=yes

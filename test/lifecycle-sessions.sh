@@ -1410,7 +1410,8 @@ unset FREEBUFF_CONCORD
 # row kept reading `working` and kept spending the rest of its paid hour. The
 # PR's own state is the evidence, and the branch tip's place in origin/main is
 # the local answer when there is no PR to read. merged-a landed, merged-b is
-# open, merged-c was closed without a merge and merged-d has made no commit.
+# open, merged-c was closed without a merge and merged-d has made no commit of
+# its own while main moved on past it.
 MREPO="$TMP/merged-repo"
 git init -q "$MREPO"
 git -C "$MREPO" config user.email test@example.invalid
@@ -1424,14 +1425,6 @@ git -C "$MREPO" remote add origin https://github.com/owner/merged.git
 
 MA="$MREPO/.worktrees/merged-a"
 git -C "$MREPO" worktree add -q "$MA" -b issue/398-a
-printf 'landed\n' >"$MA/a.txt"
-git -C "$MA" add a.txt
-git -C "$MA" commit -qm 'feat: landed work'
-# main takes the branch with a merge commit, so the branch tip is in main
-# without being main's tip: the local answer, and not a fast-forward.
-git -C "$MREPO" merge -q --no-ff issue/398-a -m 'merge issue/398-a'
-git -C "$MREPO" update-ref refs/remotes/origin/main \
-    "$(git -C "$MREPO" rev-parse main)"
 
 MB="$MREPO/.worktrees/merged-b"
 git -C "$MREPO" worktree add -q "$MB" -b issue/398-b
@@ -1445,8 +1438,20 @@ printf 'withdrawn\n' >"$MC/c.txt"
 git -C "$MC" add c.txt
 git -C "$MC" commit -qm 'feat: withdrawn work'
 
+# merged-d is created before main moves on, so its tip ends up an ancestor of
+# origin/main without being its tip: the launch-before-the-last-merge case,
+# which has made no commit of its own and so is not a merged one.
 MD="$MREPO/.worktrees/merged-d"
 git -C "$MREPO" worktree add -q "$MD" -b issue/398-d
+
+printf 'landed\n' >"$MA/a.txt"
+git -C "$MA" add a.txt
+git -C "$MA" commit -qm 'feat: landed work'
+# main takes the branch with a merge commit, so the branch tip is in main
+# without being main's tip: the local answer, and not a fast-forward.
+git -C "$MREPO" merge -q --no-ff issue/398-a -m 'merge issue/398-a'
+git -C "$MREPO" update-ref refs/remotes/origin/main \
+    "$(git -C "$MREPO" rev-parse main)"
 
 # gh's own `--state all` answer: head, number, url, state and title, tab
 # separated, which is the shape both the table pass and the row helpers parse.

@@ -1065,7 +1065,8 @@ in the table looking like one in the middle of a useful change. A closed,
 unmerged PR is named `closed` and the row is left alone, because withdrawn
 work is not delivered work. The state comes back with the `gh pr list` the row
 already paid for, and `--no-gh` falls back to the local answer: a branch tip
-already in `origin/<base>` that is not `origin/<base>` itself. A mixed pool is therefore
+already in `origin/<base>` that has moved past the point its worktree was
+created at, so a branch only behind `main` is never called merged. A mixed pool is therefore
 auditable from one table, instead of by grepping each worktree's log. It
 starts from `tmux list-sessions`, so a session with no worktree appears there
 instead of only being found when `gc` kills it; `list` also names such
@@ -1156,7 +1157,8 @@ never retyped, and leaves the pane for inspection.
 already merged, so a run that has nothing left to deliver cannot spend the
 rest of its paid hour: it reads the PR's state from gh (open, merged and
 closed alike) and, for a branch with no PR at all, the branch tip already in
-`origin/<base>`. A session whose PR is open or closed-unmerged is skipped and
+`origin/<base>` and past its worktree's creation point. A session whose PR is
+open or closed-unmerged is skipped and
 named, and the worktree and branch stay as they do for any stop.
 `stop --graceful` sends `Escape` to end the turn, waits
 up to `--wait` seconds (default 20) for the pane to reach `done`, `idle` or

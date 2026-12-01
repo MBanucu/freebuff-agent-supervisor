@@ -285,8 +285,9 @@ run, so `state` reads `done`, a `result` that was null reads `done` in
 `sessions`, and `result_check` names `merged` where it was null. A closed,
 unmerged PR names `closed` and changes nothing else. `pr_state` is also the
 local answer when gh has no PR to read: `merged` when the branch tip is
-already in `origin/<base>` without being that tip itself, which is what
-`--no-gh` prints.
+already in `origin/<base>` and the branch has moved past the point its
+worktree was created at — a branch merely behind `main` has made no commit of
+its own and is never called merged. That is what `--no-gh` prints.
 
 ## The phased line stream
 
