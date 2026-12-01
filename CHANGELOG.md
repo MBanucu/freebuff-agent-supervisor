@@ -293,6 +293,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `--help` index is grouped by the task a reader has — `launch`,
+  `observe`, `review`, `data`, `setup` — with every dispatch command named
+  once, the five flags every command shares (`--root`, `--json`, `--no-gh`,
+  `--force`, `--help`) in one block instead of only inside each section, and
+  three first steps; `help json` points at
+  [`docs/machine-readable-output.md`](docs/machine-readable-output.md)
+  rather than copying the shapes, and it is a topic, so `help all` is still
+  the manual byte for byte. `test/help.sh` fails when a dispatch command is
+  missing from the index or named twice, when a shared flag is not named
+  exactly once, when an example's flag is not in that command's section, and
+  when an index line is wider than 79 columns (#408).
+
 - `--help` prints a short index instead of the 1,166-line manual (#407):
   `help COMMAND` (and `COMMAND --help`, `COMMAND help`) prints one command's
   text, `help env` and `help notes` the two closures, and `help all` the whole
