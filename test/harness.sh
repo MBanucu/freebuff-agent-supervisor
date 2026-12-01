@@ -246,6 +246,7 @@ suite_area_src() {
         10-argv.sh) printf 'cli-json help\n' ;;
         11-completion.sh) printf 'completion\n' ;;
         12-help.sh) printf 'help\n' ;;
+        13-flags.sh) printf 'completion help cli-json\n' ;;
         20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
         30-preflight.sh) printf 'cli-json\n' ;;
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;

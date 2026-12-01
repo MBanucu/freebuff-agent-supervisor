@@ -37,6 +37,11 @@
 #   help [src/12-help.sh]
 #     usage, usage_for, usage_all, help_entry, help_header, help_render
 #     help_section, help_topic, help_block, help_nearest, help_unknown
+#   the flag spec [src/13-flags.sh]
+#     flag_spec, flag_spec_fill, completion_key_set, flag_row_split
+#     flag_parts_set, flag_kind_values_set, flag_kind_arg_set, flag_usage_set
+#     flag_usage_line, flag_spec_rows, flag_completion_rows, help_flags
+#     help_json_flag, flag_value_rows, help_json_sections, help_json
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe
@@ -689,220 +694,12 @@ cmd|completion
 cmd|help
 alias|ls|list
 alias|ps|sessions
-flag|start|--issue:num
-flag|start|--name:default
-flag|start|--branch:branch
-flag|start|--base:ref
-flag|start|--pr-base:ref
-flag|start|--task-file:file
-flag|start|--claims:file
-flag|start|--title:default
-flag|start|--url:default
-flag|start|--sdk-dir:file
-flag|start|--auto-stop
-flag|start|--idle-seconds:num
-flag|start|--poll:num
-flag|start|--ready-timeout:num
-flag|start|--ready-poll:num
-flag|start|--trust-agents
-flag|start|--submit-timeout:num
-flag|start|--queue-wait:num
-flag|start|--force
-flag|start|--launch-gap:num
-flag|start|--max-sessions:num
-flag|start|--wait-slot
-flag|start|--keep-warm
-flag|start|--evict-warm
-flag|start|--reuse:worktree
-flag|start|--slot:num
-flag|start|--no-start
-flag|start|--record=record
-flag|start|--record-max-bytes:num
-flag|start|--prompt:default
-flag|start|--model:default
-flag|start|--no-gh
-flag|start|--no-check
-flag|start|--no-local-suite
-flag|start|--wake-lock
-flag|start|--restart-tmux
-flag|start|--dry-run
-flag|resume|--prompt:default
-flag|resume|--new-hour
-flag|resume|--assume-hour
-flag|resume|--max-sessions:num
-flag|resume|--ready-timeout:num
-flag|resume|--ready-poll:num
-flag|resume|--submit-timeout:num
-flag|resume|--no-check
-flag|resume|--no-local-suite
-flag|resume|--force
-flag|resume|--launch-gap:num
-flag|resume|--restart-tmux
-flag|status|--lines:num
-flag|status|--no-gh
-flag|status|--json
-flag|status|--explain
-flag|status|--source:source
-flag|status|--window:num
-flag|claims|--base:ref
-flag|claims|--task:default
-flag|sessions|--no-gh
-flag|sessions|--json
-flag|sessions|--json-lines
-flag|sessions|--phases:phases
-flag|sessions|--source:source
-flag|hours|--source:source
-flag|hours|--json
-flag|models|--free
-flag|models|--json
-flag|models|--source:source
-flag|export|--chat:default
-flag|export|--doctor
-flag|export|--latest
-flag|export|--all
-flag|export|--format:format
-flag|export|--out:file
-flag|export|--raw
-flag|export|--from-record
-flag|export|--scrollback
-flag|export|--lines:num
-flag|export|--strip
-flag|export|--tool-output-lines:num
-flag|recordings|--json
-flag|recordings|--stale
-flag|recordings|--older-than:num
-flag|recordings|--prune
-flag|recordings|--max-bytes:num
-flag|replay|--at:default
-flag|replay|--speed:num
-flag|replay|--text
-flag|replay|--from:num
-flag|replay|--to:num
-flag|replay|--json
-flag|replay|--unredacted
-flag|gui|--snapshot:file
-flag|gui|--watch:num
-flag|gui|--no-gh
-flag|gui|--source:source
-flag|gui|--progressive
-flag|gui|--serve
-flag|gui|--port:num
-flag|gui|--host:default
-flag|gui|--token:default
-flag|gui|--read-only
-flag|gui|--allow-host:default+
-flag|gui|--ttyd
-flag|gui|--interactive
-flag|gui|--refresh:num
-flag|gui|--session-refresh:num
-flag|gui|--send-max:num
-flag|attach|--read-only
-flag|attach|--detach-on-done
-flag|attach|--timeout:num
-flag|attach|--print
-flag|tail|--lines:num
-flag|tail|--follow
-flag|tail|--interval:num
-flag|tail|--timeout:num
-flag|tail|--until:until
-flag|send|--file:file
-flag|send|--stdin
-flag|send|--submit-timeout:num
-flag|send|--poll:num
-flag|send|--queue-wait:num
-flag|send|--force
-flag|send|--launch-gap:num
-flag|send|--json
-flag|send|--model:default
-flag|send|--resume
-flag|send|--new-hour
-flag|send|--assume-hour
-flag|send|--max-sessions:num
-flag|reuse|--issue:num
-flag|reuse|--prompt:default
-flag|reuse|--allow-issue-change
-flag|reuse|--new-hour
-flag|reuse|--assume-hour
-flag|reuse|--force
-flag|reuse|--launch-gap:num
-flag|reuse|--submit-timeout:num
-flag|reuse|--poll:num
-flag|reuse|--queue-wait:num
-flag|reuse|--max-sessions:num
-flag|reuse|--no-gh
-flag|reuse|--json
-flag|watch|--idle-seconds:num
-flag|watch|--poll:num
-flag|watch|--timeout:num
-flag|watch|--queue-wait:num
-flag|watch|--retry-released
-flag|watch|--max-retries:num
-flag|wait|--timeout:num
-flag|wait|--interval:num
-flag|wait|--any
-flag|wait|--all
-flag|wait|--json
-flag|wait|--quiet
-flag|wait|--verbose
-flag|autostop|--idle-seconds:num
-flag|autostop|--poll:num
-flag|autostop|--timeout:num
-flag|autostop|--keep-warm
-flag|monitor|--interval:num
-flag|monitor|--once
-flag|monitor|--stuck-after:num
-flag|monitor|--json
-flag|monitor|--ledger:file
-flag|monitor|--ledger-max-bytes:num
-flag|monitor|--fail-on:fail-on
-flag|monitor|--file-issues
-flag|monitor|--max-issues:num
-flag|monitor|--dry-run
-flag|monitor|--ignore-fp:default+
-flag|stop|--graceful
-flag|stop|--wait:num
-flag|stop|--pr-merged
-flag|finish|--issue:num
-flag|finish|--area:area
-flag|finish|--no-merge
-flag|finish|--no-build
-flag|finish|--dry-run
-flag|finish|--json
-flag|rebase|--base:ref
-flag|rebase|--no-build
-flag|rebase|--json
-flag|land|--wait:num
-flag|land|--base:ref
-flag|land|--force
-flag|land|--json
-flag|pool add|--slots:num
-flag|pool add|--base:ref
-flag|pool add|--issue:num
-flag|pool add|--name:default
-flag|pool add|--dry-run
-flag|pool add|--json
-flag|pool assign|--issue:num
-flag|pool assign|--branch:branch
-flag|pool assign|--base:ref
-flag|pool assign|--pr-base:ref
-flag|pool assign|--name:default
-flag|pool assign|--seal:seal
-flag|pool assign|--force
-flag|pool assign|--launch-gap:num
-flag|pool assign|--prompt:default
-flag|pool assign|--submit-timeout:num
-flag|pool assign|--poll:num
-flag|pool assign|--max-sessions:num
-flag|pool assign|--no-gh
-flag|pool assign|--dry-run
-flag|pool assign|--json
-flag|pool status|--json
-flag|gc|--idle-hours:num
-flag|gc|--prune-worktrees
-flag|gc|--dry-run
-flag|gc|--keep-warm
-flag|gc|--all
-flag|completion|--command:file+
+TABLE
+    # The flag rows are the spec's (#409): completion, help and
+    # `help --json` read one table, so a flag cannot be documented and not
+    # completable, or the other way round.
+    flag_completion_rows
+    cat <<'TABLE'
 pos|resume|worktree
 pos|status|worktree
 pos|hours|worktree
@@ -923,24 +720,11 @@ pos|rebase|worktree
 pos|land|worktree
 pos|pool assign|slot
 pos|help|topic
-value|format|md json txt
-value|record|auto builtin off
-value|seal|refuse commit stash
-value|until|done
-value|fail-on|unknown
-value|phases|1 2 3
-# The topics `help` answers: every command word (the aliases are not sections,
-# so `help ls` stays a typo), then the three closures. test/completion.sh
-# compares this row against the command rows, so a new command cannot ship
-# unsuggestible.
-value|topic|start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 TABLE
-    # The one enum that already has a constant: --source's values come from
-    # SOURCE_VALUES, so a fifth value cannot land in one of them only. hours
-    # and models read the account instead of a pane, so they get their own two.
-    printf 'value|source|%s\n' "$SOURCE_VALUES"
-    printf 'value|source@hours|pane account\n'
-    printf 'value|source@models|pane account\n'
+    # The value rows and the topics are the spec's too (#409): a KIND's values
+    # and the flags that offer it are one table, so Tab, the manual's usage
+    # line and `help --json` cannot disagree about them.
+    flag_value_rows
 }
 
 completion_self() {
@@ -1913,6 +1697,11 @@ help_entry() {
             usage_all
             exit 0
             ;;
+        --json)
+            [ -z "$verb" ] || help_unknown "$name $verb"
+            help_json
+            exit 0
+            ;;
         env|notes|json)
             [ -z "$verb" ] || help_unknown "$name $verb"
             help_topic "$name" | help_render
@@ -1938,8 +1727,12 @@ help_render() {
 
 help_section() {
     # help_section NAME -> one command group's text, with the @SOURCE@ tokens
-    # replaced. Returns 1 for a name no block answers.
+    # replaced. Returns 1 for a name no block answers. The spec is filled in
+    # the caller first, because this runs in a command substitution: a subshell
+    # inherits a cache but cannot fill it, and `help all` would rebuild the
+    # table once per section (#409).
     local text
+    flag_spec_fill
     text=$(help_block "${1:-}") || return 1
     printf '%s\n' "$text" | help_render
 }
@@ -2105,188 +1898,20 @@ HELP
 }
 
 help_block() {
-    # help_block NAME -> one section's raw text, tokens unrendered: help_section
-    # is the renderer, so a section and usage_all() substitute the same way.
+    # help_block NAME -> one section's text: its synopsis and prose, then its
+    # options from the flag spec (#409), then any prose that follows them.
+    # help_section is the renderer, so a section and usage_all() substitute
+    # the @SOURCE@ tokens the same way.
     case "${1:-}" in
-        start) cat <<'HELP'
+        'start') cat <<'HELP'
   spawn-freebuff-agent start --issue N [options]
       Create .worktrees/<name> on a new branch, write .task.md, and launch
       Freebuff in tmux session fb-<name> at 180x55.
-
-      --issue N          GitHub issue number (required)
-      --name NAME        worktree/session name (default: issue-N)
-      --branch BRANCH    new branch (default: issue/N)
-      --base REF         base ref (default: main)
-      --pr-base REF      ref the brief tells the agent to open its PR
-                         against (default: --base). The branch point and the
-                         PR base are separate: a tree cut from a feature
-                         branch still opens its PR against main.
-      --task-file FILE   use a custom brief instead of the generic one
-      --claims PATHS     check the paths this session intends to edit
-                         against a Concord workspace before anything is
-                         created (`concord check`). PATHS is comma- or
-                         space-separated; a path an active task already
-                         claims fails the launch with the claimant named,
-                         and the paths are also written into .task.md so the
-                         agent claims them. Without the concord binary the
-                         launch prints claims=skipped reason=no-concord and
-                         behaves as if the flag were absent
-                         (FREEBUFF_CONCORD points at another binary).
-      --title TEXT       issue title (otherwise read with gh)
-      --url URL          issue URL (otherwise read with gh)
-      --sdk-dir DIR      write sdk.dir into local.properties
-      --auto-stop        stop fb-<name> after the agent finishes
-      --idle-seconds N   idle window for --auto-stop (default: 120)
-      --poll N           watcher poll interval in seconds (default: 5)
-      --ready-timeout N  seconds to wait for the TUI to take raw input
-                         (default: 120); a cold first launch can need more
-                         than the old fixed 45s
-      --ready-poll N     seconds between readiness checks (default: 0.5)
-      --trust-agents     pass --trust-agents to Freebuff, which loads this
-                         worktree's .agents files and mcp.json without
-                         asking. It trusts repository-supplied code with
-                         your permissions, so it is opt-in and never a
-                         default; the vendor's own help describes it as
-                         "for CI", not a general answer to every prompt.
-                         Without it, a launch that stops at the trust
-                         prompt fails at once and names the directory.
-      --submit-timeout N seconds after the Enter to see the turn begin or the
-                         chat title change (default: 20); a brief that never
-                         proves submission is reported as sent=no and the
-                         session is stopped, never retyped
-      --queue-wait N     seconds a queued brief waits for the capacity queue
-                         to clear before the model is changed (default: 120).
-                         The queue's own ETA short-circuits the wait: an
-                         `about 300s` line switches at once. At most 2
-                         switches per session, then queue=exhausted with the
-                         model, position and waited seconds, and no more
-                         keys. The session and the parked brief are kept.
-      --force            launch even though a vendor strike is recorded for
-                         today. A strike is the account's: the refusal names
-                         `strike N today`, strikes reset with the daily hours,
-                         and every path that types a brief refuses while it
-                         stands -- start, its --slot and --reuse forms,
-                         `pool assign`, `reuse`, `resume` and `send` -- so a
-                         batch is not fed into the same detector (#388,
-                         #391). --slot and --reuse forward it to the command
-                         they delegate to.
-      --launch-gap N     refuse a launch that lands within N seconds of the
-                         last proven one (default: 600). A wave launched one
-                         issue at a time is a burst the vendor's
-                         automated-use detector answers with a strike, so the
-                         refusal is `launch=no reason=launch-gap
-                         age=42s gap=600s next=...` before tmux, with the
-                         worktree kept and no key typed. Only a proven send
-                         moves the clock, a strike or a new day's reset
-                         stands it down, and 0 disables the spacing.
-                         FREEBUFF_LAUNCH_GAP sets the default (#401).
-      --max-sessions N   refuse to start while N fb-* sessions are live
-      --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
-                         instead of failing; requires --max-sessions
-                         With N > 1, each send is jittered by a random delay
-                         so a burst does not reach the TUI in one second.
-                         A launch that lands while another client is still
-                         booting is delayed the same way before tmux starts.
-      --keep-warm        leave a finished session alive until the paid hour it
-                         bought ends, instead of letting the run be stopped
-                         at once. The session keeps its vendor slot and its
-                         hour keeps running, so this is opt-in and off by
-                         default. With --auto-stop the watcher stops it at
-                         hour.ends_at; without one, `gc --keep-warm` or a
-                         later `start --evict-warm` does. Allowed without
-                         --max-sessions, but warns: the next launch can still
-                         be refused by the vendor.
-      --evict-warm       before refusing a launch because --max-sessions is
-                         reached, stop a warm session to free the slot:
-                         expired hours first, then the least remaining time.
-                         A `working` session is never evicted, and a session
-                         this flag did not mark warm is never touched.
-      --reuse NAME       spend the launch on a warm session instead of a new
-                         worktree: the brief is assigned with `reuse`, so the
-                         session must still be the same issue and branch.
-      --slot N           assign this issue to slot-N instead of creating a new
-                         worktree. The slot is created if it does not exist,
-                         and `pool assign slot-N --issue N` then runs: the
-                         previous task is sealed, the slot is switched to the
-                         new branch in place (its live TUI keeps the same cwd)
-                         and the previous branch is spun out into a review
-                         worktree at `.worktrees/<old-task>`. Combining --slot
-                         with --reuse, --no-start or a custom --task-file is
-                         not supported.
-      --no-start         create the worktree and brief, do not launch
-      --record[=auto|builtin|off]
-                         record the session as an asciicast v2 file at
-                         .worktrees/<name>/session.cast (default: auto).
-                         auto runs the vendor's `asciinema rec` when it is
-                         installed and writes a v2 cast this tool replays,
-                         and falls back to the builtin writer otherwise
-                         (builtin
-                         pipes the pane through this tool, off records
-                         nothing). The file is gzipped when the session
-                         ends, and .agent-result and `status --json` name it.
-                         FREEBUFF_ASCIINEMA points the lookup at another
-                         recorder.
-      --record-max-bytes N
-                         stop recording at N bytes with a truncation marker
-                         event instead of filling the disk (default:
-                         8388608)
-      --prompt TEXT      send this message instead of the default brief
-      --model NAME       choose this model in the TUI before the brief is
-                         typed: an exact picker name, or a unique
-                         case-insensitive substring of one (`fast` is
-                         `DeepSeek V4.1 Flash Fast`). The client has no flag
-                         for it, so its /model picker is driven and the
-                         footer is read back before a key of the brief is
-                         sent. The run prints model=<name>
-                         price=<free|Nx|paid|daily>; `free` means the picker
-                         printed no hour multiplier under that entry, so the
-                         session spends none of the daily budget, while
-                         `paid` and `daily` are a Paid plan and a per-day
-                         session cap. A name the frame does not draw is
-                         found by scrolling the list. An ambiguous or
-                         unknown name fails before anything is sent. The
-                         client keeps its model in one global key, so the
-                         value found before the switch is put back once the
-                         brief is submitted. A model that costs more hours
-                         than the budget has left is refused before the
-                         brief is typed, with the picker entries that fit:
-                         the rate is the account's prices map and the
-                         picker's own line when that names no model, and
-                         the budget is the account's figure or the one the
-                         picker draws. Without --model, a launch whose
-                         observed-model set remembers a queued model today
-                         prefers a zero-hour entry the set does not remember
-                         queueing and prints `model=<name> ... queue=clean`;
-                         when every one of them is remembered it prints
-                         `model=none queue=all-queued` and launches on the
-                         client's own model anyway.
-      --no-gh            do not label, comment on, or set the status of
-                         the issue
-      --no-check         skip the preflight that names a missing tmux,
-                         freebuff, stty or git before anything is created
-                         (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
-            --no-local-suite   launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
-                         every test area refuses without --local-ok (the
-                         runners export it for the run they were told to
-                         make), not only a run through the runners: the
-                         suite belongs on CI, and the worktree is not meant
-                         to spend four phone cores on it
-      --wake-lock        ask Termux for a partial wake lock before tmux starts,
-                         so a run can outlive the screen; optional and never
-                         fatal, recorded in .supervisor.log and never released
-                         (FREEBUFF_WAKE_LOCK=1 does the same)
-      --restart-tmux     replace a running tmux server that outlived a dropped
-                         mount, before launching. Such a server is alive but
-                         cannot start a shell in the worktree, so every launch
-                         in it dies as reason=no-session; this ends every
-                         fb-* session of that server, so check `sessions`
-                         first. Without it the launch is refused with that
-                         reason and this command named
-      --dry-run          print the plan, change nothing
-      --help             this text
 HELP
+            printf '\n'
+            help_flags 'start'
             ;;
-        resume) cat <<'HELP'
+        'resume') cat <<'HELP'
   spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
                                  [--assume-hour] [--max-sessions N]
                                  [--launch-gap N]
@@ -2309,28 +1934,11 @@ HELP
       The hour is guarded like reuse: an expired window needs --new-hour (a
       new admission and a new charge), and an unknown one needs
       --assume-hour.
-      --prompt TEXT      send this message instead of the resume brief
-      --new-hour         allow a resume after the paid hour expired, which
-                         is a new admission and a new charge
-      --assume-hour      allow a resume when no paid-hour window is known
-      --force            resume even though a vendor strike is recorded for
-                         today: the day's gate, the same one start reads
-      --launch-gap N     refuse a resume that lands within N seconds of the
-                         last proven launch, as start does (default: 600; 0
-                         disables the spacing) (#401)
-      --max-sessions N   jitter the send when N > 1, like start
-      --ready-timeout N  as start (default: 120)
-      --ready-poll N     as start (default: 0.5)
-      --submit-timeout N as start (default: 20)
-      --no-check         skip the preflight (tmux, freebuff, stty, git)
-      --no-local-suite   as start: the resumed session keeps the CI-only suite
-                         policy
-      --restart-tmux     as start: replace a running tmux server that outlived
-                         a dropped mount before relaunching (its fb-* sessions
-                         end, so check `sessions` first)
 HELP
+            printf '\n'
+            help_flags 'resume'
             ;;
-        status) cat <<'HELP'
+        'status') cat <<'HELP'
   spawn-freebuff-agent status NAME [--lines N] [--no-gh] [--json] [--explain]
                               [--source @SOURCE@] [--window N]
       Show the session, input mode, result state, pane tail, branch, last
@@ -2345,24 +1953,11 @@ HELP
       /new: yes while it is open (remaining=1234s), no with reason=expired
       after the boundary, unknown with reason=no-record when neither the
       account API nor the start record has one.
-      --lines N   pane lines to show (default: 25)
-      --no-gh     do not ask gh for the PR
-      --json      emit the same fields as one JSON object, plus an evidence
-                  object naming the source, the rule, the matched line and
-                  the window, turn_state/turn_outcome from the turn log and
-                  the Concord fields when one is read
-      --explain   print the classification decision line by line: every
-                  marker checked, the source that won, and when two are
-                  present, the losing source and its verdict
-      --source S  where session_state comes from: pane (default) reads the
-                  terminal. log reads the client's per-chat turn log and
-                  reports turn_state=working|finished|failed with
-                  turn_outcome=lastMessage|error. concord reads the
-                  worktree's .concord/WORK_STATE.json and names the task an
-                  agent reported. auto prefers the log, then Concord, and
-                  falls back to the pane naming the reason (log=<reason>,
-                  concord=<reason>) so a missing or corrupt file never
-                  becomes `unknown` by accident
+HELP
+            printf '\n'
+            help_flags 'status'
+            printf '\n'
+            cat <<'HELP'
       The result file can also carry the PR's check verdict, written after
       `gh pr checks NAME`: checks=pass, checks=fail with
       checks_job=<the failing job>, or checks=pending while a job is still
@@ -2381,10 +1976,9 @@ HELP
       no longer reads as `pr=none`; --no-gh still answers pr_state=merged from
       the local ancestry, a branch tip already in origin/<base> that moved
       past the point its worktree was created at.
-      --window N  pane lines the classifier reads (default: 40)
 HELP
             ;;
-        claims) cat <<'HELP'
+        'claims') cat <<'HELP'
   spawn-freebuff-agent claims [--base REF] [--task ID] [FILES...]
       Check changed files (or FILES) for an overlap with the active claims in
       a Concord workspace. This is the CI or pre-push path: the files default
@@ -2394,17 +1988,18 @@ HELP
       prints claims=skipped reason=no-concord and exits 0, so the hook stays
       optional; a concord that cannot check is claims=skipped
       reason=check-error and also exits 0.
-      --base REF  diff to check when FILES is omitted (default: origin/main,
-                  then main)
-      --task ID   exclude this task's own claim (passed to concord check)
 HELP
+            printf '\n'
+            help_flags 'claims'
             ;;
-        list) cat <<'HELP'
+        'list') cat <<'HELP'
   spawn-freebuff-agent list
       List worktrees with session state, running flag and idle time.
 HELP
+            printf '\n'
+            help_flags 'list'
             ;;
-        sessions) cat <<'HELP'
+        'sessions') cat <<'HELP'
   spawn-freebuff-agent sessions [--no-gh] [--json | --json-lines]
                                 [--phases 1,2,3] [--source S]
       One table over every fb-* session and every worktree: live state, idle
@@ -2468,34 +2063,25 @@ HELP
       `checks` and `checks_job` per row. A result with no checks= line is
       unchanged.
 HELP
+            printf '\n'
+            help_flags 'sessions'
             ;;
-        hours) cat <<'HELP'
+        'hours') cat <<'HELP'
   spawn-freebuff-agent hours [NAME] [--source pane|account] [--json]
       Read the remaining Freebuff hour budget. The default source is a live
       pane: the welcome panel's `N/M hours remaining` first, then the fraction
       in the footer next to the model (`DeepSeek V4.1 Flash 10/17 • high`).
       NAME defaults to any live fb-* session, and the value is an observation
       with an age (the seconds since the pane last changed), never an estimate.
-      --source account
-                  ask the account API instead: one GET with the client's
-                  default.authToken from ~/.config/manicode/credentials.json,
-                  no cookie jar. Prints hours=5/21 reset=2026-11-27T23:00:00Z
-                  session=- source=account, where the figures are the daily
-                  remaining and limit divided by five, the unit the TUI draws.
-                  A token the server rejects is named as hours=unknown
-                  source=account status=unauthorized (exit 2); a missing or
-                  tokenless credentials file prints account=unconfigured and
-                  falls back to the pane. The reading is also appended to the
-                  shared .supervisor-hours ledger, at most one line a minute,
-                  so `sessions` and `status` follow the account instead of a
-                  figure from before the window moved; a ledger reading older
-                  than an hour prints `stale=yes`.
-      --json      emit the same fields as one JSON object, with remaining,
-                  limit and reset_at (null when the pane is the source)
+HELP
+            printf '\n'
+            help_flags 'hours'
+            printf '\n'
+            cat <<'HELP'
       Prints hours=unknown and exits 2 when no live pane can be read.
 HELP
             ;;
-        models) cat <<'HELP'
+        'models') cat <<'HELP'
   spawn-freebuff-agent models [NAME] [--free] [--json] [--source pane|account]
       List the models the client offers, read from a live session's /model
       picker: one `model=<name> hours=<free|2x|paid|daily>` line each, where
@@ -2507,23 +2093,11 @@ HELP
       submitted, so listing spends no hours. NAME defaults to any live fb-*
       session. Prints model=none and exits 1 when there is no live session,
       and refuses to type into a working or refused one.
-      --source account
-                  ask the account API instead: one authenticated GET with the
-                  client's credentials, which needs no session and no NAME.
-                  Prints the same rows and
-                  models=<count> free=<n> session=- source=account, where
-                  `free` counts the entries that spend no hours and `daily`
-                  is a sessions-per-day cap. A rejected token prints
-                  model=none source=account status=unauthorized (exit 2); a
-                  missing token or curl, a timeout or no model data it can
-                  read prints account=<state> and falls back to the pane.
-      --free      only the entries that carry no hour multiplier: the list a
-                  launch should pick from when the account's hours are short
-      --json      emit the same rows as one JSON object, with free, source and
-                  each entry's daily pool (recent_count, limit, reset_at)
 HELP
+            printf '\n'
+            help_flags 'models'
             ;;
-        export) cat <<'HELP'
+        'export') cat <<'HELP'
   spawn-freebuff-agent export [NAME] [--doctor] [--chat TIMESTAMP]
                                 [--latest] [--all] [--format md|json|txt]
                                 [--out FILE] [--raw] [--tool-output-lines N]
@@ -2539,47 +2113,11 @@ HELP
       --tool-output-lines; an unknown block or message variant is kept as
       fenced JSON. json emits the normalised message array (with --all, one
       {chat, messages} object per chat); txt is the same without markdown.
-      --chat TIMESTAMP  read this chat instead of the newest
-      --latest          the newest chat (the default)
-      --all             every chat in the project directory; already one
-                        document, or an array when --format json
-      --format F        md, json or txt (default md)
-      --out FILE        write there instead of stdout; the file is created
-                        0600 because a transcript can carry secrets
-      --raw             copy chat-messages.json untouched instead of
-                        rendering it; needs no python3
-      --from-record     read the recording `start --record` piped from the
-                        pane instead of the chat store, so a session whose
-                        store was pruned, renamed or never written still
-                        exports. ANSI escapes are removed and no python3 is
-                        needed; the raw cast is never rewritten
-      --scrollback      read what tmux still holds instead: one capture-pane
-                        of the live session's own pane, for the run that
-                        ended before any record existed. Lossy by
-                        construction — TUI redraws repeat lines and anything
-                        scrolled past the pane's history-limit is gone — so
-                        the transcript opens with a header naming the source,
-                        that limitation and the history-limit, and the chat
-                        store is never read. Needs the session to be live; a
-                        stopped one has no pane. No python3
-      --lines N         with --scrollback, capture N lines of history instead
-                        of every line the pane kept; asking for more than
-                        history-limit warns and prints how to raise it
-      --strip           with --from-record or --scrollback, collapse TUI
-                        redraws: a carriage return replaces the line it
-                        overwrote and a repeated frame prints once, so a
-                        spinner settles on its last frame. Without it every
-                        frame keeps its own line
-      --tool-output-lines N
-                        tool output lines to keep in md and txt (default 40)
-      --doctor          probe the store instead of reading it, for a Freebuff
-                        upgrade that moved a file: print the config root, the
-                        project and chat directories, whether chat-meta.json
-                        parses and whether chat-messages.json is the
-                        documented list of messages. NAME is optional and
-                        picks the project; without it only the store is
-                        checked. It needs no python3 and refuses the chat
-                        selectors, --raw, --format, --out and --from-record
+HELP
+            printf '\n'
+            help_flags 'export'
+            printf '\n'
+            cat <<'HELP'
       Without --out the document is stdout and the summary is stderr, so
       `export NAME --format json | ...` stays valid JSON. Prints
       path=... messages=... bytes=... chat=...; with --all one line per chat
@@ -2594,7 +2132,7 @@ HELP
       the layout changed; the expectation is printed either way.
 HELP
             ;;
-        recordings) cat <<'HELP'
+        'recordings') cat <<'HELP'
   spawn-freebuff-agent recordings [NAME] [--json] [--stale] [--older-than N]
                     [--prune [--older-than N|--max-bytes N]]
       List the session casts under .worktrees/, newest first, as the index
@@ -2607,18 +2145,11 @@ HELP
       cast, record, age_seconds, live and a short excerpt per cast; the
       excerpt is always redacted. --stale keeps only casts started more than
       --older-than days ago (default 14).
-      --prune     delete casts only, oldest first, and print
-                  pruned=N bytes=M kept=K. It never deletes a live session's
-                  cast, a worktree or .supervisor.log. --older-than N
-                  deletes casts older than N days; --max-bytes N deletes
-                  oldest first until the casts are under the cap and never
-                  deletes the newest one. stop leaves every cast in place:
-                  retention is this explicit command, so a cron line such as
-                  `recordings --prune --older-than 14` is the operator's
-                  choice.
 HELP
+            printf '\n'
+            help_flags 'recordings'
             ;;
-        replay) cat <<'HELP'
+        'replay') cat <<'HELP'
   spawn-freebuff-agent replay NAME [--at EVENT] [--speed N] [--text]
                                  [--from T] [--to T] [--json] [--unredacted]
       Play NAME's session cast, in event order. --at seeks to the last
@@ -2638,32 +2169,25 @@ HELP
       file=...` and the stripped transcript; --text asks for that transcript
       explicitly. Without asciinema on PATH, --unredacted falls back to the
       raw transcript with a note.
-      --unredacted
-                  print the raw bytes for a local replay. This is never
-                  implied by another flag: it warns on stderr, names itself
-                  in the first output line and is the only way to reach the
-                  raw player (a redacted player would rewrite the cast).
-      --json      emit {name, at, event, duration, cast, lines} for tooling
 HELP
+            printf '\n'
+            help_flags 'replay'
             ;;
-        attach) cat <<'HELP'
+        gui) help_block 'gui snapshot'
+            printf '\n'
+            help_block 'gui serve'
+            ;;
+        'attach') cat <<'HELP'
   spawn-freebuff-agent attach NAME [-r|--read-only] [--detach-on-done]
                               [--timeout N] [--print]
       Attach to the tmux session (detach with Ctrl-b d). A session the tool
       reads as working is named on stderr first, because typing into a
       working agent corrupts its turn; the warning never enters the pane.
-      --read-only   attach with tmux -r: the pane renders and every keystroke
-                    is dropped, so watching cannot type into the agent
-      --detach-on-done
-                    detach the client when the run writes .agent-result or
-                    the session is gone; the session and its worktree stay
-      --timeout N   with --detach-on-done, detach and exit 2 after N seconds
-                    (default: 0, never)
-      --print       print the tmux argv it would run and exit; needs no
-                    terminal, so a caller can compose its own invocation
 HELP
+            printf '\n'
+            help_flags 'attach'
             ;;
-        tail) cat <<'HELP'
+        'tail') cat <<'HELP'
   spawn-freebuff-agent tail NAME [--lines N] [--follow] [--interval N]
                               [--timeout N] [--until done]
       Print the pane without a terminal, so a script, a log file or a CI job
@@ -2673,16 +2197,17 @@ HELP
       one line rather than the whole pane. Output is plain pane text on
       stdout, so no TTY and no tmux client are needed. Exit 0 on a terminal
       state, 2 on timeout and 5 when the session is missing.
-      --lines N     lines to print, and the window each poll compares
-                    (default: 40)
-      --follow      keep polling and print only what changed
-      --interval N  seconds between polls (default: 1)
-      --timeout N   give up after N seconds (default: 0, never)
-      --until done  stop when .agent-result appears or the session is gone;
-                    needs --follow
 HELP
+            printf '\n'
+            help_flags 'tail'
             ;;
-        reuse) cat <<'HELP'
+        send) help_block 'send text'
+            printf '\n'
+            help_block 'send model'
+            printf '\n'
+            help_block 'send resume'
+            ;;
+        'reuse') cat <<'HELP'
   spawn-freebuff-agent reuse NAME [--issue N] [--prompt TEXT]
                                  [--allow-issue-change] [--new-hour]
                                  [--assume-hour] [--submit-timeout N]
@@ -2703,32 +2228,11 @@ HELP
       sent=yes|no reason=...`; a swallowed Enter is sent=no, never retyped,
       and the pane is left for inspection. --json emits name, generation,
       issue, hour, sent, reason and previous_result.
-      --issue N           the issue the new brief names (default: the one
-                          the worktree was launched for)
-      --prompt TEXT       send this text instead of the default brief
-      --allow-issue-change
-                          reuse the worktree for a different issue; the
-                          branch name stays the first issue's
-      --new-hour          allow a reuse after the paid hour expired, which
-                          is a new admission and a new charge
-      --assume-hour       allow a reuse when no paid-hour window is known,
-                          treating the hour as open
-      --force             reuse even though a vendor strike is recorded for
-                          today: the day's gate, before any key is typed
-      --launch-gap N      refuse a reuse that lands within N seconds of the
-                          last proven launch, as start does (default: 600; 0
-                          disables the spacing) (#401)
-      --submit-timeout N  seconds after the Enter to see the turn begin or
-                          the chat title change (default: 20)
-      --poll N            seconds between submission checks (default: 0.5)
-      --queue-wait N      apply the queue policy to a /new that lands in the
-                          capacity queue, like send (default: 120)
-      --max-sessions N    jitter the send when N > 1, like start
-      --no-gh             do not move the issue's status:* label back
-      --json              emit one JSON object instead of the key=value line
 HELP
+            printf '\n'
+            help_flags 'reuse'
             ;;
-        watch) cat <<'HELP'
+        'watch') cat <<'HELP'
   spawn-freebuff-agent watch NAME [--idle-seconds N] [--poll N] [--timeout N]
                               [--queue-wait N]
                               [--retry-released [--max-retries N]]
@@ -2749,29 +2253,18 @@ HELP
       --queue-wait seconds, change the model, or print queue=exhausted; the
       ledger's 2-switch budget is shared with send and start, so a watcher
       cannot loop on a queue.
-      --queue-wait N
-                  seconds a queue waits before the model is changed
-                  (default: 120; 0 switches at once)
-      --retry-released
-                  when a poll sees the released-session overlay (its
-                  `This session was released` / `Enter: retry` pair), send
-                  one Enter and prove the pane left the frame and a turn
-                  began. Each attempt is logged as `released=yes retry=N/M`
-                  and its outcome as `retried=yes|no`; an exhausted set is
-                  `retried=no reason=exhausted` with `sent=no`. The hours and
-                  concurrent-session overlays are refusals and are never
-                  typed into. Off by default.
-      --max-retries N
-                  attempts for --retry-released (default: 2); needs
-                  --retry-released
-
+HELP
+            printf '\n'
+            help_flags 'watch'
+            printf '\n'
+            cat <<'HELP'
       Its state follow is superseded by `wait`, which reports every named
       session at once and never calls a resting pane finished. watch keeps
       its idle window and its exit codes for existing callers, and stays the
       command for --retry-released.
 HELP
             ;;
-        wait) cat <<'HELP'
+        'wait') cat <<'HELP'
   spawn-freebuff-agent wait NAME [NAME...] [--timeout N] [--interval N]
                                 [--any] [--all] [--json] [--quiet] [--verbose]
       Block until the named sessions are over: their .agent-result says done,
@@ -2788,23 +2281,11 @@ HELP
       2 timeout, 1 usage or argument error. With --all the most severe
       outcome wins (failed, then blocked, then missing); with --any the code
       is the state that ended the wait.
-      --timeout N   bound the whole wait, not each session (default: 0, no
-                    bound)
-      --interval N  seconds between polls (default: 5). A single NAME blocks
-                    on the tmux channel a reap signals (`fb-done-NAME`), so the
-                    interval is the upper bound on the latency, not the
-                    latency; without `timeout` on the platform, or with
-                    several names, it polls at the interval as before
-      --any         return on the first session that is over
-      --all         wait for every session (the default)
-      --json        one object with outcome, waited_seconds and a sessions
-                    array of the rows, each with waited_seconds and the
-                    outcome it ended on (null while it has not ended)
-      --quiet       print nothing when the wait ends successfully
-      --verbose     print each session's line on every poll
 HELP
+            printf '\n'
+            help_flags 'wait'
             ;;
-        autostop) cat <<'HELP'
+        'autostop') cat <<'HELP'
   spawn-freebuff-agent autostop NAME [--idle-seconds N] [--poll N] [--timeout N]
                                       [--keep-warm]
       Watch, then stop fb-<name> and record the run evidence. This is what
@@ -2815,8 +2296,10 @@ HELP
       then stops it. Without it the session is stopped as soon as the run is
       over. The hold starts even for a session launched without the flag.
 HELP
+            printf '\n'
+            help_flags 'autostop'
             ;;
-        notify) cat <<'HELP'
+        'notify') cat <<'HELP'
   spawn-freebuff-agent notify NAME
       Report the next turn end from the client's per-chat log.jsonl: a
       turn end is an earlier signal than .agent-result, not a replacement for
@@ -2828,8 +2311,10 @@ HELP
       Missing chat directory or log.jsonl prints reason=no-turn-log and
       exits 2. It never sends, stops or waits.
 HELP
+            printf '\n'
+            help_flags 'notify'
             ;;
-        monitor) cat <<'HELP'
+        'monitor') cat <<'HELP'
   spawn-freebuff-agent monitor [--interval N] [--once] [--stuck-after N]
                                [--json] [--ledger PATH] [--ledger-max-bytes N]
                                [--fail-on unknown] [--file-issues]
@@ -2844,46 +2329,16 @@ HELP
       produced the same state. Prints one line per transition
       (`ts=… name=… state=… prev=… rule=…`) and nothing while a session holds
       its state; a read-only monitor, it never sends, stops or waits.
-      --interval N        seconds between scans (default: 10)
-      --once              one scan and exit, for cron or a test; never sleeps
-      --stuck-after N     flag a non-terminal state held longer than N
-                          seconds (default: 1800). The flag is recorded in
-                          the ledger and reported once per run of that state
-      --json              one JSON object per reported line, with the ledger
-                          fields and `flag` when it reports stuck or flapping
-      --ledger PATH       ledger file (default: .state-monitor.jsonl in the
-                          repository root)
-      --ledger-max-bytes N
-                          rotate the ledger to PATH.1 at N bytes (default:
-                          1048576)
-      --fail-on unknown   exit 3 when any live session is unclassified, for
-                          CI; without it the exit status is 0
-      --file-issues       open one GitHub issue per distinct unclassified
-                          pane fingerprint, when the scan records the
-                          transition into `unknown`. Dedup is the label set
-                          first — one `gh issue list --label state-unknown
-                          --state all` per run, read for its fingerprint
-                          marker, because the search index lags right after
-                          a creation — then .state-monitor-issues on this
-                          machine. Only the last twelve normalised chrome
-                          lines are sent, and only after redaction ($HOME
-                          as ~, worktree paths as <worktree>, emails and
-                          long hex or base64 runs as <token>); a window left
-                          empty files nothing. A missing, unauthenticated or
-                          repo-less gh prints why and files nothing, and the
-                          exit status is still 0.
-      --max-issues N      file at most N issues per run, with --file-issues
-                          (default: 1)
-      --dry-run           print the title and body --file-issues would send,
-                          and file and record nothing
-      --ignore-fp FP      record FP in .state-monitor-ignore and never file
-                          it, so a known benign chrome is silenced without
-                          touching code
+HELP
+            printf '\n'
+            help_flags 'monitor'
+            printf '\n'
+            cat <<'HELP'
       Flapping is more than three transitions within ten minutes, reported
       once when the fourth arrives: a bound, not a count of polls.
 HELP
             ;;
-        stop) cat <<'HELP'
+        'stop') cat <<'HELP'
   spawn-freebuff-agent stop NAME [--graceful [--wait N]]
   spawn-freebuff-agent stop --pr-merged
       Kill the tmux session; the worktree and branch are left in place.
@@ -2899,8 +2354,10 @@ HELP
       `skip name=... reason=pr-...` line per live session and a
       `stopped=N kept=N` total, and takes no NAME.
 HELP
+            printf '\n'
+            help_flags 'stop'
             ;;
-        finish) cat <<'HELP'
+        'finish') cat <<'HELP'
   spawn-freebuff-agent finish NAME [--issue N] [--area A] [--no-merge]
                                   [--no-build] [--dry-run] [--json]
       Finish a worktree whose agent turn ended, without a vendor session and
@@ -2918,16 +2375,11 @@ HELP
       count and the area are attached to the PR body, and a successful run
       writes .agent-result with state=done, so status reads the PR. Prints
       `finish=pr url=... checks=N pr=N` (or `finish=no reason=...`).
-      --issue N     the issue the commit and PR name (default: the brief's)
-      --area A      run test/A.sh instead of the areas the branch touched
-      --no-merge    skip the merge of the base ref
-      --no-build    skip the rebuild and its --check
-      --dry-run     print the five steps, with the composed commit subject,
-                    and change nothing
-      --json        emit one JSON object instead of the key=value line
 HELP
+            printf '\n'
+            help_flags 'finish'
             ;;
-        rebase) cat <<'HELP'
+        'rebase') cat <<'HELP'
   spawn-freebuff-agent rebase NAME [--base REF] [--no-build] [--json]
       Replay a worktree's branch onto its base, without a vendor session: the
       base is `origin/REF` when it resolves (else REF), defaulting to the one
@@ -2940,43 +2392,38 @@ HELP
       it runs `./build.sh` and `./build.sh --check`, commits a changed
       artifact as `chore: rebuild the artifact (#N)`, and prints
       `rebase=ok name=... branch=... base=... commit=... build=ok`.
-      --base REF    the ref to replay onto (default: the brief's base, main)
-      --no-build    skip the rebuild and its --check
-      --json        emit one JSON object instead of the key=value line
 HELP
+            printf '\n'
+            help_flags 'rebase'
             ;;
-        land) cat <<'HELP'
-  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
-                          [--json]
+        'land') cat <<'HELP'
+  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
-      is still live and its run is over, rebase onto the base, push the branch,
-      wait for the PR's checks, ready it when it is a draft, squash-merge it
-      with the `type: sentence (#issue) (#PR)` subject, fast-forward the root
-      checkout and run ./build.sh there, then close the issue with
-      `gh issue close` (a squash subject does not close anything). The PR is
-      found from the worktree's branch, so a wrong number cannot merge someone
-      else's work.
-            A live session is stopped only when `.agent-result` says done,
-      blocked or failed. One whose result is absent or still working is an
-      agent mid-task, and stopping it would kill the run and merge the branch
-      as it stands, so it is refused as `reason=working` and nothing is
-      rebased or merged; the hint names waiting and --force.
+      is still live, rebase onto the base, push the branch, wait for the PR's
+      checks, ready it when it is a draft, squash-merge it with the
+      `type: sentence (#issue) (#PR)` subject, fast-forward the root checkout
+      and run ./build.sh there, then close the issue with `gh issue close`
+      (a squash subject does not close anything). The PR is found from the
+      worktree's branch, so a wrong number cannot merge someone else's work.
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
-      `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
-      `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
-      refused as `reason=conflict` before the checks loop: GitHub creates no
+      `checks-failed`, `checks-pending`, `conflict`, `push`, `merge`) and
+      `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is refused as
+      `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
-      --wait SECONDS  how long to wait for pending checks (default: 1800)
-      --base REF      the ref to replay onto (default: the brief's base, main)
-      --force         stop a live session even when its run is not over, for
-                      the case where the agent is wedged
-      --json          emit one JSON object instead of the key=value line
 HELP
+            printf '\n'
+            help_flags 'land'
             ;;
-        gc) cat <<'HELP'
+        pool) help_block 'pool add'
+            printf '\n'
+            help_block 'pool assign'
+            printf '\n'
+            help_block 'pool status'
+            ;;
+        'gc') cat <<'HELP'
   spawn-freebuff-agent gc [--idle-hours N] [--prune-worktrees] [--dry-run]
                           [--keep-warm]
       Stop finished sessions, sessions idle past N hours (default: 12),
@@ -2991,8 +2438,10 @@ HELP
       the command. Worktrees and branches are never removed. --all is still
       accepted, but a worktree-less session is stopped by plain gc now.
 HELP
+            printf '\n'
+            help_flags 'gc'
             ;;
-        completion) cat <<'HELP'
+        'completion') cat <<'HELP'
   spawn-freebuff-agent completion bash|zsh|fish [--command PATH]
       Print a self-contained completion script for one shell, all three from
       the same table: the command words, each command's flags with the kind of
@@ -3013,10 +2462,9 @@ HELP
       invocation; write the script to its completions directory:
         ./spawn-freebuff-agent completion fish > \
             ~/.config/fish/completions/spawn-freebuff-agent.fish
-      --command PATH  also register another invocation's word, for a wrapper
-                      or a copy installed under a different name; repeat it
-                      for more than one
 HELP
+            printf '\n'
+            help_flags 'completion'
             ;;
         'gui snapshot') cat <<'HELP'
   spawn-freebuff-agent gui --snapshot FILE [--watch N] [--no-gh] [--source S]
@@ -3026,18 +2474,9 @@ HELP
       it was launched with, with its cost class, beside the hours reading.
       No server, no script, no external assets, so it opens from file://
       offline.
-      --watch N   rewrite the file every N seconds (adds a meta refresh)
-      --no-gh     do not ask gh for the PR
-      --source S  @SOURCE_LIST@ for the STATE column (see status)
-      --progressive
-                  render the skeleton the phased page patches: every
-                  phase-2/3 value is an empty element carrying
-                  data-field="NAME:FIELD" on an <article data-name="NAME">,
-                  and the read is `sessions --json-lines --phases 1`, so the
-                  page paints without waiting for tmux or gh. Without the
-                  flag the page is byte for byte the one above, still with no
-                  script and default-src 'none'.
 HELP
+            printf '\n'
+            help_flags 'gui snapshot'
             ;;
         'gui serve') cat <<'HELP'
   spawn-freebuff-agent gui --serve [--port N] [--host H] [--token T] [--read-only]
@@ -3082,22 +2521,9 @@ HELP
       --host) are served; a foreign Host is 421, so a rebinding name gets
       nothing. --allow-host adds a name a proxy keeps, repeatable. No TLS:
       put a reverse proxy in front for LAN or Tailscale access.
-      --ttyd          add a terminal link per session; GET /tty/<name> starts
-                      one loopback ttyd of `tmux attach -t fb-<name>` on
-                      demand and redirects to it. Read-only unless
-                      --interactive, which adds ttyd's -W.
-      --interactive   let the browser type into the agent; refused with
-                      --read-only
-      --source S      @SOURCE_LIST@, forwarded to sessions
-                      and to the pane route's status, so the page and the
-                      JSON API name the same source and the same loser
-      --send-max N    longest text the Send form accepts (default 2000); a
-                      longer POST is 413 and types nothing
 HELP
-            ;;
-        gui) help_block 'gui snapshot'
             printf '\n'
-            help_block 'gui serve'
+            help_flags 'gui serve'
             ;;
         'send text') cat <<'HELP'
   spawn-freebuff-agent send NAME TEXT
@@ -3121,24 +2547,9 @@ HELP
       and the hint that names --retry-released. `send --new ...` is an
       alias for reuse. --json emits name, sent, proof, queued, reason and
       chars.
-      --file PATH         read the text from PATH instead of the argument
-      --stdin             read the text from standard input (one message)
-      --submit-timeout N  seconds after the Enter to see the text accepted
-                          (default: 20)
-      --poll N            seconds between submission checks (default: 0.5)
-      --queue-wait N      seconds a queued text waits before the model is
-                          changed (default: 120; 0 switches at once). The
-                          queue's ETA on the first sighting short-circuits
-                          it, and at most 2 switches are spent per session.
-      --force             send even though a vendor strike is recorded for
-                          today: the day's gate, before any key is typed
-      --launch-gap N      the spacing a `send --resume` reads, as start does
-                          (default: 600; 0 disables it) (#401). A plain send
-                          to a live session is the steering channel and is
-                          never spaced: it creates no slot and spends no new
-                          hour (#412)
-      --json              emit one JSON object instead of the key=value line
 HELP
+            printf '\n'
+            help_flags 'send text'
             ;;
         'send model') cat <<'HELP'
   spawn-freebuff-agent send NAME --model TARGET TEXT
@@ -3158,6 +2569,8 @@ HELP
       then queue=exhausted and exit 2). Exit 1 means the transition stopped
       and the pane is left for inspection.
 HELP
+            printf '\n'
+            help_flags 'send model'
             ;;
         'send resume') cat <<'HELP'
   spawn-freebuff-agent send NAME --resume TEXT [--new-hour] [--assume-hour]
@@ -3171,12 +2584,8 @@ HELP
       resumed=no and stops. The hour is guarded as resume: an expired window
       needs --new-hour and an unknown one needs --assume-hour.
 HELP
-            ;;
-        send) help_block 'send text'
             printf '\n'
-            help_block 'send model'
-            printf '\n'
-            help_block 'send resume'
+            help_flags 'send resume'
             ;;
         'pool add') cat <<'HELP'
   spawn-freebuff-agent pool add [--slots N] [--base REF] [--issue N]
@@ -3187,13 +2596,9 @@ HELP
       the first slot is assigned immediately. Slots are cheap: no session is
       launched until a slot is assigned. Prints `slot=<name> worktree=<path>
       created=yes|no` per slot and `slots=N`.
-      --slots N   number of slots (default: 1)
-      --base REF  ref a new slot is detached at (default: main)
-      --issue N   assign this issue to the first slot after creating it
-      --name SLOT name the one slot instead of slot-1 (needs --slots 1)
-      --dry-run   print what would be created; create nothing
-      --json      emit one array of {slot, worktree, created}
 HELP
+            printf '\n'
+            help_flags 'pool add'
             ;;
         'pool assign') cat <<'HELP'
   spawn-freebuff-agent pool assign SLOT --issue N [--branch B] [--base REF]
@@ -3212,23 +2617,11 @@ HELP
       first, and the first brief is sent without a /new prefix. Nothing is
       deleted: the slot is reused and the review worktree is the old task's
       worktree, exactly as a normal run would have left it.
-      --seal=MODE refuse (default) when the slot is dirty and name the files;
-                  commit records `wip: <task> (sealed for slot reuse)` on the
-                  old branch; stash keeps the work in a labelled stash
-      --force     assign even though a vendor strike is recorded for today.
-                  The gate is the account's day, not this slot, so the first
-                  refusal stops a batch instead of taking the next slot
-      --launch-gap N
-                  refuse an assignment that lands within N seconds of the
-                  last proven launch, as start does (default: 600; 0 disables
-                  the spacing) (#401)
-      --branch B  branch for the new task (default: issue/N)
-      --name T    task/review name (default: issue-N)
-      --base REF  ref a new branch is cut from (default: main)
-      --prompt TEXT  send this text instead of the default brief
-      --no-gh     do not move the issue label or write .supervisor-gh
-      --dry-run   print the plan; change nothing and type nothing
-      --json      one JSON object instead of the key=value line
+HELP
+            printf '\n'
+            help_flags 'pool assign'
+            printf '\n'
+            cat <<'HELP'
       A same-issue re-assign of the branch the slot already has bumps the
       generation in place instead of making a second review worktree.
 HELP
@@ -3240,12 +2633,8 @@ HELP
       the paid-hour state. A stopped slot is still listed: its worktree is
       kept for the next assign.
 HELP
-            ;;
-        pool) help_block 'pool add'
             printf '\n'
-            help_block 'pool assign'
-            printf '\n'
-            help_block 'pool status'
+            help_flags 'pool status'
             ;;
         *) return 1 ;;
     esac
@@ -3283,6 +2672,943 @@ help_unknown() {
             "$(basename "$0")" >&2
     fi
     exit 2
+}
+# ---- the flag spec ----
+# One table behind the three lists that used to be kept apart by hand (#409):
+# the completion table, the manual's options, and the JSON `help --json`
+# emits. A row is
+#
+#   flag|SECTION|--flag[:KIND|=KIND][+]|DEFAULT|LEAD
+#
+# and every line indented two spaces under it is that flag's paragraph. The
+# parsers stay hand-written (a spec-driven loop is the port question, #351) and
+# are policed by test/completion.sh: it walks every command's case arms and
+# names a flag the spec lacks and a spec row no parser accepts, so a flag
+# cannot be parsed, documented and completable in three different shapes.
+#
+# SECTION is the manual's section (`gui serve`, `send resume`, `pool add`), so
+# `help SECTION` renders exactly its rows. The completion table keeps one word
+# for a command with several forms, and completion_key_set() maps that.
+#
+# FIELD 2 is the completion spelling and nothing else: `--flag` a switch,
+# `--flag:KIND` a value (`--flag VALUE` and `--flag=VALUE`), `--flag=KIND` a
+# switch that also takes `--flag=VALUE`, and a trailing `+` a flag that may be
+# repeated. KIND is the vocabulary the completion script already knows (num,
+# file, ref, source, ...); the manual's argument label is derived from it, so
+# there is no second list of kinds.
+
+flag_spec() {
+    # flag_spec -> the rows, in the manual's order. Every renderer below reads
+    # this and nothing else: completion, `help SECTION`, `help --json` and the
+    # parser check in test/completion.sh.
+    cat <<'SPEC'
+flag|start|--issue:num|required|GitHub issue number (required)
+flag|start|--name:default|issue-N|worktree/session name (default: issue-N)
+flag|start|--branch:branch|issue/N|new branch (default: issue/N)
+flag|start|--base:ref|main|base ref (default: main)
+flag|start|--pr-base:ref|--base|ref the brief tells the agent to open its PR
+  against (default: --base). The branch point and the
+  PR base are separate: a tree cut from a feature
+  branch still opens its PR against main.
+flag|start|--task-file:file|-|use a custom brief instead of the generic one
+flag|start|--claims:file|-|check the paths this session intends to edit
+  against a Concord workspace before anything is
+  created (`concord check`). PATHS is comma- or
+  space-separated; a path an active task already
+  claims fails the launch with the claimant named,
+  and the paths are also written into .task.md so the
+  agent claims them. Without the concord binary the
+  launch prints claims=skipped reason=no-concord and
+  behaves as if the flag were absent
+  (FREEBUFF_CONCORD points at another binary).
+flag|start|--title:default|-|issue title (otherwise read with gh)
+flag|start|--url:default|-|issue URL (otherwise read with gh)
+flag|start|--sdk-dir:file|-|write sdk.dir into local.properties
+flag|start|--auto-stop|off|stop fb-<name> after the agent finishes
+flag|start|--idle-seconds:num|120|idle window for --auto-stop (default: 120)
+flag|start|--poll:num|5|watcher poll interval in seconds (default: 5)
+flag|start|--ready-timeout:num|120|seconds to wait for the TUI to take raw input
+  (default: 120); a cold first launch can need more
+  than the old fixed 45s
+flag|start|--ready-poll:num|0.5|seconds between readiness checks (default: 0.5)
+flag|start|--trust-agents|off|pass --trust-agents to Freebuff, which loads this
+  worktree's .agents files and mcp.json without
+  asking. It trusts repository-supplied code with
+  your permissions, so it is opt-in and never a
+  default; the vendor's own help describes it as
+  "for CI", not a general answer to every prompt.
+  Without it, a launch that stops at the trust
+  prompt fails at once and names the directory.
+flag|start|--submit-timeout:num|20|seconds after the Enter to see the turn begin or the
+  chat title change (default: 20); a brief that never
+  proves submission is reported as sent=no and the
+  session is stopped, never retyped
+flag|start|--queue-wait:num|120|seconds a queued brief waits for the capacity queue
+  to clear before the model is changed (default: 120).
+  The queue's own ETA short-circuits the wait: an
+  `about 300s` line switches at once. At most 2
+  switches per session, then queue=exhausted with the
+  model, position and waited seconds, and no more
+  keys. The session and the parked brief are kept.
+flag|start|--force|off|launch even though a vendor strike is recorded for
+  today. A strike is the account's: the refusal names
+  `strike N today`, strikes reset with the daily hours,
+  and every path that types a brief refuses while it
+  stands -- start, its --slot and --reuse forms,
+  `pool assign`, `reuse`, `resume` and `send` -- so a
+  batch is not fed into the same detector (#388,
+  #391). --slot and --reuse forward it to the command
+  they delegate to.
+flag|start|--launch-gap:num|600|refuse a launch that lands within N seconds of the
+  last proven one (default: 600). A wave launched one
+  issue at a time is a burst the vendor's
+  automated-use detector answers with a strike, so the
+  refusal is `launch=no reason=launch-gap
+  age=42s gap=600s next=...` before tmux, with the
+  worktree kept and no key typed. Only a proven send
+  moves the clock, a strike or a new day's reset
+  stands it down, and 0 disables the spacing.
+  FREEBUFF_LAUNCH_GAP sets the default (#401).
+flag|start|--max-sessions:num|0|refuse to start while N fb-* sessions are live
+flag|start|--wait-slot|300|wait up to N seconds (default: 300) for a free slot
+  instead of failing; requires --max-sessions
+  With N > 1, each send is jittered by a random delay
+  so a burst does not reach the TUI in one second.
+  A launch that lands while another client is still
+  booting is delayed the same way before tmux starts.
+flag|start|--keep-warm|off|leave a finished session alive until the paid hour it
+  bought ends, instead of letting the run be stopped
+  at once. The session keeps its vendor slot and its
+  hour keeps running, so this is opt-in and off by
+  default. With --auto-stop the watcher stops it at
+  hour.ends_at; without one, `gc --keep-warm` or a
+  later `start --evict-warm` does. Allowed without
+  --max-sessions, but warns: the next launch can still
+  be refused by the vendor.
+flag|start|--evict-warm|off|before refusing a launch because --max-sessions is
+  reached, stop a warm session to free the slot:
+  expired hours first, then the least remaining time.
+  A `working` session is never evicted, and a session
+  this flag did not mark warm is never touched.
+flag|start|--reuse:worktree|-|spend the launch on a warm session instead of a new
+  worktree: the brief is assigned with `reuse`, so the
+  session must still be the same issue and branch.
+flag|start|--slot:num|-|assign this issue to slot-N instead of creating a new
+  worktree. The slot is created if it does not exist,
+  and `pool assign slot-N --issue N` then runs: the
+  previous task is sealed, the slot is switched to the
+  new branch in place (its live TUI keeps the same cwd)
+  and the previous branch is spun out into a review
+  worktree at `.worktrees/<old-task>`. Combining --slot
+  with --reuse, --no-start or a custom --task-file is
+  not supported.
+flag|start|--no-start|off|create the worktree and brief, do not launch
+flag|start|--record=record|auto|record the session as an asciicast v2 file at
+  .worktrees/<name>/session.cast (default: auto).
+  auto runs the vendor's `asciinema rec` when it is
+  installed and writes a v2 cast this tool replays,
+  and falls back to the builtin writer otherwise
+  (builtin
+  pipes the pane through this tool, off records
+  nothing). The file is gzipped when the session
+  ends, and .agent-result and `status --json` name it.
+  FREEBUFF_ASCIINEMA points the lookup at another
+  recorder.
+flag|start|--record-max-bytes:num|8388608|stop recording at N bytes with a truncation marker
+  event instead of filling the disk (default:
+  8388608)
+flag|start|--prompt:default|-|send this message instead of the default brief
+flag|start|--model:default|-|choose this model in the TUI before the brief is
+  typed: an exact picker name, or a unique
+  case-insensitive substring of one (`fast` is
+  `DeepSeek V4.1 Flash Fast`). The client has no flag
+  for it, so its /model picker is driven and the
+  footer is read back before a key of the brief is
+  sent. The run prints model=<name>
+  price=<free|Nx|paid|daily>; `free` means the picker
+  printed no hour multiplier under that entry, so the
+  session spends none of the daily budget, while
+  `paid` and `daily` are a Paid plan and a per-day
+  session cap. A name the frame does not draw is
+  found by scrolling the list. An ambiguous or
+  unknown name fails before anything is sent. The
+  client keeps its model in one global key, so the
+  value found before the switch is put back once the
+  brief is submitted. A model that costs more hours
+  than the budget has left is refused before the
+  brief is typed, with the picker entries that fit:
+  the rate is the account's prices map and the
+  picker's own line when that names no model, and
+  the budget is the account's figure or the one the
+  picker draws. Without --model, a launch whose
+  observed-model set remembers a queued model today
+  prefers a zero-hour entry the set does not remember
+  queueing and prints `model=<name> ... queue=clean`;
+  when every one of them is remembered it prints
+  `model=none queue=all-queued` and launches on the
+  client's own model anyway.
+flag|start|--no-gh|off|do not label, comment on, or set the status of
+  the issue
+flag|start|--no-check|off|skip the preflight that names a missing tmux,
+  freebuff, stty or git before anything is created
+  (FREEBUFF_SKIP_PREFLIGHT=1 does the same)
+flag|start|--no-local-suite|off|launch the session with FREEBUFF_SUITE_CI_ONLY=1, so
+  every test area refuses without --local-ok (the
+  runners export it for the run they were told to
+  make), not only a run through the runners: the
+  suite belongs on CI, and the worktree is not meant
+  to spend four phone cores on it
+flag|start|--wake-lock|off|ask Termux for a partial wake lock before tmux starts,
+  so a run can outlive the screen; optional and never
+  fatal, recorded in .supervisor.log and never released
+  (FREEBUFF_WAKE_LOCK=1 does the same)
+flag|start|--restart-tmux|off|replace a running tmux server that outlived a dropped
+  mount, before launching. Such a server is alive but
+  cannot start a shell in the worktree, so every launch
+  in it dies as reason=no-session; this ends every
+  fb-* session of that server, so check `sessions`
+  first. Without it the launch is refused with that
+  reason and this command named
+flag|start|--dry-run|off|print the plan, change nothing
+
+flag|resume|--prompt:default|-|send this message instead of the resume brief
+flag|resume|--new-hour|off|allow a resume after the paid hour expired, which
+  is a new admission and a new charge
+flag|resume|--assume-hour|off|allow a resume when no paid-hour window is known
+flag|resume|--max-sessions:num|0|jitter the send when N > 1, like start
+flag|resume|--ready-timeout:num|120|as start (default: 120)
+flag|resume|--ready-poll:num|0.5|as start (default: 0.5)
+flag|resume|--submit-timeout:num|20|as start (default: 20)
+flag|resume|--no-check|off|skip the preflight (tmux, freebuff, stty, git)
+flag|resume|--no-local-suite|off|as start: the resumed session keeps the CI-only suite
+  policy
+flag|resume|--force|off|resume even though a vendor strike is recorded for
+  today: the day's gate, the same one start reads
+flag|resume|--launch-gap:num|600|refuse a resume that lands within N seconds of the
+  last proven launch, as start does (default: 600; 0
+  disables the spacing) (#401)
+flag|resume|--restart-tmux|off|as start: replace a running tmux server that outlived
+  a dropped mount before relaunching (its fb-* sessions
+  end, so check `sessions` first)
+
+flag|status|--lines:num|25|pane lines to show (default: 25)
+flag|status|--no-gh|off|do not ask gh for the PR
+flag|status|--json|off|emit the same fields as one JSON object, plus an evidence
+  object naming the source, the rule, the matched line and
+  the window, turn_state/turn_outcome from the turn log and
+  the Concord fields when one is read
+flag|status|--explain|off|print the classification decision line by line: every
+  marker checked, the source that won, and when two are
+  present, the losing source and its verdict
+flag|status|--source:source|pane|where session_state comes from: pane (default) reads the
+  terminal. log reads the client's per-chat turn log and
+  reports turn_state=working|finished|failed with
+  turn_outcome=lastMessage|error. concord reads the
+  worktree's .concord/WORK_STATE.json and names the task an
+  agent reported. auto prefers the log, then Concord, and
+  falls back to the pane naming the reason (log=<reason>,
+  concord=<reason>) so a missing or corrupt file never
+  becomes `unknown` by accident
+flag|status|--window:num|40|pane lines the classifier reads (default: 40)
+
+flag|claims|--base:ref|origin/main|diff to check when FILES is omitted (default: origin/main,
+  then main)
+flag|claims|--task:default|-|exclude this task's own claim (passed to concord check)
+
+flag|sessions|--no-gh|off|answer the PR from local files instead
+flag|sessions|--json|off|emit the same rows as one array of objects
+flag|sessions|--json-lines|off|stream the same read as one object per line
+flag|sessions|--phases:phases|-|which phases the streamed read runs
+flag|sessions|--source:source|-|the live STATE column's source, as status reads it
+
+flag|hours|--source:source|pane|ask the account API instead: one GET with the client's
+  default.authToken from ~/.config/manicode/credentials.json,
+  no cookie jar. Prints hours=5/21 reset=2026-11-27T23:00:00Z
+  session=- source=account, where the figures are the daily
+  remaining and limit divided by five, the unit the TUI draws.
+  A token the server rejects is named as hours=unknown
+  source=account status=unauthorized (exit 2); a missing or
+  tokenless credentials file prints account=unconfigured and
+  falls back to the pane. The reading is also appended to the
+  shared .supervisor-hours ledger, at most one line a minute,
+  so `sessions` and `status` follow the account instead of a
+  figure from before the window moved; a ledger reading older
+  than an hour prints `stale=yes`.
+flag|hours|--json|off|emit the same fields as one JSON object, with remaining,
+  limit and reset_at (null when the pane is the source)
+
+flag|models|--free|off|only the entries that carry no hour multiplier: the list a
+  launch should pick from when the account's hours are short
+flag|models|--json|off|emit the same rows as one JSON object, with free, source and
+  each entry's daily pool (recent_count, limit, reset_at)
+flag|models|--source:source|pane|ask the account API instead: one authenticated GET with the
+  client's credentials, which needs no session and no NAME.
+  Prints the same rows and
+  models=<count> free=<n> session=- source=account, where
+  `free` counts the entries that spend no hours and `daily`
+  is a sessions-per-day cap. A rejected token prints
+  model=none source=account status=unauthorized (exit 2); a
+  missing token or curl, a timeout or no model data it can
+  read prints account=<state> and falls back to the pane.
+
+flag|export|--chat:default|newest|read this chat instead of the newest
+flag|export|--doctor|off|probe the store instead of reading it, for a Freebuff
+  upgrade that moved a file: print the config root, the
+  project and chat directories, whether chat-meta.json
+  parses and whether chat-messages.json is the
+  documented list of messages. NAME is optional and
+  picks the project; without it only the store is
+  checked. It needs no python3 and refuses the chat
+  selectors, --raw, --format, --out and --from-record
+flag|export|--latest|on|the newest chat (the default)
+flag|export|--all|off|every chat in the project directory; already one
+  document, or an array when --format json
+flag|export|--format:format|md|md, json or txt (default md)
+flag|export|--out:file|-|write there instead of stdout; the file is created
+  0600 because a transcript can carry secrets
+flag|export|--raw|off|copy chat-messages.json untouched instead of
+  rendering it; needs no python3
+flag|export|--from-record|off|read the recording `start --record` piped from the
+  pane instead of the chat store, so a session whose
+  store was pruned, renamed or never written still
+  exports. ANSI escapes are removed and no python3 is
+  needed; the raw cast is never rewritten
+flag|export|--scrollback|off|read what tmux still holds instead: one capture-pane
+  of the live session's own pane, for the run that
+  ended before any record existed. Lossy by
+  construction — TUI redraws repeat lines and anything
+  scrolled past the pane's history-limit is gone — so
+  the transcript opens with a header naming the source,
+  that limitation and the history-limit, and the chat
+  store is never read. Needs the session to be live; a
+  stopped one has no pane. No python3
+flag|export|--lines:num|-|with --scrollback, capture N lines of history instead
+  of every line the pane kept; asking for more than
+  history-limit warns and prints how to raise it
+flag|export|--strip|off|with --from-record or --scrollback, collapse TUI
+  redraws: a carriage return replaces the line it
+  overwrote and a repeated frame prints once, so a
+  spinner settles on its last frame. Without it every
+  frame keeps its own line
+flag|export|--tool-output-lines:num|40|tool output lines to keep in md and txt (default 40)
+
+flag|recordings|--json|off|the same rows plus the cast fields and an excerpt
+flag|recordings|--stale|off|keep only casts older than --older-than days
+flag|recordings|--older-than:num|14|days --stale and --prune count back
+flag|recordings|--prune|off|delete casts only, oldest first, and print
+  pruned=N bytes=M kept=K. It never deletes a live session's
+  cast, a worktree or .supervisor.log. --older-than N
+  deletes casts older than N days; --max-bytes N deletes
+  oldest first until the casts are under the cap and never
+  deletes the newest one. stop leaves every cast in place:
+  retention is this explicit command, so a cron line such as
+  `recordings --prune --older-than 14` is the operator's
+  choice.
+flag|recordings|--max-bytes:num|0|with --prune, delete oldest first until the casts fit
+
+flag|replay|--at:default|-|seek to the last log line carrying EVENT before the end
+flag|replay|--speed:num|1|playback speed
+flag|replay|--text|off|print the stripped transcript instead of replaying it
+flag|replay|--from:num|-|start the clip at T seconds
+flag|replay|--to:num|-|end the clip at T seconds
+flag|replay|--json|off|emit {name, at, event, duration, cast, lines} for tooling
+flag|replay|--unredacted|off|print the raw bytes for a local replay. This is never
+  implied by another flag: it warns on stderr, names itself
+  in the first output line and is the only way to reach the
+  raw player (a redacted player would rewrite the cast).
+
+flag|gui snapshot|--snapshot:file|-|write one self-contained page to FILE
+flag|gui snapshot|--watch:num|0|rewrite the file every N seconds (adds a meta refresh)
+flag|gui snapshot|--no-gh|off|do not ask gh for the PR
+flag|gui snapshot|--source:source|pane|@SOURCE_LIST@ for the STATE column (see status)
+flag|gui snapshot|--progressive|off|render the skeleton the phased page patches: every
+  phase-2/3 value is an empty element carrying
+  data-field="NAME:FIELD" on an <article data-name="NAME">,
+  and the read is `sessions --json-lines --phases 1`, so the
+  page paints without waiting for tmux or gh. Without the
+  flag the page is byte for byte the one above, still with no
+  script and default-src 'none'.
+
+flag|gui serve|--serve|off|serve the dashboard and JSON API
+flag|gui serve|--port:num|7788|port to bind
+flag|gui serve|--host:default|127.0.0.1|address to bind
+flag|gui serve|--token:default|generated|the token every POST must carry
+flag|gui serve|--read-only|off|answer every POST 403 and type nothing
+flag|gui serve|--allow-host:default+|-|also accept this Host name, repeatable
+flag|gui serve|--ttyd|off|add a terminal link per session; GET /tty/<name> starts
+  one loopback ttyd of `tmux attach -t fb-<name>` on
+  demand and redirects to it. Read-only unless
+  --interactive, which adds ttyd's -W.
+flag|gui serve|--interactive|off|let the browser type into the agent; refused with
+  --read-only
+flag|gui serve|--refresh:num|0|reload the page itself every N seconds
+flag|gui serve|--session-refresh:num|2|reload GET /session/<name> every N seconds
+flag|gui serve|--send-max:num|2000|longest text the Send form accepts (default 2000); a
+  longer POST is 413 and types nothing
+
+flag|attach|--read-only|off|attach with tmux -r: the pane renders and every keystroke
+  is dropped, so watching cannot type into the agent
+flag|attach|--detach-on-done|off|detach the client when the run writes .agent-result or
+  the session is gone; the session and its worktree stay
+flag|attach|--timeout:num|0|with --detach-on-done, detach and exit 2 after N seconds
+  (default: 0, never)
+flag|attach|--print|off|print the tmux argv it would run and exit; needs no
+  terminal, so a caller can compose its own invocation
+
+flag|tail|--lines:num|40|lines to print, and the window each poll compares
+  (default: 40)
+flag|tail|--follow|off|keep polling and print only what changed
+flag|tail|--interval:num|1|seconds between polls (default: 1)
+flag|tail|--timeout:num|0|give up after N seconds (default: 0, never)
+flag|tail|--until:until|-|stop when .agent-result appears or the session is gone;
+  needs --follow
+
+flag|send text|--file:file|-|read the text from PATH instead of the argument
+flag|send text|--stdin|off|read the text from standard input (one message)
+flag|send text|--submit-timeout:num|20|seconds after the Enter to see the text accepted
+  (default: 20)
+flag|send text|--poll:num|0.5|seconds between submission checks (default: 0.5)
+flag|send text|--queue-wait:num|120|seconds a queued text waits before the model is
+  changed (default: 120; 0 switches at once). The
+  queue's ETA on the first sighting short-circuits
+  it, and at most 2 switches are spent per session.
+flag|send text|--force|off|send even though a vendor strike is recorded for
+  today: the day's gate, before any key is typed
+flag|send text|--launch-gap:num|600|the spacing a `send --resume` reads, as start does
+  (default: 600; 0 disables it) (#401). A plain send
+  to a live session is the steering channel and is
+  never spaced: it creates no slot and spends no new
+  hour (#412)
+flag|send text|--json|off|emit one JSON object instead of the key=value line
+
+flag|send model|--model:default|-|the model to leave the parked turn for
+
+flag|send resume|--resume|off|relaunch the finished run and type TEXT first
+flag|send resume|--new-hour|off|allow a resume after the paid hour expired
+flag|send resume|--assume-hour|off|allow a resume when no paid-hour window is known
+flag|send resume|--max-sessions:num|0|jitter the send when N > 1, like start
+
+flag|reuse|--issue:num|the one the worktree was launched for|the issue the new brief names (default: the one
+  the worktree was launched for)
+flag|reuse|--prompt:default|-|send this text instead of the default brief
+flag|reuse|--allow-issue-change|off|reuse the worktree for a different issue; the
+  branch name stays the first issue's
+flag|reuse|--new-hour|off|allow a reuse after the paid hour expired, which
+  is a new admission and a new charge
+flag|reuse|--assume-hour|off|allow a reuse when no paid-hour window is known,
+  treating the hour as open
+flag|reuse|--force|off|reuse even though a vendor strike is recorded for
+  today: the day's gate, before any key is typed
+flag|reuse|--launch-gap:num|600|refuse a reuse that lands within N seconds of the
+  last proven launch, as start does (default: 600; 0
+  disables the spacing) (#401)
+flag|reuse|--submit-timeout:num|20|seconds after the Enter to see the turn begin or
+  the chat title change (default: 20)
+flag|reuse|--poll:num|0.5|seconds between submission checks (default: 0.5)
+flag|reuse|--queue-wait:num|120|apply the queue policy to a /new that lands in the
+  capacity queue, like send (default: 120)
+flag|reuse|--max-sessions:num|0|jitter the send when N > 1, like start
+flag|reuse|--no-gh|off|do not move the issue's status:* label back
+flag|reuse|--json|off|emit one JSON object instead of the key=value line
+
+flag|watch|--idle-seconds:num|120|idle window that ends the watch
+flag|watch|--poll:num|5|seconds between scans
+flag|watch|--timeout:num|0|give up after N seconds
+flag|watch|--queue-wait:num|120|seconds a queue waits before the model is changed
+  (default: 120; 0 switches at once)
+flag|watch|--retry-released|off|when a poll sees the released-session overlay (its
+  `This session was released` / `Enter: retry` pair), send
+  one Enter and prove the pane left the frame and a turn
+  began. Each attempt is logged as `released=yes retry=N/M`
+  and its outcome as `retried=yes|no`; an exhausted set is
+  `retried=no reason=exhausted` with `sent=no`. The hours and
+  concurrent-session overlays are refusals and are never
+  typed into. Off by default.
+flag|watch|--max-retries:num|2|attempts for --retry-released (default: 2); needs
+  --retry-released
+
+flag|wait|--timeout:num|0|bound the whole wait, not each session (default: 0, no
+  bound)
+flag|wait|--interval:num|5|seconds between polls (default: 5). A single NAME blocks
+  on the tmux channel a reap signals (`fb-done-NAME`), so the
+  interval is the upper bound on the latency, not the
+  latency; without `timeout` on the platform, or with
+  several names, it polls at the interval as before
+flag|wait|--any|off|return on the first session that is over
+flag|wait|--all|on|wait for every session (the default)
+flag|wait|--json|off|one object with outcome, waited_seconds and a sessions
+  array of the rows, each with waited_seconds and the
+  outcome it ended on (null while it has not ended)
+flag|wait|--quiet|off|print nothing when the wait ends successfully
+flag|wait|--verbose|off|print each session's line on every poll
+
+flag|autostop|--idle-seconds:num|120|idle window that ends the watch
+flag|autostop|--poll:num|5|seconds between scans
+flag|autostop|--timeout:num|0|give up after N seconds
+flag|autostop|--keep-warm|off|leave a finished session alive until its paid hour ends
+
+flag|monitor|--interval:num|10|seconds between scans (default: 10)
+flag|monitor|--once|off|one scan and exit, for cron or a test; never sleeps
+flag|monitor|--stuck-after:num|1800|flag a non-terminal state held longer than N
+  seconds (default: 1800). The flag is recorded in
+  the ledger and reported once per run of that state
+flag|monitor|--json|off|one JSON object per reported line, with the ledger
+  fields and `flag` when it reports stuck or flapping
+flag|monitor|--ledger:file|.state-monitor.jsonl|ledger file (default: .state-monitor.jsonl in the
+  repository root)
+flag|monitor|--ledger-max-bytes:num|1048576|rotate the ledger to PATH.1 at N bytes (default:
+  1048576)
+flag|monitor|--fail-on:fail-on|-|exit 3 when any live session is unclassified, for
+  CI; without it the exit status is 0
+flag|monitor|--file-issues|off|open one GitHub issue per distinct unclassified
+  pane fingerprint, when the scan records the
+  transition into `unknown`. Dedup is the label set
+  first — one `gh issue list --label state-unknown
+  --state all` per run, read for its fingerprint
+  marker, because the search index lags right after
+  a creation — then .state-monitor-issues on this
+  machine. Only the last twelve normalised chrome
+  lines are sent, and only after redaction ($HOME
+  as ~, worktree paths as <worktree>, emails and
+  long hex or base64 runs as <token>); a window left
+  empty files nothing. A missing, unauthenticated or
+  repo-less gh prints why and files nothing, and the
+  exit status is still 0.
+flag|monitor|--max-issues:num|1|file at most N issues per run, with --file-issues
+  (default: 1)
+flag|monitor|--dry-run|off|print the title and body --file-issues would send,
+  and file and record nothing
+flag|monitor|--ignore-fp:default+|-|record FP in .state-monitor-ignore and never file
+  it, so a known benign chrome is silenced without
+  touching code
+
+flag|stop|--graceful|off|send Escape and wait for the turn before stopping
+flag|stop|--wait:num|20|with --graceful, seconds to wait for the turn
+flag|stop|--pr-merged|off|stop every live session whose PR has merged
+
+flag|finish|--issue:num|the brief's|the issue the commit and PR name (default: the brief's)
+flag|finish|--area:area|-|run test/A.sh instead of the areas the branch touched
+flag|finish|--no-merge|off|skip the merge of the base ref
+flag|finish|--no-build|off|skip the rebuild and its --check
+flag|finish|--dry-run|off|print the five steps, with the composed commit subject,
+  and change nothing
+flag|finish|--json|off|emit one JSON object instead of the key=value line
+
+flag|rebase|--base:ref|the brief's base, main|the ref to replay onto (default: the brief's base, main)
+flag|rebase|--no-build|off|skip the rebuild and its --check
+flag|rebase|--json|off|emit one JSON object instead of the key=value line
+
+flag|land|--wait:num|1800|how long to wait for pending checks (default: 1800)
+flag|land|--base:ref|the brief's base, main|the ref to replay onto (default: the brief's base, main)
+flag|land|--json|off|emit one JSON object instead of the key=value line
+
+flag|pool add|--slots:num|1|number of slots (default: 1)
+flag|pool add|--base:ref|main|ref a new slot is detached at (default: main)
+flag|pool add|--issue:num|-|assign this issue to the first slot after creating it
+flag|pool add|--name:default|-|name the one slot instead of slot-1 (needs --slots 1)
+flag|pool add|--dry-run|off|print what would be created; create nothing
+flag|pool add|--json|off|emit one array of {slot, worktree, created}
+
+flag|pool assign|--issue:num|-|the issue the new task takes
+flag|pool assign|--branch:branch|issue/N|branch for the new task (default: issue/N)
+flag|pool assign|--base:ref|main|ref a new branch is cut from (default: main)
+flag|pool assign|--pr-base:ref|--base|ref the brief tells the agent to open its PR against
+flag|pool assign|--name:default|issue-N|task/review name (default: issue-N)
+flag|pool assign|--seal:seal|refuse|refuse (default) when the slot is dirty and name the files;
+  commit records `wip: <task> (sealed for slot reuse)` on the
+  old branch; stash keeps the work in a labelled stash
+flag|pool assign|--force|off|assign even though a vendor strike is recorded for today.
+  The gate is the account's day, not this slot, so the first
+  refusal stops a batch instead of taking the next slot
+flag|pool assign|--launch-gap:num|600|refuse an assignment that lands within N seconds of the
+  last proven launch, as start does (default: 600; 0 disables
+  the spacing) (#401)
+flag|pool assign|--prompt:default|-|send this text instead of the default brief
+flag|pool assign|--submit-timeout:num|20|seconds to prove the /new was submitted
+flag|pool assign|--poll:num|0.5|seconds between submission checks
+flag|pool assign|--max-sessions:num|0|jitter the send when N > 1, like start
+flag|pool assign|--no-gh|off|do not move the issue label or write .supervisor-gh
+flag|pool assign|--dry-run|off|print the plan; change nothing and type nothing
+flag|pool assign|--json|off|one JSON object instead of the key=value line
+
+flag|pool status|--json|off|emit the slots as one JSON object
+
+flag|gc|--idle-hours:num|12|stop sessions idle past N hours
+flag|gc|--prune-worktrees|off|also print the remove command for each stopped session
+flag|gc|--dry-run|off|print what would be stopped; stop nothing
+flag|gc|--keep-warm|off|skip a warm session while its paid hour is open
+flag|gc|--all|off|accepted for old callers; worktree-less sessions stop anyway
+
+flag|completion|--command:file+|-|also register another invocation's word, for a wrapper
+  or a copy installed under a different name; repeat it
+  for more than one
+
+value|format|md json txt
+value|record|auto builtin off
+value|seal|refuse commit stash
+value|until|done
+value|fail-on|unknown
+value|phases|1 2 3
+# The topics `help` answers: every command word (the aliases are not sections,
+# so `help ls` stays a typo), then the three closures. test/completion.sh
+# compares this row against the command rows, so a new command cannot ship
+# unsuggestible.
+value|topic|start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
+value|source|@SOURCE_VALUES@
+value|source@hours|pane account
+value|source@models|pane account
+SPEC
+}
+
+# The spec is read many times in one process (a section's flags, a kind's
+# values, the JSON), and rebuilding it is a heredoc plus an expansion per row.
+# It is read once into a variable: a cache of flag_spec(), never a second copy
+# of the text. The *_set functions fill a variable instead of printing, because
+# a command substitution per flag is a fork per flag, which is the one cost a
+# phone notices (#229).
+FLAG_SPEC_TEXT=''
+FLAG_VALUE_TEXT=''
+FLAG_SECTION=''
+FLAG_SPELL=''
+FLAG_DEFAULT=''
+FLAG_LEAD=''
+FLAG_NAME=''
+FLAG_KIND=''
+FLAG_ARG=''
+FLAG_VALUES=''
+FLAG_USAGE=''
+COMPLETION_KEY=''
+
+flag_spec_fill() {
+    # flag_spec_fill -> FLAG_SPEC_TEXT, built once. @SOURCE_VALUES@ is the one
+    # token: --source's values read SOURCE_VALUES, the list source_arg validates
+    # against, so a fifth value cannot land in one of the places that print
+    # them.
+    if [ -z "$FLAG_SPEC_TEXT" ]; then
+        FLAG_SPEC_TEXT=$(flag_spec)
+        FLAG_SPEC_TEXT=${FLAG_SPEC_TEXT//@SOURCE_VALUES@/$SOURCE_VALUES}
+        # A kind's values are asked for once per enumerated flag, so the rows
+        # that carry them are split out here instead of scanned for in the
+        # whole table each time.
+        FLAG_VALUE_TEXT=$(printf '%s\n' "$FLAG_SPEC_TEXT" | grep '^value|')
+    fi
+}
+
+completion_key_set() {
+    # completion_key_set SECTION -> COMPLETION_KEY, the command word the
+    # completion table knows. The manual splits `gui` and `send` into one
+    # section per form and the table keeps one key for all of them, so those
+    # rows merge.
+    case ${1:-} in
+        'gui snapshot'|'gui serve') COMPLETION_KEY=gui ;;
+        'send text'|'send model'|'send resume') COMPLETION_KEY=send ;;
+        *) COMPLETION_KEY=${1:-} ;;
+    esac
+}
+
+flag_row_split() {
+    # flag_row_split ROW -> FLAG_SECTION, FLAG_SPELL, FLAG_DEFAULT and
+    # FLAG_LEAD for one `flag|` row. The lead is what is left after the fourth
+    # separator, so it may carry one of its own.
+    local rest=${1#flag|}
+    FLAG_SECTION=${rest%%|*}
+    rest=${rest#*|}
+    FLAG_SPELL=${rest%%|*}
+    rest=${rest#*|}
+    FLAG_DEFAULT=${rest%%|*}
+    FLAG_LEAD=${rest#*|}
+}
+
+flag_parts_set() {
+    # flag_parts_set SPELL -> FLAG_NAME, FLAG_KIND (empty for a switch) and
+    # FLAG_MODE (`:` for a value, `=` for a switch that also takes
+    # --flag=VALUE). The trailing `+` of a repeatable flag is not part of any.
+    local spell=${1:-}
+    case $spell in
+        *+) spell=${spell%+} ;;
+    esac
+    FLAG_MODE=''
+    FLAG_KIND=''
+    FLAG_NAME=${spell%%[:=]*}
+    case $spell in
+        *:*)
+            FLAG_MODE=:
+            FLAG_KIND=${spell#*:}
+            ;;
+        *=*)
+            FLAG_MODE='='
+            FLAG_KIND=${spell#*=}
+            ;;
+    esac
+}
+
+flag_kind_values_set() {
+    # flag_kind_values_set KIND [KEY] -> FLAG_VALUES, the values a KIND offers
+    # joined by `|`, or 1 when it has no list. A per-command row
+    # (`value|source@hours`) wins over the shared one.
+    local kind=${1:-} key=${2:-} line prefix
+    FLAG_VALUES=''
+    [ -n "$kind" ] || return 1
+    flag_spec_fill
+    if [ -n "$key" ]; then
+        prefix="value|$kind@$key|"
+        while IFS= read -r line; do
+            case $line in
+                "$prefix"*)
+                    FLAG_VALUES=${line#"$prefix"}
+                    FLAG_VALUES=${FLAG_VALUES// /|}
+                    return 0
+                    ;;
+            esac
+        done <<<"$FLAG_SPEC_TEXT"
+    fi
+    prefix="value|$kind|"
+    while IFS= read -r line; do
+        case $line in
+            "$prefix"*)
+                FLAG_VALUES=${line#"$prefix"}
+                FLAG_VALUES=${FLAG_VALUES// /|}
+                return 0
+                ;;
+        esac
+    done <<<"$FLAG_VALUE_TEXT"
+    return 1
+}
+
+flag_kind_arg_set() {
+    # flag_kind_arg_set KIND [KEY] -> FLAG_ARG, the argument label the manual
+    # prints: the values an enumeration offers, the one word a plain kind
+    # names, and nothing for a kind this vocabulary does not name.
+    local kind=${1:-}
+    FLAG_ARG=''
+    case $kind in
+        '') return 0 ;;
+        num) FLAG_ARG=N ;;
+        default) FLAG_ARG=TEXT ;;
+        file) FLAG_ARG=FILE ;;
+        ref) FLAG_ARG=REF ;;
+        branch) FLAG_ARG=BRANCH ;;
+        worktree) FLAG_ARG=NAME ;;
+        slot) FLAG_ARG=SLOT ;;
+        area) FLAG_ARG=AREA ;;
+        topic) FLAG_ARG=TOPIC ;;
+        *)
+            if flag_kind_values_set "$kind" "${2:-}"; then
+                FLAG_ARG=$FLAG_VALUES
+            fi
+            ;;
+    esac
+}
+
+flag_usage_set() {
+    # flag_usage_set SECTION SPELL -> FLAG_USAGE, the usage field the manual
+    # prints: the flag with its argument, or with the value form a `=`
+    # spelling accepts.
+    local section=${1:-} spell=${2:-}
+    FLAG_USAGE=''
+    [ -n "$spell" ] || return 0
+    flag_parts_set "$spell"
+    completion_key_set "$section"
+    flag_kind_arg_set "$FLAG_KIND" "$COMPLETION_KEY"
+    case $FLAG_MODE in
+        '') FLAG_USAGE=$FLAG_NAME ;;
+        :)
+            if [ -n "$FLAG_ARG" ]; then
+                FLAG_USAGE="$FLAG_NAME $FLAG_ARG"
+            else
+                FLAG_USAGE=$FLAG_NAME
+            fi
+            ;;
+        =) FLAG_USAGE="$FLAG_NAME[=${FLAG_ARG:-VALUE}]" ;;
+    esac
+}
+
+flag_usage_line() {
+    # flag_usage_line USAGE LEAD -> one option's first line. The usage field
+    # owns 18 columns; a longer one keeps its description on the next line, at
+    # the description column every paragraph uses.
+    local usage=${1:-} lead=${2:-}
+    if [ "${#usage}" -gt 18 ]; then
+        printf '      %s\n' "$usage"
+        [ -z "$lead" ] || printf '%25s%s\n' '' "$lead"
+    elif [ -z "$lead" ]; then
+        printf '      %s\n' "$usage"
+    else
+        printf '      %-18s %s\n' "$usage" "$lead"
+    fi
+}
+
+flag_spec_rows() {
+    # flag_spec_rows SECTION -> that section's rows, each with its paragraph,
+    # in the spec's order. awk does the selection, so a section costs one pass
+    # over the table instead of a compare per row inside a bash loop.
+    local want=${1:-}
+    flag_spec_fill
+    awk -v want="$want" '
+        /^flag\|/ {
+            section = $0
+            sub(/^flag\|/, "", section)
+            sub(/\|.*/, "", section)
+            on = (section == want)
+        }
+        on { print }
+    ' <<<"$FLAG_SPEC_TEXT"
+}
+
+flag_completion_rows() {
+    # flag_completion_rows -> the `flag|CMD|SPELL` rows of completion_table,
+    # read from the spec. A flag two forms share (`gui --source`, `send
+    # --submit-timeout`) is one row, and its first spelling wins, so the
+    # spec's order is the table's.
+    local line section spell key seen=' '
+    flag_spec_fill
+    while IFS= read -r line; do
+        case $line in
+            'flag|'*) ;;
+            *) continue ;;
+        esac
+        flag_row_split "$line"
+        section=$FLAG_SECTION
+        spell=$FLAG_SPELL
+        completion_key_set "$section"
+        key=$COMPLETION_KEY
+        case $seen in
+            *" $key $spell "*) continue ;;
+        esac
+        seen="$seen$key $spell "
+        printf 'flag|%s|%s\n' "$key" "$spell"
+    done <<<"$FLAG_SPEC_TEXT"
+}
+
+help_flags() {
+    # help_flags SECTION -> the section's options, from the spec: the usage
+    # field, the lead, then the paragraph. A row added to the spec appears
+    # here with no second edit, and no section can document a flag the
+    # parsers reject (#409).
+    local want=${1:-} line section open=''
+    flag_spec_fill
+    while IFS= read -r line; do
+        case $line in
+            'flag|'*)
+                section=${line#flag|}
+                section=${section%%|*}
+                if [ "$section" != "$want" ]; then
+                    open=''
+                    continue
+                fi
+                flag_row_split "$line"
+                flag_usage_set "$want" "$FLAG_SPELL"
+                flag_usage_line "$FLAG_USAGE" "$FLAG_LEAD"
+                open=1
+                ;;
+            ' '*)
+                if [ -n "$open" ]; then
+                    printf '%25s%s\n' '' "${line#  }"
+                fi
+                ;;
+            *) open='' ;;
+        esac
+    done <<<"$FLAG_SPEC_TEXT"
+}
+
+help_json_flag() {
+    # help_json_flag ROW PARAGRAPH -> one `{"flag":...}` object, escaped in
+    # place so a flag's object costs no fork.
+    flag_row_split "$1"
+    local doc=$FLAG_LEAD text flag_json kind_json default_json doc_json
+    if [ -n "${2:-}" ]; then
+        doc="${doc:+$doc }$2"
+    fi
+    flag_parts_set "$FLAG_SPELL"
+    json_str_into flag_json "$FLAG_NAME"
+    json_str_into kind_json "$FLAG_KIND"
+    json_str_into default_json "$FLAG_DEFAULT"
+    json_str_into doc_json "$doc"
+    printf '{"flag":%s,"kind":%s,"default":%s,"doc":%s}' \
+        "$flag_json" "$kind_json" "$default_json" "$doc_json"
+}
+
+flag_value_rows() {
+    # flag_value_rows -> the spec's `value|` rows and the topic comment above
+    # them, which is the tail of the completion table. A comment is printed
+    # once a value row has opened the section, so the spec's own notes stay
+    # notes.
+    local line on=0
+    flag_spec_fill
+    while IFS= read -r line; do
+        case $line in
+            'value|'*)
+                on=1
+                printf '%s\n' "$line"
+                ;;
+            '#'*)
+                if [ "$on" = 1 ]; then
+                    printf '%s\n' "$line"
+                fi
+                ;;
+        esac
+    done <<<"$FLAG_SPEC_TEXT"
+}
+
+help_json_sections() {
+    # help_json_sections NAME -> the manual's sections for one help name. `gui`
+    # and `pool` are groups of forms, and each form is an entry of its own, as
+    # `help 'gui serve'` answers.
+    case ${1:-} in
+        gui) printf '%s\n' 'gui snapshot' 'gui serve' ;;
+        send) printf '%s\n' 'send text' 'send model' 'send resume' ;;
+        pool) printf '%s\n' 'pool add' 'pool assign' 'pool status' ;;
+        *) printf '%s\n' "${1:-}" ;;
+    esac
+}
+
+help_json() {
+    # help_json -> the spec as one JSON object (#409): every manual section with
+    # its flags, each carrying the arg kind, the default and the text. Every
+    # field is a string — a switch's kind is `switch` and a flag with no
+    # default says `-` — so a reader never has to tell null from absent.
+    local name section line row doc first_cmd=1 first_flag
+    local name_json command_json
+    printf '{"commands":['
+    for name in "${HELP_ORDER[@]}"; do
+        while IFS= read -r section; do
+            [ "$first_cmd" = 1 ] || printf ','
+            first_cmd=0
+            completion_key_set "$section"
+            json_str_into command_json "$COMPLETION_KEY"
+            json_str_into name_json "$section"
+            printf '{"command":%s,"name":%s,"flags":[' \
+                "$command_json" "$name_json"
+            first_flag=1
+            row=''
+            doc=''
+            while IFS= read -r line; do
+                case $line in
+                    'flag|'*)
+                        if [ -n "$row" ]; then
+                            [ "$first_flag" = 1 ] || printf ','
+                            first_flag=0
+                            help_json_flag "$row" "$doc"
+                        fi
+                        row=$line
+                        doc=''
+                        ;;
+                    ' '*)
+                        if [ -n "$row" ]; then
+                            doc="${doc:+$doc }${line#  }"
+                        fi
+                        ;;
+                esac
+            done <<<"$(flag_spec_rows "$section")"
+            if [ -n "$row" ]; then
+                [ "$first_flag" = 1 ] || printf ','
+                first_flag=0
+                help_json_flag "$row" "$doc"
+            fi
+            printf ']}'
+        done <<<"$(help_json_sections "$name")"
+    done
+    printf ']}\n'
 }
 # ---- tmux, freebuff and git discovery ----
 # Where tmux, freebuff, the repository slug and the worktree excludes come
@@ -15350,7 +15676,7 @@ snapshot_html() {
     local refresh_link=${9:-} generated=${10:-} generated_epoch=${11:-}
     local session_prefix=${12:-} progressive=${13:-0}
     local line key value name state idle watcher worktree result branch pr
-    local pr_mergeable result_check='' model_name model_hours phrase in_model=0
+    local result_check='' model_name model_hours phrase in_model=0
     local tests="" commit="" wt total=0 live=0 trees=0 cards='' card heading
     local cls pr_html refresh='' css_file age=0 rendered
     css_file=$(stylesheet_file)
@@ -15378,8 +15704,8 @@ snapshot_html() {
         case "$line" in
             '  {'*)
                 name='' state='' idle='' watcher='' worktree='' result=''
-                result_check='' branch='' pr='' pr_mergeable=''
-                model_name='' model_hours='' phrase='' in_model=0
+                result_check='' branch='' pr='' model_name='' model_hours=''
+                phrase='' in_model=0
                 continue
                 ;;
             '  }'*)
@@ -15490,13 +15816,9 @@ snapshot_html() {
                     valid_name "$name"; then
                     card+="<dt>terminal</dt><dd><a href=\"$(html_escape "$link_prefix$name")\">open in ttyd</a></dd>"$'\n'
                 fi
-                # The PR and its merge state are phase 3: two empty cells
-                # until gh answers, so the patch for each lands beside the
-                # other (#428). The merge state is a tag, because `conflicting`
-                # is the one word the row has to say and it is not a URL.
                 if [ "$progressive" = 1 ]; then
-                    card+="<dt>pr</dt><dd><span $(field_attr "$name" pr)></span>"
-                    card+=" <span class=\"tag\" $(field_attr "$name" pr_mergeable)></span></dd>"$'\n'
+                    # The PR is phase 3: an empty cell until gh answers.
+                    card+="<dt>pr</dt><dd $(field_attr "$name" pr)></dd>"$'\n'
                 else
                     if [ -n "$pr" ]; then
                         case "$pr" in
@@ -15510,15 +15832,7 @@ snapshot_html() {
                     else
                         pr_html='-'
                     fi
-                    # GitHub cannot build a conflicting PR's merge commit, so
-                    # the row says so instead of looking like CI still to come
-                    # (#406, #428). An empty answer prints nothing, as it
-                    # prints nothing in `status`.
-                    card+="<dt>pr</dt><dd>$pr_html"
-                    if [ -n "$pr_mergeable" ]; then
-                        card+=" <span class=\"tag\">$(html_escape "$pr_mergeable")</span>"
-                    fi
-                    card+="</dd>"$'\n'
+                    card+="<dt>pr</dt><dd>$pr_html</dd>"$'\n'
                 fi
                 if [ -n "$commit" ]; then
                     card+="<dt>commit</dt><dd><code>$(html_escape "$commit")</code></dd>"$'\n'
@@ -15597,7 +15911,6 @@ snapshot_html() {
             result_check) result_check=$value ;;
             branch) branch=$value ;;
             pr) pr=$value ;;
-            pr_mergeable) pr_mergeable=$value ;;
         esac
     done <<<"$json"
 
@@ -19212,14 +19525,11 @@ rebase() {
 }
 
 # ---- land ----
-# Landing a green PR without the seven hand steps (#341): stop a live session
-# whose run is over, rebase onto the base, push, wait for the checks,
-# squash-merge with the subject convention, fast-forward the root checkout and
-# rebuild it, then close the issue. Every failure is a named refusal, so a
-# supervisor can tell "wait" (checks-pending) from "fix" (conflict,
-# checks-failed) without reading git. A live session is not a finished run: one
-# whose `.agent-result` is absent or says working is an agent mid-task, and it
-# is refused as `working` instead of being stopped (#425).
+# Landing a green PR without the seven hand steps (#341): stop a live session,
+# rebase onto the base, push, wait for the checks, squash-merge with the
+# subject convention, fast-forward the root checkout and rebuild it, then close
+# the issue. Every failure is a named refusal, so a supervisor can tell "wait"
+# (checks-pending) from "fix" (conflict, checks-failed) without reading git.
 #
 # The merge subject is `type: sentence (#issue) (#PR)`: the PR's own title
 # carries the type and the sentence, so it is reused rather than rebuilt from
@@ -19332,9 +19642,8 @@ land_pr_view() {
 
 land() {
     local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
-    local force=0
     local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
-    local title='' draft='' merge_state='' out='' rc=0 run_state=''
+    local title='' draft='' merge_state='' out='' rc=0
     local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
     local -a rebase_args=()
@@ -19343,7 +19652,6 @@ land() {
         case "$1" in
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
-            --force) force=1; shift ;;
             --json) json=1; shift ;;
             -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
@@ -19398,24 +19706,11 @@ land() {
 
     # 1. A live session writes the worktree the rebase is about to replay, so
     # it is stopped first. stop is also what clears the warm marker and the
-    # recorded refusal, which a merged branch must not keep. `has-session` says
-    # the session is live, not that the run is over: an agent on its first turn
-    # is exactly as live as a finished one, and stopping it kills the run and
-    # merges whatever the branch holds right now (#425). So the run's own
-    # `.agent-result` decides, and a refusal names both ways on: wait for the
-    # run, or stop it anyway when the agent is wedged.
+    # recorded refusal, which a merged branch must not keep.
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
-        run_state=$(result_state "$wt")
-        if [ "$force" = 1 ] || state_is_terminal "$run_state"; then
-            out=$(stop "$name" 2>&1) || true
-            LAND_STOPPED=yes
-        else
-            land_stop no working "$name" "$branch" "$json"
-            [ "$json" = 1 ] ||
-                note "hint=wait for the run to finish (watch $name), or stop it mid-run with land $name --force"
-            return 2
-        fi
+        out=$(stop "$name" 2>&1) || true
+        LAND_STOPPED=yes
     fi
 
     # 2. Rebase onto the base. rebase prints its own line, so it is captured:

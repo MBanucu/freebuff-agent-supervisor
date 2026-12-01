@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   linked the issue left it open after the merge, and a wave read that open
   issue as work still to do and re-dispatched it.
 
+- One flag spec behind `help`, completion and the parsers (#409). A flag is
+  spelled once, as a row in `src/13-flags.sh`, and everything else renders it:
+  `help COMMAND` prints its option line and paragraph, `completion bash|zsh|fish`
+  prints its row, and the new `help --json` emits the whole table with each
+  flag's argument kind and default. The hand-written parsers stay as they are;
+  `test/completion.sh` now walks every command's `case` arms and fails naming a
+  flag the spec lacks and a spec row no parser accepts, so a flag cannot be
+  parsed, documented and completable in three different shapes. The three
+  completion scripts are checked byte for byte against
+  `test/fixtures/completion/`.
+
 - A PR GitHub cannot build a merge commit for is named instead of waited on
   (#406). No `pull_request` workflow is created for such a PR, so
   `gh pr checks` answers "no checks reported" and exits 0 forever; the merge

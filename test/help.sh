@@ -98,10 +98,21 @@ check test "$(printf '%s\n' "$all" | tail -n 1)" = \
 check test "$(printf '%s\n' "$all" | wc -l)" -gt 1000
 check contains "$all" 'Environment:'
 check contains "$all" 'Notes:'
-# A section is the same bytes inside it, so the two cannot drift.
 status_section=$("$TOOL" help status 2>&1)
-check test "$(printf '%s\n' "$all" |
-    sed -n '/^  spawn-freebuff-agent status NAME/,/^$/p')" = "$status_section"
+# A section is the same bytes inside it, so the two cannot drift.
+# The options are generated, so the section ends at a blank line in
+# more than one place: compare the whole text instead of a range.
+case "$all" in
+    *"$status_section"*) rc=0 ;;
+    *) rc=1 ;;
+esac
+check test "$rc" -eq 0
+start_section=$("$TOOL" help start 2>&1)
+case "$all" in
+    *"$start_section"*) rc=0 ;;
+    *) rc=1 ;;
+esac
+check test "$rc" -eq 0
 # The manual prints `recordings` directly under `export`, with no blank line
 # between them, and every other section starts after one.
 check test "$(printf '%s\n' "$all" | grep -A 1 -F \
@@ -171,6 +182,72 @@ check contains "$("$TOOL" help gui 2>&1)" 'gui --serve'
 check test "$(printf '%s\n' "$("$TOOL" help pool 2>&1)" |
     grep -c '^  spawn-freebuff-agent pool ')" -eq 3
 
+# ---- the options are the flag spec's (#409) --------------------------------
+# Every option a section prints comes from `src/13-flags.sh`, so a flag cannot
+# be parsed, documented and completable in three different shapes. The JSON is
+# that table: it names every section and every flag, with the arg kind and the
+# default, and it has no nulls a reader would have to explain.
+json=$("$TOOL" help --json 2>&1)
+check json_ok "$json"
+check test -z "$(printf '%s\n' "$json" | grep -c ':null' || true)"
+if command -v jq >/dev/null 2>&1; then
+    check test "$(printf '%s\n' "$json" | jq -r '.commands | length')" -gt 20
+    check test "$(printf '%s\n' "$json" |
+        jq -r '[.commands[].flags[]] | length')" -gt 150
+    # No null anywhere, and every flag carries the three fields a reader
+    # needs, so `jq .` is the whole schema.
+    check test -z "$(printf '%s\n' "$json" |
+        jq -r '[.. | select(. == null)] | length' | grep -v '^0$' || true)"
+    check test -z "$(printf '%s\n' "$json" |
+        jq -r '[.commands[].flags[] |
+            select((.flag | type) != "string" or
+                   (.kind | type) != "string" or
+                   (.default | type) != "string" or
+                   (.doc | type) != "string")] | length' |
+        grep -v '^0$' || true)"
+fi
+
+# One object per line, so a section's flag list can be read without python3.
+json_objects=$(printf '%s\n' "$json" |
+    awk '{ gsub(/\{"command":/, "\n{\"command\":"); print }')
+
+spec_flags() {
+    # spec_flags NAME -> the flags the spec gives that section, one per line.
+    local want=${1:-} line name
+    printf '%s\n' "$json_objects" | while IFS= read -r line; do
+        name=$(printf '%s\n' "$line" |
+            sed -n 's/^{"command":"[^"]*","name":"\([^"]*\)".*/\1/p')
+        [ "$name" = "$want" ] || continue
+        printf '%s\n' "$line" | grep -o '"flag":"--[a-z0-9-]*"' |
+            sed -e 's/^"flag":"//' -e 's/"$//'
+    done | sort -u
+}
+
+section_flags() {
+    # section_flags NAME -> the options the manual prints for it, one per
+    # line: a generated entry is the only line at that column.
+    "$TOOL" help "$1" 2>&1 |
+        sed -n 's/^      --\([a-z][a-z0-9-]*\).*/--\1/p' | sort -u
+}
+
+check contains "$(spec_flags status)" '--window'
+check contains "$(spec_flags 'pool assign')" '--seal'
+# Rendered and specified are one list, for every shape of command: a plain
+# one, a `pool` verb, and a `gui`/`send` form.
+for name in start status sessions 'pool assign' 'gui serve' 'send text'; do
+    check test "$(section_flags "$name")" = "$(spec_flags "$name")"
+done
+
+# A hand-written synopsis may not name a flag the spec lacks: the options
+# under it are generated, so a flag that only the synopsis names would be
+# documented and rejected by the parser.
+for name in status sessions 'gui serve' 'pool assign' 'send text'; do
+    synopsis=$("$TOOL" help "$name" 2>&1 | sed -n '1,/^$/p')
+    for flag in $(printf '%s\n' "$synopsis" | grep -o -- '--[a-z0-9-]*'); do
+        check contains "$(spec_flags "$name")" "$flag"
+    done
+done
+
 # ---- the three closures are their own topics ----
 env_help=$("$TOOL" help env 2>&1)
 check test "$(printf '%s\n' "$env_help" | sed -n '1p')" = 'Environment:'
@@ -208,3 +285,6 @@ out=$(CDPATH='' cd -- "$TMP" && "$TOOL" --help 2>&1)
 check contains "$out" 'help all'
 out=$(CDPATH='' cd -- "$TMP" && "$TOOL" help stop 2>&1)
 check contains "$out" 'stop --pr-merged'
+out=$(CDPATH='' cd -- "$TMP" && "$TOOL" help --json 2>&1)
+check json_ok "$out"
+check contains "$out" '"name":"stop"'

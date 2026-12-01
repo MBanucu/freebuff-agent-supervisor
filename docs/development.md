@@ -25,6 +25,8 @@ starts a real agent.
 | `testdata/chat/` | The redacted 0.2.38 chat store the export area copies into its temporary config root (#38): two chats under `projects/exp-1`, with a user turn, an assistant turn, a tool call with output, an unknown block and an unknown message variant, and provenance in its `README.md`. |
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/panes.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
+| `src/13-flags.sh` | The flag spec (#409): one row per flag, the single list behind completion, the manual's options and `help --json`. |
+| `test/fixtures/completion/` | The three generated completion scripts, byte for byte, so a rendering change is a reviewed diff (#409). |
 | `test/completion.sh` | Area: `completion bash` (#346) — the printed script, the words it registers, the candidates at each position, and the drift between its table, the dispatch case and the flags `help all` documents. |
 | `test/help.sh` | Area: `help` (#407) — the index bare `--help` prints, one command's section from `help COMMAND` / `COMMAND --help`, `help all` as the whole manual and the sections it is composed from byte for byte (`HELP_ORDER` plus the two closures, #419), a section for every command the dispatch answers, the `env` and `notes` closures, and the exit an unknown topic gets. |
 | `test/export.sh` | Area: `export` — the committed fixture store, chat selection, the three formats, tool truncation, `--raw`, `--doctor` and its three outcomes, and the exit codes. |
@@ -75,6 +77,7 @@ shebang, the map and the constants and has no banner of its own).
 | `10-argv.sh` | argv and usage |
 | `11-completion.sh` | completion |
 | `12-help.sh` | help |
+| `13-flags.sh` | the flag spec |
 | `20-discovery.sh` | tmux, freebuff and git discovery |
 | `30-preflight.sh` | the preflight |
 | `40-wakelock.sh` | the wake lock |
@@ -131,12 +134,30 @@ places:
    `case` shape as its neighbours, reject unknown flags with `die`, and keep
    the output plain `key=value` lines. `--json`, when present, is additive and
    must not change the human output.
-2. **The help section.** Add the block to `src/12-help.sh`: a `cat <<'HELP'`
-   heredoc under the command's name in `help_block()`, with the command line
-   and every option, including defaults, and the command in `HELP_ORDER` and
-   `HELP_NAMES`. `usage_all` composes the same block, so `help COMMAND` and
-   `help all` cannot drift apart, and `usage()` is the index bare `--help`
-   prints. That text is the only documentation a user sees without the README.
+2. **The flag spec and the help section.** Add one row per flag to
+   `flag_spec()` in `src/13-flags.sh`:
+
+   ```text
+   flag|SECTION|--flag[:KIND|=KIND][+]|DEFAULT|LEAD
+     the paragraph, two spaces in
+   ```
+
+   `SECTION` is the manual's section (`cmd` is that unless the command has
+   forms: `gui snapshot`, `send resume`, `pool add`), `KIND` is the completion
+   vocabulary, and the indented lines are the entry's paragraph. That row is
+   the one place a flag is spelled: completion renders its `flag|` rows from
+   it, `help SECTION` renders its option line and paragraph from it, and
+   `help --json` emits it (#409). Then add the section's synopsis and prose to
+   `help_block()` in `src/12-help.sh` as a `cat <<'HELP'` heredoc followed by
+   `help_flags 'SECTION'`, a fresh command to `HELP_ORDER` and `HELP_NAMES`,
+   and a group line in `usage()` naming the task the command serves. The
+   index's checks compare its words with the dispatch case, so a command that
+   skips the group line fails `test/help.sh` (#408). `usage_all` composes the
+   same blocks, so `help COMMAND` and `help all` cannot drift apart, and
+   `usage()` is the index bare `--help` prints. The parsers stay hand-written:
+   `test/completion.sh` walks each command's case arms and names a flag the
+   spec lacks and a row no parser accepts, so a flag cannot be parsed,
+   documented and completable in three different shapes.
 3. **The dispatch.** Add a case to the final `case "$cmd" in` block in
    `src/99-dispatch.sh`, for
    example `cmdname) cmdname "$@" ;;`. Existing aliases show the pattern
@@ -163,6 +184,8 @@ Find the area that owns the behaviour:
 | CLI flags, exclude list, `--json` shape | `test/cli-json.sh` |
 | `completion bash`, its script, registrations and table | `test/completion.sh` |
 | The help index, a command's section, `help all`, the topic closures | `test/help.sh` |
+| A flag's row in the spec, its option line, `help --json` | `test/help.sh` |
+| A parser arm, the completion table, the three scripts | `test/completion.sh` |
 | Reading a chat from the store, the fixture, export formats, `--doctor` and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
@@ -287,6 +310,7 @@ change this table too. A part the table does not name is `pair`.
 | `10-argv.sh` | `cli-json help` |
 | `11-completion.sh` | `completion` |
 | `12-help.sh` | `help` |
+| `13-flags.sh` | `completion help cli-json` |
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |
