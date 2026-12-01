@@ -960,7 +960,13 @@ seconds, the pane tail, the last commit, whether the worktree is dirty, and the
 branch's newest PR, open or not. A PR that already merged ends the run there
 too (#398): `state=done` the way `sessions` reads it, with `pr_state=merged`
 beside the PR line, and `--no-gh` still names the local answer. A closed,
-unmerged PR prints `pr_state=closed` and leaves the state alone. A run launched with `--model` also prints
+unmerged PR prints `pr_state=closed` and leaves the state alone. A PR that
+GitHub answers `CONFLICTING` or `DIRTY` for prints `pr_mergeable=conflicting`
+beside the PR line and carries `pr_mergeable` in `--json`, because no
+`pull_request` run is created for a PR whose merge commit it cannot build, so
+waiting on the checks waits forever; an `UNKNOWN` merge state is GitHub still
+computing and prints nothing, and `--no-gh` leaves it `null` instead of
+guessing. A run launched with `--model` also prints
 `model=<name> hours=<free|Nx|paid|daily>`, the choice `start` recorded, and
 omits the line when the run chose none. It also prints `hours=N/M`, the account usage the TUI
 draws, from a live pane when there is one. When the pane carries no fraction,
@@ -1081,7 +1087,10 @@ refused launch is not read as the account's budget). CHECK is the result check (
 commit that must exist, be an ancestor of the branch tip and not be the branch
 point it left its base, so the row reads `ok`, `no-commit`,
 `commit-not-on-branch` or `commit-is-base`; every other state leaves `-`, and
-`state` stays whatever the result file said. A PR that already merged ends the
+`state` stays whatever the result file said. An open PR whose merge state is
+`CONFLICTING` or `DIRTY` reads `conflict` instead, because GitHub creates no
+`pull_request` run for a merge commit it cannot build: the checks will never
+start, so the row is one to rebase rather than one to wait on. A PR that already merged ends the
 run (#398): the row stops reading `working`, RESULT says `done` when the agent
 wrote no `.agent-result`, and CHECK names `merged` — a finished run cannot sit
 in the table looking like one in the middle of a useful change. A closed,
@@ -1089,7 +1098,11 @@ unmerged PR is named `closed` and the row is left alone, because withdrawn
 work is not delivered work. The state comes back with the `gh pr list` the row
 already paid for, and `--no-gh` falls back to the local answer: a branch tip
 already in `origin/<base>` that has moved past the point its worktree was
-created at, so a branch only behind `main` is never called merged. A mixed pool is therefore
+created at, so a branch only behind `main` is never called merged. The merge
+state rides in that same `gh pr list`, so a row whose checks were already read
+pays no extra call, and `--json` carries it per row as `pr_mergeable`:
+`conflicting` for the row above, `null` for every other state, an `UNKNOWN`
+merge that GitHub is still computing, and `--no-gh`. A mixed pool is therefore
 auditable from one table, instead of by grepping each worktree's log. It
 starts from `tmux list-sessions`, so a session with no worktree appears there
 instead of only being found when `gc` kills it; `list` also names such

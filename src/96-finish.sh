@@ -1237,6 +1237,17 @@ land() {
             reason=pr-view
             break
         fi
+        # A PR whose merge commit GitHub cannot build never gets a
+        # pull_request run at all (#406), so its `gh pr checks` answer is
+        # "no checks reported" until --wait expires. The merge state came
+        # back with this same `pr view`, so the refusal is named before the
+        # checks loop instead of after a deadline the run would never meet.
+        case "$merge_state" in
+            DIRTY|CONFLICTING)
+                reason=conflict
+                break
+                ;;
+        esac
         if [ "$draft" = true ]; then
             if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
                 [ -z "$out" ] || printf '%s\n' "$out" >&2
@@ -1297,7 +1308,7 @@ land() {
         '')
             case "$merge_state" in
                 BEHIND) reason=behind ;;
-                DIRTY|CONFLICTING|BLOCKED) reason=not-green ;;
+                DIRTY|CONFLICTING|                BLOCKED) reason=not-green ;;
                 DRAFT) reason=draft ;;
             esac
             ;;

@@ -36,7 +36,7 @@ check test "$("$TOOL" stop help 2>&1)" = "$("$TOOL" help stop 2>&1)"
 
 # ---- help all: the manual that used to be the only answer ----
 all=$("$TOOL" help all 2>&1)
-check test "$(printf '%s\n' "$all" | wc -l)" -eq 1168
+check test "$(printf '%s\n' "$all" | wc -l)" -eq 1181
 check test "$(printf '%s\n' "$all" | sed -n '1p')" = \
     'Spawn parallel Freebuff agents in isolated git worktrees.'
 check contains "$all" 'Environment:'

@@ -121,8 +121,8 @@
 #     watcher_state, live_sessions, live_session_count, booting_session_count
 #     finished_live, finished_live_names, phase_set, refs_load, ref_sha
 #     ref_resolve, sessions_done_checks, sessions_table, sessions_hours_ledger
-#     sessions_hours, sessions_hour_window, pr_state_name, pr_merged_local
-#     pr_state_gh, sessions
+#     sessions_hours, sessions_hour_window, pr_state_name, pr_mergeable_name
+#     pr_merged_local, pr_state_gh, sessions
 #   hours [src/88-hours.sh]
 #     hours
 #   models [src/89-models.sh]

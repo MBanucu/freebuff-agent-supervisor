@@ -53,6 +53,7 @@ level with its ref reads `clean`.
     "branch": "test/999",
     "pr": null,
     "pr_state": null,
+    "pr_mergeable": null,
     "hours": {
       "value": null,
       "age_seconds": null,
@@ -299,6 +300,13 @@ local answer when gh has no PR to read: `merged` when the branch tip is
 already in `origin/<base>` and the branch has moved past the point its
 worktree was created at — a branch merely behind `main` has made no commit of
 its own and is never called merged. That is what `--no-gh` prints.
+`pr_mergeable` is `conflicting` when GitHub answers `CONFLICTING` for the PR's
+`mergeable` or `DIRTY` for its `mergeStateStatus` (#406): no `pull_request`
+run is created for a merge commit GitHub cannot build, so `gh pr checks`
+answers "no checks reported" forever and the row is one to rebase, not one to
+wait on. `sessions` names it in `result_check` as `conflict`, and an `UNKNOWN`
+merge state — GitHub still computing — says nothing. The field comes back with
+the same `gh pr list` as `pr` and `pr_state`; `--no-gh` leaves it `null`.
 
 ## The phased line stream
 
@@ -312,6 +320,7 @@ written:
 {"type": "patch", "name": "test-999", "phase": 2, "field": "branch", "value": "test/999"}
 {"type": "patch", "name": "test-999", "phase": 2, "field": "model", "value": {"name": "DeepSeek V4.1 Flash Fast", "hours": "free"}}
 {"type": "patch", "name": "test-999", "phase": 3, "field": "pr", "value": null}
+{"type": "patch", "name": "test-999", "phase": 3, "field": "pr_mergeable", "value": null}
 {"type": "done", "sessions": 1, "seconds": 12, "root": "clean", "root_behind": null}
 ```
 
@@ -334,7 +343,8 @@ with the same value; it is the same read, not a second source.
   pane hours reading, and the per-row `branch` and `model` reads until #230
   and #231 turn them into one file read and one awk pass.
 - `3` — `gh pr list` once for every branch, which also carries each PR's
-  state (`pr` and `pr_state`), the merged row's `state`, `result`,
+  state and merge state (`pr`, `pr_state` and `pr_mergeable`), the merged
+  row's `state`, `result`,
   `result_check`, `idle_seconds` and `finished` patches, the account answer
   behind the `hour` window, and the one `git status` that turns a stopped row
   into `stalled`.
