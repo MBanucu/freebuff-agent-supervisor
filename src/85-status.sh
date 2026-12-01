@@ -181,6 +181,7 @@ status() {
 
     local wt="$ROOT/.worktrees/$name" branch session tmux running=0 tty mode=unknown stty out
     local state rstate="" pane="" idle="" sstate="" last_commit dirty=no watcher=""
+    local root="" root_word=clean root_behind=''
     local slot_flag=no task_name task_gen
     local wake_lock="" hours="" model model_name="" model_hours=""
     local result_pr="" result_commit="" result_tests="" result_checks=""
@@ -276,9 +277,20 @@ status() {
     model=$(model_state "$wt")
     model_name=${model%%$'\t'*}
     model_hours=${model#*$'\t'}
+    # The root checkout (#342, #402): its uncommitted paths and its distance
+    # from its own origin ref, read once and shared by both views. A read path
+    # never fetches, so a stale ref is reported as the last fetch left it and
+    # a checkout that is level says nothing.
+    root=$(root_state)
+    root_word=${root%% *}
+    case "$root" in
+        behind*)
+            root_behind=${root#behind n=}
+            root_behind=${root_behind%% *}
+            ;;
+    esac
     if [ "$json" = 0 ]; then
         printf 'state=%s\n' "$state"
-        root=$(root_state)
         [ "$root" = clean ] || printf 'root=%s\n' "$root"
         printf 'watcher=%s\n' "$watcher"
         [ -z "$wake_lock" ] || printf 'wake_lock=%s\n' "$wake_lock"
@@ -597,6 +609,8 @@ status() {
     printf '  "task": %s,\n' "$(json_nullable_str "$task_name")"
     printf '  "generation": %s,\n' "$task_gen"
     printf '  "state": %s,\n' "$(json_str "$state")"
+    printf '  "root": %s,\n' "$(json_str "$root_word")"
+    printf '  "root_behind": %s,\n' "$(json_nullable_num "$root_behind")"
     printf '  "result_state": %s,\n' "$(json_nullable_str "$rstate")"
     printf '  "result_pr": %s,\n' "$(json_nullable_str "$result_pr")"
     printf '  "result_commit": %s,\n' "$(json_nullable_str "$result_commit")"

@@ -506,7 +506,10 @@ check contains "$(cat "$TMP/ph.out")" 'unknown phase'
 # an empty inventory is a legal stream: just the summary
 mkdir -p "$TMP/stream-empty"
 out=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$TMP/stream-empty" sessions --json-lines --phases 1)
-check test "$out" = '{"type": "done", "sessions": 0, "seconds": 0}'
+# The summary keeps one shape: the root checkout's reading is null here because
+# no phase read it (#402), rather than the key being absent.
+check test "$out" = \
+    '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null}'
 
 # put the shared fixture back for the rest of the area
 : >"$FAKE_GH_PR_LIST"
@@ -713,6 +716,59 @@ printf 'stray\n' >>"$REPO/rootfile.txt"
 out=$("$TOOL" --root "$REPO" status --no-gh test-gh)
 check contains "$out" 'root=dirty paths=rootfile.txt'
 git -C "$REPO" checkout -- rootfile.txt
+
+# A root checkout behind its own origin/main is named too (#402): a PR merged
+# from the web leaves the root on an older commit, and the artifact it builds
+# lacks the merge. The refs are the only evidence, so the answer is as fresh as
+# the last fetch -- and no read path fetches.
+borigin="$TMP/behind-origin"
+broot="$TMP/behind-root"
+git init -q "$borigin"
+git -C "$borigin" config user.email test@example.invalid
+git -C "$borigin" config user.name Test
+git -C "$borigin" config commit.gpgsign false
+printf 'one\n' >"$borigin/file.txt"
+git -C "$borigin" add file.txt
+git -C "$borigin" commit -qm 'test: first'
+git -C "$borigin" branch -M main
+git clone -q "$borigin" "$broot"
+git -C "$broot" config user.email test@example.invalid
+git -C "$broot" config user.name Test
+git -C "$broot" worktree add -q .worktrees/behind -b test/behind
+fake_clear
+# An equal tip says nothing at all: the field exists only when it reads.
+out=$("$TOOL" --root "$broot" status --no-gh behind)
+check test -z "$(printf '%s\n' "$out" | grep '^root=' || true)"
+printf 'two\n' >>"$borigin/file.txt"
+git -C "$borigin" commit -qam 'test: second'
+printf 'three\n' >>"$borigin/file.txt"
+git -C "$borigin" commit -qam 'test: third'
+git -C "$broot" fetch -q origin
+out=$("$TOOL" --root "$broot" status --no-gh behind)
+check contains "$out" 'root=behind n=2'
+# --json carries the same answer as data, with the count named on its own.
+out=$("$TOOL" --root "$broot" status --no-gh --json behind)
+check json_ok "$out"
+check contains "$out" '"root": "behind"'
+check contains "$out" '"root_behind": 2'
+# The table names it once, beside its counts, and its rows carry the value a
+# consumer reads: an array has no hint line of its own.
+out=$("$TOOL" --root "$broot" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | grep -c '^root=')" -eq 1
+check contains "$out" 'root=behind n=2'
+out=$("$TOOL" --root "$broot" sessions --json --no-gh)
+check json_ok "$out"
+check contains "$out" '"root": "behind"'
+check contains "$out" '"root_behind": 2'
+# A poll never fetches: the recorded wrapper sees the reads, and none of them
+# is a fetch.
+: >"$TMP/git-calls"
+PATH="$TMP/git-bin:$PATH" "$TOOL" --root "$broot" status --no-gh behind \
+    >/dev/null 2>&1 || true
+PATH="$TMP/git-bin:$PATH" "$TOOL" --root "$broot" sessions --no-gh \
+    >/dev/null 2>&1 || true
+check test -s "$TMP/git-calls"
+check test -z "$(grep -E '^fetch( |$)' "$TMP/git-calls" || true)"
 
 # A client that dies at once names the session that was already live (#349):
 # freebuff admits one interactive client per account, and the bare "disappeared

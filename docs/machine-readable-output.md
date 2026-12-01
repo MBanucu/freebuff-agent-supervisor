@@ -20,12 +20,23 @@ state is `null`, and `state` is never changed by it. `warm` is the WARM column: 
 session whose slot `--keep-warm` deliberately keeps, which is a different fact
 from `finished` (the agent is done). Its boundary is the same `hour` object.
 
+`root` and `root_behind` are the root checkout's own state (#402), not the
+row's: `root` is `clean`, `dirty` or `behind`, and `root_behind` is how many
+commits the checkout's `HEAD` is behind its own `origin/<branch>` — `null`
+unless `root` is `behind`. It is a table-wide reading, and an array has no
+summary line, so every row carries it; the `--json-lines` stream patches the
+same two fields per row, because a patch is how the stream carries `--json`'s
+fields. Nothing fetches, so it is as fresh as the last fetch, and a checkout
+level with its ref reads `clean`.
+
 ```json
 [
   {
     "name": "test-999",
     "state": "done",
     "source": "pane",
+    "root": "clean",
+    "root_behind": null,
     "idle_seconds": null,
     "finished": false,
     "warm": false,
@@ -301,7 +312,7 @@ written:
 {"type": "patch", "name": "test-999", "phase": 2, "field": "branch", "value": "test/999"}
 {"type": "patch", "name": "test-999", "phase": 2, "field": "model", "value": {"name": "DeepSeek V4.1 Flash Fast", "hours": "free"}}
 {"type": "patch", "name": "test-999", "phase": 3, "field": "pr", "value": null}
-{"type": "done", "sessions": 1, "seconds": 12}
+{"type": "done", "sessions": 1, "seconds": 12, "root": "clean", "root_behind": null}
 ```
 
 A `row` carries the fields a file read answers: `name`, `source`, `worktree`,
@@ -310,7 +321,9 @@ A `row` carries the fields a file read answers: `name`, `source`, `worktree`,
 row comes after that row's line. A later patch for the same field wins: `task`
 and `hours` are patched by phase 2 when the branch or a live pane answers
 better than the file-only read did. `done` counts the rows and says how many
-seconds the run took. The phases together carry every field `--json` carries,
+seconds the run took, and carries the table-wide `root` reading (the root
+checkout's `clean`/`dirty`/`behind` and `root_behind`, #402) in the phases that
+answer it — `null` when phase 3 did not run. The phases together carry every field `--json` carries,
 with the same value; it is the same read, not a second source.
 
 `--phases` selects what runs, and a run does only what it names:

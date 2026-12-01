@@ -37,23 +37,70 @@ tmux_bin() {
 }
 
 root_state() {
-    # root_state [ROOT] -> `clean`, or `dirty paths=a,b` as one field.
+    # root_state [ROOT] -> `clean`, `behind n=N` and/or `dirty paths=a,b` as
+    # one field: `behind n=4`, `dirty paths=x`, or `behind n=4 dirty paths=x`.
     # A launched agent works in .worktrees/NAME, but nothing stops it writing
     # to the root checkout (#342): that leaves the next `git pull --ff-only`
     # aborting over a path nobody remembers editing, and an edit under src/
-    # would ship in every later build. Read-only: the launch and `status`
-    # report it, nothing refuses on it, because a person may be rebasing the
+    # would ship in every later build. `behind` is the other way the checkout
+    # misleads (#402): a PR merged with `gh pr merge` or from the web leaves
+    # the root on an older commit, and `./spawn-freebuff-agent` then runs an
+    # artifact that lacks the merge, so the distance to the checkout's own
+    # origin ref is named instead of reading as clean.
+    #
+    # Read-only, and no fetch: a poll must not hit the network, so the answer
+    # is only as fresh as the last fetch, and an equal tip says nothing at all.
+    # Nothing refuses on either field, because a person may be rebasing the
     # root checkout on purpose.
-    local root=${1:-$ROOT} paths
+    local root=${1:-$ROOT} paths branch head upstream revs up counts ahead behind=''
     paths=$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null |
         sed 's/^...//' | grep -v '^$' || true)
-    if [ -z "$paths" ]; then
-        printf 'clean'
-        return 0
+
+    # The ref is the checkout's own: the branch its HEAD names, so a root on a
+    # release branch is judged against that branch's remote and not against
+    # main. A detached HEAD has no branch of its own, so it is judged as the
+    # main checkout it was cut from. The branch and the commit are one call:
+    # this runs on every status poll, including the GUI's per-card read.
+    revs=$(git -C "$root" rev-parse --abbrev-ref HEAD HEAD 2>/dev/null || true)
+    branch=''
+    head=''
+    if [ -n "$revs" ]; then
+        branch=${revs%%$'\n'*}
+        # No second line means the first is all there was: a repo with no
+        # commit has no distance to report.
+        [ "${revs#*$'\n'}" != "$revs" ] && head=${revs#*$'\n'}
     fi
+    case "$branch" in
+        ''|HEAD) branch=main ;;
+    esac
+    upstream=origin/$branch
+    up=$(git -C "$root" rev-parse --verify --quiet "refs/remotes/$upstream" 2>/dev/null || true)
+    if [ -n "$head" ] && [ -n "$up" ] && [ "$head" != "$up" ]; then
+        # One call for both distances. Only the ancestor case is `behind`: a
+        # checkout with commits of its own has diverged, which no fetch or
+        # rebuild fixes, and naming it behind would be wrong.
+        counts=$(git -C "$root" rev-list --left-right --count "$head...$up" 2>/dev/null || true)
+        ahead=$(printf '%s' "$counts" | cut -f1)
+        behind=$(printf '%s' "$counts" | cut -f2)
+        case "$ahead$behind" in
+            ''|*[!0-9]*) behind='' ;;
+        esac
+        if [ -n "$behind" ] && [ "$ahead" -eq 0 ] && [ "$behind" -gt 0 ]; then
+            :
+        else
+            behind=''
+        fi
+    fi
+
     # One string, because every caller reads it through a subshell: a variable
     # set in here would not survive the $( ).
-    printf 'dirty paths=%s' "$(printf '%s\n' "$paths" | tr '\n' ',' | sed 's/,$//')"
+    local out=''
+    [ -z "$behind" ] || out="behind n=$behind"
+    if [ -n "$paths" ]; then
+        out="${out:+$out }dirty paths=$(printf '%s\n' "$paths" | tr '\n' ',' | sed 's/,$//')"
+    fi
+    [ -n "$out" ] || out=clean
+    printf '%s' "$out"
 }
 
 freebuff_bin() {

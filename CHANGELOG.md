@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--launch-gap 0` (or `FREEBUFF_LAUNCH_GAP=0`) disables it, and `sessions`
   and `status` name the remaining wait.
 
+- A root checkout that is behind its own `origin/<branch>` is named, so the
+  artifact being run is not silently stale (#402): `status` prints
+  `root=behind n=N` and `--json` carries `root` and `root_behind`, `sessions`
+  says the same once beside its counts (each `--json` row carries it), and
+  `./build.sh --check` warns with both commits. Nothing fetches on a read
+  path, so the answer is only as fresh as the last fetch, and a checkout level
+  with its ref says nothing.
+
 - `start --restart-tmux` and `resume --restart-tmux` replace a tmux server
   that outlived a dropped mount before launching into it (#396). It is opt-in
   because the server is shared: restarting it ends every `fb-*` session on it,

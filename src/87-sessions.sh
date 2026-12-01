@@ -999,6 +999,8 @@ sessions() {
     local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
     local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
     local j_verdict j_reason j_pr j_prstate j_result b
+    local j_root='null' j_root_behind='null'
+    local root='' root_word='' root_behind='' root_known=0
     local -A live_set=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -1059,7 +1061,7 @@ sessions() {
         if [ "$json" = 1 ]; then
             printf '[]\n'
         elif [ "$json_lines" = 1 ]; then
-            printf '{"type": "done", "sessions": 0, "seconds": %s}\n' \
+            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null}\n' \
                 "$(($(date +%s) - started))"
         else
             note 'no sessions'
@@ -1071,6 +1073,25 @@ sessions() {
     # One pass for the per-row files, before any row is printed: the row loop
     # then reads the table instead of calling a helper per field (#233).
     sessions_table
+
+    # The root checkout is the table's one non-worktree row (#402): its
+    # distance from its own origin ref is read once, not per row, and never
+    # fetched. It is phase 3's read because git is phase 3's, so the file and
+    # runtime phases stay free of it; only an ancestor checkout is named
+    # behind, and a level one says nothing at all.
+    if [ "$p3" = 1 ]; then
+        root=$(root_state)
+        root_known=1
+        root_word=${root%% *}
+        case "$root" in
+            behind*)
+                root_behind=${root#behind n=}
+                root_behind=${root_behind%% *}
+                ;;
+        esac
+        json_str_into j_root "$root_word"
+        json_nullable_num_into j_root_behind "$root_behind"
+    fi
 
     # One gh call for every branch, instead of one per row: phase 3, and the
     # only place this command asks the network for the PR column.
@@ -1514,6 +1535,13 @@ sessions() {
                 json_nullable_str_into j_pr "$pr"
                 json_nullable_str_into j_prstate "$pr_state"
                 hour_window_json_into j_hour
+                # The root checkout is read once for the whole table, but the
+                # stream carries --json's fields per row, so it is patched
+                # per row with that one value (#402).
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "root", "value": %s}\n' \
+                    "$j_name" "$j_root"
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "root_behind", "value": %s}\n' \
+                    "$j_name" "$j_root_behind"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
                     "$j_name" "$j_pr"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_state", "value": %s}\n' \
@@ -1586,6 +1614,11 @@ sessions() {
             printf '      "hours": %s\n' "$j_mhours"
             printf '    },\n'
             printf '    "worktree": %s,\n' "$j_worktree"
+            # The root checkout is table-wide, but an array has no hint line:
+            # the value is read once and every row carries it, so a consumer
+            # reads it from the same object shape (#402).
+            printf '    "root": %s,\n' "$j_root"
+            printf '    "root_behind": %s,\n' "$j_root_behind"
             printf '    "result": %s,\n' "$j_result"
             printf '    "checks": %s,\n' "$j_checks"
             printf '    "checks_job": %s,\n' "$j_job"
@@ -1627,12 +1660,18 @@ sessions() {
     if [ "$json" = 1 ]; then
         printf '\n]\n'
     elif [ "$json_lines" = 1 ]; then
-        printf '{"type": "done", "sessions": %s, "seconds": %s}\n' \
-            "$total" "$(($(date +%s) - started))"
+        # The stream's summary carries the table-wide root reading (#402): a
+        # `done` is the one line in the stream that is not a row.
+        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s}\n' \
+            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind"
     else
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
             "$warm_count"
+        # The root checkout is named once beside the counts, not per row: a
+        # table whose root is behind the merge it runs is read as current
+        # otherwise (#402).
+        [ "$root" = clean ] || printf 'root=%s\n' "$root"
         # A result whose check verdict is not pass is named beside the table:
         # the result column keeps its width, and the line is what says the row
         # needs a look rather than reading as a finished run (#320).
