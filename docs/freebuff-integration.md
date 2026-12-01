@@ -351,8 +351,7 @@ accepts a command to run on completion. It does none of these.
   library implements it (`writeNotification`, `writeOsc99Payload`,
   `writeSanitizedNotificationText`, and an `osc9`/`osc99`/`osc777` capability
   probe for `opentui-notifications`). `triggerNotification` has **no call site**
-  in the CLI: the only occurrences are the FFI binding, its type declaration and
-  its symbol-table entry.
+  in the CLI: every occurrence is a definition or a symbol table entry (§6.1).
 - `setTerminalTitle` is in the same position — a renderer primitive with no
   caller. So `#{pane_title}` is not a usable busy/idle signal either, even
   though `src/utils/terminal-title.ts` exists.
@@ -367,6 +366,39 @@ What exists instead is `set-hook … pane-died` in tmux: the pane dying is a rea
 event, and `remain-on-exit` keeps the corpse around long enough to notice. That
 covers "the process exited", not "the turn finished" — Freebuff stays at its
 prompt after a turn, by design.
+
+### 6.1 The evidence, re-checked against the filed release
+
+#78 is filed against Freebuff 0.2.38. On 2026-12-01 the installed client is
+still that release — `freebuff --version` prints `0.2.38`, and
+`~/.config/manicode/freebuff` (138 MB, written 2026-11-24) and
+`freebuff-metadata.json` (`{"version":"0.2.38","target":"linux-x64"}`) are
+the same build the exploration above read — so the claims below were checked
+against the release the issue names, not against a newer one:
+
+| Claim | Check on the 0.2.38 binary |
+| --- | --- |
+| no call site | 15 occurrences of `triggerNotification`: one FFI argument table, two in the `@opentui/core` `symbols` binding and its wrapper, two in the `CliRenderer` method, four in the FFI name lists (`renderer.CliRenderer.triggerNotification`, `lib.triggerNotification`), four bare names in the dlsym tables, and two in Zig offset tables. Every one is a definition, a binding or a symbol name; none is an invocation from the CLI. |
+| the writers are there | the bytes for `ESC ] 9 ;`, `ESC ] 777 ; notify ;` and the OSC 99 probe `ESC ] 99 ; i=opentui-notifications : p=? ; ESC \` (also tmux-wrapped as `ESC P tmux ;`) are in the bundle, with `writeNotification`, `writeOsc99Payload` and `writeSanitizedNotificationText` beside them. |
+| nothing turns it on | `--notify` does not appear in the bundle at all, and none of the 15 keys `settings.json` reads (§3) is a notification key. |
+
+The gap is one call site, so this is a small vendor ask rather than a request
+for a feature. The ask is one paragraph, ready to file on the vendor tracker:
+
+> Freebuff 0.2.38 already contains a completion notification and never emits
+> one: `triggerNotification`, the OSC 9/99/777 writers and the
+> `opentui-notifications` capability probe ship in the binary, but
+> `triggerNotification` has no caller — the only occurrences are the FFI
+> binding, the renderer wrapper and the symbol tables — and no flag or setting
+> turns it on (`--notify` does not exist). Please add an opt-in setting that
+> emits one notification through that path when a turn finishes: it should fire
+> on turn end rather than on process exit, because the agent stays at its
+> prompt after a turn and exit is not the interesting moment, and it should
+> default to off, so a scripted or automated launch can keep the terminal
+> silent. This is not the headless or initial-prompt request already filed
+> (`CodebuffAI/freebuff#947`, `#1322`, `#1477`); the TUI stays the only mode.
+> The build evidence is in
+> [§6 of this note](https://github.com/MBanucu/freebuff-agent-supervisor/blob/main/docs/freebuff-integration.md#6-completion-notifications-nothing-is-emitted-today).
 
 ## 7. What works in a tmux pane, headless of the desktop app
 
@@ -444,9 +476,10 @@ them and worth one issue, but nothing here can be built on it now.
 ### 5. Not available: an OSC notification — **upstream**
 
 The renderer already implements `triggerNotification` and the OSC 9/99/777
-writers (§6). The gap is one call site. Asking for "emit a notification on turn
-end, gated by a setting" is a much smaller request than headless mode, and it
-is not the duplicate the README warns about. It still does not help inside tmux
+writers (§6). The gap is one call site, and
+[§6.1](#61-the-evidence-re-checked-against-the-filed-release) holds the ask as
+it would be filed. It is a much smaller request than headless mode and not the
+duplicate the README warns about, but it still does not help inside tmux
 without passthrough, so it is a convenience for a desktop terminal, not the
 foundation for this tool.
 
