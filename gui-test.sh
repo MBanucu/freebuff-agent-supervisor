@@ -1546,9 +1546,11 @@ check test -n "$SERVER_PID"
 check test "$(sed -n 's/^events_gh=//p' "$TMP/events.out")" = 0
 # The first connection: a GET that opens, sends the snapshot in the patch
 # shape, and carries the page's own policy, with no script allowance.
-code=$(curl -sS --max-time 3 -o "$TMP/events-1.sse" -D "$TMP/events.headers" \
-    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
-    "$events_base/api/events" || true)
+# -N: curl buffers a regular file, and a stream that is killed before it
+# flushes would look like a server that sent nothing.
+code=$(curl -sS -N --max-time 3 -o "$TMP/events-1.sse" \
+    -D "$TMP/events.headers" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$events_base/api/events" || true)
 check test "$code" = 200
 check header_is "$TMP/events.headers" Content-Type text/event-stream
 check header_is "$TMP/events.headers" Cache-Control no-store
@@ -1582,15 +1584,15 @@ start_server eventschange --events-gh 0 || true
 START_TOOL="$TOOL"
 change_base=$SERVER_BASE
 check test -n "$SERVER_PID"
-curl -sS --max-time 6 -o "$TMP/events-2.sse" \
+curl -sS -N --max-time 4 -o "$TMP/events-2.sse" \
     -H "Authorization: Bearer $TOKEN" "$change_base/api/events" &
 events_curl=$!
 sleep 1
 write_events done test/999
 printf 'state=done\n' >"$WT/.agent-result"
 sleep 2
-kill "$events_curl" 2>/dev/null || true
-wait "$events_curl" 2>/dev/null || true
+# Its own max-time ends it, so every byte it read is flushed to the file.
+wait "$events_curl" || true
 # The branch was in the snapshot once and never changed, so it is sent once;
 # the state moved, so it is sent twice: nothing is re-painted for free.
 check test "$(grep -c '"field": "branch"' "$TMP/events-2.sse" || true)" = 1
@@ -1598,7 +1600,7 @@ check test "$(grep -c '"field": "state"' "$TMP/events-2.sse" || true)" = 2
 check contains "$(cat "$TMP/events-2.sse")" '"value": "done"'
 # A worktree appears and goes: a row is added in order and a removed one is
 # taken off, so no card is renumbered by a reload.
-curl -sS --max-time 8 -o "$TMP/events-3.sse" \
+curl -sS -N --max-time 6 -o "$TMP/events-3.sse" \
     -H "Authorization: Bearer $TOKEN" "$change_base/api/events" &
 events_curl=$!
 sleep 1
@@ -1608,8 +1610,7 @@ sleep 1.5
 rmdir "$REPO/.worktrees/evt-2"
 write_events done test/999
 sleep 1.5
-kill "$events_curl" 2>/dev/null || true
-wait "$events_curl" 2>/dev/null || true
+wait "$events_curl" || true
 check contains "$(cat "$TMP/events-3.sse")" \
     '"type": "row", "name": "evt-2"'
 check contains "$(cat "$TMP/events-3.sse")" '"type": "remove", "name": "evt-2"'
@@ -1631,7 +1632,7 @@ START_TOOL="$TOOL"
 gh_base=$SERVER_BASE
 check test -n "$SERVER_PID"
 check test "$(sed -n 's/^events_gh=//p' "$TMP/eventsgh.out")" = 1
-curl -sS --max-time 5 -o "$TMP/events-4.sse" \
+curl -sS -N --max-time 5 -o "$TMP/events-4.sse" \
     -H "Authorization: Bearer $TOKEN" "$gh_base/api/events" &
 events_curl=$!
 sleep 1.5
@@ -1642,8 +1643,7 @@ sleep 1.5
     printf '{"type": "patch", "name": "test-999", "phase": 3, "field": "pr", "value": "https://example.test/pr/1000"}\n'
 } >"$TMP/events.stream"
 sleep 1.5
-kill "$events_curl" 2>/dev/null || true
-wait "$events_curl" 2>/dev/null || true
+wait "$events_curl" || true
 check contains "$(cat "$TMP/events-4.sse")" \
     '"field": "pr", "value": "https://example.test/pr/1000"'
 check stop_server "$SERVER_PID" "$gh_base"
@@ -1659,7 +1659,7 @@ start_server eventsro --read-only --events-gh 0 || true
 START_TOOL="$TOOL"
 roevents_base=$SERVER_BASE
 check test -n "$SERVER_PID"
-code=$(curl -sS --max-time 3 -o "$TMP/events-ro.sse" -w '%{http_code}' \
+code=$(curl -sS -N --max-time 3 -o "$TMP/events-ro.sse" -w '%{http_code}' \
     -H "Authorization: Bearer $TOKEN" "$roevents_base/api/events" || true)
 check test "$code" = 200
 check contains "$(cat "$TMP/events-ro.sse")" '"type": "row", "name": "test-999"'
