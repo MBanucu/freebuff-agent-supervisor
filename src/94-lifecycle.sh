@@ -484,7 +484,7 @@ send() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "send: NAME is required"
+    [ -n "$name" ] || require_name send
     valid_name "$name" || die "send: invalid name"
     if [ "$from_stdin" = 1 ] && [ -n "$file" ]; then
         die "send: give --file or --stdin, not both"
@@ -843,7 +843,7 @@ reuse() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "reuse: NAME is required"
+    [ -n "$name" ] || require_name reuse
     valid_name "$name" || die "reuse: invalid name"
     case "$issue" in
         ''|*[!0-9]*) [ -z "$issue" ] || die "reuse: --issue must be a number" ;;
@@ -1152,7 +1152,7 @@ stop() {
         stop_pr_merged
         return 0
     fi
-    [ -n "$name" ] || die "stop: NAME is required"
+    [ -n "$name" ] || require_name stop
     valid_name "$name" || die "stop: invalid name"
     is_num "$wait" || die "stop: --wait must be a number"
     tmux=$(tmux_bin) || die "stop: tmux not found"

@@ -250,7 +250,7 @@ finish() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "finish: NAME is required"
+    [ -n "$name" ] || require_name finish
     valid_name "$name" || die "finish: invalid name"
     if [ -n "$issue" ]; then
         is_num "$issue" || die "finish: --issue must be a number"
@@ -816,7 +816,7 @@ rebase() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "rebase: NAME is required"
+    [ -n "$name" ] || require_name rebase
     valid_name "$name" || die "rebase: invalid name"
 
     rebase_reset
@@ -1160,7 +1160,7 @@ land() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "land: NAME is required"
+    [ -n "$name" ] || require_name land
     valid_name "$name" || die "land: invalid name"
     is_num "$wait_s" || die "land: --wait must be a number"
     is_num "$retries" || die "land: --retries must be a number"

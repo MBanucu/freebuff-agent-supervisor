@@ -581,7 +581,7 @@ replay() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "replay: NAME is required"
+    [ -n "$name" ] || require_name replay
     valid_name "$name" || die "replay: invalid name"
     [ "$at_set" = 0 ] || [ -n "$at" ] || die "replay: --at needs an event"
     [ "$from_set" = 0 ] || [ -n "$from" ] || die "replay: --from needs a number"

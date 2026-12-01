@@ -171,7 +171,7 @@ status() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || die "status: NAME is required"
+    [ -n "$name" ] || require_name status
     valid_name "$name" || die "status: invalid name"
     case "$lines" in
         ''|*[!0-9]*) die "status: --lines must be a number" ;;

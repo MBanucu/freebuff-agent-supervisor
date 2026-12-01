@@ -60,7 +60,7 @@ resume() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "resume: NAME is required"
+    [ -n "$name" ] || require_name resume
     valid_name "$name" || die "resume: invalid name"
     is_num "$ready_timeout" || die "resume: --ready-timeout must be a number of seconds"
     [ "$ready_timeout" -ge 1 ] || die "resume: --ready-timeout must be at least 1 second"

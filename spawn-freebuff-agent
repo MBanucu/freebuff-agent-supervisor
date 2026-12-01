@@ -22,7 +22,7 @@
 #
 # map:begin
 #   argv and usage [src/10-argv.sh]
-#     die, note, is_num, is_duration, valid_name, source_arg
+#     die, require_name, note, is_num, is_duration, valid_name, source_arg
 #   completion [src/11-completion.sh]
 #     completion_table, completion_self, completion_table_var, completion_bash
 #     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec
@@ -590,6 +590,13 @@ PREFLIGHT_TIMEOUT=5
 die() {
     printf 'spawn-freebuff-agent: %s\n' "$*" >&2
     exit 1
+}
+
+require_name() {
+    # require_name COMMAND -> the NAME a by-name read needs, refusing with the
+    # one command that prints the names. A caller who lost the name wants the
+    # list, not the manual, and the message should say where it is (#454).
+    die "$1: NAME is required (try: spawn-freebuff-agent sessions)"
 }
 
 note() {
@@ -2089,6 +2096,9 @@ help_block() {
   spawn-freebuff-agent start --issue N [options]
       Create .worktrees/<name> on a new branch, write .task.md, and launch
       Freebuff in tmux session fb-<name> at 180x55.
+
+      The issue may be given positionally: `start 42` and `start issue-42` are
+      `start --issue 42`.
 HELP
             printf '\n'
             help_flags 'start'
@@ -9343,7 +9353,7 @@ start() {
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt held=''
     local adopt=0
-    local launch_gap=''
+    local launch_gap='' arg_issue=''
     local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     local claims_want='' claims_rc=0 claim_path
@@ -9412,7 +9422,19 @@ start() {
                 shift 2
                 ;;
             -h|--help) usage_for start; exit 0 ;;
-            *) die "start: unsupported argument: $1" ;;
+            -*) die "start: unsupported argument: $1" ;;
+            *)
+                # The issue is also the positional (#454): `start 42` and
+                # `start issue-42` are the same as `--issue 42`, because the
+                # name the caller has in hand is the one `sessions` printed.
+                arg_issue=${1#issue-}
+                is_num "$arg_issue" ||
+                    die "start: expected an issue number, not: $1"
+                [ -z "$issue" ] || [ "$issue" = "$arg_issue" ] ||
+                    die "start: --issue $issue conflicts with the positional $1"
+                issue=$arg_issue
+                shift
+                ;;
         esac
     done
 
@@ -10529,7 +10551,7 @@ resume() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "resume: NAME is required"
+    [ -n "$name" ] || require_name resume
     valid_name "$name" || die "resume: invalid name"
     is_num "$ready_timeout" || die "resume: --ready-timeout must be a number of seconds"
     [ "$ready_timeout" -ge 1 ] || die "resume: --ready-timeout must be at least 1 second"
@@ -10929,7 +10951,7 @@ status() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || die "status: NAME is required"
+    [ -n "$name" ] || require_name status
     valid_name "$name" || die "status: invalid name"
     case "$lines" in
         ''|*[!0-9]*) die "status: --lines must be a number" ;;
@@ -14132,7 +14154,7 @@ export_chat() {
     if [ -n "$name" ]; then
         valid_name "$name" || die 'export: invalid name'
     elif [ "$doctor" != 1 ]; then
-        die 'export: NAME is required'
+        require_name export
     fi
     is_num "$tool_lines" || die 'export: --tool-output-lines must be a number'
     if [ -n "$lines" ] && { ! is_num "$lines" || [ "$lines" -le 0 ]; }; then
@@ -14907,7 +14929,7 @@ watch() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || die "watch: NAME is required"
+    [ -n "$name" ] || require_name watch
     valid_name "$name" || die "watch: invalid name"
     is_num "$idle" || die "watch: --idle-seconds must be a number"
     is_num "$poll" || die "watch: --poll must be a number"
@@ -15188,7 +15210,7 @@ autostop() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || die "autostop: NAME is required"
+    [ -n "$name" ] || require_name autostop
     valid_name "$name" || die "autostop: invalid name"
     is_num "$idle" || die "autostop: --idle-seconds must be a number"
     is_num "$poll" || die "autostop: --poll must be a number"
@@ -15262,7 +15284,7 @@ notify() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "notify: NAME is required"
+    [ -n "$name" ] || require_name notify
     valid_name "$name" || die "notify: invalid name"
     [ -d "$ROOT/.worktrees/$name" ] ||
         die "notify: no worktree at $ROOT/.worktrees/$name"
@@ -16737,7 +16759,7 @@ attach() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "attach: NAME is required"
+    [ -n "$name" ] || require_name attach
     valid_name "$name" || die "attach: invalid name"
     is_num "$timeout" || die "attach: --timeout must be a number"
     if [ "$detach" = 0 ] && [ "$timeout" -gt 0 ]; then
@@ -16842,7 +16864,7 @@ tail_session() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "tail: NAME is required"
+    [ -n "$name" ] || require_name tail
     valid_name "$name" || die "tail: invalid name"
     is_num "$lines" || die "tail: --lines must be a number"
     [ "$lines" -ge 1 ] || die "tail: --lines must be at least 1"
@@ -17687,7 +17709,7 @@ send() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "send: NAME is required"
+    [ -n "$name" ] || require_name send
     valid_name "$name" || die "send: invalid name"
     if [ "$from_stdin" = 1 ] && [ -n "$file" ]; then
         die "send: give --file or --stdin, not both"
@@ -18046,7 +18068,7 @@ reuse() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "reuse: NAME is required"
+    [ -n "$name" ] || require_name reuse
     valid_name "$name" || die "reuse: invalid name"
     case "$issue" in
         ''|*[!0-9]*) [ -z "$issue" ] || die "reuse: --issue must be a number" ;;
@@ -18355,7 +18377,7 @@ stop() {
         stop_pr_merged
         return 0
     fi
-    [ -n "$name" ] || die "stop: NAME is required"
+    [ -n "$name" ] || require_name stop
     valid_name "$name" || die "stop: invalid name"
     is_num "$wait" || die "stop: --wait must be a number"
     tmux=$(tmux_bin) || die "stop: tmux not found"
@@ -19006,7 +19028,7 @@ replay() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "replay: NAME is required"
+    [ -n "$name" ] || require_name replay
     valid_name "$name" || die "replay: invalid name"
     [ "$at_set" = 0 ] || [ -n "$at" ] || die "replay: --at needs an event"
     [ "$from_set" = 0 ] || [ -n "$from" ] || die "replay: --from needs a number"
@@ -19352,7 +19374,7 @@ finish() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "finish: NAME is required"
+    [ -n "$name" ] || require_name finish
     valid_name "$name" || die "finish: invalid name"
     if [ -n "$issue" ]; then
         is_num "$issue" || die "finish: --issue must be a number"
@@ -19918,7 +19940,7 @@ rebase() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "rebase: NAME is required"
+    [ -n "$name" ] || require_name rebase
     valid_name "$name" || die "rebase: invalid name"
 
     rebase_reset
@@ -20262,7 +20284,7 @@ land() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "land: NAME is required"
+    [ -n "$name" ] || require_name land
     valid_name "$name" || die "land: invalid name"
     is_num "$wait_s" || die "land: --wait must be a number"
     is_num "$retries" || die "land: --retries must be a number"

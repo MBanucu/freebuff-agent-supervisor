@@ -332,7 +332,7 @@ watch() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || die "watch: NAME is required"
+    [ -n "$name" ] || require_name watch
     valid_name "$name" || die "watch: invalid name"
     is_num "$idle" || die "watch: --idle-seconds must be a number"
     is_num "$poll" || die "watch: --poll must be a number"
@@ -613,7 +613,7 @@ autostop() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || die "autostop: NAME is required"
+    [ -n "$name" ] || require_name autostop
     valid_name "$name" || die "autostop: invalid name"
     is_num "$idle" || die "autostop: --idle-seconds must be a number"
     is_num "$poll" || die "autostop: --poll must be a number"
@@ -687,7 +687,7 @@ notify() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "notify: NAME is required"
+    [ -n "$name" ] || require_name notify
     valid_name "$name" || die "notify: invalid name"
     [ -d "$ROOT/.worktrees/$name" ] ||
         die "notify: no worktree at $ROOT/.worktrees/$name"
