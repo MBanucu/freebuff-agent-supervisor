@@ -180,6 +180,9 @@ refusal_record() {
     printf '%s\n' "$sentence" >"$wt/$REFUSAL_FILE"
     printf 'refused at=%s sentence=%s\n' \
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$sentence" >>"$wt/.supervisor.log"
+    # A refusal that names a strike is the account's and outlives this
+    # worktree, so the next launch reads it and stops (#388).
+    strike_record "$wt" "$sentence" || true
 }
 
 clear_refusal() {
@@ -187,6 +190,94 @@ clear_refusal() {
     local wt="$1"
     [ -d "$wt" ] || return 0
     rm -f "$wt/$REFUSAL_FILE"
+}
+
+strike_count_in() {
+    # strike_count_in TEXT -> the N of the vendor's `counts as strike N today`,
+    # empty for a refusal that names no strike. Only the number after the word
+    # counts: `Strikes reset at midnight` is the sentence's next line and names
+    # no strike of its own.
+    printf '%s\n' "${1-}" | grep -oiE 'strike[s]? [0-9]+' |
+        grep -oE '[0-9]+' | head -n 1 || true
+}
+
+strike_read() {
+    # strike_read -> 0 while the account's strike is in force, with
+    # STRIKE_COUNT, STRIKE_RESET and STRIKE_AT set, 1 otherwise. The window is
+    # the account's day, not the worktree: the vendor says strikes reset when
+    # the daily hours refill, so the account's own reset is the boundary when
+    # it was known at the refusal, and the UTC day the refusal named is the
+    # boundary when it was not. A record whose window has passed is ignored
+    # rather than deleted: a read never writes (#232).
+    local file="$ROOT/$STRIKE_FILE" count day reset epoch at now
+    STRIKE_COUNT=''
+    STRIKE_RESET=''
+    STRIKE_AT=''
+    [ -f "$file" ] || return 1
+    count=$(result_key "$file" count)
+    day=$(result_key "$file" day)
+    reset=$(result_key "$file" reset)
+    epoch=$(result_key "$file" reset_epoch)
+    at=$(result_key "$file" at)
+    is_num "$count" || return 1
+    [ "$count" -gt 0 ] || return 1
+    now=$(date +%s 2>/dev/null || printf '0')
+    if is_num "$epoch"; then
+        [ "$epoch" -gt "$now" ] || return 1
+    else
+        [ "$day" = "$(date -u '+%Y-%m-%d')" ] || return 1
+    fi
+    STRIKE_COUNT=$count
+    STRIKE_RESET=$reset
+    STRIKE_AT=$at
+    return 0
+}
+
+strike_record() {
+    # strike_record WORKTREE SENTENCE -> record the refusal as the account's
+    # strike in the root ledger, 1 when the sentence names no strike. The
+    # vendor counts the day's strikes itself (`strike 1 today`, then `strike 2`),
+    # so the highest count seen today wins and an older, lower one never
+    # rewrites it. The worktree's log keeps one line of evidence, and the
+    # sentence is kept in the ledger because the pane it came from scrolls
+    # away while the account stays penalised (#388).
+    local wt=${1-} sentence=${2-} count day now at reset epoch file prev_count prev_day
+    count=$(strike_count_in "$sentence")
+    [ -n "$count" ] || return 1
+    file="$ROOT/$STRIKE_FILE"
+    day=$(date -u '+%Y-%m-%d')
+    now=$(date +%s 2>/dev/null || printf '0')
+    at=$(hour_iso "$now" || true)
+    # The account's reset is the window the vendor named; a figure that has
+    # already passed, or one that does not parse, leaves the UTC day in charge.
+    reset=${ACCOUNT_RESET:-}
+    epoch=''
+    if [ -n "$reset" ]; then
+        epoch=$(hour_epoch "$reset" || true)
+        if ! is_num "$epoch" || [ "$epoch" -le "$now" ]; then
+            epoch=''
+            reset=''
+        fi
+    fi
+    prev_day=$(result_key "$file" day)
+    prev_count=$(result_key "$file" count)
+    if [ "$prev_day" = "$day" ] && is_num "$prev_count" &&
+        [ "$prev_count" -ge "$count" ]; then
+        return 0
+    fi
+    {
+        printf 'count=%s\n' "$count"
+        printf 'day=%s\n' "$day"
+        printf 'at=%s\n' "${at:--}"
+        printf 'reset=%s\n' "${reset:--}"
+        printf 'reset_epoch=%s\n' "${epoch:--}"
+        printf 'sentence=%s\n' "$sentence"
+    } >"$file" 2>/dev/null || return 0
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+        printf 'strike=%s day=%s reset=%s at=%s\n' \
+            "$count" "$day" "${reset:--}" "${at:--}" >>"$wt/.supervisor.log"
+    fi
+    return 0
 }
 
 refusal_is_hours() {

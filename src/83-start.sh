@@ -3,7 +3,7 @@
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0 no_local_suite=0
+    local wake_lock=0 no_local_suite=0 force=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -36,6 +36,7 @@ start() {
             --no-gh) no_gh=1; shift ;;
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
+            --force) force=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
@@ -190,6 +191,15 @@ start() {
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
+    fi
+
+    # A strike is the account's and the vendor says strikes reset with the
+    # daily hours, so one refusal is a warning about the whole day: the next
+    # launch is refused here, before a worktree is spent and before any key is
+    # typed, instead of being fed into the same detector (#388). The ledger is
+    # the day's, not this worktree's, and --force is the only way past it.
+    if [ "$force" = 0 ] && strike_read; then
+        die "start: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last launch as scripted or automated use, so nothing was created and no hour was spent; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to launch anyway."
     fi
 
     # A warm hold without a bound is allowed, but it is the case the budget

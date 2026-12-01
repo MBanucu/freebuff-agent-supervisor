@@ -45,8 +45,9 @@
 #   state files and refusals [src/50-refusal.sh]
 #     result_key, result_state, result_checks, result_check, state_is_terminal
 #     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
-#     clear_refusal, refusal_is_hours, hours_quota, hours_panel, hours_footer
-#     hours_source, hours_age_label, account_credentials_file, account_token
+#     clear_refusal, strike_count_in, strike_read, strike_record
+#     refusal_is_hours, hours_quota, hours_panel, hours_footer, hours_source
+#     hours_age_label, account_credentials_file, account_token
 #     account_hours_div, account_price_slug, account_slug_same, account_price
 #     account_read, hours_over_budget, hours_remaining, account_model_values
 #     account_pool_body, account_price_hours, account_daily_json
@@ -307,6 +308,10 @@ REFUSAL_FILE='.refusal'
 # outlives the session that showed it (#108):
 #   ts=<epoch> hours=N/M source=panel|footer session=fb-X
 # A reading from the ledger is always shown with its age, never as current.
+# The vendor's strike is the account's, not the worktree's: the refusal names
+# `strike N today` and says strikes reset with the daily hours, so one file in
+# the root records it and the next launch is refused from it (#388).
+STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
 # The account's answer is an hours observation too, and this ledger is "every
 # observation, one line each", so it is recorded here as well — throttled,
@@ -324,6 +329,9 @@ HOURS_WINDOW=40
 # (0 for a live read, the ledger age otherwise) and whether it was read from
 # the pane this run. FRESH=0 means the value came from the ledger.
 HOURS_VALUE=''
+STRIKE_COUNT=''
+STRIKE_RESET=''
+STRIKE_AT=''
 HOURS_AGE=''
 HOURS_SOURCE=''
 HOURS_FRESH=0
@@ -592,6 +600,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          switches per session, then queue=exhausted with the
                          model, position and waited seconds, and no more
                          keys. The session and the parked brief are kept.
+      --force            launch even though a vendor strike is recorded for
+                         today. A strike is the account's: the refusal names
+                         `strike N today`, strikes reset with the daily hours,
+                         and start refuses the next launch while it stands, so
+                         a batch is not fed into the same detector (#388).
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
@@ -1740,6 +1753,7 @@ flag|start|--ready-poll:num
 flag|start|--trust-agents
 flag|start|--submit-timeout:num
 flag|start|--queue-wait:num
+flag|start|--force
 flag|start|--max-sessions:num
 flag|start|--wait-slot
 flag|start|--keep-warm
@@ -2918,6 +2932,7 @@ ensure_excludes() {
         "$RESULT_FILE.*" '.supervisor.log' "$CLIENT_ERR_FILE" \
         "$REFUSAL_FILE" "$GH_STATE_FILE" \
         "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
+        "$STRIKE_FILE" \
         "$STATE_LEDGER" "$MODEL_MEMORY" "$STATE_TRANSITIONS" \
         "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
         "$RECORD_WRITER_PID" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE" "$SLOT_RECORD"; do
@@ -3295,6 +3310,9 @@ refusal_record() {
     printf '%s\n' "$sentence" >"$wt/$REFUSAL_FILE"
     printf 'refused at=%s sentence=%s\n' \
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$sentence" >>"$wt/.supervisor.log"
+    # A refusal that names a strike is the account's and outlives this
+    # worktree, so the next launch reads it and stops (#388).
+    strike_record "$wt" "$sentence" || true
 }
 
 clear_refusal() {
@@ -3302,6 +3320,94 @@ clear_refusal() {
     local wt="$1"
     [ -d "$wt" ] || return 0
     rm -f "$wt/$REFUSAL_FILE"
+}
+
+strike_count_in() {
+    # strike_count_in TEXT -> the N of the vendor's `counts as strike N today`,
+    # empty for a refusal that names no strike. Only the number after the word
+    # counts: `Strikes reset at midnight` is the sentence's next line and names
+    # no strike of its own.
+    printf '%s\n' "${1-}" | grep -oiE 'strike[s]? [0-9]+' |
+        grep -oE '[0-9]+' | head -n 1 || true
+}
+
+strike_read() {
+    # strike_read -> 0 while the account's strike is in force, with
+    # STRIKE_COUNT, STRIKE_RESET and STRIKE_AT set, 1 otherwise. The window is
+    # the account's day, not the worktree: the vendor says strikes reset when
+    # the daily hours refill, so the account's own reset is the boundary when
+    # it was known at the refusal, and the UTC day the refusal named is the
+    # boundary when it was not. A record whose window has passed is ignored
+    # rather than deleted: a read never writes (#232).
+    local file="$ROOT/$STRIKE_FILE" count day reset epoch at now
+    STRIKE_COUNT=''
+    STRIKE_RESET=''
+    STRIKE_AT=''
+    [ -f "$file" ] || return 1
+    count=$(result_key "$file" count)
+    day=$(result_key "$file" day)
+    reset=$(result_key "$file" reset)
+    epoch=$(result_key "$file" reset_epoch)
+    at=$(result_key "$file" at)
+    is_num "$count" || return 1
+    [ "$count" -gt 0 ] || return 1
+    now=$(date +%s 2>/dev/null || printf '0')
+    if is_num "$epoch"; then
+        [ "$epoch" -gt "$now" ] || return 1
+    else
+        [ "$day" = "$(date -u '+%Y-%m-%d')" ] || return 1
+    fi
+    STRIKE_COUNT=$count
+    STRIKE_RESET=$reset
+    STRIKE_AT=$at
+    return 0
+}
+
+strike_record() {
+    # strike_record WORKTREE SENTENCE -> record the refusal as the account's
+    # strike in the root ledger, 1 when the sentence names no strike. The
+    # vendor counts the day's strikes itself (`strike 1 today`, then `strike 2`),
+    # so the highest count seen today wins and an older, lower one never
+    # rewrites it. The worktree's log keeps one line of evidence, and the
+    # sentence is kept in the ledger because the pane it came from scrolls
+    # away while the account stays penalised (#388).
+    local wt=${1-} sentence=${2-} count day now at reset epoch file prev_count prev_day
+    count=$(strike_count_in "$sentence")
+    [ -n "$count" ] || return 1
+    file="$ROOT/$STRIKE_FILE"
+    day=$(date -u '+%Y-%m-%d')
+    now=$(date +%s 2>/dev/null || printf '0')
+    at=$(hour_iso "$now" || true)
+    # The account's reset is the window the vendor named; a figure that has
+    # already passed, or one that does not parse, leaves the UTC day in charge.
+    reset=${ACCOUNT_RESET:-}
+    epoch=''
+    if [ -n "$reset" ]; then
+        epoch=$(hour_epoch "$reset" || true)
+        if ! is_num "$epoch" || [ "$epoch" -le "$now" ]; then
+            epoch=''
+            reset=''
+        fi
+    fi
+    prev_day=$(result_key "$file" day)
+    prev_count=$(result_key "$file" count)
+    if [ "$prev_day" = "$day" ] && is_num "$prev_count" &&
+        [ "$prev_count" -ge "$count" ]; then
+        return 0
+    fi
+    {
+        printf 'count=%s\n' "$count"
+        printf 'day=%s\n' "$day"
+        printf 'at=%s\n' "${at:--}"
+        printf 'reset=%s\n' "${reset:--}"
+        printf 'reset_epoch=%s\n' "${epoch:--}"
+        printf 'sentence=%s\n' "$sentence"
+    } >"$file" 2>/dev/null || return 0
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+        printf 'strike=%s day=%s reset=%s at=%s\n' \
+            "$count" "$day" "${reset:--}" "${at:--}" >>"$wt/.supervisor.log"
+    fi
+    return 0
 }
 
 refusal_is_hours() {
@@ -7833,7 +7939,7 @@ claims() {
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
     local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
-    local wake_lock=0 no_local_suite=0
+    local wake_lock=0 no_local_suite=0 force=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
@@ -7866,6 +7972,7 @@ start() {
             --no-gh) no_gh=1; shift ;;
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
+            --force) force=1; shift ;;
             --wake-lock) wake_lock=1; shift ;;
             --record) record_want=auto; shift ;;
             --record=*) record_want=${1#--record=}; shift ;;
@@ -8020,6 +8127,15 @@ start() {
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
+    fi
+
+    # A strike is the account's and the vendor says strikes reset with the
+    # daily hours, so one refusal is a warning about the whole day: the next
+    # launch is refused here, before a worktree is spent and before any key is
+    # typed, instead of being fed into the same detector (#388). The ledger is
+    # the day's, not this worktree's, and --force is the only way past it.
+    if [ "$force" = 0 ] && strike_read; then
+        die "start: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last launch as scripted or automated use, so nothing was created and no hour was spent; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to launch anyway."
     fi
 
     # A warm hold without a bound is allowed, but it is the case the budget
@@ -9579,6 +9695,11 @@ status() {
     fi
     if [ "$json" = 0 ]; then
         printf '%s\n' "$hours"
+        # The strike is the day's risk and the launch path already refuses on
+        # it, so it is named where the hours reading is read (#388).
+        if strike_read; then
+            printf 'strike=%s reset=%s\n' "$STRIKE_COUNT" "${STRIKE_RESET:--}"
+        fi
         case "$HOUR_STATE" in
             active)
                 printf 'hour=active ends_at=%s remaining=%ss source=%s\n' \
@@ -11355,6 +11476,12 @@ hours() {
     if [ -n "$name" ]; then
         valid_name "$name" || die "hours: invalid name"
         session="fb-$name"
+    fi
+
+    # A strike is not a reading of the budget, but it is what the next launch
+    # will be refused on, so it is printed beside the figure (#388).
+    if [ "$json" = 0 ] && strike_read; then
+        note "strike=$STRIKE_COUNT reset=${STRIKE_RESET:--}"
     fi
 
     if [ "$want" = account ]; then

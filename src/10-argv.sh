@@ -140,6 +140,10 @@ REFUSAL_FILE='.refusal'
 # outlives the session that showed it (#108):
 #   ts=<epoch> hours=N/M source=panel|footer session=fb-X
 # A reading from the ledger is always shown with its age, never as current.
+# The vendor's strike is the account's, not the worktree's: the refusal names
+# `strike N today` and says strikes reset with the daily hours, so one file in
+# the root records it and the next launch is refused from it (#388).
+STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
 # The account's answer is an hours observation too, and this ledger is "every
 # observation, one line each", so it is recorded here as well — throttled,
@@ -157,6 +161,9 @@ HOURS_WINDOW=40
 # (0 for a live read, the ledger age otherwise) and whether it was read from
 # the pane this run. FRESH=0 means the value came from the ledger.
 HOURS_VALUE=''
+STRIKE_COUNT=''
+STRIKE_RESET=''
+STRIKE_AT=''
 HOURS_AGE=''
 HOURS_SOURCE=''
 HOURS_FRESH=0
@@ -425,6 +432,11 @@ Spawn parallel Freebuff agents in isolated git worktrees.
                          switches per session, then queue=exhausted with the
                          model, position and waited seconds, and no more
                          keys. The session and the parked brief are kept.
+      --force            launch even though a vendor strike is recorded for
+                         today. A strike is the account's: the refusal names
+                         `strike N today`, strikes reset with the daily hours,
+                         and start refuses the next launch while it stands, so
+                         a batch is not fed into the same detector (#388).
       --max-sessions N   refuse to start while N fb-* sessions are live
       --wait-slot [N]    wait up to N seconds (default: 300) for a free slot
                          instead of failing; requires --max-sessions
