@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `start --restart-tmux` and `resume --restart-tmux` replace a tmux server
+  that outlived a dropped mount before launching into it (#396). It is opt-in
+  because the server is shared: restarting it ends every `fb-*` session on it,
+  not only the ones whose mount is gone.
+
 - `export NAME --scrollback [--lines N] [--strip]` reads the pane tmux still
   holds when neither the store nor a recording exists (#37): one
   `capture-pane` of the live session, stripped through the same redraw
@@ -301,6 +306,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--help` say the same (#287).
 
 ### Fixed
+
+- A stale tmux server is named instead of `reason=no-session` (#396): a server
+  that outlived a filesystem drop is alive and still lists its sessions, and
+  every shell it starts dies in `getcwd` before the client runs, so the launch
+  pointed at the vendor and kept an empty `.supervisor-client.err`. `start`
+  and `resume` probe the server before launching and refuse with
+  `reason=stale-tmux` and `tmux kill-server` named, so the one failure a user
+  can fix with a single command no longer looks like one they cannot; a launch
+  whose session vanishes mid-flight names the same reason.
 
 - The HOURS cell and `status` name the source of a ledger reading (#393):
   `hours=0/21 age=1d source=footer` instead of a bare `0/21 age=1d`, so one

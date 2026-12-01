@@ -33,9 +33,10 @@ resume() {
     local name="" prompt_text="" no_check=0 new_hour=0 assume_hour=0
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
-    local no_local_suite=0 force=0
+    local no_local_suite=0 force=0 restart_tmux=0
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
+    local reason='' hint='' probe_rc=0
     local generation hour_state jitter_max jitter
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -49,6 +50,7 @@ resume() {
             --no-check) no_check=1; shift ;;
             --no-local-suite) no_local_suite=1; shift ;;
             --force) force=1; shift ;;
+            --restart-tmux) restart_tmux=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "resume: unsupported argument: $1" ;;
             *)
@@ -84,6 +86,13 @@ resume() {
     if [ -z "$(git -C "$wt" status --short 2>/dev/null || true)" ] &&
         ! worktree_has_own_commits "$wt"; then
         die "resume: nothing to resume in $wt: no commit of its own on $branch and a clean tree (the branch is still at its base)"
+    fi
+    # A server that outlived a dropped mount is alive, so the running check
+    # above cannot see it, and every relaunch in it dies in getcwd before the
+    # client runs (#396). Name it before the tree is touched; --restart-tmux
+    # replaces it, and without the flag nothing is archived or sent.
+    if [ -n "$tmux" ] && ! tmux_server_guard "$tmux" "$wt" "$restart_tmux"; then
+        die "resume: the tmux server cannot start a shell in $wt (reason=stale-tmux): it predates a dropped mount and still holds a dead handle on it, so every relaunch in it dies before the client runs. Restart it with tmux kill-server (it ends every fb-* session of that server) and retry, or pass --restart-tmux to have this resume do it. Nothing was written to the worktree and no key was typed."
     fi
 
     # A relaunch is a new admission, so it is guarded like reuse: an expired
@@ -184,11 +193,24 @@ resume() {
         printf '%s\n' "$pane"
         ready_pane_dump "$wt" "$pane"
         "$tmux" kill-session -t "$session" 2>/dev/null || true
-        ready_note "$wt" "ready=no reason=${READY_REASON:-unknown} elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none}"
+        reason=${READY_REASON:-unknown}
+        hint=''
+        # A session that vanishes before raw input on a server that cannot
+        # start a shell in the worktree is the stale-tmux case, not a vendor
+        # exit (#396). The probe names it even when the client wrote nothing.
+        if [ "$reason" = no-session ]; then
+            probe_rc=0
+            tmux_server_probe "$tmux" "$wt" || probe_rc=$?
+            if [ "$probe_rc" = 1 ]; then
+                reason=stale-tmux
+                hint=" The tmux server predates a dropped mount and cannot start a shell in $wt: restart it with tmux kill-server (it ends every fb-* session of that server) and rerun, or pass --restart-tmux."
+            fi
+        fi
+        ready_note "$wt" "ready=no reason=$reason elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session tty=${READY_TTY:-none} stty_out=${READY_STTY_OUT:-none}"
         note "session=$session"
-        note "ready=no reason=${READY_REASON:-unknown}"
+        note "ready=no reason=$reason"
         note 'sent=no'
-        die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=${READY_REASON:-unknown}, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed."
+        die "resume: the TUI did not become ready in $session after ${READY_ELAPSED}s (reason=$reason, --ready-timeout $ready_timeout, --ready-poll $ready_poll); stopped it, worktree kept ($wt). Nothing was typed.${hint}"
     fi
 
     jitter_max=$(brief_jitter_max "$max_sessions")

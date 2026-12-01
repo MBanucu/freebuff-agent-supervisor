@@ -36,7 +36,8 @@
 #     _spawn_freebuff_agent, completion_fish, completion
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
-#     exclude_path, ensure_excludes
+#     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe
+#     tmux_server_guard
 #   the preflight [src/30-preflight.sh]
 #     preflight_termux, preflight_pkg, preflight_hint, preflight_run
 #     preflight_die, preflight

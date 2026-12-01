@@ -251,6 +251,21 @@ case "${1:-}" in
         rm -f "$d/attached_client"
         ;;
     capture-pane)
+        # A probe session (#396): the launch's staleness check reads the cwd
+        # its new-session recorded, so the answer is that session's own shell
+        # output and never the pane fixture.
+        prev=''
+        probe_tgt=''
+        for arg in "${@:2}"; do
+            [ "$prev" = -t ] && probe_tgt=$arg
+            prev=$arg
+        done
+        case "${probe_tgt:-}" in
+            probe-fb-*)
+                cat "$d/probe_pane" 2>/dev/null || true
+                exit 0
+                ;;
+        esac
         # The tails captures ask for, in order, so a test can prove the
         # view's own bound reached tmux: `-S -55` by default, `-S -300` at the
         # top of the ?lines= range (#251). Appended rather than overwritten
@@ -492,6 +507,14 @@ case "${1:-}" in
         exit 124
         ;;
     kill-session)
+        # A probe session (#396) is not a run: its kill is recorded apart, so
+        # the killed ledger still means "a session this tool stopped".
+        case "${3:-}" in
+            probe-fb-*)
+                printf '%s\n' "${3:-}" >>"$d/probe_ended"
+                exit 0
+                ;;
+        esac
         printf '%s\n' "${3:-}" >>"$d/killed"
         if [ -f "$d/session" ]; then
             grep -vxF -- "${3:-}" "$d/session" >"$d/session.tmp" 2>/dev/null || true
@@ -499,6 +522,31 @@ case "${1:-}" in
         fi
         ;;
     new-session)
+        # A probe session (#396) is the launch's staleness check, not a launch:
+        # the server is asked to start one shell in the worktree and print its
+        # own cwd. $d/probe_stale makes it answer the dropped-mount sentence
+        # instead, which is what a server that outlived the mount prints.
+        prev=''
+        probe_name=''
+        probe_cwd=''
+        for arg in "$@"; do
+            case "$prev" in
+                -s) probe_name=$arg ;;
+                -c) probe_cwd=$arg ;;
+            esac
+            prev=$arg
+        done
+        case "$probe_name" in
+            probe-fb-*)
+                printf '%s\n' "$probe_name" >>"$d/probe_session"
+                if [ -f "$d/probe_stale" ]; then
+                    printf '%s\n' 'shell-init: error retrieving current directory: getcwd: cannot access parent directories: Transport endpoint is not connected' >"$d/probe_pane"
+                else
+                    printf '%s\n' "$probe_cwd" >"$d/probe_pane"
+                fi
+                exit 0
+                ;;
+        esac
         # The command line is the last argument; keep it so a test can prove
         # which flags start actually passed to Freebuff.
         printf '%s\n' "${!#}" >>"$d/launch"
@@ -517,6 +565,13 @@ case "${1:-}" in
                 prev=$arg
             done
         fi
+        ;;
+    kill-server)
+        # The stale-server restart (#396): the fake records it and drops the
+        # sessions, so a check proves the launch replaced the server instead of
+        # inferring that from the outcome.
+        printf 'kill-server\n' >>"$d/killed_server"
+        : >"$d/session"
         ;;
     show-options)
         # The pane history-limit `export --scrollback` reads (#37). tmux
