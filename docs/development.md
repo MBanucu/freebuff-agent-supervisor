@@ -97,6 +97,7 @@ shebang, the map and the constants and has no banner of its own).
 | `85-status.sh` | status |
 | `86-list.sh` | list |
 | `87-sessions.sh` | sessions |
+| `87-sessions-output.sh` | sessions output |
 | `88-hours.sh` | hours |
 | `89-models.sh` | models |
 | `90-export.sh` | export |

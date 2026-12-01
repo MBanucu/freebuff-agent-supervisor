@@ -48,6 +48,7 @@ PARTS=(
     85-status.sh
     86-list.sh
     87-sessions.sh
+    87-sessions-output.sh
     88-hours.sh
     89-models.sh
     90-export.sh
