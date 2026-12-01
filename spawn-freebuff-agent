@@ -1737,6 +1737,7 @@ flag|start|--ready-poll:num
 flag|start|--trust-agents
 flag|start|--submit-timeout:num
 flag|start|--queue-wait:num
+flag|start|--force
 flag|start|--max-sessions:num
 flag|start|--wait-slot
 flag|start|--keep-warm
