@@ -396,6 +396,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   startup) because `/` patches itself, and the gc report redirects to
   `/full?gc=<key>`.
 
+- `/` paints from the server's own index of the worktrees (#458):
+  `gui/server.py` reads the file-only half of a row itself — one `readdir` per
+  worktree, one open per input that exists and the shared hours ledger once —
+  behind a `(mtime, size)` cache, so a cold first paint is one 1.5 s read
+  instead of the 9.9 s `sessions --json-lines --phases 1` subprocess the
+  dashboard index decision measured at 222 worktrees (#445). The ten keys and
+  their precedence stay the CLI's, as
+  [`machine-readable-output.md`](docs/machine-readable-output.md) writes them
+  down, so the page and `sessions` cannot disagree: `gui-test.sh` compares
+  the index's row with the CLI's field by field, a second read opens nothing,
+  and one changed input re-reads one row rather than the table. `/full` and
+  `/api/live` still shell out to the CLI, and the git fallback for a `commit`
+  no `.agent-result` names stays on `/full`.
+
 - The `--help` index is grouped by the task a reader has — `launch`,
   `observe`, `review`, `data`, `setup` — with every dispatch command named
   once, the five flags every command shares (`--root`, `--json`, `--no-gh`,

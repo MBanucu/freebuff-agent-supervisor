@@ -230,8 +230,62 @@ values = [message.get("value")
           and message.get("name") == sys.argv[2]
           and message.get("field") == sys.argv[3]]
 assert len(values) == 1, (sys.argv[2], sys.argv[3], len(values))
-value = values[0]
-sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
+    value = values[0]
+    sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
+PY
+}
+
+# The index (#458): `gui/server.py` owns the file-only half of a row and
+# `sessions --json-lines --phases 1` stays the oracle. The comparison is the
+# drift check: one row per worktree, the same ten keys in the same order and
+# the same value in each, hours' age included within 5 s because the two reads
+# land seconds apart by design: the CLI takes its clock before its own read,
+# which is 2.5 s at 250 rows. The tick is the stat pass: a second read opens
+# no file, and one changed input re-reads one row, not the table.
+index_ok() {
+    # index_ok CLI_JSONL GUI_DIR REPO
+    python3 - "$1" "$2" "$3" <<'PY'
+import json
+import os
+import sys
+
+sys.path.insert(0, sys.argv[2])
+import server
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    cli = {}
+    for line in handle.read().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("type") == "row":
+            cli[row["name"]] = row
+index = server.Index(sys.argv[3])
+rows, extras = index.read("pane")
+assert list(rows) == list(cli), (list(rows), list(cli))
+for name, row in rows.items():
+    mine = {"type": "row", **row}
+    assert list(mine) == list(cli[name]), (list(mine), list(cli[name]))
+    for key in mine:
+        if key == "hours" and mine[key]["age_seconds"] != \
+                cli[name][key]["age_seconds"]:
+            assert abs(mine[key]["age_seconds"]
+                       - cli[name][key]["age_seconds"]) <= 5, name
+        else:
+            assert mine[key] == cli[name][key], (name, key, mine[key],
+                                                cli[name][key])
+assert list(extras) == list(rows), (list(extras), list(rows))
+first = index.opened
+index.read("pane")
+assert index.opened == 0, index.opened
+assert first > 0, first
+worktree = os.path.join(sys.argv[3], ".worktrees", "test-999")
+os.utime(os.path.join(worktree, server.TASK_FILE), None)
+index.read("pane")
+opened = sum(1 for part in (server.RESULT_FILE, server.SLOT_RECORD,
+                            server.GH_STATE_FILE, server.TASK_FILE)
+             if os.path.isfile(os.path.join(worktree, part)))
+assert index.opened == opened, (index.opened, opened)
 PY
 }
 
@@ -459,6 +513,50 @@ check test "$(grep -c '<article' "$TMP/phase1.html" || true)" = 1
 # worktree value, so the split is the phase and not a missing field.
 check skeleton_ok "$TMP/phase1.html"
 check contains "$(cat "$TMP/phase1.html")" '<dt>worktree</dt><dd>yes</dd>'
+
+# ---- the index is that row, and the tick is the stat pass (#458) ----
+# `/` paints from the server's own read of the worktrees, and the CLI's
+# phase-1 read is the oracle it is compared with field by field here, so the
+# two readers of one meaning cannot drift apart (#409).
+"$TOOL" --root "$REPO" sessions --json-lines --phases 1 \
+    >"$TMP/index-cli.jsonl"
+check index_ok "$TMP/index-cli.jsonl" "$ROOT/gui" "$REPO"
+
+# With a copy of the tool whose `sessions` exits 1, the page still paints
+# every card: no inventory read is on the first-paint path any more, which is
+# the 9.9 s the ADR measured at 222 worktrees against a 1.5 s floor for the
+# same opens (#445, #458).
+index_tool="$TMP/index-tool"
+mkdir -p "$index_tool"
+ln -sfn "$ROOT/gui" "$index_tool/gui"
+: >"$TMP/index-calls.log"
+{
+    printf '#!/usr/bin/env bash\n'
+    printf 'printf "%%s\\n" "$*" >>"%s"\n' "$TMP/index-calls.log"
+    printf 'for arg in "$@"; do\n'
+    printf '    case "$arg" in\n'
+    printf '        sessions) exit 1 ;;\n'
+    printf '    esac\n'
+    printf 'done\n'
+    tail -n +2 "$TOOL"
+} >"$index_tool/spawn-freebuff-agent"
+chmod +x "$index_tool/spawn-freebuff-agent"
+fake_session test-999 "$IDLE_PANE" "$(($(date +%s) - 30))"
+START_TOOL="$index_tool/spawn-freebuff-agent"
+start_server index || true
+START_TOOL="$TOOL"
+index_base=$SERVER_BASE
+check test -n "$SERVER_PID"
+code=$(curl -sS --max-time 10 -o "$TMP/index.html" -D "$TMP/index.headers" \
+    -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$index_base/" || true)
+check test "$code" = 200
+check contains "$(cat "$TMP/index.html")" 'data-name="test-999"'
+check skeleton_ok "$TMP/index.html"
+check header_is "$TMP/index.headers" Content-Security-Policy \
+    "$CSP; script-src 'self'"
+check test "$(grep -cE '(^| )sessions( |$)' "$TMP/index-calls.log" || true)" = 0
+check stop_server "$SERVER_PID" "$index_base"
+
 # The same inventory, fully read at /full: the values are written and no cell
 # is left for a patch, because the frozen page is not the one that is patched.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/phase3.html" \

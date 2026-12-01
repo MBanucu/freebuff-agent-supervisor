@@ -61,7 +61,9 @@ below), because only a server can check the nonce back.
 for the slowest field of the last row: 95 s idle and 140.5 s with four agents
 running at 86 worktrees, and minutes on a tree with 200 worktrees. That is why
 `/`, the page `gui --serve` prints, is the progressive one: it paints from
-phase 1 and patches the rest in. The phased page splits that same read by what
+phase 1 and patches the rest in, and phase 1 is the serving process's own
+index rather than a `sessions` subprocess (#458). The phased page splits that
+same read by what
 a field costs, not by how the card looks (#239): phase 1 is file reads only,
 phase 2 is the tmux inventory and the local fields, phase 3 is git and the
 network, and phase 4 is the per-row pane capture (#443).
@@ -130,13 +132,46 @@ yet" from "no such row". `--progressive` needs `--snapshot`: the flag renders
 a file, its bytes carry no `<script>` and no `script-src` allowance, and the
 served half is `/` below, which adds the patcher itself.
 
+### The index
+
+The phase-1 rows belong to the process that serves the page (#458): `gui
+--serve` reads them itself, one `readdir` per worktree, one open per input
+that exists — `.agent-result`, the `.supervisor-slot`/`.supervisor-gh`/
+`.task.md` trio, and the shared `.supervisor-hours` ledger once — and holds
+them in a dict keyed by worktree with `(mtime, size)` per input as the cache
+key. The ten keys and their precedence are the CLI's, so the page cannot mean
+something the table does not:
+
+| key | where it comes from | read by |
+| --- | --- | --- |
+| `name` | the `.worktrees/<name>` directory | the directory read |
+| `source` | the `--source` flag, echoed | nothing |
+| `worktree` | `yes` for that directory, `missing` for a name only tmux has | the directory read |
+| `result`, `checks`, `checks_job` | `.agent-result`, the last line wins, `unknown` when it names no state | one open per file |
+| `slot` | the name's `slot-` prefix | the name |
+| `task` | the slot's task, else `.supervisor-gh`'s `issue=`, else the brief's header | one open each, in that order |
+| `generation` | the slot's, else the brief's `generation=` (`1` when neither) | one open each |
+| `hours` | the one `.supervisor-hours` tail, read once for the table, aged against the clock | one shared file |
+
+The tick is that stat pass: 1.0 s cold and 0.29 s warm at 222 rows over
+sshfs, and 0 of 222 rows changed in a 10 s window with three live sessions,
+so an unchanged tree is one bare `readdir` and a miss is one row. `/full` and
+`/api/live` still shell out to the CLI, which stays the one owner of git,
+`gh` and tmux: the git fallback for a `commit` no `.agent-result` names and
+the branch are `/full`'s, and `/api/live` still streams `--phases 2,3,4`
+untouched. `gui-test.sh` compares the index's row with `sessions
+--json-lines --phases 1` field by field, because two readers of one meaning
+is what #409 fixed in help.
+
 ## Browser GUI
 
 `gui --serve` serves that page over HTTP from python3's standard library, with
 no third-party packages. `GET /` is the progressive page and `GET /full` the
-frozen one, and both run the same `gui --snapshot` renderer into a temporary
-file, so the server owns no second markup; `/api/sessions` is `sessions --json`
-verbatim — the CLI stays the only source of state.
+frozen one. `/full` runs the `gui --snapshot` renderer into a temporary file;
+`/` paints the same cards from the server's own [index](#the-index), so the two
+pages share one stylesheet and one field table instead of a second markup of
+nothing; `/api/sessions` is `sessions --json` verbatim — the CLI stays the
+only source of git, `gh` and tmux.
 
 ```bash
 spawn-freebuff-agent gui --serve                    # http://127.0.0.1:7788
@@ -146,10 +181,11 @@ spawn-freebuff-agent gui --serve --ttyd             # terminal link per card
 spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallback
 ```
 
-- `GET /` is the progressive dashboard: one card per session from the
-  file-only `sessions --json-lines --phases 1` read, every slow value left as
-  a cell for the change stream to fill. It is the page `gui --serve` prints and it
-  links to the frozen copy. See [the progressive page](#the-progressive-page).
+- `GET /` is the progressive dashboard: one card per worktree from the
+  index, which is the file-only half of a `sessions --json-lines --phases 1`
+  row, every slow value left as a cell for `/api/live` to fill. It is the page
+  `gui --serve` prints and it links to the frozen copy. See
+  [the progressive page](#the-progressive-page) and [the index](#the-index).
 - `GET /full` is the frozen dashboard: the same cards from one full `sessions`
   read, including `worktree=missing` orphans, with the action forms, the `gc`
   report under `?gc=<key>` and `--refresh`. No script and no `script-src`.
@@ -194,10 +230,11 @@ spawn-freebuff-agent gui --serve --source auto      # Concord first, pane fallba
 
 `GET /` is the progressive dashboard (#242, #442). One full `sessions` read
 over every worktree measured 95 s on a phone with 86 of them, and minutes on a
-tree with 200, so the URL `gui --serve` prints renders `gui --snapshot
---progressive` instead: `sessions --json-lines --phases 1` — files only, no
-git, `gh` or tmux — with every slow value left as an empty
-`data-field="NAME:FIELD"` cell in a `data-name="NAME"` article. The promise
+tree with 200, so the URL `gui --serve` prints paints from the server's own
+[index](#the-index) instead: the file-only half of a row, the same ten keys
+`sessions --json-lines --phases 1` prints — files only, no git, `gh` or tmux —
+with every slow value left as an empty `data-field="NAME:FIELD"` cell in a
+`data-name="NAME"` article. The promise
 is **first paint from phase 1**: every card is on screen once the file-only
 read lands (about 2 s at 86 worktrees on the phone), and each slow field then
 appears in its own cell as its patch arrives — no reload, no second page and
