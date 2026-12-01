@@ -376,6 +376,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The dashboard's index is decided in
+  [`docs/adr/0002-dashboard-index.md`](docs/adr/0002-dashboard-index.md) (#445):
+  the process that serves the page owns the file-only half of a row
+  (`gui/server.py` today, the Go binary at #351's last slice), reads it natively
+  behind a stat-keyed cache, and leaves every git, `gh` and tmux read to the
+  CLI. A Node/TS server is rejected on the measurements in that record. Nothing
+  observable changes: no flag, no `--json` shape and no runtime for the CLI.
+
 - `GET /` is the progressive page, and the frozen one moved to `GET /full`
   (#442). The URL `gui --serve` prints used to be one full `sessions` read —
   minutes on a tree with 200 worktrees — with nothing painted until the last
