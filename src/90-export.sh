@@ -403,7 +403,7 @@ export_chat() {
     if [ -n "$name" ]; then
         valid_name "$name" || die 'export: invalid name'
     elif [ "$doctor" != 1 ]; then
-        die 'export: NAME is required'
+        require_name export
     fi
     is_num "$tool_lines" || die 'export: --tool-output-lines must be a number'
     if [ -n "$lines" ] && { ! is_num "$lines" || [ "$lines" -le 0 ]; }; then

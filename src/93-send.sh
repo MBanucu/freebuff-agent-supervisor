@@ -63,7 +63,7 @@ attach() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "attach: NAME is required"
+    [ -n "$name" ] || require_name attach
     valid_name "$name" || die "attach: invalid name"
     is_num "$timeout" || die "attach: --timeout must be a number"
     if [ "$detach" = 0 ] && [ "$timeout" -gt 0 ]; then
@@ -168,7 +168,7 @@ tail_session() {
                 ;;
         esac
     done
-    [ -n "$name" ] || die "tail: NAME is required"
+    [ -n "$name" ] || require_name tail
     valid_name "$name" || die "tail: invalid name"
     is_num "$lines" || die "tail: --lines must be a number"
     [ "$lines" -ge 1 ] || die "tail: --lines must be at least 1"

@@ -407,6 +407,13 @@ die() {
     exit 1
 }
 
+require_name() {
+    # require_name COMMAND -> the NAME a by-name read needs, refusing with the
+    # one command that prints the names. A caller who lost the name wants the
+    # list, not the manual, and the message should say where it is (#454).
+    die "$1: NAME is required (try: spawn-freebuff-agent sessions)"
+}
+
 note() {
     printf '%s\n' "$*"
 }

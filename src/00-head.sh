@@ -22,7 +22,7 @@
 #
 # map:begin
 #   argv and usage [src/10-argv.sh]
-#     die, note, is_num, is_duration, valid_name, source_arg
+#     die, require_name, note, is_num, is_duration, valid_name, source_arg
 #   completion [src/11-completion.sh]
 #     completion_table, completion_self, completion_table_var, completion_bash
 #     _spawn_freebuff_agent_rows, _spawn_freebuff_agent_spec

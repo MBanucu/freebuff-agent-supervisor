@@ -19,6 +19,28 @@ check contains "$out" "-x 180 -y 55"
 check contains "$out" "result=$REPO/.worktrees/test-999/.agent-result"
 check test ! -e "$REPO/.worktrees/test-999"
 
+# The issue is also the positional (#454): `start 42` and `start issue-42` are
+# `start --issue 42`, because the name a caller has in hand is the one
+# `sessions` printed.
+out=$("$TOOL" --root "$REPO" start 995 --name test-pos \
+    --branch test/pos --title T --url U --dry-run)
+check contains "$out" "worktree=$REPO/.worktrees/test-pos"
+check contains "$out" 'session=fb-test-pos'
+out=$("$TOOL" --root "$REPO" start issue-993 --name test-pos2 \
+    --branch test/pos2 --title T --url U --dry-run)
+check contains "$out" "worktree=$REPO/.worktrees/test-pos2"
+if out=$("$TOOL" --root "$REPO" start nonsense --dry-run 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'start: expected an issue number, not: nonsense'
+if out=$("$TOOL" --root "$REPO" start --issue 11 12 --dry-run 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'start: --issue 11 conflicts with the positional 12'
+
+# A by-name read with no name says where the names are (#454).
+if out=$("$TOOL" --root "$REPO" status 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'status: NAME is required (try: spawn-freebuff-agent sessions)'
+
 out=$("$TOOL" --root "$REPO" start --issue 997 --name test-dry \
     --branch test/dry --title 'Dry issue' --url 'https://example.test/997' \
     --auto-stop --dry-run)

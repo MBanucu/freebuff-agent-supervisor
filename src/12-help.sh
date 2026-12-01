@@ -493,6 +493,9 @@ help_block() {
   spawn-freebuff-agent start --issue N [options]
       Create .worktrees/<name> on a new branch, write .task.md, and launch
       Freebuff in tmux session fb-<name> at 180x55.
+
+      The issue may be given positionally: `start 42` and `start issue-42` are
+      `start --issue 42`.
 HELP
             printf '\n'
             help_flags 'start'

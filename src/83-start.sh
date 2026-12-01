@@ -13,7 +13,7 @@ start() {
     local model_want="" model_key_set="" fits=""
     local keep_warm=0 evict_warm=0 reuse_name='' current_branch current_issue wt held=''
     local adopt=0
-    local launch_gap=''
+    local launch_gap='' arg_issue=''
     local slot_want='' branch_set=0 base_set=0 name_set=0
     local record_want=auto record_max="$RECORD_MAX_BYTES" record_mode='' pipe_cmd=''
     local claims_want='' claims_rc=0 claim_path
@@ -82,7 +82,19 @@ start() {
                 shift 2
                 ;;
             -h|--help) usage_for start; exit 0 ;;
-            *) die "start: unsupported argument: $1" ;;
+            -*) die "start: unsupported argument: $1" ;;
+            *)
+                # The issue is also the positional (#454): `start 42` and
+                # `start issue-42` are the same as `--issue 42`, because the
+                # name the caller has in hand is the one `sessions` printed.
+                arg_issue=${1#issue-}
+                is_num "$arg_issue" ||
+                    die "start: expected an issue number, not: $1"
+                [ -z "$issue" ] || [ "$issue" = "$arg_issue" ] ||
+                    die "start: --issue $issue conflicts with the positional $1"
+                issue=$arg_issue
+                shift
+                ;;
         esac
     done
 
