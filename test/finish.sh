@@ -751,8 +751,8 @@ check test "$rc" -eq 2
 check contains "$out" 'land=no reason=working'
 check contains "$out" 'pr=7'
 check contains "$out" 'stopped=no'
-check contains "$(cat "$finish_err")" 'wait for the run to finish'
-check contains "$(cat "$finish_err")" 'land t178-finish --force'
+check contains "$out" 'wait for the run to finish'
+check contains "$out" 'land t178-finish --force'
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 check test -z "$(grep 'issue close' "$GH_LOG" || true)"
 check contains "$(cat "$FAKE_DIR/session")" 'fb-t178-finish'
