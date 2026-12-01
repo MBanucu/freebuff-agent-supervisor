@@ -246,6 +246,7 @@ flag|rebase|--no-build
 flag|rebase|--json
 flag|land|--wait:num
 flag|land|--base:ref
+flag|land|--force
 flag|land|--json
 flag|pool add|--slots:num
 flag|pool add|--base:ref

@@ -1137,24 +1137,33 @@ HELP
 HELP
             ;;
         land) cat <<'HELP'
-  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--json]
+  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
+                          [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
-      is still live, rebase onto the base, push the branch, wait for the PR's
-      checks, ready it when it is a draft, squash-merge it with the
-      `type: sentence (#issue) (#PR)` subject, fast-forward the root checkout
-      and run ./build.sh there, then close the issue with `gh issue close`
-      (a squash subject does not close anything). The PR is found from the
-      worktree's branch, so a wrong number cannot merge someone else's work.
+      is still live and its run is over, rebase onto the base, push the branch,
+      wait for the PR's checks, ready it when it is a draft, squash-merge it
+      with the `type: sentence (#issue) (#PR)` subject, fast-forward the root
+      checkout and run ./build.sh there, then close the issue with
+      `gh issue close` (a squash subject does not close anything). The PR is
+      found from the worktree's branch, so a wrong number cannot merge someone
+      else's work.
+            A live session is stopped only when `.agent-result` says done,
+      blocked or failed. One whose result is absent or still working is an
+      agent mid-task, and stopping it would kill the run and merge the branch
+      as it stands, so it is refused as `reason=working` and nothing is
+      rebased or merged; the hint names waiting and --force.
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
-      `checks-failed`, `checks-pending`, `conflict`, `push`, `merge`) and
-      `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is refused as
-      `reason=conflict` before the checks loop: GitHub creates no
+      `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
+      `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
+      refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
       --wait SECONDS  how long to wait for pending checks (default: 1800)
       --base REF      the ref to replay onto (default: the brief's base, main)
+      --force         stop a live session even when its run is not over, for
+                      the case where the agent is wedged
       --json          emit one JSON object instead of the key=value line
 HELP
             ;;

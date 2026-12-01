@@ -873,6 +873,7 @@ flag|rebase|--no-build
 flag|rebase|--json
 flag|land|--wait:num
 flag|land|--base:ref
+flag|land|--force
 flag|land|--json
 flag|pool add|--slots:num
 flag|pool add|--base:ref
@@ -2945,24 +2946,33 @@ HELP
 HELP
             ;;
         land) cat <<'HELP'
-  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--json]
+  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
+                          [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
-      is still live, rebase onto the base, push the branch, wait for the PR's
-      checks, ready it when it is a draft, squash-merge it with the
-      `type: sentence (#issue) (#PR)` subject, fast-forward the root checkout
-      and run ./build.sh there, then close the issue with `gh issue close`
-      (a squash subject does not close anything). The PR is found from the
-      worktree's branch, so a wrong number cannot merge someone else's work.
+      is still live and its run is over, rebase onto the base, push the branch,
+      wait for the PR's checks, ready it when it is a draft, squash-merge it
+      with the `type: sentence (#issue) (#PR)` subject, fast-forward the root
+      checkout and run ./build.sh there, then close the issue with
+      `gh issue close` (a squash subject does not close anything). The PR is
+      found from the worktree's branch, so a wrong number cannot merge someone
+      else's work.
+            A live session is stopped only when `.agent-result` says done,
+      blocked or failed. One whose result is absent or still working is an
+      agent mid-task, and stopping it would kill the run and merge the branch
+      as it stands, so it is refused as `reason=working` and nothing is
+      rebased or merged; the hint names waiting and --force.
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
-      `checks-failed`, `checks-pending`, `conflict`, `push`, `merge`) and
-      `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is refused as
-      `reason=conflict` before the checks loop: GitHub creates no
+      `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
+      `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
+      refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
       --wait SECONDS  how long to wait for pending checks (default: 1800)
       --base REF      the ref to replay onto (default: the brief's base, main)
+      --force         stop a live session even when its run is not over, for
+                      the case where the agent is wedged
       --json          emit one JSON object instead of the key=value line
 HELP
             ;;
@@ -19189,11 +19199,14 @@ rebase() {
 }
 
 # ---- land ----
-# Landing a green PR without the seven hand steps (#341): stop a live session,
-# rebase onto the base, push, wait for the checks, squash-merge with the
-# subject convention, fast-forward the root checkout and rebuild it, then close
-# the issue. Every failure is a named refusal, so a supervisor can tell "wait"
-# (checks-pending) from "fix" (conflict, checks-failed) without reading git.
+# Landing a green PR without the seven hand steps (#341): stop a live session
+# whose run is over, rebase onto the base, push, wait for the checks,
+# squash-merge with the subject convention, fast-forward the root checkout and
+# rebuild it, then close the issue. Every failure is a named refusal, so a
+# supervisor can tell "wait" (checks-pending) from "fix" (conflict,
+# checks-failed) without reading git. A live session is not a finished run: one
+# whose `.agent-result` is absent or says working is an agent mid-task, and it
+# is refused as `working` instead of being stopped (#425).
 #
 # The merge subject is `type: sentence (#issue) (#PR)`: the PR's own title
 # carries the type and the sentence, so it is reused rather than rebuilt from
@@ -19306,8 +19319,9 @@ land_pr_view() {
 
 land() {
     local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
+    local force=0
     local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
-    local title='' draft='' merge_state='' out='' rc=0
+    local title='' draft='' merge_state='' out='' rc=0 run_state=''
     local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
     local -a rebase_args=()
@@ -19316,6 +19330,7 @@ land() {
         case "$1" in
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
+            --force) force=1; shift ;;
             --json) json=1; shift ;;
             -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
@@ -19370,11 +19385,24 @@ land() {
 
     # 1. A live session writes the worktree the rebase is about to replay, so
     # it is stopped first. stop is also what clears the warm marker and the
-    # recorded refusal, which a merged branch must not keep.
+    # recorded refusal, which a merged branch must not keep. `has-session` says
+    # the session is live, not that the run is over: an agent on its first turn
+    # is exactly as live as a finished one, and stopping it kills the run and
+    # merges whatever the branch holds right now (#425). So the run's own
+    # `.agent-result` decides, and a refusal names both ways on: wait for the
+    # run, or stop it anyway when the agent is wedged.
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$tmux" ] && "$tmux" has-session -t "fb-$name" 2>/dev/null; then
-        out=$(stop "$name" 2>&1) || true
-        LAND_STOPPED=yes
+        run_state=$(result_state "$wt")
+        if [ "$force" = 1 ] || state_is_terminal "$run_state"; then
+            out=$(stop "$name" 2>&1) || true
+            LAND_STOPPED=yes
+        else
+            land_stop no working "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=wait for the run to finish (watch $name), or stop it mid-run with land $name --force"
+            return 2
+        fi
     fi
 
     # 2. Rebase onto the base. rebase prints its own line, so it is captured:

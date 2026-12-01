@@ -383,6 +383,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `land` no longer stops a live session whose run is not over (#425):
+  `tmux has-session` says the session is live, not that the agent finished,
+  so landing a name mid-task killed the run and merged whatever the branch
+  held at that moment. A session whose `.agent-result` is absent or still
+  working is now refused as `land=no reason=working`, with nothing rebased,
+  pushed or merged, and the hint names waiting for the run and `--force` to
+  stop a wedged agent anyway. A result that says done, blocked or failed is
+  still stopped as before.
+
 - A follow-up to a live session is no longer refused by the launch gap
   (#412): `send` to a running agent creates no slot and spends no new hour, so
   the spacing that keeps a wave of launches from reaching the vendor's
