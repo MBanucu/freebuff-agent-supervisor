@@ -33,7 +33,9 @@ the repository root), then as `spawn-freebuff-agent` on `PATH`.
   `content`, `blocks`, `raw` for an unknown variant), the same `--all` wrapper,
   the same exit codes (3/4/5/6), the same `state=partial` retry, the same
   atomic `--out` write at mode 0600 and the same `path=... messages=... bytes=...
-  chat=...` summary. `--format md`, `--format txt` and `--raw` are delegated.
+  chat=...` summary. `--format md`, `--format txt`, `--raw`, `--from-record`
+  and `--scrollback` are delegated: those read a store, a cast or a pane with
+  no Go reader behind them yet.
 - **`recordings --json`** — the cast index without bash, awk and sed: one row
   per worktree with a cast, newest first, with the sidecar's duration and size,
   the header's start, the branch from the gitdir's `HEAD`, the issue from

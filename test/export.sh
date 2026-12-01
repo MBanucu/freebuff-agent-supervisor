@@ -220,7 +220,8 @@ check test -z "$(grep -F '[1;31m' <<<"$OUT" || true)"
 check contains "$OUT" 'first line'
 check contains "$OUT" 'spinner done'
 check test -z "$(grep -F 'spinner |' <<<"$OUT" || true)"
-check test "$(grep -cF 'a repeated frame' <<<"$OUT" || true)" -eq 1
+# A whole-line match: the header's own sentence also says "a repeated frame".
+check test "$(grep -cxF 'a repeated frame' <<<"$OUT" || true)" -eq 1
 check contains "$OUT" 'prompt >'
 check contains "$ERR" 'pane=fb-exp-1 name=exp-1 strip=yes history_limit=2000'
 
@@ -229,7 +230,7 @@ check contains "$ERR" 'pane=fb-exp-1 name=exp-1 strip=yes history_limit=2000'
 export_scroll exp-1 --scrollback
 check test "$RC" -eq 0
 check contains "$OUT" 'spinner |'
-check test "$(grep -cF 'a repeated frame' <<<"$OUT" || true)" -eq 3
+check test "$(grep -cxF 'a repeated frame' <<<"$OUT" || true)" -eq 3
 check contains "$ERR" 'strip=no'
 
 # The default capture is the whole history, and --lines asks tmux for that
