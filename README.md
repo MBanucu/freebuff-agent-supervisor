@@ -1264,6 +1264,17 @@ out of a list that does not name it, because one capture per live row is the
 expensive read). The protocol is in
 [machine-readable output](docs/machine-readable-output.md).
 
+A read that looks stuck can say where it went: `FREEBUFF_DEBUG=1` writes one
+`sessions: phase=N ms=… cpu=… rows=…` line per phase to stderr, then a
+`sessions: total ms=… cpu=… rows=… worktrees=… running=…` line. `ms` is wall
+time and `cpu` is the CPU the process and its reaped children spent, so a phase
+whose `cpu` is a fraction of its `ms` was waiting on the host and not working —
+which is how a slow machine is told from a regression. Phase 0 is the setup
+before the first row: the tmux inventory, the name list and the one table pass.
+A phase the read was told to skip prints nothing, so `--phases 1` reports what
+it paid for exactly one phase. stdout, `--json` and the table are unchanged,
+and nothing is read while the switch is off (#509, #513).
+
 ## Static snapshot and browser GUI
 
 `gui --snapshot FILE [--watch N]` writes one self-contained, read-only HTML
