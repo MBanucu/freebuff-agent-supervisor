@@ -553,6 +553,39 @@ out=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$TMP/stream-empty" sessions -
 check test "$out" = \
     '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null, "slots": 0}'
 
+# FREEBUFF_DEBUG=1 is the read's instrument (#509): one line per phase boundary
+# that ran, then the total, on stderr -- and nothing on stdout, in --json or in
+# the table, because an instrument that moves the answer it measures is not one.
+# The switch is silent when it is off, so a caller who never asked sees the
+# same read as before.
+PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines --phases 1 \
+    >"$TMP/dbg.off.out" 2>"$TMP/dbg.off.err"
+FREEBUFF_DEBUG=1 PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json-lines --phases 1 \
+    >"$TMP/dbg.on.out" 2>"$TMP/dbg.on.err"
+check test ! -s "$TMP/dbg.off.err"
+check test "$(cat "$TMP/dbg.on.out")" = "$(cat "$TMP/dbg.off.out")"
+check contains "$(cat "$TMP/dbg.on.err")" 'sessions: phase=0 ms='
+check contains "$(cat "$TMP/dbg.on.err")" 'sessions: phase=1 ms='
+check test -z "$(grep -E 'phase=[234]' "$TMP/dbg.on.err" || true)"
+check contains "$(cat "$TMP/dbg.on.err")" 'sessions: total ms='
+# The row count of a phase is the rows that phase ran for, so it matches the
+# `row` lines the same read painted rather than a second count of its own.
+check test "$(sed -n 's/^sessions: phase=1 ms=[0-9]* rows=\([0-9]*\)$/\1/p' "$TMP/dbg.on.err")" \
+    = "$(grep -c '"type": "row"' "$TMP/dbg.on.out" || true)"
+# A full read reports every phase, and --json is byte for byte the document it
+# is without the switch: the timing is a diagnosis on stderr, never a field.
+PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json >"$TMP/dbgjson.off" 2>/dev/null
+FREEBUFF_DEBUG=1 PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json \
+    >"$TMP/dbgjson.on" 2>"$TMP/dbgjson.err"
+check test "$(cat "$TMP/dbgjson.on")" = "$(cat "$TMP/dbgjson.off")"
+check contains "$(cat "$TMP/dbgjson.err")" 'sessions: phase=4 ms='
+check contains "$(cat "$TMP/dbgjson.err")" 'sessions: total ms='
+# The table keeps its own lines: no debug line is ever painted into them.
+FREEBUFF_DEBUG=1 PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --no-gh \
+    >"$TMP/dbgtab.out" 2>"$TMP/dbgtab.err"
+check test -z "$(grep 'phase=' "$TMP/dbgtab.out" || true)"
+check contains "$(cat "$TMP/dbgtab.err")" 'sessions: total ms='
+
 # put the shared fixture back for the rest of the area
 : >"$FAKE_GH_PR_LIST"
 fake_clear
