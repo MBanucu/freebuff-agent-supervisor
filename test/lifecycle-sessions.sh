@@ -658,6 +658,36 @@ check contains "$(cat "$TMP/start.out")" "checked out in $TMP/holder"
 check contains "$(cat "$TMP/start.out")" 'Nothing was created.'
 check test ! -e "$REPO/.worktrees/test-left"
 
+# The holder lookup reads the whole listing (#497). A reader that exits on the
+# first match kills git with SIGPIPE once the listing outruns the pipe buffer,
+# and `set -euo pipefail` turns that into 141 from the substitution — before
+# the refusal above is printed, so the one message an operator needs is lost.
+# A fake git pads the listing past the buffer; the case above only passes on a
+# tree small enough not to lose the race.
+mkdir -p "$TMP/git-big"
+real_git=$(command -v git)
+cat >"$TMP/git-big/git" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" worktree list "*)
+        "$real_git" "\$@"
+        i=0
+        while [ \$i -lt 1200 ]; do
+            printf 'worktree /pad/%s\nHEAD 0000000000000000000000000000000000000000\nbranch refs/heads/pad/%s\n\n' "\$i" "\$i"
+            i=\$((i + 1))
+        done
+        exit 0
+        ;;
+esac
+exec "$real_git" "\$@"
+EOF
+chmod +x "$TMP/git-big/git"
+if PATH="$TMP/git-big:$PATH" "$TOOL" --root "$REPO" start --issue 1000 \
+    --name test-left-big --branch test/leftover --title T --url U --no-start \
+    >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" "checked out in $TMP/holder"
+
 # A name that already has a worktree is refused before the plan, on --dry-run
 # too, and the refusal names the branch that worktree is really on (#375):
 # the plan used to print `branch=<requested>` and exit 0, while a real start

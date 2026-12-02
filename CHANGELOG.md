@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `start` names the worktree holding a leftover branch again (#497). The
+  holder lookup read the listing with an `awk` that exits on the first match,
+  which kills `git` with SIGPIPE once the tree is large enough, and under
+  `set -euo pipefail` that returned 141 from the substitution and exited
+  before `branch already exists: … checked out in <path>` was printed — so the
+  one message that says what to do next was lost on a machine with 239
+  worktrees. The reader now consumes the whole stream, in the picker's
+  `picker_selected`/`picker_price` too, and the area reproduces it with a fake
+  `git` whose listing outruns the pipe buffer.
+
 ### Added
 
 - `probe` compares the vendor's account answers with the model (#484, phase 2
