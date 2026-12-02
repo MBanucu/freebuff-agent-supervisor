@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The vendor's `Driven by another agent` refusal is its own kind (#502). The
+  refusal table listed the envelope sentence `did not send this message to the
+  model` above every sentence a refusal is about, so the new answer matched it
+  first and was read as `scripted` with a strike — for a sentence that ends
+  "It was not counted as a strike". A `driven-by-agent` row now sits above the
+  envelope with `strike=no`, the corpus carries the capture, and a supervisor
+  that reads the strike gate no longer backs off for a refusal the vendor
+  explicitly did not charge for.
+
 - `start` names the worktree holding a leftover branch again (#497). The
   holder lookup read the listing with an `awk` that exits on the first match,
   which kills `git` with SIGPIPE once the tree is large enough, and under

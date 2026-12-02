@@ -22,6 +22,7 @@ is not changed to fit a capture.
 | `picker.pane` | the model picker frame: navigation keys only | pane |
 | `refused.pane` | the `scripted` refusal sentence: `refused`, one strike | pane |
 | `refused-automated-loop.pane` | the `automated-loop` sentence: `refused`, no strike | pane |
+| `refused-driven-by-agent.pane` | the `driven-by-agent` sentence, which says it was not counted as a strike | pane |
 | `refused-hours.pane` | the `hours` overlay: `refused`, no strike | pane |
 | `unknown.pane` | a sentence in the refusal envelope no row models | pane |
 | `refused-unmodelled-resting.pane` | the same sentence above the resting prompt: still `unknown` | pane |
