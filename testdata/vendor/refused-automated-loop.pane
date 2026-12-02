@@ -1,0 +1,7 @@
+# expect: state=refused strike=0 kind=automated-loop
+# source=Freebuff 0.2.38 refusal sentence, redacted: testdata/vendor/README.md
+Freebuff did not send this message to the model. It breaks the usage policy (Automated loop): it is one step of an automated loop running the same job again and again. It was not counted as a strike.
+╭──────────────────╮
+│  ▍Enter a coding task or / for commands
+╰──────────────────╯
+ DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: New chat

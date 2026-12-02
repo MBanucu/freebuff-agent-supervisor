@@ -1,0 +1,5 @@
+# expect: state=blocked
+# source=.agent-result as an agent writes it, redacted
+state=blocked
+pr=none
+reason=hours

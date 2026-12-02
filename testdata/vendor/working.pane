@@ -1,0 +1,5 @@
+# expect: state=working
+# source=Freebuff 0.2.38 frame, redacted: testdata/vendor/README.md
+working...                                      7s  ■ Esc
+╭──────────────────╮
+│  ▍Add to the current task (/ for commands)

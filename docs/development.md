@@ -26,6 +26,7 @@ starts a real agent.
 | `test/panes.sh` | The captured pane fixtures, verbatim, with `pane_fixture`/`pane_corpus` reading them. |
 | `testdata/panes/` | Real Freebuff 0.2.38 pane captures that are too large for a here-doc, one file per frame with provenance in its `README.md`. |
 | `testdata/chat/` | The redacted 0.2.38 chat store the export area copies into its temporary config root (#38): two chats under `projects/exp-1`, with a user turn, an assistant turn, a tool call with output, an unknown block and an unknown message variant, and provenance in its `README.md`. |
+| `testdata/vendor/` | The model's fixture corpus (#483): one tiny capture per state `src/15-model.sh` names — a pane frame, an `.agent-result`, a `.supervisor.log` stop line — plus one account answer, each with its verdict (`# expect: state=refused strike=1`) on the first line, and the extension saying how it is fed. `test/vendor-model.sh` measures the whole directory against the table; provenance and the header vocabulary are in its `README.md`. |
 | `test/fixtures/panes/` | The lifecycle corpus (#256): one labelled 180x55 capture per vendor pane state, with the marker and the key that cleared it in a header; read by `pane_corpus` in `test/panes.sh`. |
 | `test/cli-json.sh` | Area: the CLI surface, the git exclude list, `--json` output and the remaining flags. |
 | `src/13-flags.sh` | The flag spec (#409): one row per flag, the single list behind completion, the manual's options and `help --json`. |
@@ -35,6 +36,7 @@ starts a real agent.
 | `test/export.sh` | Area: `export` — the committed fixture store, chat selection, the three formats, tool truncation, `--raw`, `--doctor` and its three outcomes, and the exit codes. |
 | `test/snapshot-gui.sh` | Area: the static HTML snapshot, its escaping and `--watch`. |
 | `test/state-evidence.sh` | Area: the `.agent-result` protocol, pane classification and its evidence, `--explain`, the Concord state source and its fallback, and the terminal-idle rule. |
+| `test/vendor-model.sh` | Area: the vendor fixture corpus (#483) — every capture in `testdata/vendor/` classified through the tool and compared with its own header, a count check that every state the table names has a capture, the completed result's three checks verdicts, the refusal rows' strike cost and kind through the launch that records them, and a mutated capture that must read `unknown`/`refusal-unmodelled` and fail the header it used to satisfy. |
 | `test/lifecycle-sessions.sh` | Area: autostop, `gc`, the `sessions` inventory, the warm pool, graceful stop, the capacity pre-flight, `start --claims` and the `claims` overlap check (#69). |
 | `test/released.sh` | Area: the released-session overlay as `released`, `watch --retry-released` and its bounded Enter attempts (#177). |
 | `test/tail.sh` | Area: `tail` — the one-shot pane tail without a TTY, the follow loop's new-line rule (prefix and overlap), `--until done`, and the exit codes (#30); also `attach`'s `--print` argv, its working warning and `--detach-on-done` (#29). |
@@ -215,6 +217,7 @@ Find the area that owns the behaviour:
 | Reading a chat from the store, the fixture, export formats, `--doctor` and exit codes | `test/export.sh` |
 | Static snapshot, HTML escaping, `--watch` | `test/snapshot-gui.sh` |
 | Result file, pane/Concord state, `--explain`, evidence | `test/state-evidence.sh` |
+| The model against its fixture corpus, a state with no capture | `test/vendor-model.sh` |
 | `autostop`, `gc`, `sessions`, graceful stop, capacity | `test/lifecycle-sessions.sh` |
 | `start --claims`, the `claims` overlap check | `test/lifecycle-sessions.sh` |
 | The released-session overlay, `watch --retry-released` | `test/released.sh` |
@@ -282,7 +285,8 @@ Both print `areas=... source=...` before the header, so a log says what ran
 (`areas=monitor,reuse source=areas`). `--changed` reads `git diff --name-only
 BASE...HEAD` plus the index, worktree and untracked files, and maps each path
 with the table below. A path with no single area — `test/lib.sh`,
-`src/00-head.sh`, `testdata/`, `test/fixtures/`, the GUI suite, CI — prints `areas=all
+`src/00-head.sh`, `testdata/` (except `testdata/vendor/`, which selects
+`vendor-model`), `test/fixtures/`, the GUI suite, CI — prints `areas=all
 source=pair` and runs both suites in order, because shared code can break
 anything. An empty diff falls back to the pair too, so `--changed` never
 reports a run that checked nothing; a docs-only diff prints `areas=none`,
@@ -342,7 +346,7 @@ change this table too. A part the table does not name is `pair`.
 | `11-completion.sh` | `completion` |
 | `12-help.sh` | `help` |
 | `13-flags.sh` | `completion help cli-json` |
-| `15-model.sh` | pair (every area classifies a state) |
+| `15-model.sh` | pair (every area classifies a state; `vendor-model` measures the table against the corpus) |
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |
@@ -371,6 +375,7 @@ change this table too. A part the table does not name is `pair`.
 | `99-dispatch.sh` | `cli-json help` |
 | `build.sh`, `scripts/map.sh`, `docs/development.md`, the artifact | `build-sync` |
 | `test/<area>.sh` | that area |
+| `testdata/vendor/` | `vendor-model` |
 
 A quick syntax check that needs nothing installed:
 
@@ -461,9 +466,9 @@ that exports a failing one still stops.
   all);
 - the captured pane fixtures `IDLE_PANE`, `BUSY_PANE`, `REFUSED_PANE`,
   `STRIKE_PANE`, `BANNER_IDLE_PANE`, `TURN_PANE`, `SWALLOWED_PANE` and the
-  rest, plus the lifecycle corpus under `test/fixtures/panes/`, the larger
-  real captures under `testdata/panes/` and the redacted chat store under
-  `testdata/chat/`; the `pane_fixture`, `pane_corpus`,
+  rest, plus   the lifecycle corpus under `test/fixtures/panes/`, the larger
+  real captures under `testdata/panes/`, the redacted chat store under
+  `testdata/chat/` and the model's corpus under `testdata/vendor/`; the `pane_fixture`, `pane_corpus`,
   `pane_corpus_field`, `pane_corpus_fixture` and `pane_corpus_check` helpers;
   and `fake_session` / `fake_clear` / `fake_add_session` / `launch_brief`;
 - the fake tmux's `pipe-pane`, which keeps the recorder command so

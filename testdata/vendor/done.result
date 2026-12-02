@@ -1,0 +1,6 @@
+# expect: state=done checks=pass
+# source=.agent-result as an agent writes it, redacted
+state=done
+pr=none
+tests=ok 12 checks
+checks=pass
