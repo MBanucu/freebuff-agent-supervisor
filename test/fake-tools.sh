@@ -289,6 +289,19 @@ case "${1:-}" in
         rm -f "$d/attached_client"
         ;;
     capture-pane)
+        # Opt-in: $d/capture_clock_bumps N advances the fake clock by N steps on
+        # every capture, so the time a pane read took is simulated without a
+        # sleep (#520). With the stub clock on PATH each `+%sN` read moves it
+        # one step; without one this loop is N real reads and changes nothing,
+        # which is why it is only touched when the file exists.
+        if [ -f "$d/capture_clock_bumps" ]; then
+            left=$(cat "$d/capture_clock_bumps" 2>/dev/null || printf 0)
+            case "$left" in ''|*[!0-9]*) left=0 ;; esac
+            while [ "$left" -gt 0 ]; do
+                date +%s%N >/dev/null 2>&1 || break
+                left=$((left - 1))
+            done
+        fi
         # A probe session (#396): the launch's staleness check reads the cwd
         # its new-session recorded, so the answer is that session's own shell
         # output and never the pane fixture.

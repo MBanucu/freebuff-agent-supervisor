@@ -360,6 +360,31 @@ if command -v script >/dev/null 2>&1; then
     check test "$elapsed" -le 20
     check test "$(grep -c . "$FAKE_DIR/detached" || true)" -eq 1
     check test ! -s "$FAKE_DIR/killed"
+
+    # --timeout counts from the command's start, not from the moment the
+    # watcher is scheduled (#520). The stub clock moves one second per `+%sN`
+    # read and every capture asks for 30, so the state read before the fork
+    # "takes" half a minute: a watcher that took its own clock would start
+    # after this deadline and then wait out the whole ten seconds, while the
+    # command's own clock detaches at once. No sleep and no wall-time margin.
+    rm -f "$ATTACH_WT/.agent-result" "$FAKE_DIR/has_polls"
+    : >"$FAKE_DIR/attached"
+    : >"$FAKE_DIR/detached"
+    printf '600\n' >"$FAKE_DIR/attach_hold"
+    printf '30\n' >"$FAKE_DIR/capture_clock_bumps"
+    fake_session test-attach "$IDLE_PANE"
+    fake_clock 1000000000 1000000000
+    start=$(date +%s)
+    if PATH="$FAKE_CLOCK_BIN:$PATH" script -qec "\"$TOOL\" --root \"$REPO\" attach \
+        test-attach --detach-on-done --timeout 10" /dev/null >/dev/null 2>&1; then
+        rc=0
+    else
+        rc=$?
+    fi
+    elapsed=$(($(date +%s) - start))
+    rm -f "$FAKE_DIR/capture_clock_bumps"
+    check test "$rc" -eq 2
+    check test "$elapsed" -le 5
 else
     printf 'skip attach detach-on-done: script(1) not found\n' >&2
 fi
