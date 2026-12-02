@@ -136,7 +136,8 @@
 #     sessions_hours_ledger, sessions_hours, sessions_hour_window
 #     pr_state_name, pr_mergeable_name, pr_merged_local, pr_state_gh
 #   sessions output [src/87-sessions-output.sh]
-#     sessions_ms_into, sessions_phase_add, sessions_debug_report, sessions
+#     sessions_ms_into, sessions_cpu_ms_into, sessions_phase_close
+#     sessions_debug_report, sessions
 #   hours [src/88-hours.sh]
 #     hours
 #   models [src/89-models.sh]
@@ -1984,9 +1985,10 @@ Environment:
   FREEBUFF_WAKE_LOCK  1 acquires the Termux wake lock for every start, like
                       --wake-lock
   FREEBUFF_SUPERVISOR_ROOT  repository root override (tests)
-  FREEBUFF_DEBUG      1 prints `sessions: phase=N ms=... rows=...` for each
-                      phase that ran and a total line, on stderr, so a slow
-                      read on a loaded host names its phase; stdout, --json
+  FREEBUFF_DEBUG      1 prints `sessions: phase=N ms=... cpu=... rows=...` for
+                      each phase that ran and a total line, on stderr, so a
+                      slow read on a loaded host names its phase and says
+                      whether it worked (cpu) or waited (ms); stdout, --json
                       and the table are unchanged
   GH_BIN              gh executable (default: gh on PATH)
 HELP
@@ -13340,13 +13342,23 @@ pr_state_gh() {
 # byte for byte what they were: an instrument that moves the answer it measures
 # is not one.
 #
+# Wall time alone cannot tell a phase that worked from one that waited, so each
+# line carries the CPU time too (#513): on this host one setup pass spent 82 s
+# of wall on 3.9 s of CPU with 1.4 s of syscalls and no cgroup throttling,
+# which reads as a regression until the two clocks are printed together.
+#
 # Phase 0 is the setup before the first row (the inventory, the name list and
 # the one table pass); phases 1 to 4 are the row phases. Nothing is read unless
 # the switch is on, and the counters are reset per call, so two reads in one
 # process cannot add up into one number.
 SESS_PHASE_MS=(0 0 0 0 0)
+SESS_PHASE_CPU=(0 0 0 0 0)
 SESS_PHASE_ROWS=(0 0 0 0 0)
 SESS_DEBUG_START=0
+SESS_DEBUG_CPU=0
+SESS_MARK_MS=0
+SESS_MARK_CPU=0
+SESS_CLK_TCK=''
 
 sessions_ms_into() {
     # sessions_ms_into VAR -> VAR is the wall clock in milliseconds.
@@ -13371,32 +13383,65 @@ sessions_ms_into() {
     printf -v "$1" '%s' "$((t / 1000000))"
 }
 
-sessions_phase_add() {
-    # sessions_phase_add N MARK RAN -> add the milliseconds since MARK to phase
-    # N and count one row as having run it, but only when RAN is 1: a phase the
-    # read was told to skip pays nothing and reports no line, so `--phases 1`
-    # never claims the phases it left out.
-    [ "${3:-1}" = 1 ] || return 0
-    local now
+sessions_cpu_ms_into() {
+    # sessions_cpu_ms_into VAR -> VAR is the CPU time this process and its
+    # reaped children have used, in milliseconds. /proc/self/stat is one read a
+    # boundary can afford, and its utime/stime/cutime/cstime fields (14 to 17)
+    # are the numbers `times` prints, without the process substitution a
+    # builtin's output would need.
+    local var=$1 line rest hz=${SESS_CLK_TCK:-}
+    if [ -z "$hz" ]; then
+        hz=$(getconf CLK_TCK 2>/dev/null || true)
+        case "$hz" in
+            ''|*[!0-9]*|0) hz=100 ;;
+        esac
+        SESS_CLK_TCK=$hz
+    fi
+    read -r line < /proc/self/stat 2>/dev/null || line=''
+    # The second field is the command name in parentheses and may hold spaces,
+    # so the fields after it are counted from the last ')'.
+    rest=${line##*) }
+    set -- $rest
+    printf -v "$var" '%s' \
+        "$(( (${12:-0} + ${13:-0} + ${14:-0} + ${15:-0}) * 1000 / hz ))"
+}
+
+sessions_phase_close() {
+    # sessions_phase_close N RAN -> close phase N at the current clocks: add the
+    # wall and CPU milliseconds since the previous boundary, count one row as
+    # having run it when RAN is 1, then move both marks. A skipped phase adds
+    # nothing and reports no line, so `--phases 1` never claims a phase it left
+    # out.
+    local now cpu
     sessions_ms_into now
-    SESS_PHASE_MS[$1]=$(( ${SESS_PHASE_MS[$1]:-0} + now - $2 ))
-    SESS_PHASE_ROWS[$1]=$(( ${SESS_PHASE_ROWS[$1]:-0} + 1 ))
+    sessions_cpu_ms_into cpu
+    if [ "${2:-1}" = 1 ]; then
+        SESS_PHASE_MS[$1]=$(( ${SESS_PHASE_MS[$1]:-0} + now - SESS_MARK_MS ))
+        SESS_PHASE_CPU[$1]=$(( ${SESS_PHASE_CPU[$1]:-0} + cpu - SESS_MARK_CPU ))
+        SESS_PHASE_ROWS[$1]=$(( ${SESS_PHASE_ROWS[$1]:-0} + 1 ))
+    fi
+    SESS_MARK_MS=$now
+    SESS_MARK_CPU=$cpu
 }
 
 sessions_debug_report() {
     # sessions_debug_report ROWS WORKTREES RUNNING -> the instrument's lines on
-    # stderr (#509). A phase that did not run prints nothing rather than a zero,
-    # so `--phases 1` says what it paid for exactly the phase it asked for.
-    local i n ms
+    # stderr (#509). Each line carries the phase's wall and CPU milliseconds, so
+    # a phase that waited is told from one that worked (#513). A phase that did
+    # not run prints nothing rather than a zero, so `--phases 1` says what it
+    # paid for exactly the phase it asked for.
+    local i n ms cpu
     for i in 0 1 2 3 4; do
         n=${SESS_PHASE_ROWS[$i]:-0}
         [ "$n" -gt 0 ] || continue
-        printf 'sessions: phase=%s ms=%s rows=%s\n' \
-            "$i" "${SESS_PHASE_MS[$i]:-0}" "$n" >&2
+        printf 'sessions: phase=%s ms=%s cpu=%s rows=%s\n' \
+            "$i" "${SESS_PHASE_MS[$i]:-0}" "${SESS_PHASE_CPU[$i]:-0}" "$n" >&2
     done
     sessions_ms_into ms
-    printf 'sessions: total ms=%s rows=%s worktrees=%s running=%s\n' \
-        "$((ms - SESS_DEBUG_START))" "$1" "$2" "$3" >&2
+    sessions_cpu_ms_into cpu
+    printf 'sessions: total ms=%s cpu=%s rows=%s worktrees=%s running=%s\n' \
+        "$((ms - SESS_DEBUG_START))" "$((cpu - SESS_DEBUG_CPU))" \
+        "$1" "$2" "$3" >&2
 }
 
 sessions() {
@@ -13433,7 +13478,7 @@ sessions() {
     local j_root='null' j_root_behind='null'
     local root='' root_word='' root_behind='' root_known=0
     local -A live_set=()
-    local dbg=0 t_mark=0
+    local dbg=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -13468,11 +13513,16 @@ sessions() {
     # The instrument (#509) is off unless asked for. Its counters are reset
     # here so a second read in one process starts at zero.
     SESS_PHASE_MS=(0 0 0 0 0)
+    SESS_PHASE_CPU=(0 0 0 0 0)
     SESS_PHASE_ROWS=(0 0 0 0 0)
     SESS_DEBUG_START=0
+    SESS_DEBUG_CPU=0
     if [ "${FREEBUFF_DEBUG:-}" = 1 ]; then
         dbg=1
         sessions_ms_into SESS_DEBUG_START
+        sessions_cpu_ms_into SESS_DEBUG_CPU
+        SESS_MARK_MS=$SESS_DEBUG_START
+        SESS_MARK_CPU=$SESS_DEBUG_CPU
     fi
     # tmux is the runtime phases' dependency: phase 2 for the inventory and
     # phase 4 for the pane itself. A phase-1 or phase-3 read must not even
@@ -13540,8 +13590,7 @@ sessions() {
     # are what a slow start pays before any row is painted, so the instrument
     # names them instead of folding them into the first row.
     if [ "$dbg" = 1 ]; then
-        sessions_phase_add 0 "$SESS_DEBUG_START" 1
-        sessions_ms_into t_mark
+        sessions_phase_close 0 1
     fi
 
     for name in "${names[@]}"; do
@@ -13652,8 +13701,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 1 "$t_mark" "$p1"
-            sessions_ms_into t_mark
+            sessions_phase_close 1 "$p1"
         fi
 
         # Phase 2: the local runtime, without a pane read. The branch,
@@ -13796,8 +13844,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 2 "$t_mark" "$p2"
-            sessions_ms_into t_mark
+            sessions_phase_close 2 "$p2"
         fi
 
         # Phase 3: the one expensive git call for the stalled overlay, then the
@@ -14033,8 +14080,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 3 "$t_mark" "$p3"
-            sessions_ms_into t_mark
+            sessions_phase_close 3 "$p3"
         fi
 
         # Phase 4: the pane read (#443). One capture per live row describes
@@ -14139,7 +14185,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 4 "$t_mark" "$p4"
+            sessions_phase_close 4 "$p4"
         fi
 
         # The word the table prints is the model's own (src/15-model.sh): a

@@ -570,8 +570,13 @@ check test -z "$(grep -E 'phase=[234]' "$TMP/dbg.on.err" || true)"
 check contains "$(cat "$TMP/dbg.on.err")" 'sessions: total ms='
 # The row count of a phase is the rows that phase ran for, so it matches the
 # `row` lines the same read painted rather than a second count of its own.
-check test "$(sed -n 's/^sessions: phase=1 ms=[0-9]* rows=\([0-9]*\)$/\1/p' "$TMP/dbg.on.err")" \
+check test "$(sed -n 's/^sessions: phase=1 ms=[0-9]* cpu=[0-9]* rows=\([0-9]*\)$/\1/p' "$TMP/dbg.on.err")" \
     = "$(grep -c '"type": "row"' "$TMP/dbg.on.out" || true)"
+# Wall and CPU are the two clocks a phase is judged by (#513): a slow phase that
+# waited shows ms well above cpu, and CPU can never exceed the wall it ran in.
+check test "$(sed -n 's/^sessions: phase=1 ms=\([0-9]*\) cpu=\([0-9]*\) rows=[0-9]*$/\1 \2/p' "$TMP/dbg.on.err" |
+    awk '{ print ($2 <= $1 + 1000) ? "ok" : "cpu>ms" }')" = ok
+check test "$(grep -c '^sessions: total ms=[0-9]* cpu=[0-9]* rows=' "$TMP/dbg.on.err" || true)" = 1
 # A full read reports every phase, and --json is byte for byte the document it
 # is without the switch: the timing is a diagnosis on stderr, never a field.
 PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --json >"$TMP/dbgjson.off" 2>/dev/null
