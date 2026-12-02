@@ -1,7 +1,9 @@
 # The model's fixture corpus
 
-One captured artifact per state the vendor's model names (#483), so a state can
-be checked without a Freebuff account, a live pane, the network or a token.
+One captured artifact per state the vendor's model names (#483), plus the
+second shape where a rule's precedence is what decides the frame (#491), so a
+state can be checked without a Freebuff account, a live pane, the network or a
+token.
 [`src/15-model.sh`](../../src/15-model.sh) is the table;
 [`test/vendor-model.sh`](../../test/vendor-model.sh) feeds every file here to
 the tool and compares the answer with the file's own first line, and
@@ -22,6 +24,7 @@ is not changed to fit a capture.
 | `refused-automated-loop.pane` | the `automated-loop` sentence: `refused`, no strike | pane |
 | `refused-hours.pane` | the `hours` overlay: `refused`, no strike | pane |
 | `unknown.pane` | a sentence in the refusal envelope no row models | pane |
+| `refused-unmodelled-resting.pane` | the same sentence above the resting prompt: still `unknown` | pane |
 | `missing.pane` | no pane at all: the tmux inventory is the evidence | pane |
 | `done.result` | a completed run, with its CI verdict | `.agent-result` |
 | `blocked.result` | a run the agent blocked | `.agent-result` |
@@ -76,7 +79,9 @@ repository already captured in `test/fixtures/panes/` and `test/panes.sh`,
 trimmed to the lines the classifier reads; the composer, status line and
 footer are the 0.2.38 frame, and the paths are `/tmp/x/proj`. Every prompt,
 conversation, home path, account name, token and email is replaced or absent;
-`unknown.pane` is an invented kind inside the vendor's own refusal envelope
+`unknown.pane` is that sentence above the turn's own composer and
+`refused-unmodelled-resting.pane` the same sentence above the resting
+prompt; both are an invented kind inside the vendor's own refusal envelope
 (the same shape `test/panes.sh` keeps as `UNMODELLED_REFUSAL_PANE`), because
 the next sentence the vendor invents is exactly what no capture can have yet.
 The account answer keeps the API's minified shape and field names with invented

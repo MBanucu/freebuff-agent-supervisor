@@ -285,13 +285,14 @@ for fixture in "$VENDOR_DIR"/*; do
 done
 
 # ---- the corpus is load-bearing, not decorative ----
-# One capture's bytes mutated to a sentence the refusal table does not know
-# are `unknown` with `reason=refusal-unmodelled`, and this area's own
-# comparison rejects the header the fixture carried before the mutation: the
-# expectation is what makes a run red, and the mutation is a mutation of a
-# committed capture rather than a shape written for the test. The busy line is
-# the one replaced because the envelope sentence is only `unknown` where no
-# rule claims the frame; above a resting prompt a rule does (idle).
+# Two captures carry a sentence the refusal table does not know, so the
+# sentence is `unknown` with `reason=refusal-unmodelled` in both shapes: the
+# mid-turn composer and the resting prompt above which it sits (#491). Each
+# mutation is a mutation of a committed capture rather than a shape written
+# for the test, and this area's own comparison rejects the header that
+# capture carried before it: the expectation is what makes a run red.
+# The mid-turn capture's busy line is the one replaced; the resting one's
+# envelope line is, so its frame falls back to the resting prompt and `idle`.
 mutated="$(vendor_body "$VENDOR_DIR/working.pane" | sed '1c\
 Freebuff did not send this message. It breaks the usage policy (Concurrent devices): one account may run one session at a time.')"
 printf '%s\n' "$mutated" >"$TMP/mutated.pane"
@@ -300,6 +301,16 @@ check test "$VENDOR_STATE" = unknown
 check test "$VENDOR_REASON" = refusal-unmodelled
 red=0
 vendor_expects "$VENDOR_DIR/working.pane" >/dev/null 2>&1 || red=1
+check test "$red" = 1
+
+mutated="$(vendor_body "$VENDOR_DIR/refused-unmodelled-resting.pane" | sed '1c\
+The turn finished, and nothing else is on screen.')"
+printf '%s\n' "$mutated" >"$TMP/mutated-resting.pane"
+vendor_classify "$TMP/mutated-resting.pane"
+check test "$VENDOR_STATE" = idle
+red=0
+vendor_expects "$VENDOR_DIR/refused-unmodelled-resting.pane" >/dev/null 2>&1 ||
+    red=1
 check test "$red" = 1
 
 fake_clear

@@ -31,7 +31,10 @@ The refusal sentences are the vendor's own words. The two this tool has seen:
 A sentence shaped like the envelope that no row matches stays `unknown`, with
 the sentence attached as `matched=` and the reason naming the gap. That is the
 signal that the vendor's vocabulary moved; adding the row is what makes the
-next one a name instead of an unclassified pane.
+next one a name instead of an unclassified pane. It outranks the resting
+prompt below it, so an answer the tool cannot read is never reported as
+`idle`; a busy marker, a queue, a release or a picker above it still wins,
+and a frame with no envelope line keeps every rule it had (#491).
 
 ## How to add a state or a sentence
 
@@ -69,7 +72,7 @@ disagree. Do not edit it by hand.
 | `stopped` | log | the watcher stop, with its reason in `.supervisor.log` | a new launch | yes |
 | `stalled` | log | the idle stop with the work uncommitted and no `.agent-result` | resume | no |
 | `missing` | tmux | there is no pane to read | a launch | no |
-| `unknown` | none | no rule matched a stable window, or a refusal sentence no row models | a later scan | no |
+| `unknown` | none | no rule matched a stable window, or a refusal sentence no row models, which outranks the resting prompt below it but not a busy marker, a queue, a release or a picker above it | a later scan | no |
 
 ## The refusal sentences
 

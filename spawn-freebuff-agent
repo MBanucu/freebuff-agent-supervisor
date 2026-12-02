@@ -3979,7 +3979,7 @@ idle~pane~idle~no~the resting composer, or a finished turn in the client log~a b
 stopped~log~idle~yes~the watcher stop, with its reason in `.supervisor.log`~a new launch
 stalled~log~other~no~the idle stop with the work uncommitted and no `.agent-result`~resume
 missing~tmux~other~no~there is no pane to read~a launch
-unknown~none~other~no~no rule matched a stable window, or a refusal sentence no row models~a later scan
+unknown~none~other~no~no rule matched a stable window, or a refusal sentence no row models, which outranks the resting prompt below it but not a busy marker, a queue, a release or a picker above it~a later scan
 '
 
 # The refusals, in the order a sentence is matched. The order is the
@@ -6353,6 +6353,13 @@ classify_chrome() {
     #   7. working   the protected approval/rate-limit window
     #   8. unknown   no rule matched, after two identical scans
     #
+    # One rule sits between 7 and 8: a refusal sentence in the vendor's
+    # envelope that no row of the refusal table models is `unknown` even above
+    # the resting prompt (#491), because the prompt rule would otherwise call
+    # an answer this tool cannot read a finished turn. A busy marker, a queue,
+    # a release or a picker above it still wins, and a frame with no envelope
+    # line keeps every rule unchanged.
+    #
     # Two names are not pane states: `missing` comes from the tmux inventory
     # (there is no pane to read), and done/blocked/failed come from the result
     # file, which outranks the pane. A released overlay below a live turn is
@@ -6471,6 +6478,20 @@ classify_chrome() {
         return 0
     fi
 
+    # The envelope is checked before the resting prompt when the frame
+    # carries one: a sentence no refusal row models is an answer this tool
+    # cannot read, so it is `unknown` with `reason=refusal-unmodelled`, not
+    # the `idle` the composer below it would claim (#491). A counted strike
+    # returned above as `refused`, and the final fallback below never sees an
+    # unmodelled sentence again.
+    matched=$(first_match "$MODEL_REFUSAL_ENVELOPE_RE" "$pane")
+    if [ -n "$matched" ] && [ -z "$(refusal_kind_in "$matched" || true)" ]; then
+        PANE_CHECKS+=$'\n'"check: refusal-envelope pattern=\"$MODEL_REFUSAL_ENVELOPE_RE\": unmodelled"
+        PANE_REASON=refusal-unmodelled
+        PANE_MATCHED=$matched
+        return 0
+    fi
+
     # The resting prompt means no turn is running, so it outranks the
     # protected strings: the startup `Can't reach Freebuff` banner lands in the
     # same 12-line window and would otherwise pin a finished session at
@@ -6493,18 +6514,11 @@ classify_chrome() {
         return 0
     fi
 
-    # No rule claimed the pane. A line in the vendor's refusal envelope that no
-    # row of the refusal table models is a sentence the model does not know yet
-    # (#482): the state stays `unknown`, and the reason says why instead of
-    # leaving the same bucket for a busy pane and an answer nobody modelled.
-    matched=$(first_match "$MODEL_REFUSAL_ENVELOPE_RE" "$pane")
-    if [ -n "$matched" ] && [ -z "$(refusal_kind_in "$matched" || true)" ]; then
-        PANE_REASON=refusal-unmodelled
-        PANE_MATCHED=$matched
-    else
-        PANE_REASON=no-rule-matched
-        PANE_MATCHED=''
-    fi
+    # Nothing claimed the pane, and the envelope line is one the refusal table
+    # models (an unmodelled one returned above, before the resting prompt), so
+    # this is a frame no rule reads.
+    PANE_REASON=no-rule-matched
+    PANE_MATCHED=''
 }
 
 freebuff_config_dir() {

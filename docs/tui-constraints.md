@@ -155,7 +155,10 @@ Markers, captured from 0.2.38:
   (`Scripted or automated use`, `sent over and over`, `strike N today`, an
   account budget line). That answer is turn text above the resting prompt, so
   the refusal vocabulary is matched across 40 lines of scrollback, not only the
-  12-line chrome window. A refusal is recorded in
+  12-line chrome window. A sentence in that envelope that no row models is
+  not a refusal: it stays `unknown` with `reason=refusal-unmodelled`, even
+  above the resting prompt (#491), because no kind names it. A refusal is
+  recorded in
   `.worktrees/<name>/.refusal` and `.supervisor.log`; `status` keeps reporting
   `refused` after the sentence scrolls away, until `stop` clears it. Because
   this is prose matching, a custom `--prompt` that quotes the refusal
@@ -167,7 +170,8 @@ Markers, captured from 0.2.38:
 The order of those checks matters. `session_state` reads a recorded refusal,
 then the result file, then the refusal vocabulary across the window, then the
 capacity queue, then the busy markers, then the released overlay, then the
-picker, then the resting prompt, and only then the protected strings;
+picker, then an unmodelled refusal sentence in the envelope, then the
+resting prompt, and only then the protected strings;
 when none of them matches it reports `unknown`. The resting prompt outranks them because
 the startup banner `Can't reach Freebuff's servers. Retrying…` lands inside the
 same 12-line window: while it was checked first, a finished session carrying
