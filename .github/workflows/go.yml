@@ -60,6 +60,67 @@ jobs:
       - name: Cross-compile the arm64 binary
         run: ./go/build.sh --arm64 --out "$RUNNER_TEMP/fbgo-arm64"
 
+      # A binary that cross-compiled is not a binary that runs (#524). The
+      # static check above reads the file; this reads the machine's answer:
+      # a wrong GOARCH, a syscall arm64 does not have or a dependency the
+      # `ldd` line missed all show up here and nowhere earlier. `recordings`
+      # is implemented in `go/`, so the emulated run covers Go code and not
+      # just the dispatch `--help` already proves.
+      # `qemu-user-static` is not in the runner image's package index (apt
+      # answers "has no installation candidate" on ubuntu-24.04), so the
+      # emulation is registered the way Docker documents it. binfmt_misc is
+      # kernel state, so every container on the runner can then start an arm64
+      # binary, and the binary itself needs nothing installed beside it.
+      - name: Register the arm64 emulator
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Run the arm64 binary under qemu
+        run: |
+          out="$RUNNER_TEMP/fbgo-arm64"
+          printf 'size=%s\n' "$(stat -c%s "$out")"
+          # FREEBUFF_SUPERVISOR_ROOT skips the git lookup, which this image has
+          # no git for; FREEBUFF_BASH_ARTIFACT is the path the delegated
+          # commands exec, and `--help` is delegated.
+          run_arm64() {
+            docker run --rm --platform linux/arm64 \
+              -e FREEBUFF_SUPERVISOR_ROOT=/repo \
+              -e FREEBUFF_BASH_ARTIFACT=/repo/spawn-freebuff-agent \
+              -v "$PWD:/repo:ro" -v "$out:/b/fbgo-arm64:ro" \
+              ubuntu:24.04 /b/fbgo-arm64 "$@"
+          }
+          if ! run_arm64 --help >"$RUNNER_TEMP/arm64-help.txt" 2>"$RUNNER_TEMP/arm64-help.err"; then
+            if grep -qi 'exec format error' "$RUNNER_TEMP/arm64-help.err"; then
+              # No emulation on this runner: say so rather than pretend the
+              # binary was started, and do not fail a job the image changed
+              # under.
+              printf 'arm64-run=skipped reason=no-emulation\n'
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/arm64-help.err" >&2
+            printf 'arm64-run=no reason=help\n' >&2
+            exit 1
+          fi
+          grep -q 'Spawn parallel Freebuff agents' "$RUNNER_TEMP/arm64-help.txt" || {
+            printf 'arm64-run=no reason=help-shape\n' >&2
+            exit 1
+          }
+          printf 'help=ok lines=%s\n' "$(wc -l <"$RUNNER_TEMP/arm64-help.txt")"
+          # `recordings` is implemented in go/, so this second run is arm64 code
+          # executing and not a delegation.
+          if ! run_arm64 recordings --json >"$RUNNER_TEMP/arm64-recordings.json" 2>&1; then
+            cat "$RUNNER_TEMP/arm64-recordings.json" >&2
+            printf 'arm64-run=no reason=recordings\n' >&2
+            exit 1
+          fi
+          grep -q '"count"' "$RUNNER_TEMP/arm64-recordings.json" || {
+            printf 'arm64-run=no reason=recordings-shape\n' >&2
+            exit 1
+          }
+          printf 'recordings=ok bytes=%s\n' "$(stat -c%s "$RUNNER_TEMP/arm64-recordings.json")"
+          printf 'arm64-run=ok arch=arm64\n'
+
       # The whole set is the dispatch-surface measurement: fbgo implements two
       # commands and execs the artifact for every other one, so a diff in `go/`,
       # `src/`, the artifact or `build.sh` can change which argv reaches the

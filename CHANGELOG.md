@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the `go` job runs the arm64 binary it cross-compiles (#524): the step after
+  `./go/build.sh --arm64` registers arm64 emulation and starts that binary
+  twice — `--help` with `FREEBUFF_BASH_ARTIFACT` set, which proves an emulated
+  arm64 process can exec the bash tool, and `recordings --json`, which is
+  implemented in `go/` and therefore proves arm64 code runs. A build that
+  compiles but does not start now fails the job that built it, instead of
+  waiting for the phone run #370's gate asks for. The emulation is registered
+  by `docker/setup-qemu-action` because the runner image no longer carries
+  `qemu-user-static` (`apt` answers "has no installation candidate" on
+  ubuntu-24.04), the binary runs inside an arm64 container, and a runner with
+  no emulation reports `arm64-run=skipped reason=no-emulation` instead of
+  failing.
+
 - `sessions` gets the instrument its phases promised (#509): with
   `FREEBUFF_DEBUG=1` it writes one `sessions: phase=N ms=… cpu=… rows=…` line
   per phase boundary to stderr, then the read's `total ms=… cpu=… rows=…
