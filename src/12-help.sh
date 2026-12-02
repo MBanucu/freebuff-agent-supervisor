@@ -943,16 +943,21 @@ HELP
             help_flags 'autostop'
             ;;
         'notify') cat <<'HELP'
-  spawn-freebuff-agent notify NAME
-      Report the next turn end from the client's per-chat log.jsonl: a
-      turn end is an earlier signal than .agent-result, not a replacement for
-      it. Each call reads from a cursor in the worktree and advances it, so a
-      turn fires once; the first call arms the cursor at the end of the log
-      and reports nothing, so history is not replayed. A complete start/end
-      pair prints event=turn-end with turn_state=finished|failed and
-      turn_outcome=lastMessage|error; otherwise event=none with a reason.
-      Missing chat directory or log.jsonl prints reason=no-turn-log and
-      exits 2. It never sends, stops or waits.
+  spawn-freebuff-agent notify NAME [--source @SOURCE@]
+      Report the next turn end, from the worktree's .concord/events.jsonl (a
+      `handoff` line, turn_outcome=review_ready|complete|closed) or the
+      client's per-chat log.jsonl (a start/end pair, turn_state=finished|failed
+      with turn_outcome=lastMessage|error): a turn end is an earlier signal
+      than .agent-result, not a replacement for it. Each call reads from a
+      cursor in the worktree and advances it, so a turn fires once; the first
+      call arms at the end of the file and reports nothing, so history is not
+      replayed. auto prefers the event log, then the client log, naming the
+      Concord reason it fell back (concord=<reason>); a missing, truncated or
+      rotated event log is such a reason. A recorded refusal fires neither:
+      --source concord says reason=refused there. The last line, source=log or
+      source=concord, says which path answered. Missing chat directory or
+      log.jsonl prints reason=no-turn-log and exits 2. It never sends, stops
+      or waits.
 HELP
             printf '\n'
             help_flags 'notify'

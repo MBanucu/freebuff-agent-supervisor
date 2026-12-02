@@ -446,11 +446,12 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 ## notify
 
 ```
-  spawn-freebuff-agent notify NAME
+  spawn-freebuff-agent notify NAME [--source pane|log|concord|auto]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `--source SOURCE` | auto | which turn end is reported: auto (default) reads the worktree's .concord/events.jsonl first, then the client's per-chat log. concord reads only the event log, where a `handoff` line is a finished turn and turn_outcome is the handoff's outcome (review_ready, complete or closed); log and pane read only the client log. auto names the Concord reason when it falls back (concord=<reason>) |
 | `--help` | off | this text |
 
 ## monitor

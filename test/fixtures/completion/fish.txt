@@ -222,6 +222,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from autostop' -l timeout -r
     complete -c $cmd -n '__fish_seen_subcommand_from autostop' -l keep-warm
     complete -c $cmd -f -n '__fish_seen_subcommand_from autostop' -a '(__spawn_freebuff_agent_worktrees)'
+    complete -c $cmd -n '__fish_seen_subcommand_from notify' -l source -x -a 'pane log concord auto'
     complete -c $cmd -f -n '__fish_seen_subcommand_from notify' -a '(__spawn_freebuff_agent_worktrees)'
     complete -c $cmd -n '__fish_seen_subcommand_from monitor' -l interval -r
     complete -c $cmd -n '__fish_seen_subcommand_from monitor' -l once

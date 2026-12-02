@@ -98,6 +98,7 @@ flag|status|--json
 flag|status|--explain
 flag|status|--source:source
 flag|status|--window:num
+flag|notify|--source:source
 flag|claims|--base:ref
 flag|claims|--task:default
 flag|sessions|--no-gh

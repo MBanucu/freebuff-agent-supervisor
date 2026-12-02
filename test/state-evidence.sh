@@ -698,25 +698,37 @@ TURN_LOG="$CHAT_ROOT/2026-11-25T10-32-52/log.jsonl"
 printf '%s\n' \
     '{"msg":"[send-message] Sending message with sdk run config","data":{}}' \
     '{"msg":"Main prompt finished","data":{"outputType":"error"}}' >>"$TURN_LOG"
-out=$("$TOOL" --root "$REPO" notify test-999)
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
 check contains "$out" 'event=turn-end'
 check contains "$out" 'turn_state=failed'
 check contains "$out" 'turn_outcome=error'
 check contains "$out" "log=$TURN_LOG"
 
 # re-reading the same file does not fire twice
-out=$("$TOOL" --root "$REPO" notify test-999)
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
 check contains "$out" 'event=none'
 check contains "$out" 'reason=no-new-turn'
 
 # a half-written final line is ignored and picked up once it is finished
 printf '%s\n' '{"msg":"[send-message] Sending message with sdk run config","data":{}}' >>"$TURN_LOG"
 printf '%s' '{"msg":"Main prompt finished","data":{"outputType":"lastMess' >>"$TURN_LOG"
-out=$("$TOOL" --root "$REPO" notify test-999)
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
 check contains "$out" 'event=none'
 check contains "$out" 'reason=turn-running'
 printf '%s\n' 'age"}}' >>"$TURN_LOG"
-out=$("$TOOL" --root "$REPO" notify test-999)
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
 check contains "$out" 'event=turn-end'
 check contains "$out" 'turn_state=finished'
 check contains "$out" 'turn_outcome=lastMessage'
@@ -730,7 +742,10 @@ printf '%s\n' \
     '{"msg":"[send-message] Sending message with sdk run config","data":{}}' \
     '{"msg":"Main prompt finished","data":{"outputType":"lastMessage"}}' \
     >"$CHAT_ROOT/2026-11-26T09-00-00/log.jsonl"
-out=$("$TOOL" --root "$REPO" notify test-999)
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
 check contains "$out" 'event=none'
 check contains "$out" 'reason=armed'
 
@@ -753,6 +768,122 @@ check contains "$out" 'reason=no-turn-log'
 # leave the fixture out of the areas that run after this one
 rm -rf "$FREEBUFF_CONFIG_DIR/projects"
 rm -f "$WT/.turn-log-cursor"
+
+# ---- the Concord event log as a turn end (#70) ----
+# The fixture is a real capture (testdata/concord/README.md), not an invented
+# shape: `concord work finish` writes one `handoff` line carrying the outcome,
+# then one follow-up line for the same call. There is no chat directory here,
+# so the client log is the fallback these checks fall through to.
+CONCORD_LOG="$WT/.concord/events.jsonl"
+mkdir -p "$WT/.concord"
+cp "$ROOT/testdata/concord/events.jsonl" "$CONCORD_LOG"
+rm -f "$WT/.concord-event-cursor"
+if out=$("$TOOL" --root "$REPO" notify test-999); then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$out" 'event=none'
+check contains "$out" 'reason=no-turn-log'
+check contains "$out" 'concord_reason=armed'
+check contains "$out" 'source=log'
+check test -f "$WT/.concord-event-cursor"
+
+# a handoff is a turn end, with the outcome Concord recorded in it
+printf '%s\n' \
+    '{"task_id":"cap-4","tool":"claim_work","status":"success","detail":null,"created_at":"2026-12-02T12:40:00.000Z"}' \
+    '{"task_id":"cap-4","tool":"handoff","status":"success","detail":"review_ready","created_at":"2026-12-02T12:40:05.000Z"}' \
+    '{"task_id":"cap-4","tool":"review_ready","status":"success","detail":"0 open question(s)","created_at":"2026-12-02T12:40:05.010Z"}' \
+    >>"$CONCORD_LOG"
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
+check contains "$out" 'event=turn-end'
+check contains "$out" 'source=concord'
+check contains "$out" 'turn_state=finished'
+check contains "$out" 'turn_outcome=review_ready'
+check contains "$out" 'turn_task=cap-4'
+check contains "$out" "concord=$CONCORD_LOG"
+# the follow-up line for the same call is not a second turn
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
+check contains "$out" 'event=none'
+check contains "$out" 'concord_reason=no-new-turn'
+
+# a half-written line is not an event, and is picked up once it is finished
+printf '%s' \
+    '{"task_id":"cap-5","tool":"handoff","status":"success","detail":"complete"' \
+    >>"$CONCORD_LOG"
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
+check contains "$out" 'event=none'
+check contains "$out" 'concord_reason=partial-line'
+printf '%s\n' ',"created_at":"2026-12-02T12:41:00.000Z"}' >>"$CONCORD_LOG"
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
+check contains "$out" 'event=turn-end'
+check contains "$out" 'turn_outcome=complete'
+check contains "$out" 'turn_task=cap-5'
+
+# an absent event log names the fallback and keeps the client log's status
+mv "$CONCORD_LOG" "$TMP/concord-events.moved"
+if out=$("$TOOL" --root "$REPO" notify test-999); then rc=0; else rc=$?; fi
+check test "$rc" -eq 2
+check contains "$out" 'concord_reason=no-concord-events'
+check contains "$out" 'source=log'
+mv "$TMP/concord-events.moved" "$CONCORD_LOG"
+
+# a rotated file (shorter than its cursor) arms again instead of guessing
+: >"$CONCORD_LOG"
+# notify exits 2 when the client log has nothing either; the status is the
+# check's subject only where one is named, so a read that is the subject of
+# contains is allowed to fail under the harness's `set -e`.
+out=$("$TOOL" --root "$REPO" notify test-999) || true
+check contains "$out" 'event=none'
+check contains "$out" 'concord_reason=armed'
+check test "$(sed -n 's/^offset=//p' "$WT/.concord-event-cursor")" = 0
+
+# --source concord asks the event log alone: no chat log, exit 0, and the
+# reason is printed rather than a turn
+printf '%s\n' \
+    '{"task_id":"cap-6","tool":"handoff","status":"success","detail":"complete","created_at":"2026-12-02T12:42:00.000Z"}' \
+    >>"$CONCORD_LOG"
+if out=$("$TOOL" --root "$REPO" notify test-999 --source concord); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'event=turn-end'
+check contains "$out" 'turn_outcome=complete'
+out=$("$TOOL" --root "$REPO" notify test-999 --source concord) || true
+check contains "$out" 'event=none'
+check contains "$out" 'reason=no-new-turn'
+check contains "$out" 'source=concord'
+
+# --source log and --source pane never read it
+printf '%s\n' \
+    '{"task_id":"cap-7","tool":"handoff","status":"success","detail":"complete","created_at":"2026-12-02T12:43:00.000Z"}' \
+    >>"$CONCORD_LOG"
+for src in log pane; do
+    out=$("$TOOL" --root "$REPO" notify test-999 --source "$src") || true
+    check contains "$out" 'reason=no-turn-log'
+    check contains "$out" 'source=log'
+    check test "$(printf '%s\n' "$out" | grep -cF 'turn-end')" = 0
+done
+
+# a recorded refusal is not a turn end: the vendor never sent the brief, so a
+# handoff on disk belongs to an earlier run
+printf 'the vendor declined this launch\n' >"$WT/.refusal"
+out=$("$TOOL" --root "$REPO" notify test-999 --source concord) || true
+check contains "$out" 'event=none'
+check contains "$out" 'reason=refused'
+check contains "$out" 'source=concord'
+check test "$(printf '%s\n' "$out" | grep -cF 'turn-end')" = 0
+rm -f "$WT/.refusal"
+
+# leave the fixture cursor out of the areas that run after this one
+rm -f "$WT/.concord-event-cursor"
 # ---- the Concord source (#68) ----
 # The export is a fixture: no Concord install, MCP client or network is
 # involved. It is the shape Concord writes (generated_at, presence, tasks),

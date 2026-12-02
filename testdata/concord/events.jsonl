@@ -1,0 +1,9 @@
+{"task_id":"cap-1","tool":"claim_work","status":"success","detail":null,"created_at":"2026-12-02T12:35:30.880Z"}
+{"task_id":"cap-2","tool":"claim_work","status":"success","detail":null,"created_at":"2026-12-02T12:35:41.768Z"}
+{"task_id":"cap-1","tool":"handoff","status":"success","detail":"review_ready","created_at":"2026-12-02T12:35:44.463Z"}
+{"task_id":"cap-1","tool":"review_ready","status":"success","detail":"0 open question(s)","created_at":"2026-12-02T12:35:44.474Z"}
+{"task_id":"cap-2","tool":"handoff","status":"success","detail":"complete","created_at":"2026-12-02T12:35:57.250Z"}
+{"task_id":"cap-2","tool":"close_task","status":"success","detail":"1 -> 2","created_at":"2026-12-02T12:35:57.258Z"}
+{"task_id":"cap-3","tool":"claim_work","status":"success","detail":null,"created_at":"2026-12-02T12:35:59.080Z"}
+{"task_id":"cap-3","tool":"handoff","status":"success","detail":"closed","created_at":"2026-12-02T12:36:00.843Z"}
+{"task_id":"cap-3","tool":"close_task","status":"success","detail":"1 -> 2","created_at":"2026-12-02T12:36:00.854Z"}

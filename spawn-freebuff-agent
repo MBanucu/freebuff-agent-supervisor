@@ -80,7 +80,8 @@
 #     sha256_hex, normalise_window, first_match, refusal_verdict
 #     evidence_field, queue_names_agree, classify_chrome, freebuff_config_dir
 #     turn_log_path, turn_log_read, turn_log_evidence, turn_log_cursor
-#     turn_log_poll, concord_file, concord_validate, concord_task_record
+#     turn_log_poll, concord_events_file, concord_field, concord_event_cursor
+#     turn_concord_poll, concord_file, concord_validate, concord_task_record
 #     concord_map_state, concord_evidence, emit_evidence, classify_state
 #     session_state, transition_ledger_file, transition_day, transition_append
 #     transition_count, transition_summary, transition_observe
@@ -208,6 +209,10 @@ RESULT_FILE='.agent-result'
 # Concord writes this export under the worktree's own .concord/ when an agent
 # uses its work-state tools. status can read it instead of the pane (#68).
 CONCORD_FILE='.concord/WORK_STATE.json'
+# The event log the work-state tools append to, one flat JSON object per line,
+# under the worktree's own .concord/ beside that export. notify reads a
+# `handoff` line from it as a turn end (#70).
+CONCORD_EVENTS='.concord/events.jsonl'
 # The four --source values status, sessions and gui accept (#155). The
 # validator, its message and the usage text all read this list, so a fifth
 # value cannot land in one of them only.
@@ -2577,16 +2582,21 @@ HELP
             help_flags 'autostop'
             ;;
         'notify') cat <<'HELP'
-  spawn-freebuff-agent notify NAME
-      Report the next turn end from the client's per-chat log.jsonl: a
-      turn end is an earlier signal than .agent-result, not a replacement for
-      it. Each call reads from a cursor in the worktree and advances it, so a
-      turn fires once; the first call arms the cursor at the end of the log
-      and reports nothing, so history is not replayed. A complete start/end
-      pair prints event=turn-end with turn_state=finished|failed and
-      turn_outcome=lastMessage|error; otherwise event=none with a reason.
-      Missing chat directory or log.jsonl prints reason=no-turn-log and
-      exits 2. It never sends, stops or waits.
+  spawn-freebuff-agent notify NAME [--source @SOURCE@]
+      Report the next turn end, from the worktree's .concord/events.jsonl (a
+      `handoff` line, turn_outcome=review_ready|complete|closed) or the
+      client's per-chat log.jsonl (a start/end pair, turn_state=finished|failed
+      with turn_outcome=lastMessage|error): a turn end is an earlier signal
+      than .agent-result, not a replacement for it. Each call reads from a
+      cursor in the worktree and advances it, so a turn fires once; the first
+      call arms at the end of the file and reports nothing, so history is not
+      replayed. auto prefers the event log, then the client log, naming the
+      Concord reason it fell back (concord=<reason>); a missing, truncated or
+      rotated event log is such a reason. A recorded refusal fires neither:
+      --source concord says reason=refused there. The last line, source=log or
+      source=concord, says which path answered. Missing chat directory or
+      log.jsonl prints reason=no-turn-log and exits 2. It never sends, stops
+      or waits.
 HELP
             printf '\n'
             help_flags 'notify'
@@ -3255,6 +3265,14 @@ flag|status|--source:source|pane|-|where session_state comes from: pane (default
   concord=<reason>) so a missing or corrupt file never
   becomes `unknown` by accident
 flag|status|--window:num|40|-|pane lines the classifier reads (default: 40)
+
+flag|notify|--source:source|auto|-|which turn end is reported: auto (default) reads the
+  worktree's .concord/events.jsonl first, then the client's
+  per-chat log. concord reads only the event log, where a
+  `handoff` line is a finished turn and turn_outcome is the
+  handoff's outcome (review_ready, complete or closed);
+  log and pane read only the client log. auto names the
+  Concord reason when it falls back (concord=<reason>)
 
 flag|claims|--base:ref|origin/main|-|diff to check when FILES is omitted (default: origin/main,
   then main)
@@ -6879,6 +6897,132 @@ turn_log_poll() {
     fi
     printf 'event=none\nreason=no-new-turn\nlog=%s\n' "$log"
     return 0
+}
+
+concord_events_file() {
+    # concord_events_file WORKTREE -> the event log the work-state tools
+    # append to, beside the export status reads
+    printf '%s/%s' "$1" "$CONCORD_EVENTS"
+}
+
+concord_field() {
+    # concord_field LINE KEY -> the string value of KEY in one event line,
+    # empty when the line has none. An event is one flat object per line with
+    # no nesting, so a quote-delimited match is the whole grammar; a null or
+    # absent key reads empty rather than `null`.
+    local line=${1-} key=${2-}
+    printf '%s' "$line" |
+        sed -nE "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\\1/p" |
+        head -n 1
+}
+
+concord_event_cursor() {
+    # concord_event_cursor NAME -> the per-worktree cursor for the event log,
+    # inside .worktrees/ beside the turn log's cursor, so it is ignored, never
+    # committed and removed with the run evidence.
+    printf '%s' "$ROOT/.worktrees/$1/.concord-event-cursor"
+}
+
+turn_concord_poll() {
+    # turn_concord_poll NAME -> one turn-end event since the saved cursor, as
+    # key=value lines, and advances that cursor.
+    #
+    # Concord appends one flat JSON object per line. `concord work finish` (the
+    # finish_work tool) writes a `handoff` line whose `detail` is the outcome,
+    # then one follow-up line for the same call (`review_ready` or
+    # `close_task`); `start_work` writes `claim_work`, and an update writes none
+    # of the three. The handoff line is the turn end and the follow-up is not,
+    # so a finished task fires once even before the cursor moves. The capture
+    # this rule was written from is testdata/concord/events.jsonl.
+    #
+    # Exit 0 when a turn ended, 1 when none did (the reason names why), and 2
+    # when there is no event log at all, so a caller can fall back to the
+    # client log. The first call arms the cursor at the end of the existing
+    # file, so history is not replayed as news; a cursor past the end means the
+    # file was truncated or rotated, which arms again rather than guessing.
+    local name=$1 wt file cursor size offset saved_file saved_offset
+    local ends_nl=1 advance=0 idx=-1 i line reason=no-new-turn
+    local task='' detail='' created=''
+    local -a raw=()
+    local LC_ALL=C
+    wt="$ROOT/.worktrees/$name"
+    file=$(concord_events_file "$wt")
+    if [ ! -f "$file" ]; then
+        printf 'event=none\nsource=concord\nreason=no-concord-events\nconcord=%s\n' \
+            "$file"
+        return 2
+    fi
+    cursor=$(concord_event_cursor "$name")
+    size=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "$size" || size=0
+    offset=-1
+    if [ -f "$cursor" ]; then
+        saved_file=$(sed -n 's/^concord=//p' "$cursor" | tail -n 1)
+        saved_offset=$(sed -n 's/^offset=//p' "$cursor" | tail -n 1)
+        if [ "$saved_file" = "$file" ] && is_num "$saved_offset" &&
+            [ "$saved_offset" -le "$size" ]; then
+            offset=$saved_offset
+        fi
+    fi
+    if [ "$offset" -lt 0 ]; then
+        printf 'concord=%s\noffset=%s\n' "$file" "$size" >"$cursor"
+        printf 'event=none\nsource=concord\nreason=armed\nconcord=%s\noffset=%s\n' \
+            "$file" "$size"
+        return 1
+    fi
+    if [ "$size" -gt "$offset" ]; then
+        # wc -l on the last byte says whether the writer finished the line;
+        # `read` stops before a final line it has not terminated, so a
+        # half-written record never enters raw at all.
+        [ "$(tail -c 1 "$file" | wc -l)" -eq 1 ] || ends_nl=0
+        while IFS= read -r line; do
+            raw+=("$line")
+        done < <(tail -c +"$((offset + 1))" "$file" 2>/dev/null)
+    fi
+    for i in "${!raw[@]}"; do
+        [ "$idx" -lt 0 ] || break
+        line=${raw[$i]}
+        case "$line" in
+            *'"tool":"handoff"'*|*'"tool": "handoff"'*) ;;
+            *) continue ;;
+        esac
+        case "$line" in
+            *'"status":"success"'*|*'"status": "success"'*) ;;
+            *) continue ;;
+        esac
+        idx=$i
+        task=$(concord_field "$line" task_id)
+        detail=$(concord_field "$line" detail)
+        created=$(concord_field "$line" created_at)
+    done
+    # Consume through the fired line; when nothing fired, drop the lines read
+    # rather than re-reading them as news on the next poll.
+    if [ "$idx" -ge 0 ]; then
+        for ((i = 0; i <= idx; i++)); do
+            advance=$((advance + ${#raw[$i]} + 1))
+        done
+    else
+        for ((i = 0; i < ${#raw[@]}; i++)); do
+            advance=$((advance + ${#raw[$i]} + 1))
+        done
+    fi
+    if [ "$advance" -gt 0 ]; then
+        printf 'concord=%s\noffset=%s\n' "$file" "$((offset + advance))" \
+            >"$cursor"
+    fi
+    if [ "$idx" -ge 0 ]; then
+        printf 'event=turn-end\nsource=concord\nturn_state=finished\nturn_outcome=%s\nturn_task=%s\nturn_at=%s\nconcord=%s\n' \
+            "${detail:-handoff}" "${task:--}" "${created:--}" "$file"
+        return 0
+    fi
+    if [ "$ends_nl" = 0 ]; then
+        reason=partial-line
+    else
+        reason=no-new-turn
+    fi
+    printf 'event=none\nsource=concord\nreason=%s\nconcord=%s\n' \
+        "$reason" "$file"
+    return 1
 }
 
 concord_file() {
@@ -16363,17 +16507,29 @@ warm_wait() {
 }
 
 notify() {
-    # notify NAME -> the next turn-end event from the client's per-chat log,
-    # one line group per call, for a watcher to poll. Each call advances the
-    # cursor in the worktree, so a turn fires once; the first call arms at the
-    # end of the log, so history is not replayed. It is an earlier signal than
-    # .agent-result, not a replacement: done stays the result file's word.
+    # notify NAME [--source auto|concord|log|pane] -> the next turn-end event,
+    # one line group per call, for a watcher to poll. Two sources answer: the
+    # worktree's .concord/events.jsonl, where a `handoff` line is a finished
+    # turn (#70), and the client's per-chat log.jsonl, where a start/end pair
+    # is one. Each call advances that source's cursor in the worktree, so a
+    # turn fires once; the first call arms at the end of the file, so history
+    # is not replayed. It is an earlier signal than .agent-result, not a
+    # replacement: done stays the result file's word.
+    #
+    # A Concord event never outranks a refusal: the vendor did not send the
+    # brief, so a handoff already on disk belongs to an earlier run and an
+    # explicit --source concord says `reason=refused` instead of firing. auto
+    # falls through to the client log there, naming the Concord reason, and
+    # `source=` on the last line says which path answered. pane and log are the
+    # client log alone.
     # Read-only otherwise: nothing is sent, stopped or written outside the
-    # cursor.
-    local name=""
+    # cursors.
+    local name="" source=auto block rc note='' reason
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help) usage_for notify; exit 0 ;;
+            --source) source=${2:-}; shift 2 ;;
+            --source=*) source=${1#--source=}; shift ;;
             -*) die "notify: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "notify: at most one NAME"
@@ -16381,11 +16537,47 @@ notify() {
                 ;;
         esac
     done
+    case " $SOURCE_VALUES " in
+        *" $source "*) ;;
+        *) die "notify: --source must be $SOURCE_LIST" ;;
+    esac
     [ -n "$name" ] || require_name notify
     valid_name "$name" || die "notify: invalid name"
     [ -d "$ROOT/.worktrees/$name" ] ||
         die "notify: no worktree at $ROOT/.worktrees/$name"
-    turn_log_poll "$name"
+    if [ "$source" = auto ] || [ "$source" = concord ]; then
+        if [ -n "$(refusal_recorded "$ROOT/.worktrees/$name")" ]; then
+            if [ "$source" = concord ]; then
+                printf 'event=none\nreason=refused\nsource=concord\n'
+                return 0
+            fi
+        else
+            # A poll that reports nothing exits non-zero, which the area
+            # suites read as a failed command under `set -e`: capture it.
+            rc=0
+            block=$(turn_concord_poll "$name") || rc=$?
+            if [ "$rc" = 0 ]; then
+                printf '%s\n' "$block"
+                return 0
+            fi
+            if [ "$source" = concord ]; then
+                printf '%s\n' "$block"
+                return 0
+            fi
+            # Name the fallback, so a missing, truncated or rotated file is
+            # evidence rather than a silent change of source.
+            reason=$(printf '%s\n' "$block" |
+                sed -n 's/^reason=//p' | head -n 1 || true)
+            note="concord=$(printf '%s\n' "$block" |
+                sed -n 's/^concord=//p' | head -n 1 || true) concord_reason=${reason:-none}"
+        fi
+    fi
+    rc=0
+    block=$(turn_log_poll "$name") || rc=$?
+    printf '%s\n' "$block"
+    [ -z "$note" ] || printf '%s\n' "$note"
+    printf 'source=log\n'
+    return "$rc"
 }
 
 warm_evict_one() {
