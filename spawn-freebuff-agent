@@ -3211,7 +3211,10 @@ flag|start|--json|off|-|emit one object when the launch ends, on success and
   object and never parses prose; the exit status is
   unchanged. The --slot and --reuse forms print the
   object of the command they delegate to
-flag|start|--dry-run|off|-|print the plan, change nothing
+flag|start|--dry-run|off|-|print the plan, change nothing. A dry run types
+  nothing and spends nothing, so --launch-gap does not space it: the plan is
+  printed while the wave's spacing stands, and the launch that follows is the
+  one spaced (#501)
 
 flag|resume|--prompt:default|-|-|send this message instead of the resume brief
 flag|resume|--new-hour|off|-|allow a resume after the paid hour expired, which
@@ -5072,7 +5075,7 @@ launch_gate() {
     [ "$force" = 0 ] || return 0
     launch_gap_read "$gap" || return 0
     printf '%s\n' "$(launch_gap_line)"
-    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force. A follow-up to a live session is not spaced: send NAME TEXT steers the running agent now."
+    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force. A follow-up to a live session is not spaced: send NAME TEXT steers a running agent. A session that is on a refusal cannot be steered at all; stop NAME, then resume NAME in the worktree it left once this spacing has passed (#501)."
 }
 
 launch_record() {
@@ -10141,8 +10144,10 @@ start() {
     # A wave launched one issue at a time is a burst (#401), so two launches
     # inside --launch-gap refuse here, before a worktree is spent and before
     # tmux. --no-start types nothing, so it is not a launch to space; the
-    # launch that follows it is.
-    if [ "$nostart" = 0 ]; then
+    # launch that follows it is. --dry-run types nothing either and spends
+    # nothing, so a supervisor can still ask what would happen while the
+    # spacing stands (#501).
+    if [ "$nostart" = 0 ] && [ "$dry" = 0 ]; then
         launch_gate start "$launch_gap" "$force"
     fi
 

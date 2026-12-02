@@ -58,6 +58,31 @@ check contains "$(cat "$TMP/start.out")" '--launch-gap 0'
 check test ! -e "$REPO/.worktrees/gap-two"
 check test ! -s "$FAKE_DIR/sent"
 check test -z "$(grep -F 'fb-gap-two' "$FAKE_DIR/session" 2>/dev/null || true)"
+# The refusal points at the follow-up that is not spaced, and at the one a
+# refused session needs instead (#501).
+check contains "$(cat "$TMP/start.out")" 'send NAME TEXT steers a running agent'
+check contains "$(cat "$TMP/start.out")" 'stop NAME, then resume NAME'
+
+# ---- a dry run is not a launch: the plan prints inside the gap (#501) ----
+# The spacing is a gate on typing, and a dry run types nothing, so a
+# supervisor can still ask what the next launch would do while it waits. Two
+# of them prove the first did not move the clock either.
+for _ in 1 2; do
+    if out=$("$TOOL" --root "$REPO" start --issue 1103 --name gap-dry \
+        --branch test/gap-dry --title T \
+        --url 'https://example.test/1103' --dry-run 2>&1); then rc=0; else rc=$?; fi
+    check test "$rc" -eq 0
+    check contains "$out" 'worktree='
+    check contains "$out" 'session=fb-gap-dry'
+    check test ! -e "$REPO/.worktrees/gap-dry"
+done
+check test -z "$(grep -F 'fb-gap-dry' "$FAKE_DIR/session" 2>/dev/null || true)"
+# The clock stands: the launch that follows a dry run is still spaced.
+: >"$FAKE_DIR/sent"
+if launch_brief gap-three 1104 >"$TMP/start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/start.out")" 'launch=no reason=launch-gap'
+check test ! -s "$FAKE_DIR/sent"
 # A refused launch does not move the clock.
 check test "$(launch_epoch)" = "$first_epoch"
 

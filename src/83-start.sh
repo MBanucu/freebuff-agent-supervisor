@@ -349,8 +349,10 @@ start() {
     # A wave launched one issue at a time is a burst (#401), so two launches
     # inside --launch-gap refuse here, before a worktree is spent and before
     # tmux. --no-start types nothing, so it is not a launch to space; the
-    # launch that follows it is.
-    if [ "$nostart" = 0 ]; then
+    # launch that follows it is. --dry-run types nothing either and spends
+    # nothing, so a supervisor can still ask what would happen while the
+    # spacing stands (#501).
+    if [ "$nostart" = 0 ] && [ "$dry" = 0 ]; then
         launch_gate start "$launch_gap" "$force"
     fi
 
