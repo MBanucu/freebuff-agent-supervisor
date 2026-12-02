@@ -47,6 +47,7 @@ unknown~none~other~no~no rule matched a stable window, or a refusal sentence no 
 MODEL_REFUSALS='
 hours~refused~no~Not enough hours
 automated-loop~refused~no~Automated loop
+driven-by-agent~refused~no~Driven by another agent
 scripted~refused~yes~Scripted or automated use
 scripted~refused~yes~sent over and over
 scripted~refused~yes~automated account or site farming
