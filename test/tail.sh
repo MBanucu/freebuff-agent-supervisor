@@ -328,7 +328,13 @@ if command -v script >/dev/null 2>&1; then
     rm -f "$ATTACH_WT/.agent-result" "$FAKE_DIR/has_polls"
     : >"$FAKE_DIR/attached"
     : >"$FAKE_DIR/detached"
-    printf '60\n' >"$FAKE_DIR/attach_hold"
+    # 60 s of fake client against a one-second timeout: the margin is the
+    # check. When the client can end before the watcher has had a chance to
+    # run, `attach` reads a plain client-leaves detach and exits 0, which is
+    # what the old six-second hold produced once on a loaded runner (#515).
+    # The watcher detaches long before this, and one that never fires fails
+    # the check after a bounded 60 s instead of hanging the job.
+    printf '600\n' >"$FAKE_DIR/attach_hold"
     fake_session test-attach "$IDLE_PANE"
     start=$(date +%s)
     if script -qec "\"$TOOL\" --root \"$REPO\" attach test-attach \
