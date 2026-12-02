@@ -212,7 +212,10 @@ flag|start|--json|off|-|emit one object when the launch ends, on success and
   object and never parses prose; the exit status is
   unchanged. The --slot and --reuse forms print the
   object of the command they delegate to
-flag|start|--dry-run|off|-|print the plan, change nothing
+flag|start|--dry-run|off|-|print the plan, change nothing. A dry run types
+  nothing and spends nothing, so --launch-gap does not space it: the plan is
+  printed while the wave's spacing stands, and the launch that follows is the
+  one spaced (#501)
 
 flag|resume|--prompt:default|-|-|send this message instead of the resume brief
 flag|resume|--new-hour|off|-|allow a resume after the paid hour expired, which

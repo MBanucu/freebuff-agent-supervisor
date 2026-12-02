@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `start --dry-run` is no longer refused by `--launch-gap` (#501). The spacing
+  is a gate on typing, and a dry run types nothing and spends nothing, so a
+  supervisor kept waiting out the gap can now still ask what the next launch
+  would do. The clock is untouched: the launch that follows a dry run is still
+  spaced. The gap's refusal now also names the recovery a refused session
+  actually needs — `stop NAME`, then `resume NAME` in the worktree it left —
+  instead of pointing `send` at a pane a refusal makes unsteerable.
+
 - The vendor's `Driven by another agent` refusal is its own kind (#502). The
   refusal table listed the envelope sentence `did not send this message to the
   model` above every sentence a refusal is about, so the new answer matched it

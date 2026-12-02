@@ -49,7 +49,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--wake-lock` | off | ask Termux for a partial wake lock before tmux starts, so a run can outlive the screen; optional and never fatal, recorded in .supervisor.log and never released (FREEBUFF_WAKE_LOCK=1 does the same) |
 | `--restart-tmux` | off | replace a running tmux server that outlived a dropped mount, before launching. Such a server is alive but cannot start a shell in the worktree, so every launch in it dies as reason=no-session; this ends every fb-* session of that server, so check `sessions` first. Without it the launch is refused with that reason and this command named |
 | `--json` | off | emit one object when the launch ends, on success and on refusal: name, session, worktree, branch, issue, sent (yes\|no), ready (yes\|no\|timeout) and model, plus reason when the launch was refused. The pane lines a failure prints move to stderr, so a script reads one object and never parses prose; the exit status is unchanged. The --slot and --reuse forms print the object of the command they delegate to |
-| `--dry-run` | off | print the plan, change nothing |
+| `--dry-run` | off | print the plan, change nothing. A dry run types nothing and spends nothing, so --launch-gap does not space it: the plan is printed while the wave's spacing stands, and the launch that follows is the one spaced (#501) |
 | `--help` | off | this text |
 
 ## resume
