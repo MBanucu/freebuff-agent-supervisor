@@ -39,6 +39,7 @@ cmd|sessions
 cmd|ps
 cmd|hours
 cmd|models
+cmd|probe
 cmd|export
 cmd|recordings
 cmd|replay

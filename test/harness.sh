@@ -224,9 +224,9 @@ suite_lock_release() {
 # --areas runs one area on its own the same way (#200, #222).
 SUITE_AREAS=(build-sync help cli-json snapshot-gui state-evidence
     vendor-model lifecycle-sessions released tail brief-refusals launch-gap
-    readiness-submission wait-actions hours model-choice monitor reuse record
-    replay export finish pool suite-lock runner-areas send-model queue recovery
-    wait completion)
+    readiness-submission wait-actions hours model-choice probe monitor reuse
+    record replay export finish pool suite-lock runner-areas send-model queue
+    recovery wait completion)
 
 suite_area_known() {
     # suite_area_known NAME -> 0 when test/NAME.sh exists in this suite. The
@@ -247,6 +247,7 @@ suite_area_src() {
         11-completion.sh) printf 'completion\n' ;;
         12-help.sh) printf 'help\n' ;;
         13-flags.sh) printf 'completion help cli-json\n' ;;
+        15-model.sh) printf 'state-evidence probe\n' ;;
         20-discovery.sh) printf 'cli-json lifecycle-sessions\n' ;;
         30-preflight.sh) printf 'cli-json\n' ;;
         40-wakelock.sh) printf 'lifecycle-sessions\n' ;;
@@ -265,7 +266,8 @@ suite_area_src() {
         86-list.sh) printf 'cli-json state-evidence lifecycle-sessions\n' ;;
         87-sessions.sh) printf 'state-evidence lifecycle-sessions hours launch-gap\n' ;;
         88-hours.sh) printf 'hours model-choice\n' ;;
-        89-models.sh) printf 'model-choice hours\n' ;;
+        89-models.sh) printf 'model-choice hours probe\n' ;;
+        89b-probe.sh) printf 'probe\n' ;;
         91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery wait\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
         93-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;

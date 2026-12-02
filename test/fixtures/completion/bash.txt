@@ -17,6 +17,7 @@ cmd|sessions
 cmd|ps
 cmd|hours
 cmd|models
+cmd|probe
 cmd|export
 cmd|recordings
 cmd|replay
@@ -107,6 +108,7 @@ flag|hours|--json
 flag|models|--free
 flag|models|--json
 flag|models|--source:source
+flag|probe|--json
 flag|export|--chat:default
 flag|export|--doctor
 flag|export|--latest
@@ -286,7 +288,7 @@ value|phases|1 2 3 4
 # so `help ls` stays a typo), then the three closures. test/completion.sh
 # compares this row against the command rows, so a new command cannot ship
 # unsuggestible.
-value|topic|start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
+value|topic|start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 value|source|pane log concord auto
 value|source@hours|pane account
 value|source@models|pane account
