@@ -60,6 +60,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the `Driven by another agent` refusal is modelled `strike=yes` (#522). The
+  same sentence ends both `It was not counted as a strike` and `It counts as
+  strike 1 today`, and the row said `no`, so a strike the account had already
+  charged was never written to the ledger and `strike_read` kept answering
+  nothing. Both endings are captures under `testdata/vendor/`, and the number
+  the sentence carries is what decides, which is the rule `scripted` has
+  always used.
+
 - `start --dry-run` is no longer refused by `--launch-gap` (#501). The spacing
   is a gate on typing, and a dry run types nothing and spends nothing, so a
   supervisor kept waiting out the gap can now still ask what the next launch

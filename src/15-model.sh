@@ -37,8 +37,12 @@ unknown~none~other~no~no rule matched a stable window, or a refusal sentence no 
 # The refusals, in the order a sentence is matched. The order is the
 # precedence: the first matching row names the sentence and sets its strike
 # cost, so a sentence-specific row comes before the frame or the closing line
-# it shares. `Automated loop` sits above `scripted` (same "did not send this
-# message" frame, but the vendor says it was not counted as a strike, #481),
+# it shares. `Driven by another agent` says `yes` because the sentence states
+# its own cost: `It was not counted as a strike` records none and the same
+# sentence ending `It counts as strike 1 today` records one, and both endings
+# are captures under `testdata/vendor/` (#522). `Automated loop` sits above
+# `scripted` (same "did not send this message" frame, but the vendor says it
+# was not counted as a strike, #481),
 # and both sit above the budget rows: the scripted answer ends with
 # `Strikes reset at midnight, when your daily hours refill`, which is the
 # budget vocabulary, and the answer is still the scripted one. The wide
@@ -47,7 +51,7 @@ unknown~none~other~no~no rule matched a stable window, or a refusal sentence no 
 MODEL_REFUSALS='
 hours~refused~no~Not enough hours
 automated-loop~refused~no~Automated loop
-driven-by-agent~refused~no~Driven by another agent
+driven-by-agent~refused~yes~Driven by another agent
 scripted~refused~yes~Scripted or automated use
 scripted~refused~yes~sent over and over
 scripted~refused~yes~automated account or site farming
@@ -154,9 +158,13 @@ refusal_kind_state() {
 refusal_kind_strike() {
     # refusal_kind_strike KIND -> 0 when the row says the vendor may count a
     # strike for that sentence, 1 otherwise. The `Automated loop` answer is a
-    # refusal that was not counted, so it records none (#481). A sentence's
-    # kind is its first matching row, so this is also the sentence's strike
-    # cost even when a later row (the reset line) would read differently.
+    # refusal that was not counted, so it records none (#481). A row says `yes`
+    # when the sentence itself carries the cost — `Scripted or automated use`
+    # always names a number, and `Driven by another agent` names one only in the
+    # struck shape (#522) — because `strike_count_in` still needs the number.
+    # A sentence's kind is its first matching row, so this is also the
+    # sentence's strike cost even when a later row (the reset line) would read
+    # differently.
     local kind=${1-} row_title row_state row_strike row_pattern
     while IFS='~' read -r row_title row_state row_strike row_pattern; do
         [ "$row_title" = "$kind" ] || continue

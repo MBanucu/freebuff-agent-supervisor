@@ -23,6 +23,7 @@ is not changed to fit a capture.
 | `refused.pane` | the `scripted` refusal sentence: `refused`, one strike | pane |
 | `refused-automated-loop.pane` | the `automated-loop` sentence: `refused`, no strike | pane |
 | `refused-driven-by-agent.pane` | the `driven-by-agent` sentence, which says it was not counted as a strike | pane |
+| `refused-driven-by-agent-struck.pane` | the same sentence ending `It counts as strike 1 today`: the cost is the sentence's, not the row's (#522) | pane |
 | `refused-hours.pane` | the `hours` overlay: `refused`, no strike | pane |
 | `unknown.pane` | a sentence in the refusal envelope no row models | pane |
 | `refused-unmodelled-resting.pane` | the same sentence above the resting prompt: still `unknown` | pane |
