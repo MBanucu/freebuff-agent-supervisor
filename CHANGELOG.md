@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `probe` compares the vendor's account answers with the model (#484, phase 2
+  of #481). It is read-only — the one authenticated GET `models --source
+  account` makes, no brief, no slot, no hours — and reports per probe
+  `probe=<name> expected=<word> observed=<word> match=yes|no`, where both words
+  are the model's own account states, so a drift names what the account
+  answered instead of inventing a word. A configured token is expected to read
+  a catalog, and a catalog to carry a daily pool for at least one model; a
+  report says `probe=ok`, `probe=drift` (exit 2, the scheduled run goes red) or
+  `probe=skipped reason=no-token|nocurl` (exit 0, because a fork without the
+  secret must not fail). `--json` emits the same fields as one object with the
+  model's table sizes. `.github/workflows/vendor-probe.yml` runs it daily and
+  on demand, keeps the report as an artifact, and is not a required check.
+
 - An open dashboard follows its sessions instead of freezing after the first
   fill (#444). `GET /api/events` is a `text/event-stream` — one connection per
   page, no polling in the browser — and it carries the `/api/live` patch shape,

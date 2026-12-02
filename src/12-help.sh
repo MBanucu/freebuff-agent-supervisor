@@ -17,12 +17,12 @@
 
 # The commands in the order the manual prints them, one entry per command
 # group: `gui` is its snapshot and serve forms, `pool` its three verbs.
-HELP_ORDER=(start resume status claims list sessions hours models export
+HELP_ORDER=(start resume status claims list sessions hours models probe export
     recordings replay gui attach tail send reuse watch wait autostop notify
     monitor stop finish rebase land pool gc completion)
 # Every command word help_section() answers for, which is also what a typo is
 # matched against. Space separated so `case " $HELP_NAMES "` tests a word.
-HELP_NAMES='start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
+HELP_NAMES='start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
 # Whether the manual pages; --no-pager clears it. A pipe is never paged, which
 # help_page() decides from stdout alone, so the flag only matters on a pty.
 HELP_PAGER=on
@@ -48,7 +48,7 @@ Spawn parallel Freebuff agents in isolated git worktrees.
            get the work into the base branch, then end the session
   data     export recordings replay
            the conversation, the session casts and a replay of one
-  setup    claims gc notify completion
+  setup    claims gc notify probe completion
            the account check, cleanup, and the shell's tab script
 
 Shared flags:
@@ -693,6 +693,26 @@ HELP
 HELP
             printf '\n'
             help_flags 'models'
+            ;;
+        'probe') cat <<'HELP'
+  spawn-freebuff-agent probe [--json]
+      Compare what the vendor's account actually answers with what the model
+      says it will (#484, phase 2 of #481). Read-only: it makes the one
+      authenticated GET `models --source account` makes, sends no brief, takes
+      no session slot and spends no hours, so a schedule can run it against a
+      real account. Two probes -- a configured token reads a catalog, and a
+      catalog carries a daily pool for at least one model -- each print
+      `probe=<name> expected=<word> observed=<word> match=yes|no`. The words
+      are the model's own account states, so a drift names what the account
+      answered instead of inventing a word. Prints `probe=ok probes=N drift=0`
+      and exits 0, `probe=drift` with `drift=N` and exits 2, or
+      `probe=skipped reason=no-token|nocurl` and exits 0: a fork without the
+      secret must not go red. `--json` emits the same fields as one object,
+      with the model's table sizes, so a report is tied to the table it
+      compared against.
+HELP
+            printf '\n'
+            help_flags 'probe'
             ;;
         'export') cat <<'HELP'
   spawn-freebuff-agent export [NAME] [--doctor] [--chat TIMESTAMP]

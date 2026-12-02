@@ -1,5 +1,12 @@
 # Vendor policy: scripted use
 
+The vocabulary this page argues about is the model's table, not this prose:
+`src/15-model.sh` names every state and every refusal sentence and what each
+costs, `docs/vendor-model.md` renders it, and `spawn-freebuff-agent probe`
+compares the account's own answers with it on a schedule — so a sentence the
+vendor changes shows up as a red run and a report instead of a pane nobody
+reads (#481, #484).
+
 Freebuff polices scripted or automated use. Its filter refuses a message that
 repeats one already sent — "It breaks the usage policy (Scripted or automated
 use): it is the same message sent over and over" — and counts a strike against

@@ -155,6 +155,17 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--source SOURCE` | pane | ask the account API instead: one authenticated GET with the client's credentials, which needs no session and no NAME. Prints the same rows and models=<count> free=<n> session=- source=account, where `free` counts the entries that spend no hours and `daily` is a sessions-per-day cap. A rejected token prints model=none source=account status=unauthorized (exit 2); a missing token or curl, a timeout or no model data it can read prints account=<state> and falls back to the pane. |
 | `--help` | off | this text |
 
+## probe
+
+```
+  spawn-freebuff-agent probe [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | emit the probe report as one JSON object: probe, reason, at, the model's table sizes, count, drift, and one row per probe with its name, expected and observed word, match and the evidence that produced it. The exit code is the same as without the flag: 0 ok or skipped, 2 drift |
+| `--help` | off | this text |
+
 ## export
 
 ```

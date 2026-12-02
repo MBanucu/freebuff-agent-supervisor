@@ -105,6 +105,7 @@ shebang, the map and the constants and has no banner of its own).
 | `87-sessions-output.sh` | sessions output |
 | `88-hours.sh` | hours |
 | `89-models.sh` | models |
+| `89b-probe.sh` | probe |
 | `90-export.sh` | export |
 | `91-watch.sh` | watch, autostop, notify, reap and gc |
 | `92-gui.sh` | the GUI |

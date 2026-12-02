@@ -57,6 +57,7 @@ PARTS=(
     87-sessions-output.sh
     88-hours.sh
     89-models.sh
+    89b-probe.sh
     90-export.sh
     91-watch.sh
     92-gui.sh

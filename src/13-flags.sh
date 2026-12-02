@@ -286,6 +286,12 @@ flag|models|--source:source|pane|-|ask the account API instead: one authenticate
   missing token or curl, a timeout or no model data it can
   read prints account=<state> and falls back to the pane.
 
+flag|probe|--json|off|-|emit the probe report as one JSON object: probe, reason,
+  at, the model's table sizes, count, drift, and one row per
+  probe with its name, expected and observed word, match
+  and the evidence that produced it. The exit code is the
+  same as without the flag: 0 ok or skipped, 2 drift
+
 flag|export|--chat:default|newest|-|read this chat instead of the newest
 flag|export|--doctor|off|-|probe the store instead of reading it, for a Freebuff
   upgrade that moved a file: print the config root, the
@@ -604,7 +610,7 @@ value|phases|1 2 3 4
 # so `help ls` stays a typo), then the three closures. test/completion.sh
 # compares this row against the command rows, so a new command cannot ship
 # unsuggestible.
-value|topic|start resume status claims list sessions hours models export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
+value|topic|start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 value|source|@SOURCE_VALUES@
 value|source@hours|pane account
 value|source@models|pane account

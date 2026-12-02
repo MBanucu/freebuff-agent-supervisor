@@ -1,0 +1,74 @@
+name: vendor-probe
+
+# The read-only comparison of the vendor's account answers with the model
+# (#484, phase 2 of #481): one authenticated GET, no brief, no session slot and
+# no hours, so it can run against a real account on a schedule. A red run means
+# the world moved; the uploaded report is the evidence, and #485 turns that into
+# an issue.
+#
+# Not a gate: it never runs on a pull request and is not a required check. A
+# repository without the FREEBUFF_TOKEN secret is green and says `skipped`,
+# because a fork's scheduled run must not go red for having no account.
+
+on:
+  schedule:
+    # Daily, in the hour nobody merges.
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: vendor-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: write the client's credentials file
+        # `probe` reads the same file the client writes, so the secret becomes
+        # that file and nothing else: no environment variable the tool might
+        # trust and no second source of the token.
+        env:
+          FREEBUFF_TOKEN: ${{ secrets.FREEBUFF_TOKEN }}
+        run: |
+          dir="${HOME}/.config/manicode"
+          mkdir -p "$dir"
+          if [ -n "${FREEBUFF_TOKEN:-}" ]; then
+            printf '{"default":{"authToken":"%s"}}\n' "$FREEBUFF_TOKEN" \
+              >"$dir/credentials.json"
+            chmod 600 "$dir/credentials.json"
+          else
+            echo "no FREEBUFF_TOKEN secret: the probe will say skipped"
+          fi
+
+      - name: probe
+        id: probe
+        run: |
+          set +e
+          ./spawn-freebuff-agent probe --json >probe.json
+          rc=$?
+          set -e
+          printf 'rc=%s\n' "$rc" >>"$GITHUB_OUTPUT"
+          cat probe.json
+
+      - name: upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vendor-probe
+          path: probe.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: the world moved
+        if: steps.probe.outputs.rc != '0'
+        run: |
+          echo "::error::the vendor's answer no longer matches the model; the report is in the vendor-probe artifact"
+          exit 1
