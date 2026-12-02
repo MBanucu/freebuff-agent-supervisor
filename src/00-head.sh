@@ -186,7 +186,8 @@
 #     rebase_running, rebase_artifact_path, rebase_clear_artifact
 #     rebase_issue, rebase_emit, rebase
 #   land [src/96-finish.sh]
-#     land_reset, land_emit, land_stop, land_pr_view, land_retry, land
+#     land_reset, land_emit, land_stop, land_pr_view, land_subject
+#     land_subject_hint, land_queue_read, land_retry, land
 #   the slot pool [src/97-pool.sh]
 #     slot_record_path, slot_is, slot_field, slot_task_name
 #     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner
