@@ -13372,8 +13372,11 @@ sessions_ms_into() {
 }
 
 sessions_phase_add() {
-    # sessions_phase_add N MARK -> add the milliseconds since MARK to phase N
-    # and count one row as having run it.
+    # sessions_phase_add N MARK RAN -> add the milliseconds since MARK to phase
+    # N and count one row as having run it, but only when RAN is 1: a phase the
+    # read was told to skip pays nothing and reports no line, so `--phases 1`
+    # never claims the phases it left out.
+    [ "${3:-1}" = 1 ] || return 0
     local now
     sessions_ms_into now
     SESS_PHASE_MS[$1]=$(( ${SESS_PHASE_MS[$1]:-0} + now - $2 ))
@@ -13537,7 +13540,7 @@ sessions() {
     # are what a slow start pays before any row is painted, so the instrument
     # names them instead of folding them into the first row.
     if [ "$dbg" = 1 ]; then
-        sessions_phase_add 0 "$SESS_DEBUG_START"
+        sessions_phase_add 0 "$SESS_DEBUG_START" 1
         sessions_ms_into t_mark
     fi
 
@@ -13649,7 +13652,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 1 "$t_mark"
+            sessions_phase_add 1 "$t_mark" "$p1"
             sessions_ms_into t_mark
         fi
 
@@ -13793,7 +13796,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 2 "$t_mark"
+            sessions_phase_add 2 "$t_mark" "$p2"
             sessions_ms_into t_mark
         fi
 
@@ -14030,7 +14033,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 3 "$t_mark"
+            sessions_phase_add 3 "$t_mark" "$p3"
             sessions_ms_into t_mark
         fi
 
@@ -14136,7 +14139,7 @@ sessions() {
         fi
 
         if [ "$dbg" = 1 ]; then
-            sessions_phase_add 4 "$t_mark"
+            sessions_phase_add 4 "$t_mark" "$p4"
         fi
 
         # The word the table prints is the model's own (src/15-model.sh): a
