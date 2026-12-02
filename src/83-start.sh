@@ -495,6 +495,11 @@ start() {
                 note 'claims=skipped reason=no-concord'
             fi
         fi
+        if concord_env=$(concord_identity "$name" "$wt"); then
+            note "concord=identity agent=freebuff:$name root=$wt"
+        else
+            note 'concord=skipped reason=no-concord'
+        fi
         if [ "$record_mode" = off ]; then
             note 'record=off'
         else
@@ -702,6 +707,18 @@ start() {
     if [ "$no_local_suite" = 1 ]; then
         printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
         ready_note "$wt" 'suite_policy=ci-only'
+    fi
+    # The session reports to Concord under an identity of its own (#104), set
+    # outermost so nothing after it can drop the variables: the client reads
+    # its environment, the `.agents/mcp.json` `env` block resolves `$VAR` from
+    # that environment, and every child the brief starts inherits both. The id
+    # is the session name, so it exists only while the session does; without a
+    # Concord to report to, the command is unchanged and one line says so.
+    if concord_env=$(concord_identity "$name" "$wt"); then
+        printf -v cmd '%s %s' "$concord_env" "$cmd"
+        ready_note "$wt" "concord=identity agent=freebuff:$name root=$wt"
+    else
+        ready_note "$wt" 'concord=skipped reason=no-concord'
     fi
     # Stagger the launch itself, not only the send: a second client that
     # reaches tmux in the same second as a booting one is the case #138

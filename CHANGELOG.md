@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `start` and `resume` give each session its own Concord identity (#104):
+  `CONCORD_AGENT_ID=freebuff:<name>` and `CONCORD_REPO_ROOT=<worktree>`, set on
+  the client's command line before the brief, so the client, an
+  `.agents/mcp.json` `env` block and every child the brief starts all report
+  the same id. Two worktrees share one `.concord/` store, and until now both
+  inherited whatever the launching shell carried, so Concord could conflate
+  them. The id is derived from the session name and dies with the session;
+  without the binary or the store the command is unchanged and the launch
+  records `concord=skipped reason=no-concord`.
+
 - `start --json` answers a scripted launch with one object when it ends, on the
   success and the refused path alike (#493): `name`, `session`, `worktree`,
   `branch`, `issue`, `sent`, `ready` and `model`, plus `reason` when the launch

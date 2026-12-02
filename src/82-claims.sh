@@ -4,6 +4,21 @@
 # them, so it is the guard against two worktrees editing one file (#69). It is
 # never a requirement: without the binary every path here is a named skip and
 # the launch behaves as it did before.
+concord_identity() {
+    # concord_identity NAME WORKTREE -> the two variables a session reports to
+    # Concord under, as `KEY=VALUE` words for a command prefix, or 1 when
+    # there is no Concord to report to (#104). The id is the session name the
+    # rest of the tool already treats as unique, so two worktree sessions in
+    # the store they share never report as one agent; the root is the worktree
+    # the run owns, so a task and its claims are attributed to that run. No
+    # binary and no store means no env at all, never a guess.
+    local name=${1-} wt=${2-}
+    [ -n "$name" ] && [ -n "$wt" ] || return 1
+    [ -n "$(claims_bin)" ] || return 1
+    [ -d "$ROOT/.concord" ] || return 1
+    printf 'CONCORD_AGENT_ID=%q CONCORD_REPO_ROOT=%q' "freebuff:$name" "$wt"
+}
+
 claims_bin() {
     # claims_bin -> the Concord CLI, or nothing. FREEBUFF_CONCORD names it
     # like FREEBUFF_TMUX names tmux, so the suite points at a shim and an

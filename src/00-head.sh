@@ -117,8 +117,8 @@
 #     record_writer, record_cast_read, record_cast_text, record_disk_bytes
 #     record_mtime
 #   claims [src/82-claims.sh]
-#     claims_bin, claims_paths_parse, claims_claimant, claims_check
-#     claims_task_note, claims_changed_files, claims
+#     concord_identity, claims_bin, claims_paths_parse, claims_claimant
+#     claims_check, claims_task_note, claims_changed_files, claims
 #   start [src/83-start.sh]
 #     launch_show, launch_json_verdict, start, worktree_unused
 #   resume [src/84-resume.sh]
