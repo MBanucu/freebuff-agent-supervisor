@@ -91,7 +91,7 @@ send gate and the strike ledger all read one vocabulary.
 | --- | --- | --- | --- |
 | `hours` | `refused` | no | `Not enough hours` |
 | `automated-loop` | `refused` | no | `Automated loop` |
-| `driven-by-agent` | `refused` | no | `Driven by another agent` |
+| `driven-by-agent` | `refused` | yes | `Driven by another agent` |
 | `scripted` | `refused` | yes | `Scripted or automated use` |
 | `scripted` | `refused` | yes | `sent over and over` |
 | `scripted` | `refused` | yes | `automated account or site farming` |
