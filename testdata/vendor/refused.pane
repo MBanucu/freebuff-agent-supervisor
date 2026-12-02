@@ -1,0 +1,7 @@
+# expect: state=refused strike=1 kind=scripted
+# source=Freebuff 0.2.38 refusal sentence, redacted: testdata/vendor/README.md
+Freebuff did not send this message to the model. It breaks the usage policy (Scripted or automated use): it is the same message sent over and over, or automated account or site farming. It counts as strike 1 today. Strikes reset at midnight, when your daily hours refill.
+╭──────────────────╮
+│  ▍Enter a coding task or / for commands
+╰──────────────────╯
+ DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: New chat

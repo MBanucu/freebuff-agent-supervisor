@@ -1,0 +1,6 @@
+# expect: state=unknown reason=refusal-unmodelled
+# source=refusal envelope with a kind no row models, redacted: README
+Freebuff did not send this message. It breaks the usage policy (Concurrent devices): one account may run one session at a time.
+⎘ • 6s • △▽
+╭──────────────────╮
+│  ▍Add to the current task (/ for commands)

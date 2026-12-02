@@ -1,0 +1,8 @@
+# expect: state=released
+# source=Freebuff 0.2.38 frame, redacted: testdata/vendor/README.md
+This session was released. Choose a model to start a new session.
+Enter: retry  Esc: back to draft
+╭──────────────────╮
+│  ▍Add to the current task (/ for commands)
+╰──────────────────╯
+ DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: New chat

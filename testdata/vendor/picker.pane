@@ -1,0 +1,22 @@
+# expect: state=picker
+# source=test/fixtures/panes/picker.pane, Freebuff 0.2.38, redacted
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ 1/21 hours remaining                                             │
+ │ 13 day streak                                                    │
+ └──────────────────────────────────────────────────────────────────┘
+ ↑↓ choose model · Tab reasoning · Enter select · Esc cancel
+ PREMIUM · Strongest price-to-performance models
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ › DeepSeek V4.1 Flash Fast • high · Fastest · Images                         │
+ │                  Recommended · May use data for AI training                  │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │   DeepSeek V4.1 Flash • high · Steady speed · Images                         │
+ │                      2x · May use data for AI training                       │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ POWERFUL · Frontier models like GPT-6.1 Sol and more
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │   GPT-6 Luna • high · Strong all-around · Images                             │
+ │                                  Paid plan                                   │
+ └──────────────────────────────────────────────────────────────────────────────┘
+ DeepSeek V4.1 Flash Fast • high · /tmp/x/proj · /model to change · Chat: New chat

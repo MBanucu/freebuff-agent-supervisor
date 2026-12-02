@@ -223,7 +223,7 @@ suite_lock_release() {
 # each area in a process of its own, each with its own $TMP and temp repo, and
 # --areas runs one area on its own the same way (#200, #222).
 SUITE_AREAS=(build-sync help cli-json snapshot-gui state-evidence
-    lifecycle-sessions released tail brief-refusals launch-gap
+    vendor-model lifecycle-sessions released tail brief-refusals launch-gap
     readiness-submission wait-actions hours model-choice monitor reuse record
     replay export finish pool suite-lock runner-areas send-model queue recovery
     wait completion)
@@ -301,6 +301,9 @@ suite_changed_areas() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         case $f in
+            # The model's corpus is one area's subject, so a capture change
+            # re-runs the area that measures it instead of the pair (#483).
+            testdata/vendor/*) out+='vendor-model'$'\n' ;;
             test/lib.sh|test/harness.sh|test/fake-tools.sh|test/panes.sh|testdata/*|test/fixtures/*) pair=1 ;;
             test/*.sh)
                 name=${f#test/}

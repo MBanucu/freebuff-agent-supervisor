@@ -41,9 +41,12 @@ next one a name instead of an unclassified pane.
    extended regex and `strike` is `yes` only when the vendor may count the
    sentence against the account.
 2. Run `./build.sh`, which rewrites the region below and the artifact.
-3. Add the capture to `test/fixtures/panes/` or the refusal fixtures, and a
-   check in the area that owns the behaviour (`test/state-evidence.sh` for a
-   state, `test/brief-refusals.sh` for a sentence).
+3. Add the capture to `testdata/vendor/`, named for the state and with the
+   verdict (`# expect: state=refused strike=1`) on its first line: its
+   `README.md` says how a capture is fed, and `test/vendor-model.sh` measures
+   the whole corpus against this table, so a new row is red until it has one.
+   A sentence that needs a behaviour check as well (what `start` types, what
+   the send gate does) gets that check in `test/brief-refusals.sh`.
 
 <!-- model:begin -->
 Generated from `src/15-model.sh` by `scripts/model.sh`: `./build.sh`
