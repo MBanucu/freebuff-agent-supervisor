@@ -158,12 +158,16 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 ## probe
 
 ```
-  spawn-freebuff-agent probe [--json]
+  spawn-freebuff-agent probe [--json] [--file-issues]
+                                [--max-issues N] [--dry-run]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--json` | off | emit the probe report as one JSON object: probe, reason, at, the model's table sizes, count, drift, and one row per probe with its name, expected and observed word, match and the evidence that produced it. The exit code is the same as without the flag: 0 ok or skipped, 2 drift |
+| `--json` | off | emit the probe report as one JSON object: probe, reason, at, the model's table sizes, count, drift, and one row per probe with its name, expected and observed word, match and the evidence that produced it; with --file-issues the filing decisions are its `issues` array. The exit code is the same as without the flag: 0 ok or skipped, 2 drift |
+| `--file-issues` | off | open one GitHub issue per divergence: one per fingerprint (the probe, the modelled word and the observed word, hashed), with the account's answer verbatim in a fenced block, the model row it contradicts, the date and a link to docs/vendor-model.md. Dedup is the `vendor-drift` label set first — one `gh issue list` read for its marker, closed issues included — then the .state-monitor-issues ledger `monitor --file-issues` already writes, so a divergence that stays is one issue and a changed answer is a new one. A missing, unauthenticated or repo-less gh prints why and files nothing, and the drift exit code stays the verdict. |
+| `--max-issues N` | 1 | file at most N issues per run, with --file-issues (default: 1) |
+| `--dry-run` | off | print the title and body --file-issues would send, and call no gh; the local ledger is the dedup it reads |
 | `--help` | off | this text |
 
 ## export

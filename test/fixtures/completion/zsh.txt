@@ -111,6 +111,9 @@ flag|models|--free
 flag|models|--json
 flag|models|--source:source
 flag|probe|--json
+flag|probe|--file-issues
+flag|probe|--max-issues:num
+flag|probe|--dry-run
 flag|export|--chat:default
 flag|export|--doctor
 flag|export|--latest

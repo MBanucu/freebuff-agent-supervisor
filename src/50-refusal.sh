@@ -854,6 +854,7 @@ account_models() {
     local recent limit reset hours line
     ACCOUNT_STATE=''
     ACCOUNT_MODELS=''
+    ACCOUNT_BODY=''
     file=$(account_credentials_file)
     token=$(account_token "$file")
     if [ -z "$token" ]; then
@@ -879,6 +880,9 @@ account_models() {
         esac
         return 1
     fi
+    # The body is kept for a caller that has to report it (#485): the probe
+    # files what the account said, not only the word it read out of it.
+    ACCOUNT_BODY=$body
     flat=$(printf '%s' "$body" | tr -d '\r\n')
     catalog=$(printf '%s\n' "$flat" |
         grep -o '"catalog"[[:space:]]*:[[:space:]]*{[^{}]*}' | head -n 1 || true)

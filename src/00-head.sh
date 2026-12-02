@@ -141,7 +141,9 @@
 #   models [src/89-models.sh]
 #     models
 #   probe [src/89b-probe.sh]
-#     probe_reset, probe_row, probe_model_counts, probe
+#     probe_reset, probe_row, probe_model_counts, probe_fingerprint
+#     probe_model_row, probe_issue_body, probe_issue_note, probe_issue_file
+#     probe_file_issues, probe
 #   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
 #     chat_meta_mtime, chat_latest, chat_message_count, chat_json_shape

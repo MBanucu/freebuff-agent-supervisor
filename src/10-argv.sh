@@ -226,6 +226,10 @@ ACCOUNT_REMAINING=''
 ACCOUNT_LIMIT=''
 ACCOUNT_RESET=''
 ACCOUNT_HOURS=''
+# The answer itself (#485): account_models keeps the body it read, so a probe
+# that drifts can file the vendor's own words verbatim instead of only the
+# word it parsed out of them.
+ACCOUNT_BODY=''
 # The same answer carries the account's rate table (#133): `prices` is one
 # `key:units` pair per model, and an hour on a model costs units/5 hours, the
 # division the daily figures already use (10 units is 2 hours, 0 is free).

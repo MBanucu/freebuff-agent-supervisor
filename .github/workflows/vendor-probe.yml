@@ -9,12 +9,22 @@ name: vendor-probe
 # Not a gate: it never runs on a pull request and is not a required check. A
 # repository without the FREEBUFF_TOKEN secret is green and says `skipped`,
 # because a fork's scheduled run must not go red for having no account.
+#
+# Filing is asked for, never automatic (#485): the daily run stays quiet, and an
+# operator who read the report dispatches the workflow with `file_issues` on to
+# get one issue per divergence, deduped against the ones already open or
+# closed.
 
 on:
   schedule:
     # Daily, in the hour nobody merges.
     - cron: '23 4 * * *'
   workflow_dispatch:
+    inputs:
+      file_issues:
+        description: 'open one issue per divergence the probe finds'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,6 +76,20 @@ jobs:
           path: probe.json
           if-no-files-found: warn
           retention-days: 30
+
+      - name: file the divergences
+        # The drift verdict is the previous step's job, so this one only fails
+        # when the probe itself broke; a filed issue is the report a
+        # maintainer works from. `issues: write` above is what it needs.
+        if: ${{ inputs.file_issues }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rc=0
+          ./spawn-freebuff-agent probe --file-issues || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            exit "$rc"
+          fi
 
       - name: the world moved
         if: steps.probe.outputs.rc != '0'

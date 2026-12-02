@@ -1222,17 +1222,20 @@ state_issue_ignore_add() {
 }
 
 state_issue_known_fps() {
-    # state_issue_known_fps SLUG -> the fingerprints already marked on an
-    # issue, one per line. One `gh issue list` per run over the label, not a
-    # search: the search index lags right after a creation, which is exactly
-    # when a repeated scan runs. A failure returns 1, and the caller files
-    # nothing rather than guess what is already open.
-    local slug="$1" bodies
-    bodies=$("${GH_BIN:-gh}" issue list -R "$slug" --label state-unknown \
+    # state_issue_known_fps SLUG [LABEL [MARKER]] -> the fingerprints already
+    # marked on an issue, one per line. One `gh issue list` per run over the
+    # label, not a search: the search index lags right after a creation, which
+    # is exactly when a repeated scan runs. A failure returns 1, and the
+    # caller files nothing rather than guess what is already open. LABEL and
+    # MARKER are `monitor --file-issues`'s state-unknown pair unless a caller
+    # files a family of its own (#485), so the two share this one query.
+    local slug="$1" label="${2:-state-unknown}" marker="${3:-freebuff-state-fp}"
+    local bodies
+    bodies=$("${GH_BIN:-gh}" issue list -R "$slug" --label "$label" \
         --state all --limit 200 --json body --jq '.[].body' 2>/dev/null) ||
         return 1
     printf '%s\n' "$bodies" |
-        sed -n 's/.*<!-- freebuff-state-fp: \([0-9a-fA-F][0-9a-fA-F]*\) -->.*/\1/p'
+        sed -n "s/.*<!-- $marker: \([0-9a-fA-F][0-9a-fA-F]*\) -->.*/\1/p"
 }
 
 state_issue_version() {

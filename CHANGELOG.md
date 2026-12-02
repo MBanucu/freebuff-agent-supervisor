@@ -22,6 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model's table sizes. `.github/workflows/vendor-probe.yml` runs it daily and
   on demand, keeps the report as an artifact, and is not a required check.
 
+- `probe --file-issues` turns a divergence into the artifact a maintainer
+  works from (#485, phase 3 of #481): one issue per fingerprint — the probe,
+  the modelled word and the observed word, hashed — with the account's answer
+  verbatim in a fenced block, the model row it contradicts, the date and one
+  instruction, so a divergence that stays for a month is one issue and not
+  thirty. It reuses the ledger and the marker machine `monitor --file-issues`
+  already has, so a closed issue is re-filed only when the fingerprint
+  changes, and it takes `--max-issues N` (default 1) and `--dry-run`, which
+  prints the exact title and body and calls no `gh`. The vendor-probe workflow
+  gains a `file_issues` dispatch input, off by default, so the daily run stays
+  quiet and an operator can ask for issues after reading the report.
+
 - An open dashboard follows its sessions instead of freezing after the first
   fill (#444). `GET /api/events` is a `text/event-stream` — one connection per
   page, no polling in the browser — and it carries the `/api/live` patch shape,
