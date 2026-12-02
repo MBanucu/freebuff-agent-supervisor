@@ -186,7 +186,8 @@
 #     rebase_running, rebase_artifact_path, rebase_clear_artifact
 #     rebase_issue, rebase_emit, rebase
 #   land [src/96-finish.sh]
-#     land_reset, land_emit, land_stop, land_pr_view, land_retry, land
+#     land_reset, land_emit, land_stop, land_pr_view, land_subject
+#     land_subject_hint, land_queue_read, land_retry, land
 #   the slot pool [src/97-pool.sh]
 #     slot_record_path, slot_is, slot_field, slot_task_name
 #     slot_task_generation, slot_record_write, slot_log, worktree_branch_owner
@@ -19938,13 +19939,17 @@ replay() {
 
 queue_answer() {
     # queue_answer GH SLUG PR -> `<state>\t<in-queue>\t<position>\t<entry
-    # state>` for one PR, or nothing when gh cannot answer.
+    # state>\t<base-requires-queue>` for one PR, or nothing when gh cannot
+    # answer. The PR's own node answers the base's rule as well
+    # (`isMergeQueueEnabled`), so `land`'s guard and its queue decision are one
+    # round trip rather than two (#488); a caller that reads only the first
+    # four columns is unaffected.
     local gh=$1 slug=$2 pr=$3 out=''
     local owner=${2%%/*} repo=${2#*/}
     is_num "$pr" || return 1
     out=$("$gh" api graphql \
-        -f query="{ repository(owner: \"$owner\", name: \"$repo\") { pullRequest(number: $pr) { state isInMergeQueue mergeQueueEntry { position state } } } }" \
-        --jq '"\(.data.repository.pullRequest.state)\t\(.data.repository.pullRequest.isInMergeQueue)\t\(.data.repository.pullRequest.mergeQueueEntry.position // 0)\t\(.data.repository.pullRequest.mergeQueueEntry.state // "-")"' \
+        -f query="{ repository(owner: \"$owner\", name: \"$repo\") { pullRequest(number: $pr) { state isInMergeQueue isMergeQueueEnabled mergeQueueEntry { position state } } } }" \
+        --jq '"\(.data.repository.pullRequest.state)\t\(.data.repository.pullRequest.isInMergeQueue)\t\(.data.repository.pullRequest.mergeQueueEntry.position // 0)\t\(.data.repository.pullRequest.mergeQueueEntry.state // "-")\t\(.data.repository.pullRequest.isMergeQueueEnabled // "-")"' \
         2>/dev/null || true)
     out=$(printf '%s\n' "$out" | head -n 1)
     [ -n "$out" ] || return 1
@@ -19975,7 +19980,9 @@ queue_required() {
     # queue_required GH SLUG BASE -> yes when a rule on the base branch requires
     # the merge queue, no when none does or gh cannot answer. The rules API
     # answers the base's own rules, which is what decides whether "behind" is
-    # land's to resolve or the queue's.
+    # land's to resolve or the queue's. land asks it only when the PR's own
+    # read carries no queue flag, so a base with a queue is never read as one
+    # without (#488).
     local types=''
     [ -n "$2" ] && [ -n "$3" ] || { printf 'no'; return 0; }
     types=$("$1" api "repos/$2/rules/branches/$3" --jq '.[].type' 2>/dev/null || true)
@@ -21060,6 +21067,9 @@ LAND_FILES=''
 LAND_CHECKS=''
 LAND_CHECKS_FAILED=''
 LAND_PENDING=''
+LAND_SUBJECT=''
+LAND_QUEUE=''
+LAND_QUEUED=''
 
 land_reset() {
     # land_reset -> the empty verdict, the same way finish_reset does: a
@@ -21076,6 +21086,9 @@ land_reset() {
     LAND_CHECKS=''
     LAND_CHECKS_FAILED=''
     LAND_PENDING=''
+    LAND_SUBJECT=''
+    LAND_QUEUE=''
+    LAND_QUEUED=''
 }
 
 land_emit() {
@@ -21150,6 +21163,95 @@ land_pr_view() {
     LAND_VIEW=$(printf '%s\n' "$LAND_VIEW" | head -n 1)
 }
 
+land_subject() {
+    # land_subject WT BRANCH PR GH SLUG -> the issue in LAND_ISSUE and the merge
+    # subject in $LAND_SUBJECT, with a draft readied on the way. 0, or 1 with
+    # LAND_REASON set (pr-view, draft, no-issue) for the caller to refuse by
+    # name. Both of land's paths build their subject here, so the
+    # `type: sentence (#issue) (#PR)` convention is one place (#488).
+    local wt=$1 branch=$2 pr=$3 gh=$4 slug=$5
+    local draft='' merge_state='' title='' issue='' out=''
+    LAND_REASON=''
+    LAND_ISSUE=''
+    LAND_SUBJECT=''
+    land_pr_view "$gh" "$slug" "$pr"
+    IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
+    if [ -z "$title" ]; then
+        LAND_REASON=pr-view
+        return 1
+    fi
+    # Neither path can wait on a draft: the checks never run for one and the
+    # queue would enqueue it and never merge it, so it is readied before the
+    # wait rather than in the middle of one.
+    if [ "$draft" = true ]; then
+        if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            LAND_REASON=draft
+            return 1
+        fi
+    fi
+    # The issue is the brief's, else the branch's: the same two sources finish
+    # uses for its subject.
+    issue=$(worktree_issue "$wt")
+    if [ -z "$issue" ]; then
+        issue=${branch##*/}
+        is_num "$issue" || issue=''
+    fi
+    if [ -z "$issue" ]; then
+        LAND_REASON=no-issue
+        return 1
+    fi
+    LAND_ISSUE=$issue
+    # The title carries the type and the sentence, so it is reused; the issue
+    # and the PR number are added once each, and a title that already names its
+    # issue is not named twice.
+    case "$title" in
+        *"(#$issue)"*) ;;
+        *) title="$title (#$issue)" ;;
+    esac
+    LAND_SUBJECT="$title (#$pr)"
+    return 0
+}
+
+land_subject_hint() {
+    # land_subject_hint REASON -> the one hint a refused subject deserves.
+    case "$1" in
+        pr-view) printf 'hint=read the PR: %s\n' "$LAND_URL" ;;
+        draft) printf 'hint=ready the PR by hand: %s\n' "$LAND_URL" ;;
+        *) printf 'hint=the brief and the branch name carry no issue number\n' ;;
+    esac
+}
+
+land_queue_read() {
+    # land_queue_read GH SLUG PR BASE -> LAND_QUEUED=yes when the PR has a
+    # queue entry and LAND_QUEUE=yes when its base requires the merge queue,
+    # from one read. The PR's node answers both questions, so the two round
+    # trips #486 made before the loop -- the entry and the base's rules -- are
+    # one, which halves what every `land` spends before it can do anything
+    # (#488). An answer carrying no queue flag (no gh, no PR, a read that
+    # failed, a gh that answered only the entry) falls back to the base's own
+    # rules: a read that answered nothing is not a base without a queue.
+    local line='' state='' inq='' pos='' entry='' enabled=''
+    LAND_QUEUED=no
+    LAND_QUEUE=no
+    line=$(queue_answer "$1" "$2" "$3" || true)
+    IFS=$'\t' read -r state inq pos entry enabled <<<"$line"
+    if [ "$inq" = true ]; then
+        LAND_QUEUED=yes
+    fi
+    case "$enabled" in
+        true)
+            LAND_QUEUE=yes
+            return 0
+            ;;
+        false) return 0 ;;
+    esac
+    if [ "$(queue_required "$1" "$2" "$4")" = yes ]; then
+        LAND_QUEUE=yes
+    fi
+    return 0
+}
+
 land_retry() {
     # land_retry ATTEMPT MAX -> 0 with `rebase=retry n=N` on stderr when
     # another replay is allowed, 1 when --retries is spent. N is the replay
@@ -21169,7 +21271,7 @@ land() {
     local attempt=0 max_attempts=0 fetch_base=''
     local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
     local title='' draft='' merge_state='' out='' rc=0 run_state=''
-    local issue='' subject='' base='' counts='' p='' f='' ok='' total=''
+    local issue='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
     local queue='' line='' qstate='' qin='' qpos='' qentry=''
     local -a rebase_args=()
@@ -21267,10 +21369,14 @@ land() {
     [ -z "$base_arg" ] || rebase_args=(--base "$base_arg")
     fetch_base=${base_arg#origin/}
     [ -n "$fetch_base" ] || fetch_base=$(finish_base_name "$wt")
-    # A PR already in the queue is refused by name before anything is pushed:
-    # the entry tests the head it names, so a replay here would leave it
+    # The two questions land asks before the loop are one read (#488): the
+    # PR's own node says whether it already has a queue entry and whether its
+    # base requires the queue, so the guard and the base's rules are one round
+    # trip instead of two. An entry tests the head it names, so a queued PR is
+    # refused by name before anything is pushed: a replay here would leave it
     # validating history nobody merges (ADR 0003, #478).
-    if queue_in "$gh" "$slug" "$pr"; then
+    land_queue_read "$gh" "$slug" "$pr" "$fetch_base"
+    if [ "$LAND_QUEUED" = yes ]; then
         land_stop no queued "$name" "$branch" "$json"
         [ "$json" = 1 ] || note "$(queue_hint "$LAND_URL")"
         return 2
@@ -21278,9 +21384,21 @@ land() {
 
     # A base covered by a merge queue changes what land does, not only what it
     # refuses: the queue is what resolves "behind", so a replay and a
-    # force-push are the break there and the enqueue is the work. The base's
-    # own rules answer which story this run is.
-    queue=$(queue_required "$gh" "$slug" "$fetch_base")
+    # force-push are the break there and the enqueue is the work. The same
+    # read answered which story this run is.
+    queue=$LAND_QUEUE
+
+    # The issue, the subject and a draft readied are one call shared by both
+    # paths (#488): none of the three changes between a replay and a retry, so
+    # it is read once here rather than inside the loop. The refusal names which
+    # of the three failed.
+    if ! land_subject "$wt" "$branch" "$pr" "$gh" "$slug"; then
+        reason=$LAND_REASON
+        land_stop no "$reason" "$name" "$branch" "$json"
+        [ "$json" = 1 ] || note "$(land_subject_hint "$reason")"
+        return 2
+    fi
+    issue=$LAND_ISSUE
 
     max_attempts=$((retries + 1))
     while :; do
@@ -21291,42 +21409,9 @@ land() {
         # rebase, force-push -- is exactly what breaks an entry, so none of it
         # runs here.
         if [ "$queue" = yes ]; then
-            land_pr_view "$gh" "$slug" "$pr"
-            IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
-            if [ -z "$title" ]; then
-                land_stop no pr-view "$name" "$branch" "$json"
-                [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
-                return 2
-            fi
-            if [ "$draft" = true ]; then
-                if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
-                    [ -z "$out" ] || printf '%s\n' "$out" >&2
-                    land_stop no draft "$name" "$branch" "$json"
-                    [ "$json" = 1 ] ||
-                        note "hint=ready the PR by hand: $LAND_URL"
-                    return 2
-                fi
-            fi
-            issue=$(worktree_issue "$wt")
-            if [ -z "$issue" ]; then
-                issue=${branch##*/}
-                is_num "$issue" || issue=''
-            fi
-            if [ -z "$issue" ]; then
-                land_stop no no-issue "$name" "$branch" "$json"
-                [ "$json" = 1 ] ||
-                    note "hint=the brief and the branch name carry no issue number"
-                return 2
-            fi
-            LAND_ISSUE=$issue
-            subject=$title
-            case "$subject" in
-                *"(#$issue)"*) ;;
-                *) subject="$subject (#$issue)" ;;
-            esac
-            subject="$subject (#$pr)"
+            # The subject both paths merge with is land_subject's (#488).
             if ! out=$("$gh" pr merge "$pr" -R "$slug" --squash \
-                --delete-branch=false --subject "$subject" 2>&1); then
+                --delete-branch=false --subject "$LAND_SUBJECT" 2>&1); then
                 [ -z "$out" ] || printf '%s\n' "$out" >&2
                 land_stop no merge "$name" "$branch" "$json"
                 [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
@@ -21414,20 +21499,6 @@ land() {
             return 2
         fi
 
-        # The issue is the branch's own, else the brief's: the same two
-        # sources finish uses for its subject.
-        issue=$(worktree_issue "$wt")
-        if [ -z "$issue" ]; then
-            issue=${branch##*/}
-            is_num "$issue" || issue=''
-        fi
-        if [ -z "$issue" ]; then
-            land_stop no no-issue "$name" "$branch" "$json"
-            [ "$json" = 1 ] || note "hint=the brief and the branch name carry no issue number"
-            return 2
-        fi
-        LAND_ISSUE=$issue
-
         # 3. Push the replayed branch. --force-with-lease keeps a concurrent
         # push safe: the rebase rewrote the history the lease names.
         if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
@@ -21464,14 +21535,8 @@ land() {
                     break
                     ;;
             esac
-            if [ "$draft" = true ]; then
-                if ! out=$("$gh" pr ready "$pr" -R "$slug" 2>&1); then
-                    [ -z "$out" ] || printf '%s\n' "$out" >&2
-                    reason=draft
-                    break
-                fi
-                draft=false
-            fi
+            # A draft was readied by land_subject before this run replayed,
+            # so the poll has nothing to ready (#488).
             # gh pr checks exits non-zero for pending and failing checks, so
             # its output is read and its status ignored: the buckets are the
             # verdict.
@@ -21554,16 +21619,11 @@ land() {
             return 2
         fi
 
-        # 5. Merge. The subject is the PR's own title, its issue once and its
-        # number once, which is the `type: sentence (#issue) (#PR)` convention.
-        subject=$title
-        case "$subject" in
-            *"(#$issue)"*) ;;
-            *) subject="$subject (#$issue)" ;;
-        esac
-        subject="$subject (#$pr)"
+        # 5. Merge with the subject land_subject built: the PR's own title,
+        # its issue once and its number once, which is the
+        # `type: sentence (#issue) (#PR)` convention.
         if out=$("$gh" pr merge "$pr" -R "$slug" --squash \
-            --delete-branch=false --subject "$subject" 2>&1); then
+            --delete-branch=false --subject "$LAND_SUBJECT" 2>&1); then
             break
         fi
         [ -z "$out" ] || printf '%s\n' "$out" >&2

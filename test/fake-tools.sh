@@ -95,16 +95,22 @@ case " ${1:-} ${2:-} " in
         ;;
     ' api graphql '*)
         # The merge-queue question (#478): the flattened line `state`,
-        # `in-queue`, `position` and the entry's own state. $FAKE_GH_QUEUE
-        # holds it; the default is an open PR with no entry, which is a
-        # repository without a queue.
+        # `in-queue`, `position`, the entry's own state and whether the base
+        # requires the queue. $FAKE_GH_QUEUE holds the PR's four columns; the
+        # last one is $FAKE_GH_RULES' merge_queue, because `land` reads both
+        # from this one call (#488). The default is an open PR with no entry on
+        # a repository without a queue.
         if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
             exit 1
         fi
+        requires=false
+        if grep -qx 'merge_queue' "${FAKE_GH_RULES:-/dev/null}" 2>/dev/null; then
+            requires=true
+        fi
         if [ -s "${FAKE_GH_QUEUE:-/nonexistent}" ]; then
-            cat "$FAKE_GH_QUEUE"
+            printf '%s\t%s\n' "$(head -n 1 "$FAKE_GH_QUEUE")" "$requires"
         else
-            printf 'OPEN\tfalse\t0\t-\n'
+            printf 'OPEN\tfalse\t0\t-\t%s\n' "$requires"
         fi
         ;;
     ' api repos/'*)
@@ -141,8 +147,10 @@ export FAKE_GH_PR_URL="https://example.test/pr/1"
 export FAKE_GH_PR_VIEW="$TMP/gh-pr-view"
 : >"$TMP/gh-checks"
 export FAKE_GH_CHECKS="$TMP/gh-checks"
-# The merge-queue answers (#478): the PR's queue line for `api graphql` and the
-# base branch's rule types for `api repos/.../rules/branches/...`, both opt-in
+# The merge-queue answers (#478): the PR's queue line for `api graphql` (its
+# last column is the base's answer, so one call carries both, #488) and the
+# base branch's rule types for `api repos/.../rules/branches/...`, which is the
+# read `land` falls back to when the first carries no queue flag. Both opt-in,
 # so an area that never lands behind a queue is no worse off.
 : >"$TMP/gh-queue"
 export FAKE_GH_QUEUE="$TMP/gh-queue"
