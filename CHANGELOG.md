@@ -569,6 +569,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A refusal sentence no refusal row models reads `unknown` above the resting
+  prompt instead of `idle` (#491). The envelope check ran after the
+  resting-prompt rule, so a vendor answer that named no kind was claimed by
+  the composer below it and a refused turn looked finished. The check now
+  runs before that rule when the frame carries an envelope line; a counted
+  strike is still `refused`, a busy marker, a queue, a release or a picker
+  still wins, and a frame with no envelope line classifies as it did. The
+  corpus carries the resting shape beside the mid-turn one, and both mutated
+  captures prove the area red when the sentence's verdict moves.
+
 - `gui --snapshot` names the FILE it needs instead of swallowing the next flag
   (#470). `--snapshot --progressive` took `--progressive` as the path and
   reported `dirname: unrecognized option '--progressive'` from inside the

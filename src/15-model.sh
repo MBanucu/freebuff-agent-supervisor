@@ -31,7 +31,7 @@ idle~pane~idle~no~the resting composer, or a finished turn in the client log~a b
 stopped~log~idle~yes~the watcher stop, with its reason in `.supervisor.log`~a new launch
 stalled~log~other~no~the idle stop with the work uncommitted and no `.agent-result`~resume
 missing~tmux~other~no~there is no pane to read~a launch
-unknown~none~other~no~no rule matched a stable window, or a refusal sentence no row models~a later scan
+unknown~none~other~no~no rule matched a stable window, or a refusal sentence no row models, which outranks the resting prompt below it but not a busy marker, a queue, a release or a picker above it~a later scan
 '
 
 # The refusals, in the order a sentence is matched. The order is the
