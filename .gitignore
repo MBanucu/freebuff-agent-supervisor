@@ -1,5 +1,8 @@
 .worktrees/
 *.log
+# The model's corpus keeps captured stop lines, which are fixtures rather
+# than a runtime log (#483).
+!testdata/vendor/*.log
 *.pid
 __pycache__/
 # The session cast `start --record` writes beside a worktree, and the gzip
