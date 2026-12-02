@@ -965,7 +965,8 @@ HELP
       the branch touched, then push the branch and open the PR. It refuses a
       live session (use send or stop first), a clean worktree with no commits
       of its own (`finish: nothing to finish`), an open PR for the branch
-      (`pr=N url=...`), a missing gh or remote, and an issue it cannot name.
+      (`pr=N url=...`, or `reason=queued` when that PR is in the merge queue),
+      a missing gh or remote, and an issue it cannot name.
       A merge conflict stops with `finish=no reason=conflict files=...` and
       leaves the conflict in place: it never picks a side with -X ours or
       -X theirs. A failing area opens no PR and prints its FAIL lines. The
@@ -989,6 +990,10 @@ HELP
       it runs `./build.sh` and `./build.sh --check`, commits a changed
       artifact as `chore: rebuild the artifact (#N)`, and prints
       `rebase=ok name=... branch=... base=... commit=... build=ok`.
+            A branch whose PR is in the merge queue is refused as
+      `rebase=no reason=queued`: the queue tests the head its entry names, so a
+      replay there is the same break by another name. `gh` cannot dequeue, so
+      the hint names the PR page.
 HELP
             printf '\n'
             help_flags 'rebase'
@@ -1012,6 +1017,14 @@ HELP
       on stderr, so a green run that did not merge its first head is visible.
       The last attempt's refusal is `reason=behind`, naming the race and
       `land NAME` again.
+            A base covered by a merge queue (ADR 0003) is landed by the queue,
+      not by a replay: land readies a draft, adds the PR with `gh pr merge` and
+      waits for the entry to merge (`--wait`). The replay, the force-push and
+      the `behind` retry are gone there, because the queue is what resolves
+      "behind"; an entry the queue puts back is `reason=queue`, and a `--wait`
+      budget that ends while it waits is `reason=queue-timeout`. A PR already
+      in the queue is refused as `reason=queued` before anything is pushed:
+      `gh` cannot dequeue, so the hint names the PR page.
             A live session is stopped only when `.agent-result` says done,
       blocked or failed. One whose result is absent or still working is an
       agent mid-task, and stopping it would kill the run and merge the branch
@@ -1020,7 +1033,7 @@ HELP
             Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
       `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
       `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
-      `fetch`, `merge`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
+      `fetch`, `merge`, `queued`, `queue`, `queue-timeout`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
       refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
