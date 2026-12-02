@@ -48,6 +48,61 @@ check test "$(suite_changed_areas "$areas_repo" main | tr '\n' ' ')" = \
     'snapshot-gui wait-actions '
 git -C "$areas_repo" checkout -q main
 
+# The three parts that sat behind the pairing fallback select their own areas:
+# 87-sessions-output.sh shares src/87-sessions.sh's row, and export and pool
+# have one area each (#511).
+git -C "$areas_repo" checkout -qb named
+mkdir -p "$areas_repo/src"
+for part in 87-sessions-output 90-export 97-pool; do
+    printf '# part\n' >"$areas_repo/src/$part.sh"
+    git -C "$areas_repo" add "src/$part.sh"
+done
+git -C "$areas_repo" commit -qm 'test: named parts'
+check test "$(suite_changed_areas "$areas_repo" main | tr '\n' ' ')" = \
+    'export hours launch-gap lifecycle-sessions pool state-evidence '
+git -C "$areas_repo" checkout -q main
+
+# ---- every part is mapped, and docs/development.md says the same (#511) ----
+# The fallback to `pair` is deliberate for shared code, but it has to be a
+# reviewed choice: three parts with a named area of their own sat behind it and
+# ran both suites on every diff that touched them (#511). Every part build.sh
+# lists therefore has a row, except 00-head.sh, which every area reads. The
+# parts come from PARTS, the one place a new part is added.
+parts=$(sed -n '/^PARTS=(/,/^)/p' "$ROOT/build.sh" |
+    sed -n 's/^ *\([0-9][0-9a-z._-]*\.sh\)$/\1/p')
+check test "$(printf '%s\n' "$parts" | grep -c '\.sh$')" -gt 20
+unmapped=''
+while IFS= read -r part; do
+    [ -n "$part" ] || continue
+    if [ "$part" = 00-head.sh ]; then
+        continue
+    fi
+    if [ "$(suite_area_src "src/$part")" = pair ]; then
+        unmapped+=" src/$part"
+    fi
+done <<<"$parts"
+check test -z "$unmapped"
+
+# The docs table is not generated the way the map block above it is, so it is
+# compared: one row per part, naming the areas the function answers, with a
+# `pair` row written as `pair` and its explanation in parentheses after it.
+# The map block near the top of the page names a part too, with a description
+# of its areas rather than the selection, so the rows are read from the table
+# under its own heading.
+docs_table=$(sed -n '/^### The src part -> area table/,$p' "$ROOT/docs/development.md")
+docs_mismatch=''
+while IFS= read -r part; do
+    [ -n "$part" ] || continue
+    want=$(suite_area_src "src/$part")
+    row=$(grep -F -- "| \`$part\` |" <<<"$docs_table" 2>/dev/null || true)
+    got=$(printf '%s' "$row" | sed -e 's/^[^|]*|[^|]*|//' -e 's/| *$//' \
+        -e 's/ *(.*$//' -e 's/`//g' -e 's/^ *//' -e 's/ *$//')
+    if [ "$got" != "$want" ]; then
+        docs_mismatch+=" $part(got|$got want|$want)"
+    fi
+done <<<"$parts"
+check test -z "$docs_mismatch"
+
 # The generated map's two sources are the build's business (#139): a change to
 # the generator or to the docs table it writes selects build-sync, not nothing.
 mkdir -p "$areas_repo/scripts"

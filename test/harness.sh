@@ -265,15 +265,20 @@ suite_area_src() {
         85-status.sh) printf 'cli-json state-evidence lifecycle-sessions model-choice replay launch-gap\n' ;;
         86-list.sh) printf 'cli-json state-evidence lifecycle-sessions\n' ;;
         87-sessions.sh) printf 'state-evidence lifecycle-sessions hours launch-gap\n' ;;
+        # The shared row is the table, the count line and the JSON rows: the
+        # same four areas read src/87-sessions.sh (#511).
+        87-sessions-output.sh) printf 'state-evidence lifecycle-sessions hours launch-gap\n' ;;
         88-hours.sh) printf 'hours model-choice\n' ;;
         89-models.sh) printf 'model-choice hours probe\n' ;;
         89b-probe.sh) printf 'probe\n' ;;
+        90-export.sh) printf 'export\n' ;;
         91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery wait\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;
         93-send.sh) printf 'reuse lifecycle-sessions send-model queue tail recovery\n' ;;
         94-lifecycle.sh) printf 'launch-gap reuse lifecycle-sessions send-model queue tail released recovery\n' ;;
         95-replay.sh) printf 'replay record\n' ;;
         96-finish.sh) printf 'finish\n' ;;
+        97-pool.sh) printf 'pool\n' ;;
         99-dispatch.sh) printf 'cli-json help\n' ;;
         *) printf 'pair\n' ;;
     esac
