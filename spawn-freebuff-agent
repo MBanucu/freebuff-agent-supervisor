@@ -18174,9 +18174,12 @@ attach_watcher() {
     # worktree change. A session that is gone ends it without a detach, because
     # there is no client left to detach, and TIMEOUT 0 is no bound. The caller
     # kills it when its own client goes first (Ctrl-b d), so it cannot outlive
-    # the attach.
-    local tmux=$1 session=$2 name=$3 timeout=$4 started now
-    started=$(date +%s)
+    # the attach. STARTED is the epoch the caller began at, so `--timeout` is
+    # the command's deadline rather than the watcher's: everything attach does
+    # before the fork (and however long the subshell waits to be scheduled)
+    # would otherwise be outside the window (#520).
+    local tmux=$1 session=$2 name=$3 timeout=$4 started=${5:-} now
+    [ -n "$started" ] || started=$(date +%s)
     while :; do
         if state_is_terminal "$(result_state "$ROOT/.worktrees/$name")"; then
             "$tmux" detach-client -s "$session" 2>/dev/null || true
@@ -18205,7 +18208,7 @@ attach() {
     # reads as working is named on stderr before the client starts: the warning
     # is advice, and stderr keeps it out of the pane.
     local name='' readonly=0 detach=0 timeout=0 print=0
-    local tmux session watcher='' rc wrc state
+    local tmux session watcher='' rc wrc state started
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help) usage_for attach; exit 0 ;;
@@ -18230,6 +18233,9 @@ attach() {
     if [ "$detach" = 0 ] && [ "$timeout" -gt 0 ]; then
         die "attach: --timeout needs --detach-on-done"
     fi
+    # The timeout's clock starts here, before the tmux lookup and the state
+    # read: a `--timeout N` is N seconds of the caller's time (#520).
+    started=$(date +%s)
     tmux=$(tmux_bin) || die "attach: tmux not found"
     session="fb-$name"
     # The state read happens before any client exists, so the warning is the
@@ -18260,7 +18266,8 @@ attach() {
     # --detach-on-done needs a live parent while the client runs, so this path
     # cannot exec: the watcher is a child and the client runs in the
     # foreground. Its stdin is /dev/null, so the helper cannot take a keystroke.
-    attach_watcher "$tmux" "$session" "$name" "$timeout" </dev/null &
+    attach_watcher "$tmux" "$session" "$name" "$timeout" "$started" \
+        </dev/null &
     watcher=$!
     if [ "$readonly" = 1 ]; then
         "$tmux" attach -r -t "$session"
