@@ -338,6 +338,17 @@ if command -v script >/dev/null 2>&1; then
         rc=$?
     fi
     elapsed=$(($(date +%s) - start))
+    # A 0 here means the client left before the one-second timeout, and the
+    # check cannot say which path won: `script` losing its pty, a stale result
+    # handing --detach-on-done the race, or the timeout firing cleanly. It
+    # happened once and cost a six-minute rerun (#515), so what the run left
+    # behind is printed before the check instead of being swallowed by it.
+    if [ "$rc" -ne 2 ]; then
+        printf 'note attach-timeout: rc=%s elapsed=%ss attached=%s result=%s\n' \
+            "$rc" "$elapsed" \
+            "$(tr '\n' ' ' <"$FAKE_DIR/attached" 2>/dev/null)" \
+            "$(tr '\n' ' ' <"$ATTACH_WT/.agent-result" 2>/dev/null)" >&2
+    fi
     check test "$rc" -eq 2
     check test "$elapsed" -ge 1
     check test "$elapsed" -le 20
