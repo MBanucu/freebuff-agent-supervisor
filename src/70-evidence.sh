@@ -556,6 +556,132 @@ turn_log_poll() {
     return 0
 }
 
+concord_events_file() {
+    # concord_events_file WORKTREE -> the event log the work-state tools
+    # append to, beside the export status reads
+    printf '%s/%s' "$1" "$CONCORD_EVENTS"
+}
+
+concord_field() {
+    # concord_field LINE KEY -> the string value of KEY in one event line,
+    # empty when the line has none. An event is one flat object per line with
+    # no nesting, so a quote-delimited match is the whole grammar; a null or
+    # absent key reads empty rather than `null`.
+    local line=${1-} key=${2-}
+    printf '%s' "$line" |
+        sed -nE "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\\1/p" |
+        head -n 1
+}
+
+concord_event_cursor() {
+    # concord_event_cursor NAME -> the per-worktree cursor for the event log,
+    # inside .worktrees/ beside the turn log's cursor, so it is ignored, never
+    # committed and removed with the run evidence.
+    printf '%s' "$ROOT/.worktrees/$1/.concord-event-cursor"
+}
+
+turn_concord_poll() {
+    # turn_concord_poll NAME -> one turn-end event since the saved cursor, as
+    # key=value lines, and advances that cursor.
+    #
+    # Concord appends one flat JSON object per line. `concord work finish` (the
+    # finish_work tool) writes a `handoff` line whose `detail` is the outcome,
+    # then one follow-up line for the same call (`review_ready` or
+    # `close_task`); `start_work` writes `claim_work`, and an update writes none
+    # of the three. The handoff line is the turn end and the follow-up is not,
+    # so a finished task fires once even before the cursor moves. The capture
+    # this rule was written from is testdata/concord/events.jsonl.
+    #
+    # Exit 0 when a turn ended, 1 when none did (the reason names why), and 2
+    # when there is no event log at all, so a caller can fall back to the
+    # client log. The first call arms the cursor at the end of the existing
+    # file, so history is not replayed as news; a cursor past the end means the
+    # file was truncated or rotated, which arms again rather than guessing.
+    local name=$1 wt file cursor size offset saved_file saved_offset
+    local ends_nl=1 advance=0 idx=-1 i line reason=no-new-turn
+    local task='' detail='' created=''
+    local -a raw=()
+    local LC_ALL=C
+    wt="$ROOT/.worktrees/$name"
+    file=$(concord_events_file "$wt")
+    if [ ! -f "$file" ]; then
+        printf 'event=none\nsource=concord\nreason=no-concord-events\nconcord=%s\n' \
+            "$file"
+        return 2
+    fi
+    cursor=$(concord_event_cursor "$name")
+    size=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    is_num "$size" || size=0
+    offset=-1
+    if [ -f "$cursor" ]; then
+        saved_file=$(sed -n 's/^concord=//p' "$cursor" | tail -n 1)
+        saved_offset=$(sed -n 's/^offset=//p' "$cursor" | tail -n 1)
+        if [ "$saved_file" = "$file" ] && is_num "$saved_offset" &&
+            [ "$saved_offset" -le "$size" ]; then
+            offset=$saved_offset
+        fi
+    fi
+    if [ "$offset" -lt 0 ]; then
+        printf 'concord=%s\noffset=%s\n' "$file" "$size" >"$cursor"
+        printf 'event=none\nsource=concord\nreason=armed\nconcord=%s\noffset=%s\n' \
+            "$file" "$size"
+        return 1
+    fi
+    if [ "$size" -gt "$offset" ]; then
+        # wc -l on the last byte says whether the writer finished the line;
+        # `read` stops before a final line it has not terminated, so a
+        # half-written record never enters raw at all.
+        [ "$(tail -c 1 "$file" | wc -l)" -eq 1 ] || ends_nl=0
+        while IFS= read -r line; do
+            raw+=("$line")
+        done < <(tail -c +"$((offset + 1))" "$file" 2>/dev/null)
+    fi
+    for i in "${!raw[@]}"; do
+        [ "$idx" -lt 0 ] || break
+        line=${raw[$i]}
+        case "$line" in
+            *'"tool":"handoff"'*|*'"tool": "handoff"'*) ;;
+            *) continue ;;
+        esac
+        case "$line" in
+            *'"status":"success"'*|*'"status": "success"'*) ;;
+            *) continue ;;
+        esac
+        idx=$i
+        task=$(concord_field "$line" task_id)
+        detail=$(concord_field "$line" detail)
+        created=$(concord_field "$line" created_at)
+    done
+    # Consume through the fired line; when nothing fired, drop the lines read
+    # rather than re-reading them as news on the next poll.
+    if [ "$idx" -ge 0 ]; then
+        for ((i = 0; i <= idx; i++)); do
+            advance=$((advance + ${#raw[$i]} + 1))
+        done
+    else
+        for ((i = 0; i < ${#raw[@]}; i++)); do
+            advance=$((advance + ${#raw[$i]} + 1))
+        done
+    fi
+    if [ "$advance" -gt 0 ]; then
+        printf 'concord=%s\noffset=%s\n' "$file" "$((offset + advance))" \
+            >"$cursor"
+    fi
+    if [ "$idx" -ge 0 ]; then
+        printf 'event=turn-end\nsource=concord\nturn_state=finished\nturn_outcome=%s\nturn_task=%s\nturn_at=%s\nconcord=%s\n' \
+            "${detail:-handoff}" "${task:--}" "${created:--}" "$file"
+        return 0
+    fi
+    if [ "$ends_nl" = 0 ]; then
+        reason=partial-line
+    else
+        reason=no-new-turn
+    fi
+    printf 'event=none\nsource=concord\nreason=%s\nconcord=%s\n' \
+        "$reason" "$file"
+    return 1
+}
+
 concord_file() {
     # concord_file WORKTREE -> the generated work-state export
     printf '%s/%s' "$1" "$CONCORD_FILE"

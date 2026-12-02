@@ -257,6 +257,14 @@ flag|status|--source:source|pane|-|where session_state comes from: pane (default
   becomes `unknown` by accident
 flag|status|--window:num|40|-|pane lines the classifier reads (default: 40)
 
+flag|notify|--source:source|auto|-|which turn end is reported: auto (default) reads the
+  worktree's .concord/events.jsonl first, then the client's
+  per-chat log. concord reads only the event log, where a
+  `handoff` line is a finished turn and turn_outcome is the
+  handoff's outcome (review_ready, complete or closed);
+  log and pane read only the client log. auto names the
+  Concord reason when it falls back (concord=<reason>)
+
 flag|claims|--base:ref|origin/main|-|diff to check when FILES is omitted (default: origin/main,
   then main)
 flag|claims|--task:default|-|-|exclude this task's own claim (passed to concord check)

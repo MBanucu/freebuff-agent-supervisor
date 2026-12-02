@@ -80,7 +80,8 @@
 #     sha256_hex, normalise_window, first_match, refusal_verdict
 #     evidence_field, queue_names_agree, classify_chrome, freebuff_config_dir
 #     turn_log_path, turn_log_read, turn_log_evidence, turn_log_cursor
-#     turn_log_poll, concord_file, concord_validate, concord_task_record
+#     turn_log_poll, concord_events_file, concord_field, concord_event_cursor
+#     turn_concord_poll, concord_file, concord_validate, concord_task_record
 #     concord_map_state, concord_evidence, emit_evidence, classify_state
 #     session_state, transition_ledger_file, transition_day, transition_append
 #     transition_count, transition_summary, transition_observe

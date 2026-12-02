@@ -9,6 +9,10 @@ RESULT_FILE='.agent-result'
 # Concord writes this export under the worktree's own .concord/ when an agent
 # uses its work-state tools. status can read it instead of the pane (#68).
 CONCORD_FILE='.concord/WORK_STATE.json'
+# The event log the work-state tools append to, one flat JSON object per line,
+# under the worktree's own .concord/ beside that export. notify reads a
+# `handoff` line from it as a turn end (#70).
+CONCORD_EVENTS='.concord/events.jsonl'
 # The four --source values status, sessions and gui accept (#155). The
 # validator, its message and the usage text all read this list, so a fifth
 # value cannot land in one of them only.

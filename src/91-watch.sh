@@ -669,17 +669,29 @@ warm_wait() {
 }
 
 notify() {
-    # notify NAME -> the next turn-end event from the client's per-chat log,
-    # one line group per call, for a watcher to poll. Each call advances the
-    # cursor in the worktree, so a turn fires once; the first call arms at the
-    # end of the log, so history is not replayed. It is an earlier signal than
-    # .agent-result, not a replacement: done stays the result file's word.
+    # notify NAME [--source auto|concord|log|pane] -> the next turn-end event,
+    # one line group per call, for a watcher to poll. Two sources answer: the
+    # worktree's .concord/events.jsonl, where a `handoff` line is a finished
+    # turn (#70), and the client's per-chat log.jsonl, where a start/end pair
+    # is one. Each call advances that source's cursor in the worktree, so a
+    # turn fires once; the first call arms at the end of the file, so history
+    # is not replayed. It is an earlier signal than .agent-result, not a
+    # replacement: done stays the result file's word.
+    #
+    # A Concord event never outranks a refusal: the vendor did not send the
+    # brief, so a handoff already on disk belongs to an earlier run and an
+    # explicit --source concord says `reason=refused` instead of firing. auto
+    # falls through to the client log there, naming the Concord reason, and
+    # `source=` on the last line says which path answered. pane and log are the
+    # client log alone.
     # Read-only otherwise: nothing is sent, stopped or written outside the
-    # cursor.
-    local name=""
+    # cursors.
+    local name="" source=auto block rc note='' reason
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help) usage_for notify; exit 0 ;;
+            --source) source=${2:-}; shift 2 ;;
+            --source=*) source=${1#--source=}; shift ;;
             -*) die "notify: unsupported argument: $1" ;;
             *)
                 [ -z "$name" ] || die "notify: at most one NAME"
@@ -687,11 +699,47 @@ notify() {
                 ;;
         esac
     done
+    case " $SOURCE_VALUES " in
+        *" $source "*) ;;
+        *) die "notify: --source must be $SOURCE_LIST" ;;
+    esac
     [ -n "$name" ] || require_name notify
     valid_name "$name" || die "notify: invalid name"
     [ -d "$ROOT/.worktrees/$name" ] ||
         die "notify: no worktree at $ROOT/.worktrees/$name"
-    turn_log_poll "$name"
+    if [ "$source" = auto ] || [ "$source" = concord ]; then
+        if [ -n "$(refusal_recorded "$ROOT/.worktrees/$name")" ]; then
+            if [ "$source" = concord ]; then
+                printf 'event=none\nreason=refused\nsource=concord\n'
+                return 0
+            fi
+        else
+            # A poll that reports nothing exits non-zero, which the area
+            # suites read as a failed command under `set -e`: capture it.
+            rc=0
+            block=$(turn_concord_poll "$name") || rc=$?
+            if [ "$rc" = 0 ]; then
+                printf '%s\n' "$block"
+                return 0
+            fi
+            if [ "$source" = concord ]; then
+                printf '%s\n' "$block"
+                return 0
+            fi
+            # Name the fallback, so a missing, truncated or rotated file is
+            # evidence rather than a silent change of source.
+            reason=$(printf '%s\n' "$block" |
+                sed -n 's/^reason=//p' | head -n 1 || true)
+            note="concord=$(printf '%s\n' "$block" |
+                sed -n 's/^concord=//p' | head -n 1 || true) concord_reason=${reason:-none}"
+        fi
+    fi
+    rc=0
+    block=$(turn_log_poll "$name") || rc=$?
+    printf '%s\n' "$block"
+    [ -z "$note" ] || printf '%s\n' "$note"
+    printf 'source=log\n'
+    return "$rc"
 }
 
 warm_evict_one() {

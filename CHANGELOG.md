@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `notify` reads the worktree's Concord event log as a second source of a turn
+  end (#70): a `handoff` line in `.concord/events.jsonl` — what
+  `concord work finish` writes, with the outcome in `detail` — reports
+  `event=turn-end source=concord turn_state=finished` with
+  `turn_outcome=review_ready|complete|closed`, and the follow-up line for the
+  same call (`review_ready`, `close_task`) is not a second turn. `--source`
+  picks `auto` (event log, then the client log, naming the fallback with
+  `concord=<reason>`), `concord`, `log` or `pane`, and a recorded refusal fires
+  none of them. The rule was written from a real capture in `testdata/concord/`
+  — the evidence the Concord half was blocked on — which also corrected the
+  issue's assumption: the log records the action (`handoff`), never the tool
+  name (`finish_work`).
+
 - `start` and `resume` give each session its own Concord identity (#104):
   `CONCORD_AGENT_ID=freebuff:<name>` and `CONCORD_REPO_ROOT=<worktree>`, set on
   the client's command line before the brief, so the client, an
