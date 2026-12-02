@@ -12,13 +12,16 @@ sessions() {
     # of that row, before the next row starts (#443). The table-wide git and
     # gh reads are asked at the first row that needs them for the same
     # reason, so no phase read stands in front of the first patch.
+    #
+    # `running` is the pane's answer, per row, and the summary's `slots=` is
+    # the slot limit's: the rows doing work, not every live pane (#493).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1 p4=1
     local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
     local check_state check_job
-    local finished=no finished_count=0 source=pane acct=0 acct_done=0
+    local finished=no finished_count=0 slots=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row prs_loaded=0
     local names=() x first=1 started done_checks=0
@@ -95,7 +98,7 @@ sessions() {
         if [ "$json" = 1 ]; then
             printf '[]\n'
         elif [ "$json_lines" = 1 ]; then
-            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null}\n' \
+            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0}\n' \
                 "$(($(date +%s) - started))"
         else
             note 'no sessions'
@@ -298,6 +301,13 @@ sessions() {
                 json_nullable_str_into j_wake "$wake_lock"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "wake_lock", "value": %s}\n' \
                     "$j_name" "$j_wake"
+                # The pane's answer, per row: a live session stays `running`
+                # even when its run is over, because that is the state `stop`
+                # exists for (#493). The slot count is the summary's.
+                b=false
+                [ "$running" = yes ] && b=true
+                printf '{"type": "patch", "name": %s, "phase": 2, "field": "running", "value": %s}\n' \
+                    "$j_name" "$b"
                 json_nullable_str_into j_state "$state"
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "state", "value": %s}\n' \
                     "$j_name" "$j_state"
@@ -709,6 +719,15 @@ sessions() {
             warm_show=no
         fi
 
+        # The slot limit counts sessions doing work, not every live pane
+        # (#493): `slots=` is the number a caller subtracts from the limit,
+        # while `running=` stays the live panes so a done TUI left open is
+        # still visible as one. The count runs after phase 4, because the
+        # state it tests is that read's.
+        if slot_state "$state"; then
+            slots=$((slots + 1))
+        fi
+
         if [ "$json" = 1 ]; then
             [ "$first" = 1 ] || printf ',\n'
             first=0
@@ -741,13 +760,18 @@ sessions() {
             json_nullable_str_into j_since "$TRANSITION_SINCE"
             json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
             json_nullable_str_into j_phrase "$tr_phrase"
-            b=false
-            [ "$finished" = yes ] && b=true
             printf '  {\n'
             printf '    "name": %s,\n' "$j_name"
             printf '    "state": %s,\n' "$j_state"
             printf '    "source": %s,\n' "$j_source"
             printf '    "idle_seconds": %s,\n' "$j_idle"
+            # The pane's answer: a live session stays `running` even when its
+            # run is over, because that is the state `stop` exists for (#493).
+            b=false
+            [ "$running" = yes ] && b=true
+            printf '    "running": %s,\n' "$b"
+            b=false
+            [ "$finished" = yes ] && b=true
             printf '    "finished": %s,\n' "$b"
             b=false
             [ "$warm" = yes ] && b=true
@@ -812,13 +836,15 @@ sessions() {
         printf '\n]\n'
     elif [ "$json_lines" = 1 ]; then
         # The stream's summary carries the table-wide root reading (#402): a
-        # `done` is the one line in the stream that is not a row.
-        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s}\n' \
-            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind"
+        # `done` is the one line in the stream that is not a row. `slots` is
+        # the count the same read prints as `slots=` (#493); both are added
+        # last, so a reader keyed on the fields before them still parses.
+        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s}\n' \
+            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots"
     else
-        printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s\n' \
-            "$total" "$live" "$trees" "$((total - trees))" "$finished_count" \
-            "$warm_count"
+        printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s slots=%s\n' \
+            "$total" "$live" "$trees" "$((total - trees))" \
+            "$finished_count" "$warm_count" "$slots"
         # The root checkout is named once beside the counts, not per row: a
         # table whose root is behind the merge it runs is read as current
         # otherwise (#402).

@@ -548,9 +548,10 @@ check contains "$(cat "$TMP/ph.out")" 'unknown phase'
 mkdir -p "$TMP/stream-empty"
 out=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$TMP/stream-empty" sessions --json-lines --phases 1)
 # The summary keeps one shape: the root checkout's reading is null here because
-# no phase read it (#402), rather than the key being absent.
+# no phase read it (#402), rather than the key being absent, and the slot count
+# is the read's own zero rather than a missing key (#493).
 check test "$out" = \
-    '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null}'
+    '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null, "slots": 0}'
 
 # put the shared fixture back for the rest of the area
 : >"$FAKE_GH_PR_LIST"
@@ -829,6 +830,31 @@ out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
 check test "$(printf '%s\n' "$out" | grep -c '"finished": true' || true)" = 1
 # every row carries the key; only a live finished one can be true
 check test "$(printf '%s\n' "$out" | grep -c '"finished": false' || true)" -ge 1
+# every row carries the pane's answer as `running` (#493): the run being over
+# does not close the TUI, and that is exactly the row `stop` exists for.
+check test "$(printf '%s\n' "$out" | grep -c '"running": true' || true)" = 2
+
+# The summary's `slots=` is the slot limit's own count (#493): the rows doing
+# work, not every live pane. This fixture is the case the issue found -- a
+# `done` session whose pane was never stopped, plus an orphan at rest -- so
+# the live count and the slot count differ by exactly the over-report.
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'running=2'
+check contains "$out" 'slots=0'
+# The done row stays visible as such: state `done`, RESULT `done`, live pane.
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $2 }')" = done
+check test "$(printf '%s\n' "$out" | awk '$1 == "test-999" { print $6 }')" = done
+# With the pane on a turn the orphan is doing work, and the count is the
+# number of working|starting|queueing rows in the same read, never a word.
+printf '%s\n' "$BUSY_PANE" >"$FAKE_DIR/pane"
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
+check json_ok "$out"
+slots=$(printf '%s\n' "$out" |
+    grep -cE '"state": "(working|starting|queueing)"' || true)
+check test "$slots" -ge 1
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'running=2'
+check test "$(printf '%s\n' "$out" | sed -n 's/.* slots=\([0-9]*\)$/\1/p')" = "$slots"
 
 printf '%s\n' "$REFUSED_PANE" >"$FAKE_DIR/pane"
 : >"$FAKE_DIR/sent"
@@ -1835,3 +1861,61 @@ check test -z "$(printf '%s\n' "$out" | grep '^pr_mergeable=' || true)"
 
 : >"$FAKE_GH_PR_LIST"
 fake_clear
+
+# ---- one object from the launch that answers it (#493) ----
+# A scripted launch cannot tell "started" from "still preparing" from "dead"
+# while start prints note lines and then sits in the TUI. --json answers the
+# same call with one object on both paths, built from the notes the launch
+# already printed, and leaves the exit status alone.
+export PATH="$TMP/bin:$PATH"
+export FREEBUFF_BIN="$TMP/bin/freebuff"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+fake_clear
+
+json=$("$TOOL" --root "$REPO" start --issue 1030 --name test-json \
+    --branch test/json --title T --url U --json --no-start)
+check json_ok "$json"
+check contains "$json" '"name": "test-json"'
+check contains "$json" '"session": "fb-test-json"'
+check contains "$json" "\"worktree\": \"$REPO/.worktrees/test-json\""
+check contains "$json" '"branch": "test/json"'
+check contains "$json" '"issue": 1030'
+check contains "$json" '"sent": "no"'
+check contains "$json" '"ready": "no"'
+check contains "$json" '"reason": null'
+# One object, and no note line beside it: the human view is what moved.
+check test "$(printf '%s\n' "$json" | grep -c '^{')" = 1
+check test -z "$(printf '%s\n' "$json" | grep '^session=' || true)"
+
+# The same call that starts a session returns sent=yes and ready=yes.
+: >"$FAKE_DIR/ready"
+if launch_brief test-json-live 1031 --json --no-gh \
+    >"$TMP/json-live.out" 2>"$TMP/json-live.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check json_ok "$(cat "$TMP/json-live.out")"
+check contains "$(cat "$TMP/json-live.out")" '"session": "fb-test-json-live"'
+check contains "$(cat "$TMP/json-live.out")" '"sent": "yes"'
+check contains "$(cat "$TMP/json-live.out")" '"ready": "yes"'
+check contains "$(cat "$TMP/json-live.out")" '"reason": null'
+# The pane tail a person reads is on stderr, so stdout stays one object.
+check test -s "$TMP/json-live.err"
+
+# A refusal answers the same shape: the verdict and its word on stdout, the
+# sentence a person reads on stderr, and exit 1 as without --json.
+if "$TOOL" --root "$REPO" start --issue 1032 --name test-json-live \
+    --branch test/json-ref --title T --url U --json --no-start \
+    >"$TMP/json-ref.out" 2>"$TMP/json-ref.err"; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check json_ok "$(cat "$TMP/json-ref.out")"
+check contains "$(cat "$TMP/json-ref.out")" '"sent": "no"'
+check contains "$(cat "$TMP/json-ref.out")" '"reason": "refused"'
+check contains "$(cat "$TMP/json-ref.err")" 'worktree already exists'
+check test -z "$(grep -F 'worktree already exists' "$TMP/json-ref.out" || true)"
+
+fake_clear
+rm -f "$FAKE_DIR/ready"
+for name in test-json-live test-json; do
+    git -C "$REPO" worktree remove --force "$REPO/.worktrees/$name" \
+        >/dev/null 2>&1 || true
+done
+git -C "$REPO" branch -D test/json test/test-json-live >/dev/null 2>&1 || true

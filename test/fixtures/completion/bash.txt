@@ -78,6 +78,7 @@ flag|start|--no-check
 flag|start|--no-local-suite
 flag|start|--wake-lock
 flag|start|--restart-tmux
+flag|start|--json
 flag|start|--dry-run
 flag|resume|--prompt:default
 flag|resume|--new-hour

@@ -53,6 +53,19 @@ booting_session_count() {
     printf '%s' "$count"
 }
 
+slot_state() {
+    # slot_state STATE -> 0 when the row is a session doing work, which is the
+    # set the vendor's slot limit counts (#493): `working`, `starting` and
+    # `queueing`. A live pane alone is not one: a `done` session whose TUI was
+    # never stopped holds a slot that buys nothing, and `stop` is what clears
+    # it. `starting` is in the set for a boot that has not painted a state
+    # yet; the table names no such state today, so the word costs nothing.
+    case "${1-}" in
+        working|starting|queueing) return 0 ;;
+    esac
+    return 1
+}
+
 finished_live() {
     # finished_live NAME [TMUX] -> 0 when the TUI is alive but its run is over.
     # The vendor counts live sessions against the concurrent-session limit, not
