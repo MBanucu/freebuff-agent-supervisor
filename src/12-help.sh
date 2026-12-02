@@ -345,9 +345,10 @@ Environment:
   FREEBUFF_WAKE_LOCK  1 acquires the Termux wake lock for every start, like
                       --wake-lock
   FREEBUFF_SUPERVISOR_ROOT  repository root override (tests)
-  FREEBUFF_DEBUG      1 prints `sessions: phase=N ms=... rows=...` for each
-                      phase that ran and a total line, on stderr, so a slow
-                      read on a loaded host names its phase; stdout, --json
+  FREEBUFF_DEBUG      1 prints `sessions: phase=N ms=... cpu=... rows=...` for
+                      each phase that ran and a total line, on stderr, so a
+                      slow read on a loaded host names its phase and says
+                      whether it worked (cpu) or waited (ms); stdout, --json
                       and the table are unchanged
   GH_BIN              gh executable (default: gh on PATH)
 HELP
