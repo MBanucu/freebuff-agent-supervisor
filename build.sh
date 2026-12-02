@@ -16,6 +16,11 @@
 # banners: the artifact this script just built renders `help --markdown`, and
 # --check fails when the committed reference drifts from it.
 #
+# The three completion scripts are the fifth generated region (#507): the
+# artifact renders them, normalised the way test/completion.sh normalises them,
+# so a flag row that changes a script is a diff in the tree instead of three
+# diffs CI reports and no command writes.
+#
 # docs/vendor-model.md is the third generated region (#482):
 # scripts/model.sh renders the state table from src/15-model.sh, so the page a
 # human reads and the table the tool classifies by cannot disagree.
@@ -208,6 +213,8 @@ head_part="$here/src/00-head.sh"
 docs_file="$here/docs/development.md"
 cli_docs="$here/docs/cli.md"
 model_docs="$here/docs/vendor-model.md"
+compl_dir="$here/test/fixtures/completion"
+compl_shells=(bash zsh fish)
 map_script="$here/scripts/map.sh"
 model_script="$here/scripts/model.sh"
 [ -f "$map_script" ] || die 'missing scripts/map.sh (the map generator)'
@@ -215,6 +222,7 @@ model_script="$here/scripts/model.sh"
 [ -f "$head_part" ] || die 'missing src/00-head.sh'
 [ -f "$docs_file" ] || die 'missing docs/development.md'
 [ -f "$model_docs" ] || die 'missing docs/vendor-model.md'
+[ -d "$compl_dir" ] || die 'missing test/fixtures/completion (the completion fixtures)'
 
 tmp=$(mktemp) || die 'mktemp failed'
 head_built=$(mktemp) || die 'mktemp failed'
@@ -224,7 +232,9 @@ map_block=$(mktemp) || die 'mktemp failed'
 docs_block=$(mktemp) || die 'mktemp failed'
 model_built=$(mktemp) || die 'mktemp failed'
 model_block=$(mktemp) || die 'mktemp failed'
-trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block" "$model_built" "$model_block"' EXIT
+compl_tmp=$(mktemp -d) || die 'mktemp failed'
+trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block" "$model_built" "$model_block"
+    rm -rf "$compl_tmp"' EXIT
 
 bash "$map_script" --block "${PARTS[@]}" >"$map_block" ||
     die 'scripts/map.sh could not derive the function map'
@@ -288,6 +298,19 @@ bash "$tmp" help --markdown >"$cli_built" ||
     die 'the manual could not render docs/cli.md'
 [ -s "$cli_built" ] || die 'docs/cli.md came out empty'
 
+# The same artifact renders the three completion scripts (#507). Each one
+# registers the path it was invoked as, which belongs to the machine rather
+# than to the rendering, so it is normalised here exactly as the test
+# normalises it: a fixture that recorded /tmp/tmp.abc123 would pass this build
+# and fail the suite.
+for shell in "${compl_shells[@]}"; do
+    if ! bash "$tmp" completion "$shell" >"$compl_tmp/$shell.raw" 2>/dev/null; then
+        die "the artifact could not render completion $shell"
+    fi
+    [ -s "$compl_tmp/$shell.raw" ] || die "completion $shell came out empty"
+    sed -e "s|$tmp|<tool>|g" "$compl_tmp/$shell.raw" >"$compl_tmp/$shell.txt"
+done
+
 if [ "$mode" = check ]; then
     warn_behind
     # A stale region is reported on its own: a hand-built artifact could match
@@ -298,6 +321,10 @@ if [ "$mode" = check ]; then
     cmp -s "$docs_built" "$docs_file" || stale+='stale=docs file=docs/development.md\n'
     cmp -s "$cli_built" "$cli_docs" || stale+='stale=docs file=docs/cli.md\n'
     cmp -s "$model_built" "$model_docs" || stale+='stale=docs file=docs/vendor-model.md\n'
+    for shell in "${compl_shells[@]}"; do
+        cmp -s "$compl_tmp/$shell.txt" "$compl_dir/$shell.txt" ||
+            stale+="stale=completion file=test/fixtures/completion/$shell.txt\n"
+    done
     cmp -s "$tmp" "$artifact" || stale+='stale=artifact file=spawn-freebuff-agent\n'
     if [ -z "$stale" ]; then
         printf 'build=ok artifact=%s parts=%s\n' "$(basename "$artifact")" "${#PARTS[@]}"
@@ -329,6 +356,13 @@ if [ "$mode" = build ]; then
         cat "$model_built" >"$model_docs"
         printf 'docs=updated file=docs/vendor-model.md\n' >&2
     fi
+    for shell in "${compl_shells[@]}"; do
+        if ! cmp -s "$compl_tmp/$shell.txt" "$compl_dir/$shell.txt"; then
+            cat "$compl_tmp/$shell.txt" >"$compl_dir/$shell.txt"
+            printf 'completion=updated file=test/fixtures/completion/%s.txt\n' \
+                "$shell" >&2
+        fi
+    done
 fi
 
 cat "$tmp" >"$out"

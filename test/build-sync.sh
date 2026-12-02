@@ -62,11 +62,12 @@ check bash -n "$ROOT/scripts/map.sh"
 # A stale artifact is a hard error, so the check must fail when it is stale.
 # Copy one part with a trailing edit, point the check at a scratch copy of the
 # tree, and prove it refuses: the check is only useful if it can fail.
-mkdir -p "$TMP/stale/src" "$TMP/stale/docs"
+mkdir -p "$TMP/stale/src" "$TMP/stale/docs" "$TMP/stale/test/fixtures"
 cp "$ROOT/build.sh" "$TMP/stale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/stale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/stale/src/"
 cp -R "$ROOT/scripts" "$TMP/stale/scripts"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/stale/test/fixtures/"
 cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
     "$TMP/stale/docs/"
 printf '\n# stale marker\n' >>"$TMP/stale/src/99-dispatch.sh"
@@ -78,11 +79,13 @@ check contains "$(cat "$TMP/stale.out")" 'run ./build.sh'
 # A new function without a map entry is the failure the generated index exists
 # to catch (#139): add one to a part, leave the map alone, and the check names
 # the stale region instead of shipping an index that does not list it.
-mkdir -p "$TMP/mapstale/src" "$TMP/mapstale/docs" "$TMP/mapstale/scripts"
+mkdir -p "$TMP/mapstale/src" "$TMP/mapstale/docs" "$TMP/mapstale/scripts" \
+    "$TMP/mapstale/test/fixtures"
 cp "$ROOT/build.sh" "$TMP/mapstale/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/mapstale/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/mapstale/src/"
 cp "$ROOT/scripts/map.sh" "$ROOT/scripts/model.sh" "$TMP/mapstale/scripts/"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/mapstale/test/fixtures/"
 cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
     "$TMP/mapstale/docs/"
 printf '\nmap_new_function() {\n    :\n}\n' >>"$TMP/mapstale/src/50-refusal.sh"
@@ -117,10 +120,11 @@ check test "$(printf '%s\n' "$cli_docs" | grep -c '^| --- | --- | --- |$')" -gt 
 
 # A spec edit without a rebuild is a stale reference, and one rebuild writes it
 # and the check passes again.
-mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs"
+mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs" "$TMP/clistale/test/fixtures"
 cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/clistale/"
 cp "$ROOT/src/"*.sh "$TMP/clistale/src/"
 cp -R "$ROOT/scripts" "$TMP/clistale/scripts"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/clistale/test/fixtures/"
 cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
     "$TMP/clistale/docs/"
 if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; else rc=$?; fi
@@ -139,6 +143,43 @@ if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; e
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/clistale.out")" 'build=ok'
 
+# ---- the completion fixtures are rendered by the build (#507) --------------
+# The three committed scripts are generated, so the command that writes them is
+# the build that renders them: a flag row in the spec changes a script, and one
+# ./build.sh rewrites it in the same normalisation the suite diffs against.
+check test -s "$ROOT/test/fixtures/completion/bash.txt"
+check contains "$(cat "$ROOT/test/fixtures/completion/bash.txt")" \
+    'complete -F _spawn_freebuff_agent_complete <tool>'
+mkdir -p "$TMP/complstale/src" "$TMP/complstale/docs" \
+    "$TMP/complstale/test/fixtures"
+cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/complstale/"
+cp "$ROOT/src/"*.sh "$TMP/complstale/src/"
+cp -R "$ROOT/scripts" "$TMP/complstale/scripts"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/complstale/test/fixtures/"
+cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
+    "$TMP/complstale/docs/"
+if bash "$TMP/complstale/build.sh" --check >"$TMP/complstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/complstale.out")" 'build=ok'
+printf '# a fixture nobody rendered\n' >>"$TMP/complstale/test/fixtures/completion/zsh.txt"
+if bash "$TMP/complstale/build.sh" --check >"$TMP/complstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/complstale.out")" \
+    'stale=completion file=test/fixtures/completion/zsh.txt'
+check contains "$(cat "$TMP/complstale.out")" 'run ./build.sh'
+if bash "$TMP/complstale/build.sh" >"$TMP/complstale.build" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/complstale.build")" \
+    'completion=updated file=test/fixtures/completion/zsh.txt'
+# The rewrite is the rendering, not the stale copy: the fixture is the one the
+# suite diffs against again, and no absolute path from this machine is in it.
+check cmp -s "$TMP/complstale/test/fixtures/completion/zsh.txt" \
+    "$ROOT/test/fixtures/completion/zsh.txt"
+check test -z "$(grep -F "$TMP" "$TMP/complstale/test/fixtures/completion/bash.txt" || true)"
+if bash "$TMP/complstale/build.sh" --check >"$TMP/complstale.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/complstale.out")" 'build=ok'
+
 # ---- docs/vendor-model.md is the model table rendered (#482) --------------
 # The page a human reads and the table the tool classifies by are the same
 # rows: src/15-model.sh holds them, scripts/model.sh renders them, and --check
@@ -154,10 +195,12 @@ check contains "$model_docs" '| `missing` | tmux |'
 check contains "$model_docs" '| `unauthorized` |'
 
 # A row edited without a rebuild is a stale page, and one rebuild writes it.
-mkdir -p "$TMP/modelstale/src" "$TMP/modelstale/docs"
+mkdir -p "$TMP/modelstale/src" "$TMP/modelstale/docs" \
+    "$TMP/modelstale/test/fixtures"
 cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/modelstale/"
 cp "$ROOT/src/"*.sh "$TMP/modelstale/src/"
 cp -R "$ROOT/scripts" "$TMP/modelstale/scripts"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/modelstale/test/fixtures/"
 cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
     "$TMP/modelstale/docs/"
 if bash "$TMP/modelstale/build.sh" --check >"$TMP/modelstale.out" 2>&1; then rc=0; else rc=$?; fi
@@ -183,11 +226,12 @@ check contains "$(cat "$TMP/modelstale.out")" 'build=ok'
 # artifact is stale, which reads as "run ./build.sh" -- the wrong fix when the
 # edit was in the artifact. The rule needs history, so it runs on a scratch
 # repo and never touches this tree.
-mkdir -p "$TMP/edited/src" "$TMP/edited/docs"
+mkdir -p "$TMP/edited/src" "$TMP/edited/docs" "$TMP/edited/test/fixtures"
 cp "$ROOT/build.sh" "$TMP/edited/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/edited/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/edited/src/"
 cp -R "$ROOT/scripts" "$TMP/edited/scripts"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/edited/test/fixtures/"
 cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
     "$TMP/edited/docs/"
 git init -q "$TMP/edited"
@@ -240,11 +284,12 @@ check contains "$out" 'edited=ok artifact=unchanged'
 # has not pulled (#402). The check warns and names both commits, but does not
 # fail: CI checks out a fresh tree, and a local checkout may be behind on
 # purpose. Nothing here fetches either.
-mkdir -p "$TMP/behind/src" "$TMP/behind/docs"
+mkdir -p "$TMP/behind/src" "$TMP/behind/docs" "$TMP/behind/test/fixtures"
 cp "$ROOT/build.sh" "$TMP/behind/build.sh"
 cp "$ROOT/spawn-freebuff-agent" "$TMP/behind/spawn-freebuff-agent"
 cp "$ROOT/src/"*.sh "$TMP/behind/src/"
 cp -R "$ROOT/scripts" "$TMP/behind/scripts"
+cp -R "$ROOT/test/fixtures/completion" "$TMP/behind/test/fixtures/"
 cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
     "$TMP/behind/docs/"
 git init -q "$TMP/behind"
