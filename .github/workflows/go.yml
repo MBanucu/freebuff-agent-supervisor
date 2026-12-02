@@ -60,6 +60,51 @@ jobs:
       - name: Cross-compile the arm64 binary
         run: ./go/build.sh --arm64 --out "$RUNNER_TEMP/fbgo-arm64"
 
+      # A binary that cross-compiled is not a binary that runs (#524). The
+      # static check above reads the file; this reads the machine's answer:
+      # a wrong GOARCH, a syscall arm64 does not have or a dependency the
+      # `ldd` line missed all show up here and nowhere earlier. `recordings`
+      # is implemented in `go/`, so the emulated run covers Go code and not
+      # just the dispatch `--help` already proves.
+      - name: Install the arm64 emulator
+        run: |
+          if ! command -v qemu-aarch64-static >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq qemu-user-static
+          fi
+          qemu-aarch64-static --version | head -1
+
+      - name: Run the arm64 binary under qemu
+        run: |
+          out="$RUNNER_TEMP/fbgo-arm64"
+          if ! command -v qemu-aarch64-static >/dev/null 2>&1; then
+            printf 'arm64-run=skipped reason=no-qemu\n'
+            exit 0
+          fi
+          printf 'size=%s\n' "$(stat -c%s "$out")"
+          # `recordings` is implemented in go/, so this exercises arm64 code and
+          # not a delegation. `--help` is delegated, which is the second claim:
+          # an emulated arm64 process can exec the bash tool on this host.
+          if ! qemu-aarch64-static "$out" recordings --json >"$RUNNER_TEMP/arm64-recordings.json"; then
+            printf 'arm64-run=no reason=recordings\n' >&2
+            exit 1
+          fi
+          grep -q '"count"' "$RUNNER_TEMP/arm64-recordings.json" || {
+            printf 'arm64-run=no reason=recordings-shape\n' >&2
+            exit 1
+          }
+          printf 'recordings=ok bytes=%s\n' "$(stat -c%s "$RUNNER_TEMP/arm64-recordings.json")"
+          if ! FREEBUFF_BASH_ARTIFACT="$PWD/spawn-freebuff-agent" \
+              qemu-aarch64-static "$out" --help >"$RUNNER_TEMP/arm64-help.txt"; then
+            printf 'arm64-run=no reason=help\n' >&2
+            exit 1
+          fi
+          grep -q 'Spawn parallel Freebuff agents' "$RUNNER_TEMP/arm64-help.txt" || {
+            printf 'arm64-run=no reason=help-shape\n' >&2
+            exit 1
+          }
+          printf 'help=ok lines=%s\n' "$(wc -l <"$RUNNER_TEMP/arm64-help.txt")"
+
       # The whole set is the dispatch-surface measurement: fbgo implements two
       # commands and execs the artifact for every other one, so a diff in `go/`,
       # `src/`, the artifact or `build.sh` can change which argv reaches the
