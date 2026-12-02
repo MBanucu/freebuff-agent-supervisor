@@ -236,6 +236,64 @@ for state in $model_states; do
     check grep -qxF -- "$state" <<<"$corpus_states"
 done
 
+# ---- one reader: `states` is the table (#496) ----
+# The command is the reader every renderer outside src/15-model.sh gets: the
+# GUI builds its badge word, its colour and its terminal set from one call at
+# startup, and the `--json` enum the docs name is this object. The rows are
+# measured against the table and against the fixture the GUI's own suite
+# reads, so a state stays one row plus one capture and nothing else.
+states_plain=$("$TOOL" --root "$REPO" states)
+states_json=$("$TOOL" --root "$REPO" states --json)
+check json_ok "$states_json"
+want_plain=''
+while IFS='~' read -r s_state s_source s_class s_terminal s_evidence s_leaves; do
+    [ -n "$s_state" ] || continue
+    want_plain+="state=$s_state class=$s_class source=$s_source terminal=$s_terminal"$'\n'
+done < <(sed -n "/^MODEL_STATES='/,/^'\$/p" "$ROOT/src/15-model.sh" |
+    sed '1d;$d')
+check test "$states_plain" = "${want_plain%$'\n'}"
+check test "$states_json" = "$(cat "$ROOT/test/fixtures/gui-states.json")"
+
+# ---- a renderer cannot spell the table (#496) ----
+# The files that turn a state into what a reader sees may not keep a
+# vocabulary of their own: no line may quote two or more of the table's words
+# (the shape of a mapping or a list) and nothing may `return` one. The GUI used
+# to do both -- a word->class dict in server.py and a switch in live.js -- and
+# both are gone, because it reads the table at startup. A classifier's
+# single-word decision (`state=stalled`) is a rule, not a vocabulary, and the
+# render boundary normalises it through `model_state_word`; the allowlist is
+# empty on purpose.
+drift=''
+for file in gui/server.py gui/live.js src/60-json.sh src/89b-probe.sh \
+    src/92-gui.sh; do
+    while IFS= read -r line; do
+        words=0
+        for word in $model_states; do
+            case $line in
+                *\"$word\"*|*\'$word\'*) words=$((words + 1)) ;;
+            esac
+        done
+        [ "$words" -lt 2 ] || drift+="$file: $line"$'\n'
+    done < <(grep -vE '^[[:space:]]*#' "$ROOT/$file")
+done
+for word in $model_states; do
+    hit=$(grep -nE "return[[:space:]]+[\"']$word[\"']" \
+        "$ROOT/gui/server.py" "$ROOT/gui/live.js" 2>/dev/null || true)
+    [ -z "$hit" ] || drift+="$hit"$'\n'
+done
+if [ -n "$drift" ]; then
+    printf 'drift: a renderer spells a state of its own:\n%s' "$drift" >&2
+fi
+check test -z "$drift"
+
+# The terminal's word is the table's too: status and the sessions table hand
+# what they decided to model_state_word before printing it, so a word no row
+# names reads `unknown` instead of reaching a reader.
+check contains "$(cat "$ROOT/src/85-status.sh")" \
+    'state=$(model_state_word "$state")'
+check contains "$(cat "$ROOT/src/87-sessions-output.sh")" \
+    'state=$(model_state_word "$state")'
+
 # ---- a completed result is done whatever CI answered (#320) ----
 # The done capture proves the three verdicts the result can carry; its own
 # header is the `pass` case, already measured above.
@@ -311,6 +369,23 @@ check test "$VENDOR_STATE" = idle
 red=0
 vendor_expects "$VENDOR_DIR/refused-unmodelled-resting.pane" >/dev/null 2>&1 ||
     red=1
+check test "$red" = 1
+
+# ---- the reader is load-bearing: a mutated row moves both sides (#496) ----
+# A copy of the artifact with one row's class edited is what a hand-typed
+# renderer would look like: `states` stops matching the table and the
+# committed GUI fixture. Both comparisons are asserted red here, so neither
+# check above can pass by reading the same stale list twice, and the GUI
+# suite's own fixture check moves with the row.
+mutant="$TMP/mutant-tool"
+sed 's/^done~result file~done~yes~/done~result file~done-old~yes~/' \
+    "$ROOT/spawn-freebuff-agent" >"$mutant"
+chmod +x "$mutant"
+red=0
+[ "$("$mutant" --root "$REPO" states --json)" = "$states_json" ] || red=1
+check test "$red" = 1
+red=0
+[ "$("$mutant" --root "$REPO" states)" = "$states_plain" ] || red=1
 check test "$red" = 1
 
 fake_clear

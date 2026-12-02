@@ -692,6 +692,14 @@ sessions() {
             fi
         fi
 
+        # The word the table prints is the model's own (src/15-model.sh): a
+        # state no row names reads `unknown` instead of reaching a renderer as
+        # a word nobody defined (#496). `-` is the no-row placeholder and is
+        # not a state.
+        if [ "$state" != - ]; then
+            state=$(model_state_word "$state")
+        fi
+
         # A warm row names the boundary it is kept to. `-` is an unknown
         # window, not an open one: gc --keep-warm skips that row rather than
         # stopping it on a guess.

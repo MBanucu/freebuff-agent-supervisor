@@ -62,6 +62,7 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    states) states "$@" ;;
     probe) probe "$@" ;;
     export) export_chat "$@" ;;
     replay) replay "$@" ;;

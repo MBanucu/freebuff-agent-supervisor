@@ -422,6 +422,26 @@ check test "$(grep -c 'http-equiv="refresh"' "$TMP/live.html" || true)" = 0
 # read in one body has a link from the page that paints first.
 check contains "$live_page" '<a href="/full">frozen copy</a>'
 
+# The GUI's state vocabulary is the table's (#496): /live.js carries the map
+# the server read from `states --json` at startup, so the patcher spells no
+# word and no colour of its own. The committed fixture is the CLI's object, so
+# a state row that moves is a reviewed diff and the served map moves with it.
+states_shape() {
+    python3 -c 'import json,sys
+rows = json.load(sys.stdin)
+rows = rows.get("rows") or {r["state"]: r for r in rows["states"]}
+print(" ".join("%s=%s:%s" % (w, rows[w]["class"],
+      "yes" if rows[w].get("terminal") else "no") for w in sorted(rows)))'
+}
+code=$(curl -sS --max-time 10 -o "$TMP/live.js" -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$base/live.js" || true)
+check test "$code" = 200
+served_states=$(sed -n 's|.*/\*fb-states\*/\(.*\);|\1|p' "$TMP/live.js" | head -n 1)
+check json_ok "$served_states"
+check test -n "$(printf '%s' "$served_states" | states_shape)"
+check test "$(printf '%s' "$served_states" | states_shape)" = \
+    "$(states_shape <"$ROOT/test/fixtures/gui-states.json")"
+
 # /live is the same page under its old name (#442): a link or a doc written
 # before the rename still opens the patched dashboard.
 code=$(curl -sS --max-time "$SLOW_MAX" -o "$TMP/live-alias.html" \

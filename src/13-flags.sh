@@ -286,6 +286,11 @@ flag|models|--source:source|pane|-|ask the account API instead: one authenticate
   missing token or curl, a timeout or no model data it can
   read prints account=<state> and falls back to the pane.
 
+flag|states|--json|off|-|emit the states as one JSON object: `states`, one
+  row per state with its word, its `class`, its `source` and whether it
+  ends the run, plus `count`. The GUI reads this at startup, so a state
+  row is the only place a word or a colour is spelled (#496)
+
 flag|probe|--json|off|-|emit the probe report as one JSON object: probe, reason,
   at, the model's table sizes, count, drift, and one row per
   probe with its name, expected and observed word, match
@@ -627,7 +632,7 @@ value|phases|1 2 3 4
 # so `help ls` stays a typo), then the three closures. test/completion.sh
 # compares this row against the command rows, so a new command cannot ship
 # unsuggestible.
-value|topic|start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
+value|topic|start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 value|source|@SOURCE_VALUES@
 value|source@hours|pane account
 value|source@models|pane account

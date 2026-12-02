@@ -413,6 +413,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `status`, `sessions`, `probe` and the GUI take a state's word and colour from
+  the one table in `src/15-model.sh`, and the new `states [--json]` command is
+  the reader a renderer outside it gets: the GUI loads its badge text, its CSS
+  classes and its terminal set from one `states --json` call at startup, and an
+  unrecognised word renders as the table's `unknown` row. A new state is one
+  table row plus one capture, with no renderer to edit; the drift check in
+  `test/vendor-model.sh` fails when one spells a state of its own (#496, phase 4
+  of #481).
+
 - `finish`, `rebase` and `land` know about the merge queue (#478). ADR
   [0003](docs/adr/0003-merge-queue.md) has `main` taking a queue, and a queue
   tests the head its entry names: a replay and a force-push from a writer that

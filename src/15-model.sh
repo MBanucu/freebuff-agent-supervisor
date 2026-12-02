@@ -186,3 +186,43 @@ model_account_state() {
     done
     printf 'request'
 }
+
+states() {
+    # states [--json] -> the table's states, one
+    # `state=<word> class=<css> source=<column> terminal=<yes|no>` line each, or
+    # the same rows as one JSON object with a `count`. This is the reader a
+    # renderer outside this file gets (#496): `gui/server.py` builds its badge
+    # text, its colours and its terminal set from one call at startup, and the
+    # `--json` enum the docs name is this object, so a state is one row here
+    # and no other file spells a word or a class again.
+    local json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            -h|--help) usage_for states; exit 0 ;;
+            *) die "states: unsupported argument: $1" ;;
+        esac
+    done
+    local state source class terminal evidence leaves count=0 first=1
+    if [ "$json" = 1 ]; then
+        printf '{\n  "states": ['
+        while IFS='~' read -r state source class terminal evidence leaves; do
+            [ -n "$state" ] || continue
+            count=$((count + 1))
+            [ "$first" = 1 ] || printf ','
+            first=0
+            printf '\n    {"state": %s, "class": %s, "source": %s, "terminal": %s}' \
+                "$(json_str "$state")" "$(json_str "$class")" \
+                "$(json_str "$source")" \
+                "$([ "$terminal" = yes ] && printf true || printf false)"
+        done <<<"$MODEL_STATES"
+        [ "$first" = 1 ] || printf '\n  '
+        printf '],\n  "count": %s\n}\n' "$count"
+        return 0
+    fi
+    while IFS='~' read -r state source class terminal evidence leaves; do
+        [ -n "$state" ] || continue
+        printf 'state=%s class=%s source=%s terminal=%s\n' \
+            "$state" "$class" "$source" "$terminal"
+    done <<<"$MODEL_STATES"
+}

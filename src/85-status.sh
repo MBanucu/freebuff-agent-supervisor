@@ -276,6 +276,10 @@ status() {
     if [ "$pr_state" = merged ] && ! state_is_terminal "$state"; then
         state=done
     fi
+    # The word a reader sees is the table's (src/15-model.sh): a state no row
+    # names prints as `unknown` instead of a word nobody defined, so this is
+    # the one terminal text and no second list here (#496).
+    state=$(model_state_word "$state")
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
     # The model is what start recorded at launch, the same evidence the wake

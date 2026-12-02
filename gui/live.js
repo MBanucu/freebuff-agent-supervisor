@@ -23,25 +23,28 @@
     var BACKOFF_MIN = 1000;
     var BACKOFF_MAX = 30000;
 
-    // The same mapping as `state_class` in the CLI, so a patched card is
+    // The state vocabulary (#496): the server replaces this marker with the
+    // rows it read from `spawn-freebuff-agent states --json` at startup, the
+    // table in `src/15-model.sh`. The patcher therefore spells no word and no
+    // colour of its own, and a state the table does not name is its `unknown`
+    // row. `rows` maps a word to {class, source, terminal}.
+    var STATES = /*fb-states*/{};
+
+    function stateRow(state) {
+        var rows = STATES.rows || {};
+        return rows[state] || rows[STATES.unknown] || {class: "other"};
+    }
+
+    function stateWord(state) {
+        var rows = STATES.rows || {};
+        return Object.prototype.hasOwnProperty.call(rows, state)
+            ? state : STATES.unknown;
+    }
+
+    // The same class the CLI's `state_class` renders, so a patched card is
     // coloured exactly as the full page would colour it.
     function stateClass(state) {
-        switch (state) {
-        case "done":
-            return "done";
-        case "working":
-            return "working";
-        case "idle":
-        case "stopped":
-            return "idle";
-        case "refused":
-            return "refused";
-        case "blocked":
-        case "failed":
-            return "failed";
-        default:
-            return "other";
-        }
+        return stateRow(state).class;
     }
 
     // A cell is the one element the skeleton left for NAME's FIELD. Names are
@@ -77,7 +80,7 @@
         if (!badge) {
             return;
         }
-        badge.textContent = state || "unknown";
+        badge.textContent = stateWord(state);
         var node = card(name);
         if (!node) {
             return;

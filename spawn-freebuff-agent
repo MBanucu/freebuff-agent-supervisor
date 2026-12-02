@@ -45,7 +45,7 @@
 #     help_json_flag, flag_value_rows, help_json_sections, help_json
 #   the vendor's state model [src/15-model.sh]
 #     refusal_kind_in, refusal_kind_state, refusal_kind_strike
-#     model_state_word, model_account_state
+#     model_state_word, model_account_state, states
 #   tmux, freebuff and git discovery [src/20-discovery.sh]
 #     repo_slug, tmux_bin, root_state, freebuff_bin, stty_bin, tool_path
 #     exclude_path, ensure_excludes, tmux_stale_signature, tmux_server_probe
@@ -695,6 +695,7 @@ cmd|sessions
 cmd|ps
 cmd|hours
 cmd|models
+cmd|states
 cmd|probe
 cmd|export
 cmd|recordings
@@ -1635,12 +1636,12 @@ completion() {
 
 # The commands in the order the manual prints them, one entry per command
 # group: `gui` is its snapshot and serve forms, `pool` its three verbs.
-HELP_ORDER=(start resume status claims list sessions hours models probe export
-    recordings replay gui attach tail send reuse watch wait autostop notify
-    monitor stop finish rebase land pool gc completion)
+HELP_ORDER=(start resume status claims list sessions hours models states probe
+    export recordings replay gui attach tail send reuse watch wait autostop
+    notify monitor stop finish rebase land pool gc completion)
 # Every command word help_section() answers for, which is also what a typo is
 # matched against. Space separated so `case " $HELP_NAMES "` tests a word.
-HELP_NAMES='start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
+HELP_NAMES='start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
 # Whether the manual pages; --no-pager clears it. A pipe is never paged, which
 # help_page() decides from stdout alone, so the flag only matters on a pty.
 HELP_PAGER=on
@@ -1666,8 +1667,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
            get the work into the base branch, then end the session
   data     export recordings replay
            the conversation, the session casts and a replay of one
-  setup    claims gc notify probe completion
-           the account check, cleanup, and the shell's tab script
+  setup    claims gc notify probe states completion
+           the account check, the model's vocabulary, cleanup, and the
+           shell's tab script
 
 Shared flags:
   --root DIR  accepted before the command: act on that checkout
@@ -2311,6 +2313,21 @@ HELP
 HELP
             printf '\n'
             help_flags 'models'
+            ;;
+        'states') cat <<'HELP'
+  spawn-freebuff-agent states [--json]
+      Print the state model's own vocabulary: one
+      `state=<word> class=<css> source=<column> terminal=<yes|no>` line per
+      row of the table in `src/15-model.sh`, or the same rows as one JSON
+      object with a `count`. It is the reader every renderer outside that
+      table gets (#496): the GUI builds its badge text, its colours and its
+      terminal set from this call at startup, so adding a state is one row
+      and nothing else, and an unrecognised word renders as the table's
+      `unknown` row. The `--json` object is also the enum `session_state`
+      and `sessions --json` report.
+HELP
+            printf '\n'
+            help_flags 'states'
             ;;
         'probe') cat <<'HELP'
   spawn-freebuff-agent probe [--json] [--file-issues]
@@ -3253,6 +3270,11 @@ flag|models|--source:source|pane|-|ask the account API instead: one authenticate
   missing token or curl, a timeout or no model data it can
   read prints account=<state> and falls back to the pane.
 
+flag|states|--json|off|-|emit the states as one JSON object: `states`, one
+  row per state with its word, its `class`, its `source` and whether it
+  ends the run, plus `count`. The GUI reads this at startup, so a state
+  row is the only place a word or a colour is spelled (#496)
+
 flag|probe|--json|off|-|emit the probe report as one JSON object: probe, reason,
   at, the model's table sizes, count, drift, and one row per
   probe with its name, expected and observed word, match
@@ -3594,7 +3616,7 @@ value|phases|1 2 3 4
 # so `help ls` stays a typo), then the three closures. test/completion.sh
 # compares this row against the command rows, so a new command cannot ship
 # unsuggestible.
-value|topic|start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
+value|topic|start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 value|source|@SOURCE_VALUES@
 value|source@hours|pane account
 value|source@models|pane account
@@ -4167,6 +4189,46 @@ model_account_state() {
         }
     done
     printf 'request'
+}
+
+states() {
+    # states [--json] -> the table's states, one
+    # `state=<word> class=<css> source=<column> terminal=<yes|no>` line each, or
+    # the same rows as one JSON object with a `count`. This is the reader a
+    # renderer outside this file gets (#496): `gui/server.py` builds its badge
+    # text, its colours and its terminal set from one call at startup, and the
+    # `--json` enum the docs name is this object, so a state is one row here
+    # and no other file spells a word or a class again.
+    local json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            -h|--help) usage_for states; exit 0 ;;
+            *) die "states: unsupported argument: $1" ;;
+        esac
+    done
+    local state source class terminal evidence leaves count=0 first=1
+    if [ "$json" = 1 ]; then
+        printf '{\n  "states": ['
+        while IFS='~' read -r state source class terminal evidence leaves; do
+            [ -n "$state" ] || continue
+            count=$((count + 1))
+            [ "$first" = 1 ] || printf ','
+            first=0
+            printf '\n    {"state": %s, "class": %s, "source": %s, "terminal": %s}' \
+                "$(json_str "$state")" "$(json_str "$class")" \
+                "$(json_str "$source")" \
+                "$([ "$terminal" = yes ] && printf true || printf false)"
+        done <<<"$MODEL_STATES"
+        [ "$first" = 1 ] || printf '\n  '
+        printf '],\n  "count": %s\n}\n' "$count"
+        return 0
+    fi
+    while IFS='~' read -r state source class terminal evidence leaves; do
+        [ -n "$state" ] || continue
+        printf 'state=%s class=%s source=%s terminal=%s\n' \
+            "$state" "$class" "$source" "$terminal"
+    done <<<"$MODEL_STATES"
 }
 # ---- tmux, freebuff and git discovery ----
 # Where tmux, freebuff, the repository slug and the worktree excludes come
@@ -11428,6 +11490,10 @@ status() {
     if [ "$pr_state" = merged ] && ! state_is_terminal "$state"; then
         state=done
     fi
+    # The word a reader sees is the table's (src/15-model.sh): a state no row
+    # names prints as `unknown` instead of a word nobody defined, so this is
+    # the one terminal text and no second list here (#496).
+    state=$(model_state_word "$state")
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
     # The model is what start recorded at launch, the same evidence the wake
@@ -13607,6 +13673,14 @@ sessions() {
                 printf '{"type": "patch", "name": %s, "phase": 4, "field": "phrase", "value": %s}\n' \
                     "$j_name" "$j_phrase"
             fi
+        fi
+
+        # The word the table prints is the model's own (src/15-model.sh): a
+        # state no row names reads `unknown` instead of reaching a renderer as
+        # a word nobody defined (#496). `-` is the no-row placeholder and is
+        # not a state.
+        if [ "$state" != - ]; then
+            state=$(model_state_word "$state")
         fi
 
         # A warm row names the boundary it is kept to. `-` is an unknown
@@ -22452,6 +22526,7 @@ case "$cmd" in
     sessions|ps) sessions "$@" ;;
     hours) hours "$@" ;;
     models) models "$@" ;;
+    states) states "$@" ;;
     probe) probe "$@" ;;
     export) export_chat "$@" ;;
     replay) replay "$@" ;;

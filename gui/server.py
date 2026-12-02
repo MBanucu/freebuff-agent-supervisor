@@ -187,8 +187,9 @@ ANSI_RE = re.compile(
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
     r"|\x1b[@-Z\\-_]"
     r"|[\x00-\x08\x0b-\x1f\x7f]")
-# The states a card draws no Stop button for: the session is already over.
-TERMINAL_STATES = ("done", "stopped", "failed", "blocked")
+# The states a card draws no Stop button for are the table's `terminal`
+# column (`STATE_TERMINAL`, filled at startup): a run that is over, whatever
+# the row's name (#496).
 
 
 def _send_interval():
@@ -313,6 +314,70 @@ TOOL = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "spawn-freebuff-agent",
 )
+
+# ---- the state vocabulary (#496) ----
+# One CLI call at startup fills these from `spawn-freebuff-agent states
+# --json`, whose rows are the table in `src/15-model.sh`: a badge's word, a
+# card's colour and the set that ends a run are the table's, so a state is one
+# row there and this file spells none of them. A state the table does not name
+# renders as its `unknown` row, never as a default picked here.
+STATE_ROWS = {}
+STATE_UNKNOWN = "unknown"
+STATE_TERMINAL = frozenset()
+STATE_RESULT_WORDS = frozenset()
+
+
+def load_states(root, timeout=10):
+    """Fill the state vocabulary from the tool's table; return an error or "".
+
+    A GUI that cannot read the table cannot colour a card without inventing a
+    word, which is the drift #496 closed, so the caller refuses to serve
+    instead of falling back to a list compiled in here.
+    """
+    global STATE_ROWS, STATE_UNKNOWN, STATE_TERMINAL, STATE_RESULT_WORDS
+    argv = ["bash", TOOL, "--root", root, "states", "--json"]
+    try:
+        result = subprocess.run(argv, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "cannot read the state table: %s" % exc
+    if result.returncode != 0:
+        message = result.stderr.decode("utf-8", "replace").strip()
+        return ("cannot read the state table: %s" % message if message
+                else "cannot read the state table: states exited %d"
+                % result.returncode)
+    try:
+        payload = json.loads(result.stdout.decode("utf-8", "replace"))
+        rows = payload["states"]
+    except (ValueError, KeyError, TypeError) as exc:
+        return "states --json is not the object the GUI reads: %s" % exc
+    table = {}
+    for row in rows:
+        try:
+            table[row["state"]] = {
+                "class": row["class"],
+                "source": row.get("source", ""),
+                "terminal": bool(row.get("terminal")),
+            }
+        except (KeyError, TypeError):
+            return "states --json has a row without a state and a class"
+    if "unknown" not in table:
+        return "the state table has no `unknown` row for a word it does not name"
+    STATE_ROWS = table
+    STATE_UNKNOWN = "unknown"
+    STATE_TERMINAL = frozenset(
+        w for w, row in table.items() if row["terminal"])
+    # The rows whose `source` says a result file: the words `.agent-result` may
+    # name, so a new result-file state is accepted without a second list.
+    STATE_RESULT_WORDS = frozenset(
+        w for w, row in table.items() if row["source"] == "result file")
+    return ""
+
+
+def states_payload():
+    """The map `/live.js` carries: the rows and the unknown row's word."""
+    return {"unknown": STATE_UNKNOWN, "rows": STATE_ROWS}
+
+
 # The one stylesheet: `gui --snapshot` inlines it, and the action pages below
 # inline the same file, so a colour or a spacing value is changed in one place.
 # Only the styles are shared: each page keeps its own CSP, because a file://
@@ -326,6 +391,10 @@ LIVE_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live.js")
 # The one tag the progressive page adds to the rendered page; the renderer
 # stays script-free, so a `gui --snapshot` file keeps the bytes it always had.
 LIVE_TAG = b'<script src="/live.js"></script>\n'
+# The marker `gui/live.js` leaves for the state map, replaced per response from
+# the table read at startup (#496). The token is the assignment a browser never
+# sees: it names the two rows the script colours a card from.
+LIVE_STATES_TOKEN = b'/*fb-states*/{}'
 # `/` and `/full` are one renderer (#442) — the renderer also writes a file
 # beside no server, so it knows no route. The server inserts the way to the
 # other copy after the page's `<h1>` and, on the frozen page, points the
@@ -488,8 +557,8 @@ def result_evidence(worktree, limit):
     A dead session has no pane to capture, so its result file is the last text
     the view can produce. `written` is the file's mtime as a UTC stamp, so the
     banner can say when the result landed; a missing or unreadable file is no
-    evidence at all. `state` is the result's own word (`done`, `blocked`,
-    `failed`) or `unknown`, matching `result_state` in the CLI.
+    evidence at all. `state` is a word the table gives a result file, or the
+    table's unknown row, matching `result_state` in the CLI (#496).
     """
     path = os.path.join(worktree, RESULT_FILE)
     try:
@@ -498,11 +567,11 @@ def result_evidence(worktree, limit):
         mtime = os.stat(path).st_mtime
     except OSError:
         return None, None, None
-    state = "unknown"
+    state = STATE_UNKNOWN
     for line in lines:
         if line.startswith("state="):
             value = line[len("state="):].strip()
-            if value in ("done", "blocked", "failed"):
+            if value in STATE_RESULT_WORDS:
                 state = value
             break
     written = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime))
@@ -579,10 +648,13 @@ def is_num(text):
 
 
 def state_class(state):
-    """The card's CSS class for a state, like `state_class` in the tool."""
-    return {"done": "done", "working": "working", "idle": "idle",
-            "stopped": "idle", "refused": "refused",
-            "blocked": "failed", "failed": "failed"}.get(state, "other")
+    """The card's CSS class, from the table's `css-class` column (#496).
+
+    A word the table does not name gets the `unknown` row's class, so a new
+    state reaches the markup with one row and no change here.
+    """
+    row = STATE_ROWS.get(state) or STATE_ROWS.get(STATE_UNKNOWN) or {}
+    return row.get("class", "other")
 
 
 def stat_key(path):
@@ -641,8 +713,8 @@ def result_fields(worktree):
     """
     lines = file_lines(os.path.join(worktree, RESULT_FILE))
     state = field(lines, "state", last=True, strip_cr=True)
-    if state not in ("done", "blocked", "failed"):
-        state = "unknown"
+    if state not in STATE_RESULT_WORDS:
+        state = STATE_UNKNOWN
     checks = field(lines, "checks", last=True, strip_cr=True)
     if checks not in ("pass", "fail", "pending"):
         checks = ""
@@ -1941,7 +2013,7 @@ class Handler(BaseHTTPRequestHandler):
             rows.append("<dt>idle</dt><dd>%ds</dd>" % idle)
         actions = ""
         if (not ended and not self.server.read_only and pane is not None
-                and state not in TERMINAL_STATES):
+                and state not in STATE_TERMINAL):
             actions = (
                 '<div class="actions">%s%s%s</div>\n'
                 % (form_html(self.server.form_nonce,
@@ -2100,15 +2172,16 @@ class Handler(BaseHTTPRequestHandler):
         """`session_state` for NAME, so a 409 can name the state it saw.
 
         Read from `status NAME --json` instead of guessed here: the CLI owns
-        what missing, stopped and refused mean, and this only fills a refusal.
+        what missing, stopped and refused mean, and this only fills a refusal
+        with the table's unknown row (#496).
         """
         result = self._run(["status", name, "--json", "--no-gh",
                             "--source", self.server.source])
         try:
             return (json.loads(result.stdout.decode("utf-8", "replace"))
-                    .get("session_state") or "unknown")
+                    .get("session_state") or STATE_UNKNOWN)
         except (ValueError, AttributeError):
-            return "unknown"
+            return STATE_UNKNOWN
 
     def _refuse(self, code, message, extra, form, headers=()):
         """Answer a request that never reached the CLI.
@@ -2381,6 +2454,14 @@ class Handler(BaseHTTPRequestHandler):
                 {"error": "live.js: cannot read %s: %s" % (LIVE_JS, exc)},
                 extra=extra)
             return
+        # The state map is the table's (#496): the patcher cannot invent a
+        # word or a colour, and the page carries the rows this server read at
+        # startup. One `json.dumps` keeps the payload on one line, so a reader
+        # (and the GUI suite) finds it by its marker.
+        body = body.replace(
+            LIVE_STATES_TOKEN,
+            LIVE_STATES_TOKEN[:-2] +
+            json.dumps(states_payload(), sort_keys=True).encode("utf-8"))
         self._send(200, body, "text/javascript; charset=utf-8", extra)
 
     def _dashboard(self, extra, flash_text=""):
@@ -2621,6 +2702,13 @@ def main(argv=None):
         return 2
     if not os.path.isfile(TOOL):
         print("gui: missing %s" % TOOL, file=sys.stderr)
+        return 2
+    # The state vocabulary comes from the table before anything is served: a
+    # server that could not read it would have to invent a badge's word, so it
+    # refuses instead (#496).
+    error = load_states(os.path.abspath(args.root))
+    if error:
+        print("gui: %s" % error, file=sys.stderr)
         return 2
     try:
         with open(STYLE_FILE, encoding="utf-8") as handle:
