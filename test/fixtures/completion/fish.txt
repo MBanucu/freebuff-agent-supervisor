@@ -79,6 +79,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l no-local-suite
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l wake-lock
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l restart-tmux
+    complete -c $cmd -n '__fish_seen_subcommand_from start' -l json
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l dry-run
     complete -c $cmd -n '__fish_seen_subcommand_from resume' -l prompt -r
     complete -c $cmd -n '__fish_seen_subcommand_from resume' -l new-hour

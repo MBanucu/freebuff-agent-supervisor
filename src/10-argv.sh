@@ -403,6 +403,14 @@ MODEL_LOCK_HELD=0
 PREFLIGHT_TIMEOUT=5
 
 die() {
+    # A failed `start --json` still owes its caller the one object (#493):
+    # the launch's note fields are already collected, so its verdict is
+    # printed before the sentence a person reads. The flag is cleared first,
+    # so a failure inside the verdict cannot print a second object.
+    if [ "${LAUNCH_JSON:-0}" = 1 ]; then
+        LAUNCH_JSON=0
+        launch_json_verdict refused || true
+    fi
     printf 'spawn-freebuff-agent: %s\n' "$*" >&2
     exit 1
 }
@@ -415,6 +423,13 @@ require_name() {
 }
 
 note() {
+    # note LINE -> one line on stdout, or one collected field when a launch is
+    # answering `--json` (#493): the verdict `start` prints is built from
+    # these lines, so a launch that fails while it waits still answers.
+    if [ "${LAUNCH_JSON:-0}" = 1 ]; then
+        LAUNCH_NOTES+="$*"$'\n'
+        return 0
+    fi
     printf '%s\n' "$*"
 }
 

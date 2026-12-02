@@ -204,6 +204,14 @@ flag|start|--restart-tmux|off|-|replace a running tmux server that outlived a dr
   fb-* session of that server, so check `sessions`
   first. Without it the launch is refused with that
   reason and this command named
+flag|start|--json|off|-|emit one object when the launch ends, on success and
+  on refusal: name, session, worktree, branch, issue,
+  sent (yes|no), ready (yes|no|timeout) and model, plus
+  reason when the launch was refused. The pane lines a
+  failure prints move to stderr, so a script reads one
+  object and never parses prose; the exit status is
+  unchanged. The --slot and --reuse forms print the
+  object of the command they delegate to
 flag|start|--dry-run|off|-|print the plan, change nothing
 
 flag|resume|--prompt:default|-|-|send this message instead of the resume brief

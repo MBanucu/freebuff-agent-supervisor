@@ -1,8 +1,104 @@
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
+
+launch_show() {
+    # launch_show TEXT... -> the pane diagnostics on stdout, or on stderr when
+    # `start --json` keeps stdout for its one object (#493). The human output
+    # is unchanged; only the stream it lands on moves.
+    if [ "${LAUNCH_JSON:-0}" = 1 ]; then
+        printf '%s\n' "$@" >&2
+    else
+        printf '%s\n' "$@"
+    fi
+}
+
+launch_json_verdict() {
+    # launch_json_verdict OK|REFUSED -> the one object `start --json` prints
+    # when the launch ends (#493). The identity is the launch's own; sent,
+    # ready, model and the refusal word are read back from the note lines it
+    # already printed, so a new note needs no second writer and a launch that
+    # fails mid-wait still answers with one object instead of prose. A field
+    # the launch never reached is null, never a guess.
+    local verdict=${1:-refused} line key rest
+    local sent=no ready=no submit='' refused='' note_reason='' sentence=''
+    local model='' reason=''
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        # `model=` and `refusal=` carry text with spaces, so they are read off
+        # the whole line; the single words are read token by token.
+        case "$line" in
+            model=*)
+                rest=${line#model=}
+                rest=${rest%% price=*}
+                rest=${rest%% applied=*}
+                rest=${rest%% prefer=*}
+                rest=${rest%% reason=*}
+                rest=${rest%% queue=*}
+                rest=${rest%% elapsed=*}
+                model=$rest
+                ;;
+            refusal=*) sentence=${line#refusal=} ;;
+        esac
+        rest=$line
+        while [ -n "$rest" ]; do
+            key=${rest%% *}
+            if [ "$key" = "$rest" ]; then rest=''; else rest=${rest#* }; fi
+            case "$key" in
+                sent=*) sent=${key#sent=} ;;
+                ready=*) ready=${key#ready=} ;;
+                submit=*) submit=${key#submit=} ;;
+                refused=*) refused=${key#refused=} ;;
+                reason=*) note_reason=${key#reason=} ;;
+                hours=left) ready=yes ;;
+                trust_prompt=yes) note_reason=trust-prompt ;;
+            esac
+        done
+    done <<<"${LAUNCH_NOTES:-}"
+    # A proven submission is proof the TUI took raw input, whatever order the
+    # lines were collected in.
+    [ "$sent" != yes ] || ready=yes
+    case "$ready" in yes|timeout) ;; *) ready=no ;; esac
+    # `none` is the launch saying it has no model, and `auto` names a choice
+    # only the client would have made: neither is a model name.
+    case "$model" in none|auto) model='' ;; esac
+    if [ "$verdict" = refused ]; then
+        if [ -n "$sentence" ]; then
+            reason=$(refusal_kind_in "$sentence" || true)
+            if [ -z "$reason" ]; then
+                # A word this launch minted (`model-busy`) is the reason; a
+                # sentence from the vendor that the table does not model is
+                # named as such rather than half-quoted.
+                case "$sentence" in
+                    *' '*) reason=unmodelled ;;
+                    *) reason=$sentence ;;
+                esac
+            fi
+        elif [ -n "$refused" ] && [ "$refused" != yes ]; then
+            reason=$refused
+        elif [ -n "$note_reason" ]; then
+            reason=$note_reason
+        elif [ "$submit" = no ]; then
+            reason=submit-unproven
+        else
+            reason=refused
+        fi
+    fi
+    printf '{\n'
+    printf '  "name": %s,\n' "$(json_nullable_str "$LAUNCH_NAME")"
+    printf '  "session": %s,\n' "$(json_nullable_str "$LAUNCH_SESSION")"
+    printf '  "worktree": %s,\n' "$(json_nullable_str "$LAUNCH_WORKTREE")"
+    printf '  "branch": %s,\n' "$(json_nullable_str "$LAUNCH_BRANCH")"
+    printf '  "issue": %s,\n' "$(json_nullable_num "$LAUNCH_ISSUE")"
+    printf '  "sent": %s,\n' "$(json_str "$sent")"
+    printf '  "ready": %s,\n' "$(json_str "$ready")"
+    printf '  "model": %s,\n' "$(json_nullable_str "$model")"
+    printf '  "reason": %s\n' "$(json_nullable_str "$reason")"
+    printf '}\n'
+}
+
 start() {
     local issue="" name="" branch="" base="main" pr_base="" title="" url="" task_file=""
-    local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0
+    local sdk_dir="" dry=0 nostart=0 autostop=0 idle=120 poll=5 no_gh=0 no_check=0 json=0
     local wake_lock=0 no_local_suite=0 force=0 restart_tmux=0
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
@@ -74,6 +170,7 @@ start() {
                 shift 2
                 ;;
             --dry-run) dry=1; shift ;;
+            --json) json=1; shift ;;
             --no-start) nostart=1; shift ;;
             --prompt) prompt_text=${2:-}; shift 2 ;;
             --model)
@@ -160,6 +257,18 @@ start() {
     # phone, so every launch does not have to repeat the flag.
     [ "${FREEBUFF_WAKE_LOCK:-}" != 1 ] || wake_lock=1
 
+    # The verdict `--json` prints (#493) is this launch's own fields, so they
+    # are named before any branch below can refuse it or hand it to
+    # `pool assign` / `reuse`. Everything else in the object is read back from
+    # the note lines, so a launch that ends anywhere still answers with one.
+    LAUNCH_JSON=$json
+    LAUNCH_NOTES=''
+    LAUNCH_NAME=$name
+    LAUNCH_SESSION="fb-$name"
+    LAUNCH_WORKTREE="$ROOT/.worktrees/$name"
+    LAUNCH_BRANCH=$branch
+    LAUNCH_ISSUE=$issue
+
     # `start --slot N --issue N` is the pool's one-line form: it creates the
     # slot if it is missing and hands the launch to pool assign, which keeps
     # the session's cwd fixed and swaps the branch in place (#131).
@@ -178,6 +287,8 @@ start() {
         [ "$force" = 0 ] || pool_flags+=(--force)
         pool_flags+=(--launch-gap "$launch_gap")
         pool_flags+=(--submit-timeout "$submit_timeout" --poll "$ready_poll")
+        # The delegated form prints its own object; start adds none on top.
+        [ "$json" = 0 ] || pool_flags+=(--json)
         pool_assign "${SLOT_PREFIX}${slot_want}" "${pool_flags[@]}"
         return 0
     fi
@@ -198,12 +309,19 @@ start() {
         current_issue=$(worktree_issue "$wt")
         [ "$current_issue" = "$issue" ] ||
             die "start: --reuse $reuse_name belongs to issue #${current_issue:-unknown}, not #$issue; start a new session for #$issue, or reuse the command with --allow-issue-change"
+        # The verdict names the session the brief is assigned to, not the
+        # worktree a plain launch would have created (#493).
+        LAUNCH_NAME=$reuse_name
+        LAUNCH_SESSION="fb-$reuse_name"
+        LAUNCH_WORKTREE=$wt
+        LAUNCH_BRANCH=$current_branch
         if [ "$dry" = 1 ]; then
             note "reuse=$reuse_name"
             note "session=fb-$reuse_name"
             note "issue=$issue"
             note "branch=$current_branch"
             note "task=$wt/.task.md"
+            [ "$json" = 0 ] || launch_json_verdict ok
             return 0
         fi
         local -a reuse_flags=(--issue "$issue" --submit-timeout "$submit_timeout" \
@@ -213,6 +331,8 @@ start() {
         [ "$no_gh" = 0 ] || reuse_flags+=(--no-gh)
         [ "$force" = 0 ] || reuse_flags+=(--force)
         reuse_flags+=(--launch-gap "$launch_gap")
+        # The delegated form prints its own object; start adds none on top.
+        [ "$json" = 0 ] || reuse_flags+=(--json)
         reuse "$reuse_name" "${reuse_flags[@]}"
         return 0
     fi
@@ -408,6 +528,7 @@ start() {
         fi
         [ "$keep_warm" = 0 ] || note 'keep_warm=yes'
         [ "$evict_warm" = 0 ] || note 'evict_warm=yes'
+        [ "$json" = 0 ] || launch_json_verdict ok
         return 0
     fi
 
@@ -531,6 +652,7 @@ start() {
     if [ "$nostart" = 1 ]; then
         [ -z "$model_want" ] ||
             note "model=$model_want applied=no (--no-start launches no session)"
+        [ "$json" = 0 ] || launch_json_verdict ok
         return 0
     fi
 
@@ -709,8 +831,7 @@ start() {
         note 'trust_prompt=yes'
         note "trust_dir=$trust_dir"
         note 'sent=no'
-        printf '%s\n' '--- pane lines the check read ---'
-        printf '%s\n' "$pane"
+        launch_show '--- pane lines the check read ---' "$pane"
         if [ "$trust_agents" = 1 ]; then
             die "start: Freebuff stopped at its trust prompt for $trust_dir in $session even though --trust-agents was passed; it did not load repository-supplied agent files. No key was typed; stopped it, worktree kept ($wt)."
         fi
@@ -718,8 +839,7 @@ start() {
     fi
     if [ "$ready_rc" -ne 0 ]; then
         pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
-        printf '%s\n' '--- last pane lines ---'
-        printf '%s\n' "$pane"
+        launch_show '--- last pane lines ---' "$pane"
         # The session is stopped below, so this frame is the last evidence of
         # why it never took input. Record it, with the stty reading in the
         # timeout lines, so the next occurrence is diagnosable after the
@@ -889,8 +1009,7 @@ start() {
             note "model_want=$model_want"
             note "model_error=$MODEL_ERROR"
             note 'sent=no'
-            printf '%s\n' '--- pane lines the check read ---'
-            printf '%s\n' "$pane"
+            launch_show '--- pane lines the check read ---' "$pane"
             die "start: could not choose model '$model_want' in $session: $MODEL_ERROR. No brief was sent; stopped it, worktree kept ($wt)."
         fi
         # The picker's own price line is the answer to whether this run spends
@@ -1046,8 +1165,7 @@ start() {
         note 'submit_proof=none'
         note "submit_elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s"
         note 'resent=no'
-        printf '%s\n' '--- pane lines the check read ---'
-        printf '%s\n' "$pane"
+        launch_show '--- pane lines the check read ---' "$pane"
         die "start: the brief did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --ready-poll $ready_poll): the turn never began and the chat title did not change. No keys were retyped, stopped it, worktree kept ($wt)."
     fi
 
@@ -1089,7 +1207,7 @@ start() {
     note 'sent=yes'
     note "submit_proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s"
     note "started=yes"
-    "$tmux" capture-pane -p -t "$session" -S -8 2>/dev/null || true
+    launch_show "$("$tmux" capture-pane -p -t "$session" -S -8 2>/dev/null || true)"
 
     # The issue number is not recoverable from a live session later (the pane
     # shows a prompt, not flags), so it is written next to the worktree here
@@ -1127,6 +1245,7 @@ start() {
         note "autostop=pid:$watcher_pid"
         note "log=$log"
     fi
+    [ "$json" = 0 ] || launch_json_verdict ok
 }
 
 worktree_unused() {

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `start --json` answers a scripted launch with one object when it ends, on the
+  success and the refused path alike (#493): `name`, `session`, `worktree`,
+  `branch`, `issue`, `sent`, `ready` and `model`, plus `reason` when the launch
+  was refused. Every field is a note line the launch already printed; the pane
+  lines a failure shows move to stderr so stdout stays one object, and the exit
+  status is unchanged. The `--slot` and `--reuse` forms print the object of the
+  command they delegate to.
+
+- `sessions` names the count the vendor's slot limit uses (#493): `slots=` is
+  the rows doing work (`working`, `starting`, `queueing`), so a `done` session
+  whose pane was never stopped no longer reads as one more running session;
+  `running=` keeps counting live panes and a `--json` row carries that answer
+  as `running`, beside `finished`, because a finished run with its TUI still
+  open is exactly the row `stop` exists for. `--json-lines`'s `done` line
+  carries the same slot count.
+
 ### Fixed
 
 - `start` names the worktree holding a leftover branch again (#497). The

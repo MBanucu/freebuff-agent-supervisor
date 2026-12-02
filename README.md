@@ -140,6 +140,13 @@ Run it from the target repository:
 `--dry-run` prints the plan and changes nothing, and `--no-start` creates only
 the worktree, branch and `.task.md`.
 
+`--json` answers a scripted launch with one object when it ends, on the success
+and the refused path alike: `name`, `session`, `worktree`, `branch`, `issue`,
+`sent` (`yes|no`), `ready` (`yes|no|timeout`) and `model`, plus `reason` when
+the launch was refused. The pane lines a failure prints move to stderr, so
+stdout stays one parseable object, and the exit status is unchanged. `--slot`
+and `--reuse` print the object of the command they delegate to.
+
 Every command's flags, with the argument each takes and its default, are in the
 [CLI reference](docs/cli.md). That file is generated from the tool's own flag
 table by `./build.sh`, and the build refuses a reference that has drifted from
@@ -940,9 +947,15 @@ instead of only being found when `gc` kills it; `list` also names such
 orphans.
 `--no-gh` skips the PR column, and `--source` selects the live STATE column
 the same way `status` does. The last line counts what was listed —
-`sessions=`, `running=`, `worktrees=`, `orphans=`, `finished=` (the live
-sessions whose run is already over) and `warm=` (the live finished sessions
-whose slot is deliberately kept). When the root checkout is behind its own
+`sessions=`, `running=` (every live pane), `slots=` (the rows doing work, which
+is what the vendor's concurrent-session limit counts: `working`, `starting`
+and `queueing`, so a `done` session whose pane was never stopped is not one),
+`worktrees=`, `orphans=`, `finished=` (the live sessions whose run is already
+over) and `warm=` (the live finished sessions whose slot is deliberately kept).
+`--json` carries the pane's answer per row as `running`, beside `finished`, so
+a finished run with its TUI still open reads `"running": true` and
+`"finished": true`, and `--json-lines` puts the same slot count in its `done`
+line. When the root checkout is behind its own
 `origin/<branch>` it is named once beside those counts, `root=behind n=4`,
 because the artifact built from it lacks the merges it has not pulled (#402);
 a checkout level with its ref prints no `root=` line at all. The two counts describe different things:

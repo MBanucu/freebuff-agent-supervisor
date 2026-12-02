@@ -120,7 +120,7 @@
 #     claims_bin, claims_paths_parse, claims_claimant, claims_check
 #     claims_task_note, claims_changed_files, claims
 #   start [src/83-start.sh]
-#     start, worktree_unused
+#     launch_show, launch_json_verdict, start, worktree_unused
 #   resume [src/84-resume.sh]
 #     worktree_has_own_commits, resume
 #   status [src/85-status.sh]
@@ -130,10 +130,10 @@
 #     list_agents
 #   sessions [src/87-sessions.sh]
 #     watcher_state, live_sessions, live_session_count, booting_session_count
-#     finished_live, finished_live_names, phase_set, refs_load, ref_sha
-#     ref_resolve, sessions_done_checks, sessions_table, sessions_hours_ledger
-#     sessions_hours, sessions_hour_window, pr_state_name, pr_mergeable_name
-#     pr_merged_local, pr_state_gh
+#     slot_state, finished_live, finished_live_names, phase_set, refs_load
+#     ref_sha, ref_resolve, sessions_done_checks, sessions_table
+#     sessions_hours_ledger, sessions_hours, sessions_hour_window
+#     pr_state_name, pr_mergeable_name, pr_merged_local, pr_state_gh
 #   sessions output [src/87-sessions-output.sh]
 #     sessions
 #   hours [src/88-hours.sh]

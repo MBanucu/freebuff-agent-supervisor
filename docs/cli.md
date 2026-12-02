@@ -48,6 +48,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--no-local-suite` | off | launch the session with FREEBUFF_SUITE_CI_ONLY=1, so every test area refuses without --local-ok (the runners export it for the run they were told to make), not only a run through the runners: the suite belongs on CI, and the worktree is not meant to spend four phone cores on it |
 | `--wake-lock` | off | ask Termux for a partial wake lock before tmux starts, so a run can outlive the screen; optional and never fatal, recorded in .supervisor.log and never released (FREEBUFF_WAKE_LOCK=1 does the same) |
 | `--restart-tmux` | off | replace a running tmux server that outlived a dropped mount, before launching. Such a server is alive but cannot start a shell in the worktree, so every launch in it dies as reason=no-session; this ends every fb-* session of that server, so check `sessions` first. Without it the launch is refused with that reason and this command named |
+| `--json` | off | emit one object when the launch ends, on success and on refusal: name, session, worktree, branch, issue, sent (yes\|no), ready (yes\|no\|timeout) and model, plus reason when the launch was refused. The pane lines a failure prints move to stderr, so a script reads one object and never parses prose; the exit status is unchanged. The --slot and --reuse forms print the object of the command they delegate to |
 | `--dry-run` | off | print the plan, change nothing |
 | `--help` | off | this text |
 
