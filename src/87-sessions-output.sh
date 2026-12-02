@@ -1,4 +1,72 @@
 # ---- sessions output ----
+# The one instrument for a slow read (#509). The phases were built so a reader
+# can paint before the slow reads finish (#240, #443), but nothing said which
+# phase a slow read was in, so telling a contended host from a regression meant
+# profiling by hand. Under FREEBUFF_DEBUG=1 the boundaries are timed and
+# reported on stderr -- one `sessions: phase=N ms=... rows=...` line per phase
+# that ran, then the read's total -- while stdout, `--json` and the table stay
+# byte for byte what they were: an instrument that moves the answer it measures
+# is not one.
+#
+# Phase 0 is the setup before the first row (the inventory, the name list and
+# the one table pass); phases 1 to 4 are the row phases. Nothing is read unless
+# the switch is on, and the counters are reset per call, so two reads in one
+# process cannot add up into one number.
+SESS_PHASE_MS=(0 0 0 0 0)
+SESS_PHASE_ROWS=(0 0 0 0 0)
+SESS_DEBUG_START=0
+
+sessions_ms_into() {
+    # sessions_ms_into VAR -> VAR is the wall clock in milliseconds.
+    # EPOCHREALTIME is a builtin, so a boundary costs no fork; the locale may
+    # write a decimal comma, so it is normalised before the digits are read. A
+    # bash without it falls back to `date`, which costs one fork per boundary --
+    # acceptable for a diagnosis, and the reason nothing is timed while the
+    # switch is off.
+    local t=${EPOCHREALTIME-} s us
+    if [ -n "$t" ]; then
+        t=${t//,/.}
+        s=${t%%.*}
+        us=${t#*.}
+        us=${us}000
+        printf -v "$1" '%s' "$((10#$s * 1000 + 10#${us:0:3}))"
+        return 0
+    fi
+    t=$(date +%s%N 2>/dev/null || true)
+    case "$t" in
+        ''|*[!0-9]*) t=0 ;;
+    esac
+    printf -v "$1" '%s' "$((t / 1000000))"
+}
+
+sessions_phase_add() {
+    # sessions_phase_add N MARK RAN -> add the milliseconds since MARK to phase
+    # N and count one row as having run it, but only when RAN is 1: a phase the
+    # read was told to skip pays nothing and reports no line, so `--phases 1`
+    # never claims the phases it left out.
+    [ "${3:-1}" = 1 ] || return 0
+    local now
+    sessions_ms_into now
+    SESS_PHASE_MS[$1]=$(( ${SESS_PHASE_MS[$1]:-0} + now - $2 ))
+    SESS_PHASE_ROWS[$1]=$(( ${SESS_PHASE_ROWS[$1]:-0} + 1 ))
+}
+
+sessions_debug_report() {
+    # sessions_debug_report ROWS WORKTREES RUNNING -> the instrument's lines on
+    # stderr (#509). A phase that did not run prints nothing rather than a zero,
+    # so `--phases 1` says what it paid for exactly the phase it asked for.
+    local i n ms
+    for i in 0 1 2 3 4; do
+        n=${SESS_PHASE_ROWS[$i]:-0}
+        [ "$n" -gt 0 ] || continue
+        printf 'sessions: phase=%s ms=%s rows=%s\n' \
+            "$i" "${SESS_PHASE_MS[$i]:-0}" "$n" >&2
+    done
+    sessions_ms_into ms
+    printf 'sessions: total ms=%s rows=%s worktrees=%s running=%s\n' \
+        "$((ms - SESS_DEBUG_START))" "$1" "$2" "$3" >&2
+}
+
 sessions() {
     # sessions [--json | --json-lines] [--phases 1,2,3,4] [--no-gh] [--source S]
     # -> one table over every fb-* session and every worktree, so a session
@@ -33,6 +101,7 @@ sessions() {
     local j_root='null' j_root_behind='null'
     local root='' root_word='' root_behind='' root_known=0
     local -A live_set=()
+    local dbg=0 t_mark=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -64,6 +133,15 @@ sessions() {
     source_arg sessions "$source"
     started=$(date +%s)
     now=$started
+    # The instrument (#509) is off unless asked for. Its counters are reset
+    # here so a second read in one process starts at zero.
+    SESS_PHASE_MS=(0 0 0 0 0)
+    SESS_PHASE_ROWS=(0 0 0 0 0)
+    SESS_DEBUG_START=0
+    if [ "${FREEBUFF_DEBUG:-}" = 1 ]; then
+        dbg=1
+        sessions_ms_into SESS_DEBUG_START
+    fi
     # tmux is the runtime phases' dependency: phase 2 for the inventory and
     # phase 4 for the pane itself. A phase-1 or phase-3 read must not even
     # look for it.
@@ -103,6 +181,9 @@ sessions() {
         else
             note 'no sessions'
         fi
+        if [ "$dbg" = 1 ]; then
+            sessions_debug_report 0 0 0
+        fi
         return 0
     fi
     mapfile -t names < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
@@ -121,6 +202,14 @@ sessions() {
     else
         printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %s\n' \
             NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH MODEL WAKE WARM HOURS
+    fi
+
+    # The setup is phase 0: the inventory, the names and the one table pass
+    # are what a slow start pays before any row is painted, so the instrument
+    # names them instead of folding them into the first row.
+    if [ "$dbg" = 1 ]; then
+        sessions_phase_add 0 "$SESS_DEBUG_START" 1
+        sessions_ms_into t_mark
     fi
 
     for name in "${names[@]}"; do
@@ -228,6 +317,11 @@ sessions() {
                     "$j_checks" "$j_job" "$b" "$j_task" "$j_gen" \
                     "$j_hours" "$j_age" "$j_hsrc"
             fi
+        fi
+
+        if [ "$dbg" = 1 ]; then
+            sessions_phase_add 1 "$t_mark" "$p1"
+            sessions_ms_into t_mark
         fi
 
         # Phase 2: the local runtime, without a pane read. The branch,
@@ -367,6 +461,11 @@ sessions() {
                 printf '{"type": "patch", "name": %s, "phase": 2, "field": "phrase", "value": %s}\n' \
                     "$j_name" "$j_phrase"
             fi
+        fi
+
+        if [ "$dbg" = 1 ]; then
+            sessions_phase_add 2 "$t_mark" "$p2"
+            sessions_ms_into t_mark
         fi
 
         # Phase 3: the one expensive git call for the stalled overlay, then the
@@ -601,6 +700,11 @@ sessions() {
             fi
         fi
 
+        if [ "$dbg" = 1 ]; then
+            sessions_phase_add 3 "$t_mark" "$p3"
+            sessions_ms_into t_mark
+        fi
+
         # Phase 4: the pane read (#443). One capture per live row describes
         # its state, its idle time and the hours it draws, so it is the
         # expensive read and it goes last: a row's file, local and network
@@ -700,6 +804,10 @@ sessions() {
                 printf '{"type": "patch", "name": %s, "phase": 4, "field": "phrase", "value": %s}\n' \
                     "$j_name" "$j_phrase"
             fi
+        fi
+
+        if [ "$dbg" = 1 ]; then
+            sessions_phase_add 4 "$t_mark" "$p4"
         fi
 
         # The word the table prints is the model's own (src/15-model.sh): a
@@ -881,5 +989,9 @@ sessions() {
         # The wave's spacing is why the next launch would wait, so the hint
         # sits beside the table an operator reads before starting one (#401).
         launch_gap_note || true
+    fi
+
+    if [ "$dbg" = 1 ]; then
+        sessions_debug_report "$total" "$trees" "$live"
     fi
 }

@@ -136,7 +136,7 @@
 #     sessions_hours_ledger, sessions_hours, sessions_hour_window
 #     pr_state_name, pr_mergeable_name, pr_merged_local, pr_state_gh
 #   sessions output [src/87-sessions-output.sh]
-#     sessions
+#     sessions_ms_into, sessions_phase_add, sessions_debug_report, sessions
 #   hours [src/88-hours.sh]
 #     hours
 #   models [src/89-models.sh]
