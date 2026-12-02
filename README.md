@@ -360,6 +360,28 @@ entry per server, `stdio` with `command`/`args`/`env` or `http`/`sse` with
 
 A `$VAR` inside `env` is resolved from the client's own environment.
 
+### The identity a session reports under
+
+Every `fb-*` session shares one Concord store (`.concord/` at the repository
+root, however many linked worktrees run), so Concord can only tell two runs
+apart if each carries its own id. `start` and `resume` therefore launch the
+client with two variables set, outermost in the command line so nothing after
+them can drop them:
+
+| Variable | Value |
+| --- | --- |
+| `CONCORD_AGENT_ID` | `freebuff:<session-name>` — the name `sessions` already treats as unique |
+| `CONCORD_REPO_ROOT` | the worktree the run owns |
+
+They reach the agent's turn three ways: the client inherits them, an
+`.agents/mcp.json` `env` block resolves `$CONCORD_AGENT_ID` and
+`$CONCORD_REPO_ROOT` from that environment, and every child the brief starts
+inherits both. The id exists only while the session does — it is derived from
+the name, so nothing is left behind when the session is stopped — and without
+the `concord` binary or a `.concord/` store nothing changes: the command line
+is exactly what it was and the launch records `concord=skipped
+reason=no-concord` (#104).
+
 ### Where the file is read
 
 `mcp.json` lives in an `.agents/` directory, and the client reads three of them

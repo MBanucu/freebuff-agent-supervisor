@@ -1661,6 +1661,49 @@ check test "$rc" -eq 0
 check contains "$(cat "$TMP/claims.out")" 'claims=skipped reason=no-concord'
 rm -f "$REPO/src/new.sh"
 rmdir "$REPO/src" 2>/dev/null || true
+
+# ---- the Concord identity a session reports under (#104) ----
+# Every linked worktree shares the primary checkout's store, so two sessions
+# report as one agent unless each carries its own id. The command line the
+# fake tmux recorded is what the client would have inherited, so these checks
+# read the launch, not a note about it.
+mkdir -p "$REPO/.concord"
+: >"$FAKE_DIR/ready"
+: >"$FAKE_DIR/sent"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+launch_lines=$(wc -l <"$FAKE_DIR/launch" 2>/dev/null | tr -d ' ' || true)
+launch_lines=${launch_lines:-0}
+if launch_brief test-id-one 1310 >"$TMP/id.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+id_line=$(sed -n "$((launch_lines + 1))p" "$FAKE_DIR/launch")
+check contains "$id_line" 'CONCORD_AGENT_ID=freebuff:test-id-one'
+check contains "$id_line" "CONCORD_REPO_ROOT=$REPO/.worktrees/test-id-one"
+check contains "$(cat "$REPO/.worktrees/test-id-one/.supervisor.log")" \
+    'concord=identity agent=freebuff:test-id-one'
+
+# A second session at the same time gets a different id, because the id is the
+# name and nothing else.
+: >"$FAKE_DIR/sent"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+launch_lines=$((launch_lines + 1))
+if launch_brief test-id-two 1311 >"$TMP/id.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+two_line=$(sed -n "$((launch_lines + 1))p" "$FAKE_DIR/launch")
+check contains "$two_line" 'CONCORD_AGENT_ID=freebuff:test-id-two'
+check contains "$two_line" "CONCORD_REPO_ROOT=$REPO/.worktrees/test-id-two"
+check test "$two_line" != "$id_line"
+
+# No store: the launch is exactly what it was, and one line says why.
+rm -rf "$REPO/.concord"
+: >"$FAKE_DIR/sent"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+launch_lines=$((launch_lines + 1))
+if launch_brief test-id-off 1312 >"$TMP/id.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test -z "$(sed -n "$((launch_lines + 1))p" "$FAKE_DIR/launch" |
+    grep -F 'CONCORD_AGENT_ID' || true)"
+check contains "$(cat "$REPO/.worktrees/test-id-off/.supervisor.log")" \
+    'concord=skipped reason=no-concord'
 unset FREEBUFF_CONCORD
 
 # ---- a merged PR ends its row (#398) ----

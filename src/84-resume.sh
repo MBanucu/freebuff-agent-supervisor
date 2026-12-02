@@ -149,6 +149,14 @@ resume() {
         printf -v cmd 'FREEBUFF_SUITE_CI_ONLY=1 %s' "$cmd"
         ready_note "$wt" 'suite_policy=ci-only'
     fi
+    # A resumed session is a fresh TUI, so it needs the identity again or the
+    # run it continues reports as an unnamed agent (#104).
+    if concord_env=$(concord_identity "$name" "$wt"); then
+        printf -v cmd '%s %s' "$concord_env" "$cmd"
+        ready_note "$wt" "concord=identity agent=freebuff:$name root=$wt"
+    else
+        ready_note "$wt" 'concord=skipped reason=no-concord'
+    fi
     "$tmux" new-session -d -s "$session" -x "$COLS" -y "$ROWS" -c "$wt" "$cmd"
 
     wait_ready "$tmux" "$session" "$wt" "$ready_timeout" "$ready_poll" || ready_rc=$?
