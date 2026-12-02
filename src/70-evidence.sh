@@ -118,6 +118,7 @@ PANE_STATE=''
 PANE_RULE=''
 PANE_MATCHED=''
 PANE_CHECKS=''
+PANE_REASON=''
 
 queue_names_agree() {
     # queue_names_agree FOOTER QUEUE -> 0 when the footer names the model the
@@ -164,6 +165,7 @@ classify_chrome() {
     PANE_RULE=''
     PANE_MATCHED=''
     PANE_CHECKS=''
+    PANE_REASON=''
 
     # The refusal can be the turn text above the resting prompt, not just the
     # 12-line chrome window, so scan enough scrollback to see the answer. A
@@ -171,14 +173,20 @@ classify_chrome() {
     # has a turn in flight below it and is rejected (#63).
     matched=$(refusal_verdict "$pane" "$chrome")
     if [ -n "$matched" ]; then
-        local refusal_line refusal_why refusal_reason
+        local refusal_line refusal_why refusal_reason refusal_kind
         refusal_line=${matched%%$'\t'*}
         matched=${matched#*$'\t'}
         refusal_why=${matched%%$'\t'*}
         refusal_reason=${matched#*$'\t'}
         PANE_CHECKS+="check: refusal-prose \"$refusal_line\": $refusal_why ($refusal_reason)"
         if [ "$refusal_why" = accepted ]; then
-            PANE_STATE=refused
+            # Which sentence this is comes from the refusal table (#482), and
+            # so does the state it produces: `Scripted or automated use` is the
+            # strike refusal, `Automated loop` one that was not counted.
+            refusal_kind=$(refusal_kind_in "$refusal_line" || true)
+            [ -z "$refusal_kind" ] ||
+                PANE_CHECKS+=$'\n'"refusal_kind=$refusal_kind"
+            PANE_STATE=$(refusal_kind_state "$refusal_kind")
             PANE_RULE=refusal-prose
             PANE_MATCHED=$refusal_line
             return 0
@@ -285,6 +293,19 @@ classify_chrome() {
         PANE_RULE=protected-window
         PANE_MATCHED=$matched
         return 0
+    fi
+
+    # No rule claimed the pane. A line in the vendor's refusal envelope that no
+    # row of the refusal table models is a sentence the model does not know yet
+    # (#482): the state stays `unknown`, and the reason says why instead of
+    # leaving the same bucket for a busy pane and an answer nobody modelled.
+    matched=$(first_match "$MODEL_REFUSAL_ENVELOPE_RE" "$pane")
+    if [ -n "$matched" ] && [ -z "$(refusal_kind_in "$matched" || true)" ]; then
+        PANE_REASON=refusal-unmodelled
+        PANE_MATCHED=$matched
+    else
+        PANE_REASON=no-rule-matched
+        PANE_MATCHED=''
     fi
 }
 
@@ -678,16 +699,21 @@ EV_LINES=0
 EV_SHA=''
 
 emit_evidence() {
-    # emit_evidence STATE RULE MATCHED SCANS CHECKS [SOURCE] -> the evidence
-    # block. The first line is `state=...` because session_state reads only
-    # that; everything after it is what --explain shows line by line. `source`
-    # names what produced the verdict (pane, log, result-file or refusal) and
-    # is additive: the keys that were already there keep their meaning.
-    # that; everything after it is what --explain shows line by line. SOURCE
-    # names what produced the verdict (pane, result-file or refusal).
-    local state="$1" rule="$2" matched="$3" scans="$4" checks="$5" source="${6:-pane}"
-    printf 'state=%s\nsource=%s\nrule=%s\nmatched=%s\nwindow_lines=%s\nwindow_sha256=%s\nstable_scans=%s\n' \
-        "$state" "$source" "$rule" "${matched:0:200}" "$EV_LINES" "$EV_SHA" "$scans"
+    # emit_evidence STATE RULE MATCHED SCANS CHECKS [SOURCE] [REASON] -> the
+    # evidence block. The first line is `state=...` because session_state reads
+    # only that; everything after it is what --explain shows line by line.
+    # `source` names what produced the verdict (pane, log, result-file or
+    # refusal) and is additive: the keys that were already there keep their
+    # meaning. `reason` is set only for `unknown`, where it says which unknown
+    # this is (`no-rule-matched`, or the refusal sentence shape nobody models);
+    # no other state gained a field, so no caller's word changed (#482).
+    local state="$1" rule="$2" matched="$3" scans="$4" checks="$5" \
+        source="${6:-pane}" reason="${7-}"
+    printf 'state=%s\nsource=%s\nrule=%s\nmatched=%s\n' \
+        "$state" "$source" "$rule" "${matched:0:200}"
+    [ -z "$reason" ] || printf 'reason=%s\n' "$reason"
+    printf 'window_lines=%s\nwindow_sha256=%s\nstable_scans=%s\n' \
+        "$EV_LINES" "$EV_SHA" "$scans"
     [ -z "$checks" ] || printf '%s\n' "$checks"
     printf 'pane_begin\n%s\npane_end\n' "$EV_PANE"
 }
@@ -820,7 +846,8 @@ classify_state() {
     if [ -n "$PANE_STATE" ]; then
         emit_evidence "$PANE_STATE" "$PANE_RULE" "$PANE_MATCHED" 2 "$checks"
     elif [ "$norm" = "$norm2" ]; then
-        emit_evidence unknown no-rule-matched '' 2 "$checks"
+        emit_evidence unknown no-rule-matched "$PANE_MATCHED" 2 "$checks" \
+            "" "${PANE_REASON:-no-rule-matched}"
     else
         # Changing but unrecognised: not enough evidence to call it unknown.
         # Keep the old safe failure mode for this scan and look again next poll.
@@ -831,11 +858,13 @@ classify_state() {
 session_state() {
     # session_state NAME [SOURCE] -> done|blocked|failed|refused|working|queueing|released|
     # idle|unknown|missing. SOURCE defaults to pane, so every existing caller keeps
-    # its meaning; sessions passes its own --source through.
+    # its meaning; sessions passes its own --source through. The words are the
+    # model's table (src/15-model.sh): a state it does not name reads `unknown`
+    # rather than reaching a caller as a word no one defined (#482).
     local block first
     block=$(classify_state "$1" "$REFUSAL_WINDOW" "${2:-pane}")
     first=${block%%$'\n'*}
-    printf '%s' "${first#state=}"
+    model_state_word "${first#state=}"
 }
 
 transition_ledger_file() {

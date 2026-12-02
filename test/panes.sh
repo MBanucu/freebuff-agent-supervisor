@@ -106,6 +106,20 @@ POLICY_PROSE_PANE='The refusal docs mention the concurrent-session limit and "No
 thinking...                                      12s  ■ Esc
 ╭──────────────────╮
 │  ▍Add to the current task (/ for commands)'
+# The sentence the vendor added in 2026-11 (#481): the same anti-automation
+# frame as the strike refusal, but it says the message was not counted as a
+# strike. It is a refusal row of its own, so it is refused without a strike.
+AUTOMATED_LOOP_PANE='Freebuff did not send this message to the model. It breaks the usage policy (Automated loop): it is one step of an automated loop running the same job again and again. It was not counted as a strike.
+╭──────────────────╮
+│  ▍Enter a coding task or / for commands
+╰──────────────────╯
+ DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: New chat'
+# A sentence in the vendor's refusal envelope that no row models: it is
+# `unknown` with the sentence attached, not a busy pane and not a silent idle.
+UNMODELLED_REFUSAL_PANE='Freebuff did not send this message. It breaks the usage policy (Concurrent devices): one account may run one session at a time.
+⎘ • 6s • △▽
+╭──────────────────╮
+│  ▍Add to the current task (/ for commands)'
 # The account budget line is part of the same refusal vocabulary.
 BUDGET_PANE='Your account budget for today is exhausted.
 ╭──────────────────╮

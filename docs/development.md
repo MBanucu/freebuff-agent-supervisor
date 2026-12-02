@@ -16,7 +16,9 @@ starts a real agent.
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them; the generated table below names every part and the areas it owns. |
 | `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale, warns when the checkout is behind its own `origin/<branch>` (#402), `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere, and it renders `docs/cli.md` from the flag spec, failing `--check` when that reference is stale (#410). Bash only; the order of parts is the `PARTS` array. |
 | `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
+| `scripts/model.sh` | Renders the model table from `src/15-model.sh` (#482); `build.sh` splices the output into `docs/vendor-model.md` and fails `--check` when the page drifts. Not shipped. |
 | `docs/cli.md` | The generated CLI reference (#410): one section per command, the flag spec's rows as a table. `./build.sh` writes it by running `help --markdown` on the artifact it just built, and `--check` fails when the committed file is not what `src/13-flags.sh` renders. Never edit it by hand. |
+| `docs/vendor-model.md` | The vendor's state model for a human (#482): every state with its evidence and the events that leave it, the refusal sentences by kind, and the account's answers. The rows live in `src/15-model.sh`, `scripts/model.sh` renders them, and `./build.sh` fails `--check` when the page and the table disagree. Phase 0 of the [#481](https://github.com/MBanucu/freebuff-agent-supervisor/issues/481) epic. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then starts each area file in a process of its own, in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218, #200). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). Before the first area it runs `./build.sh --check`, because every area calls the built artifact: an edit that was never built would otherwise test the old code and print `ok N checks` (#283). |
 | `test/lib.sh` | The one file an area sources (#141): the `FREEBUFF_SUITE_CI_ONLY` gate, then `test/harness.sh`, `test/panes.sh` and `test/fake-tools.sh` in that order. |
 | `test/harness.sh` | The harness: a temporary git repo per area process, `$TMP`/`$REPO`/`$WT`, the executable the areas run (`$TOOL`, overridable with `FB_TOOL`), `check`/`contains`/`json_ok`, the cleanup trap, the suite lock and the tables that turn a diff into areas. |
@@ -51,7 +53,7 @@ starts a real agent.
 | `test/monitor.sh` | Area: `monitor` — the transition ledger, its rotation and mode, stuck and flapping reports, `--file-issues` filing and its dedup, `--once`, `--fail-on` and the flags it rejects. |
 | `test/finish.sh` | Area: `finish` — committing a dead worktree, the merge and its conflict, the rebuild, the area gate, push and `gh pr create`, the refusals, `--dry-run` and `--json`; also `rebase` — the replay onto the base, the artifact it drops, the conflict it leaves and the rebuild it commits. |
 | `test/pool.sh` | Area: the slot pool (#131) — `pool add`, the in-place branch swap, the seal gate, the per-task review worktree and its evidence, the generation bump, the finish gate and `pool status`. |
-| `test/build-sync.sh` | Area: the artifact is what `src/` builds, the check fails when it is stale, and `docs/cli.md` is what the flag spec renders (#410). |
+| `test/build-sync.sh` | Area: the artifact is what `src/` builds, the check fails when it is stale, `docs/cli.md` is what the flag spec renders (#410), and `docs/vendor-model.md` is what the state model renders (#482). |
 | `test/runner-areas.sh` | Area: the runner's selection (#183) — `--areas`, `--changed`, the src-part table, and the lock and exit codes an area-only run keeps. |
 | `gui-test.sh` | The second suite: curl checks for `gui/server.py`. It reuses `test/lib.sh` and prints `ok N gui checks`. |
 | `gui/server.py` | The HTTP server for `gui --serve`, python3 standard library only. It paints `/` from its own [index of the worktrees](browser-gui.md#the-index) — the file-only half of a row, cached by `(mtime, size)` (#458) — and shells out to the CLI for `/full`, the action routes and `/api/live`, which stay the single source of git, `gh` and tmux. |
@@ -80,6 +82,7 @@ shebang, the map and the constants and has no banner of its own).
 | `11-completion.sh` | completion |
 | `12-help.sh` | help |
 | `13-flags.sh` | the flag spec |
+| `15-model.sh` | the vendor's state model |
 | `20-discovery.sh` | tmux, freebuff and git discovery |
 | `30-preflight.sh` | the preflight |
 | `40-wakelock.sh` | the wake lock |
@@ -282,7 +285,9 @@ with the table below. A path with no single area — `test/lib.sh`,
 `src/00-head.sh`, `testdata/`, `test/fixtures/`, the GUI suite, CI — prints `areas=all
 source=pair` and runs both suites in order, because shared code can break
 anything. An empty diff falls back to the pair too, so `--changed` never
-reports a run that checked nothing; a docs-only diff prints `areas=none`.
+reports a run that checked nothing; a docs-only diff prints `areas=none`,
+except the generated pages (`docs/development.md`, `docs/cli.md`,
+`docs/vendor-model.md`), which select `build-sync`.
 `--areas nope` exits 2 and names the area. An area-only run takes the same
 lock and header, prints the area-only `ok N checks` line and exits 1 on a
 failed check. The pair is still the gate when CI cannot answer. CI runs only
@@ -337,6 +342,7 @@ change this table too. A part the table does not name is `pair`.
 | `11-completion.sh` | `completion` |
 | `12-help.sh` | `help` |
 | `13-flags.sh` | `completion help cli-json` |
+| `15-model.sh` | pair (every area classifies a state) |
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |

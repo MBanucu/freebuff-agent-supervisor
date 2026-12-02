@@ -389,6 +389,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--wait` that ends first is `reason=queue-timeout`. The answers fail open, so
   a base without a queue lands exactly as before.
 
+- `unknown` now says *why* it is unknown, and the vendor's states live in one
+  table (#482). `src/15-model.sh` is the only definition of the states
+  `session_state` prints, the refusal sentences and the answers the account
+  gives: the pane classifier, `session_state`, `state_is_terminal`,
+  `state_class`, the refusal recorder, the strike ledger, `models` and `hours`
+  read it, `REFUSED_RE` is derived from its refusal rows, and
+  `docs/vendor-model.md` is the same table rendered by
+  `scripts/model.sh`, which `./build.sh --check` compares. The words a caller
+  sees do not change. `status --explain` gains `reason=` on `unknown`
+  (`no-rule-matched`, or `refusal-unmodelled` with the sentence), and
+  `status --json` carries it as `evidence.reason`. The new vendor sentence —
+  `It breaks the usage policy (Automated loop) … It was not counted as a
+  strike` — is a named refusal row (`kind=automated-loop`) instead of an
+  unclassified pane: it reports `refused` and records no strike, which is the
+  one classification change here, and it is the row doing it, not a caller.
+
 - `deviceless` and `gui` answer a merge-queue build (#477). ADR
   [0003](docs/adr/0003-merge-queue.md) has `main` taking a queue, and a queued
   build is a `merge_group` event: a required workflow without that trigger never

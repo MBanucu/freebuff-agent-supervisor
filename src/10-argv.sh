@@ -63,14 +63,10 @@ BRIEF_LEDGER_KEEP=20
 # the spinner glyphs are kept for other builds.
 BUSY_RE='esc to interrupt|thinking\.\.\.|working\.\.\.|■ Esc|[◐◓◑◒]'
 PROTECTED_RE='approval|approve|Allow once|Allow always|Run command|permission|rate limit|Can.t reach Freebuff'
-# A refusal is not only the concurrent-session overlay. The vendor also
-# answers a brief as a finished turn, above the resting prompt: "Freebuff did
-# not send this message to the model ... the same message sent over and over
-# ... counts as strike 1 today", usually with an account budget line. A
-# session that shows that answer is not healthy and idle: the account was
-# penalised. Keep the phrases specific enough that an agent discussing the
-# policy in its own prose does not match them.
-REFUSED_RE='Not enough hours|session limit|Take over to stop another session|in use elsewhere|Take over to move it here|did not send this message to the model|Scripted or automated use|sent over and over|automated account or site farming|counts as strike [0-9]+|strike [0-9]+ today|account budget|daily budget|budget (is )?(exhausted|exceeded|reached|remaining|left)|remaining budget|out of (daily )?hours|daily hours (refill|reset)'
+# The refusal vocabulary is not spelled here. `src/15-model.sh` is the one
+# table of the vendor's states and refusal sentences (#482), and the REFUSED_RE
+# every reader greps is derived from its rows, so a sentence nobody modelled is
+# a named `unknown` reason rather than a phrase added to this line.
 # A tmux server that outlived a filesystem drop keeps a dead handle on the
 # mount it was started from, so every shell it spawns dies in getcwd before
 # the client runs and the launch is left with reason=no-session (#396). The

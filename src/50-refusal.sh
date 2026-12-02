@@ -118,11 +118,13 @@ result_check() {
 state_is_terminal() {
     # state_is_terminal STATE -> 0 when the run is over and the session can no
     # longer take a turn. Idle time is meaningless there: a done card reading
-    # `idle 5495s` is a contradiction, not a clock (#57). `refused` is not in
-    # this set: stop clears the refusal and the pane is still live. Neither is
+    # `idle 5495s` is a contradiction, not a clock (#57). The set is the
+    # terminal column of the model's table (src/15-model.sh), so a state that
+    # ends a run is one row there and never a second list here. `refused` is
+    # not in it: stop clears the refusal and the pane is still live. Neither is
     # `stalled`: that run did not finish, it only stopped being driven.
-    case "${1:-}" in
-        done|blocked|failed|stopped) return 0 ;;
+    case $MODEL_TERMINAL_WORDS in
+        *" ${1-} "*) return 0 ;;
     esac
     return 1
 }
@@ -177,9 +179,16 @@ refusal_record() {
     # what keeps status at refused until stop clears it.
     local wt="$1" sentence="$2"
     [ -d "$wt" ] || return 0
+    # The kind is the refusal table's name for the sentence (#482), so the
+    # worktree's log says which answer the account gave without the reader
+    # matching phrases again. `.refusal` keeps the bare sentence on line one:
+    # `refusal_recorded` is its reader and a refusal is its sentence.
+    local kind
+    kind=$(refusal_kind_in "$sentence" || true)
     printf '%s\n' "$sentence" >"$wt/$REFUSAL_FILE"
-    printf 'refused at=%s sentence=%s\n' \
-        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$sentence" >>"$wt/.supervisor.log"
+    printf 'refused at=%s kind=%s sentence=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${kind:-unmodelled}" \
+        "$sentence" >>"$wt/.supervisor.log"
     # A refusal that names a strike is the account's and outlives this
     # worktree, so the next launch reads it and stops (#388).
     strike_record "$wt" "$sentence" || true
@@ -196,8 +205,14 @@ strike_count_in() {
     # strike_count_in TEXT -> the N of the vendor's `counts as strike N today`,
     # empty for a refusal that names no strike. Only the number after the word
     # counts: `Strikes reset at midnight` is the sentence's next line and names
-    # no strike of its own.
-    printf '%s\n' "${1-}" | grep -oiE 'strike[s]? [0-9]+' |
+    # no strike of its own. A sentence is read against the refusal table first
+    # (src/15-model.sh), and only a row that says the vendor may count a strike
+    # can name one: `Automated loop` says it was not counted, so it records no
+    # strike even if a number follows it (#481).
+    local text=${1-} kind
+    kind=$(refusal_kind_in "$text" || true)
+    [ -z "$kind" ] || refusal_kind_strike "$kind" || return 0
+    printf '%s\n' "$text" | grep -oiE 'strike[s]? [0-9]+' |
         grep -oE '[0-9]+' | head -n 1 || true
 }
 
@@ -408,8 +423,10 @@ launch_record() {
 
 refusal_is_hours() {
     # refusal_is_hours SENTENCE -> 0 for the hours overlay, which is a refusal
-    # with its own next step instead of the concurrent-session one.
-    printf '%s\n' "${1-}" | grep -qiE "$HOURS_OVERLAY_RE"
+    # with its own next step instead of the concurrent-session one. It is the
+    # `hours` row of the refusal table, so the overlay's sentence is spelled
+    # there and not again here (#482).
+    [ "$(refusal_kind_in "${1-}" || true)" = hours ]
 }
 
 hours_quota() {

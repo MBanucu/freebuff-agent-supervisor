@@ -538,9 +538,18 @@ session_state=done          # live: done, blocked, failed, idle, working, refuse
 | `missing` | There is no live `fb-*` session | the tmux inventory |
 
 `unknown` is the safe failure mode, not a synonym for idle or working: `watch`
-keeps waiting, `gc` skips it, and `stop --graceful` refuses to kill it. The
-markers that decide a pane state are captured from Freebuff 0.2.38 and listed
-in [TUI constraints](docs/tui-constraints.md#pane-markers-and-classification).
+keeps waiting, `gc` skips it, and `stop --graceful` refuses to kill it. It also
+says why it is unknown: `status --explain` prints `reason=no-rule-matched`, or
+`reason=refusal-unmodelled` with the sentence when the pane shows an answer no
+refusal row models, and `status --json` carries the same string as
+`evidence.reason`. The markers that decide a pane state are captured from
+Freebuff 0.2.38 and listed in
+[TUI constraints](docs/tui-constraints.md#pane-markers-and-classification).
+
+The words above are one table in one place, with the refusal sentences and the
+account's answers;
+[the vendor's model](docs/vendor-model.md) renders it for a human and says what
+each state is evidence of.
 
 **The Concord workspace (opt-in).** If the agent reports its work through
 [Concord](https://github.com/Get-Concord-AI/concord-mcp), the worktree has a
