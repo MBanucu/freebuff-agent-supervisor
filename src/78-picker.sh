@@ -225,13 +225,17 @@ picker_names() {
 picker_selected() {
     # picker_selected PANE -> the name the `›` marker sits on, empty when the
     # frame carries none (a repaint, or a list that has not drawn yet)
-    picker_entries "${1-}" | awk -F'\t' '$1 == "yes" { print $2; exit }'
+    # The reader runs to the end of the list rather than exiting on the first
+    # match: `exit` kills the writer with SIGPIPE, and `set -euo pipefail`
+    # turns that into 141 from this substitution (#497).
+    picker_entries "${1-}" | awk -F'\t' '$1 == "yes" && !found { print $2; found = 1 }'
 }
 
 picker_price() {
     # picker_price PANE NAME -> the line the picker draws under NAME, empty
     # when it draws none. It is the only per-model price the client shows.
-    picker_entries "${1-}" | awk -F'\t' -v n="$2" '$2 == n { print $3; exit }'
+    # Whole stream, first match: see picker_selected (#497).
+    picker_entries "${1-}" | awk -F'\t' -v n="$2" '$2 == n && !found { print $3; found = 1 }'
 }
 
 model_hours_cost() {

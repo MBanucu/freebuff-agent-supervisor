@@ -290,11 +290,17 @@ start() {
         # was never merged, an abandoned attempt and a worktree still checked
         # out are three different next steps. Name the tip and the worktree
         # that holds it, in one `worktree list` pass.
+        #
+        # The reader must consume the whole listing: an `exit` on the first
+        # match kills `git` with SIGPIPE once a large enough tree outruns the
+        # pipe buffer, and under `set -euo pipefail` that returns 141 from this
+        # substitution and exits before the refusal below is printed (#497).
+        # A `found` flag prints one path without a broken pipe.
         tip=$(git -C "$ROOT" rev-parse --short "$branch" 2>/dev/null || true)
         holder=$(git -C "$ROOT" worktree list --porcelain 2>/dev/null |
             awk -v want="refs/heads/$branch" '
                 /^worktree / { path = substr($0, 10); next }
-                $0 == "branch " want { print path; exit }')
+                $0 == "branch " want && !found { print path; found = 1 }')
         detail="tip ${tip:-?}"
         [ -z "$holder" ] || detail="$detail, checked out in $holder"
         die "start: branch already exists: $branch ($detail); finish or merge it, or resume the session that holds it. Nothing was created."
