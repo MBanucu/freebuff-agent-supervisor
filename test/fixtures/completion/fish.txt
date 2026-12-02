@@ -115,6 +115,9 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from models' -l source -x -a 'pane account'
     complete -c $cmd -f -n '__fish_seen_subcommand_from models' -a '(__spawn_freebuff_agent_worktrees)'
     complete -c $cmd -n '__fish_seen_subcommand_from probe' -l json
+    complete -c $cmd -n '__fish_seen_subcommand_from probe' -l file-issues
+    complete -c $cmd -n '__fish_seen_subcommand_from probe' -l max-issues -r
+    complete -c $cmd -n '__fish_seen_subcommand_from probe' -l dry-run
     complete -c $cmd -n '__fish_seen_subcommand_from export' -l chat -r
     complete -c $cmd -n '__fish_seen_subcommand_from export' -l doctor
     complete -c $cmd -n '__fish_seen_subcommand_from export' -l latest

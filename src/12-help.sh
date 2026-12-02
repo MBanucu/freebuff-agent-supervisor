@@ -695,7 +695,8 @@ HELP
             help_flags 'models'
             ;;
         'probe') cat <<'HELP'
-  spawn-freebuff-agent probe [--json]
+  spawn-freebuff-agent probe [--json] [--file-issues]
+                                [--max-issues N] [--dry-run]
       Compare what the vendor's account actually answers with what the model
       says it will (#484, phase 2 of #481). Read-only: it makes the one
       authenticated GET `models --source account` makes, sends no brief, takes
@@ -710,6 +711,15 @@ HELP
       secret must not go red. `--json` emits the same fields as one object,
       with the model's table sizes, so a report is tied to the table it
       compared against.
+
+      `--file-issues` turns each drift into the artifact a maintainer works
+      from: one issue per fingerprint -- the probe, the modelled word and the
+      observed word, hashed -- with the account's answer verbatim, the model
+      row it contradicts and a link to docs/vendor-model.md. It reuses `monitor
+      --file-issues`'s ledger and marker machine, so a divergence that stays
+      is one issue and a changed answer is a new one; `--max-issues N` (default
+      1) caps a run and `--dry-run` prints the exact title and body without
+      calling gh.
 HELP
             printf '\n'
             help_flags 'probe'

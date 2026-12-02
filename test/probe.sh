@@ -111,6 +111,117 @@ check contains "$out" 'probe=catalog expected=read observed=unauthorized match=n
 check contains "$out" 'account_state=unauthorized'
 check contains "$out" 'probe=drift probes=1 drift=1'
 
+# ---- --file-issues: one deduped issue per fingerprint (#485) ---------------
+#
+# The stub gh is first on PATH and GH_BIN names it, so nothing here can reach a
+# real GitHub. $FAKE_GH_LIST is what the label query answers and $GH_LOG is
+# every call the tool made; a dry run must leave the log empty.
+
+DRIFT_BODY='{"accessTier":"full","catalog":{"openai/gpt-6-luna":"GPT-6 Luna"},"freebucks":{"prices":{"openai/gpt-6-luna":0}}}'
+rm -f "$REPO/.state-monitor-issues" "$FAKE_GH_FAIL"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+probe_cred
+probe_body "$DRIFT_BODY"
+
+# A dry run prints the exact title and body it would send, calls no gh, and
+# records nothing, so a real run afterwards still files it.
+probe_run --file-issues --dry-run
+check test "$rc" -eq 2
+check contains "$out" 'would-file name=hours fingerprint='
+check contains "$out" 'title=vendor-probe: expected pool, observed none'
+check contains "$out" 'The vendor said'
+check contains "$out" 'freebuff-probe-fp: '
+check contains "$out" 'docs/vendor-model.md'
+check contains "$out" '- date: '
+check contains "$out" 'testdata/vendor/'
+# The vendor's own answer travels verbatim, not only the word parsed from it.
+check contains "$out" 'freebucks'
+check contains "$out" 'expected (the model): `pool`'
+check contains "$out" 'observed (the vendor): `none`'
+check test -z "$(cat "$GH_LOG")"
+check test ! -e "$REPO/.state-monitor-issues"
+fp1=$(sed -n 's/^would-file name=hours fingerprint=\([0-9a-f][0-9a-f]*\).*/\1/p' \
+    <<<"$out" | head -n 1)
+check test -n "$fp1"
+
+# A divergence nobody has filed is one issue, marker and all, on the ledger
+# `monitor --file-issues` already keeps.
+: >"$GH_LOG"
+probe_run --file-issues
+check test "$rc" -eq 2
+check contains "$out" 'filed name=hours fingerprint='
+check contains "$out" 'url=https://example.test/issues/1'
+check test "$(grep -c '^issue create' "$GH_LOG")" -eq 1
+check contains "$(cat "$GH_LOG")" \
+    'issue list -R owner/repo --label vendor-drift --state all --limit 200'
+check contains "$(cat "$GH_LOG")" 'label create vendor-drift -R owner/repo --force'
+check contains "$(cat "$GH_LOG")" \
+    'issue create -R owner/repo --label vendor-drift --title vendor-probe: expected pool, observed none'
+check contains "$(cat "$GH_LOG")" "freebuff-probe-fp: $fp1"
+check grep -q " fp=$fp1 name=hours" "$REPO/.state-monitor-issues"
+
+# The same divergence again files nothing and says why: one issue for a
+# divergence that stays, not one per scheduled run.
+: >"$GH_LOG"
+probe_run --file-issues
+check test "$rc" -eq 2
+check contains "$out" 'dedup=hit name=hours'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+
+# A closed issue is still filed: the label query reads every state, so the
+# marker alone silences it.
+rm -f "$REPO/.state-monitor-issues"
+printf '<!-- freebuff-probe-fp: %s -->\n\nold body\n' "$fp1" >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+probe_run --file-issues
+check contains "$out" 'dedup=hit name=hours'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+
+# A changed observation is a different fingerprint, so it files its own issue.
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+printf '401\n' >"$FAKE_DIR/curl_http"
+printf '1\n' >"$FAKE_DIR/curl_status"
+: >"$FAKE_DIR/curl_body"
+probe_run --file-issues
+check test "$rc" -eq 2
+check contains "$out" 'filed name=catalog fingerprint='
+check test "$(grep -c '^issue create' "$GH_LOG")" -eq 1
+check contains "$(cat "$GH_LOG")" \
+    '--title vendor-probe: expected read, observed unauthorized'
+# The observed word is a row of the model, so the issue quotes that row.
+check contains "$(cat "$GH_LOG")" 'unauthorized~the account answered 401'
+
+# --max-issues caps a run, and 0 is a valid cap.
+rm -f "$REPO/.state-monitor-issues"
+: >"$FAKE_GH_LIST"
+: >"$GH_LOG"
+probe_run --file-issues --max-issues 0
+check test "$rc" -eq 2
+check contains "$out" 'skipped=max-issues name=catalog'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+
+# A gh that cannot answer files nothing, says why, and leaves the verdict to
+# the probe: the exit code is still 2.
+: >"$FAKE_GH_FAIL"
+: >"$GH_LOG"
+probe_run --file-issues
+check test "$rc" -eq 2
+check contains "$out" 'skipped=gh-unavailable'
+check contains "$(cat "$TMP/probe-err")" 'files nothing'
+check test -z "$(grep '^issue create' "$GH_LOG" || true)"
+rm -f "$FAKE_GH_FAIL"
+
+# --json stays one parseable object, with the decisions in its issues array.
+: >"$GH_LOG"
+probe_run --json --file-issues --dry-run
+check test "$rc" -eq 2
+check json_ok "$out"
+check contains "$out" '"issues": ['
+check contains "$out" '"file_issue":"would-file"'
+check test -z "$(cat "$GH_LOG")"
+
 # ---- argument handling ----
 
 check contains "$("$TOOL" --help 2>&1)" 'probe'
