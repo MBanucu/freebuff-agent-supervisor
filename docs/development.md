@@ -337,8 +337,9 @@ fail where the full suite passes; rerun the full suite before believing it.
 
 ### The src part -> area table
 
-This mirrors `suite_area_src` in `test/lib.sh`; a change to that function must
-change this table too. A part the table does not name is `pair`.
+This mirrors `suite_area_src` in `test/harness.sh`, and `test/runner-areas.sh`
+compares the two, so a row in one and not the other is a failed check. A part
+neither names is `pair`.
 
 | `src/` part | Areas to run |
 | --- | --- |
@@ -347,7 +348,7 @@ change this table too. A part the table does not name is `pair`.
 | `11-completion.sh` | `completion` |
 | `12-help.sh` | `help` |
 | `13-flags.sh` | `completion help cli-json` |
-| `15-model.sh` | pair (every area classifies a state; `vendor-model` measures the table against the corpus) |
+| `15-model.sh` | `state-evidence probe` (every area classifies a state; `vendor-model` measures the table against the corpus) |
 | `20-discovery.sh` | `cli-json lifecycle-sessions` |
 | `30-preflight.sh` | `cli-json` |
 | `40-wakelock.sh` | `lifecycle-sessions` |
@@ -365,14 +366,18 @@ change this table too. A part the table does not name is `pair`.
 | `85-status.sh` | `cli-json state-evidence lifecycle-sessions model-choice replay launch-gap` |
 | `86-list.sh` | `cli-json state-evidence lifecycle-sessions` |
 | `87-sessions.sh` | `state-evidence lifecycle-sessions hours launch-gap` |
+| `87-sessions-output.sh` | `state-evidence lifecycle-sessions hours launch-gap` |
 | `88-hours.sh` | `hours model-choice` |
-| `89-models.sh` | `model-choice hours` |
-| `91-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery` |
+| `89-models.sh` | `model-choice hours probe` |
+| `89b-probe.sh` | `probe` |
+| `90-export.sh` | `export` |
+| `91-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery wait` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |
 | `93-send.sh` | `reuse lifecycle-sessions send-model queue tail recovery` |
 | `94-lifecycle.sh` | `launch-gap reuse lifecycle-sessions send-model queue tail released recovery` |
 | `95-replay.sh` | `replay record` |
 | `96-finish.sh` | `finish` |
+| `97-pool.sh` | `pool` |
 | `99-dispatch.sh` | `cli-json help` |
 | `build.sh`, `scripts/map.sh`, `docs/development.md`, the artifact | `build-sync` |
 | `test/<area>.sh` | that area |
