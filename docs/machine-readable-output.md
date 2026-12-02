@@ -201,11 +201,14 @@ has `hours` and `source` null but keeps `session` and `age`.
 {"hours":"10/17","session":"fb-103","age":42,"source":"footer"}
 ```
 
-`session_state` is one of `done`, `blocked`, `failed`, `refused`, `working`,
-`queueing`, `released`, `picker`, `idle`, `unknown` or `missing`; `queueing`
-is the vendor's capacity queue, `released` the client's released-session
-overlay (`This session was released` / `Enter: retry`), which is distinct from
-the hours and concurrent-session refusals, and `picker` an open model picker.
+`session_state` is one of the words `spawn-freebuff-agent states --json`
+lists — today `done`, `blocked`, `failed`, `refused`, `working`, `queueing`,
+`released`, `picker`, `idle`, `stopped`, `stalled`, `missing` or `unknown`.
+That command is the enum: it renders the model table in `src/15-model.sh`, so a
+state added there is in this list without a second edit (#496). `queueing` is
+the vendor's capacity queue, `released` the client's released-session overlay
+(`This session was released` / `Enter: retry`), which is distinct from the
+hours and concurrent-session refusals, and `picker` an open model picker.
 
 `--source pane|log|concord|auto` selects where `session_state` comes from. The
 Concord fields are additive: `concord_status` is the raw status the agent

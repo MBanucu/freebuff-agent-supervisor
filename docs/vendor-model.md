@@ -43,13 +43,21 @@ and a frame with no envelope line keeps every rule it had (#491).
    `kind~session-state~strike~sentence pattern`, where the pattern is a POSIX
    extended regex and `strike` is `yes` only when the vendor may count the
    sentence against the account.
-2. Run `./build.sh`, which rewrites the region below and the artifact.
+2. Run `./build.sh`, which rewrites the region below and the artifact, then
+   regenerate the GUI's copy of the vocabulary:
+   `./spawn-freebuff-agent states --json > test/fixtures/gui-states.json`.
 3. Add the capture to `testdata/vendor/`, named for the state and with the
    verdict (`# expect: state=refused strike=1`) on its first line: its
    `README.md` says how a capture is fed, and `test/vendor-model.sh` measures
    the whole corpus against this table, so a new row is red until it has one.
    A sentence that needs a behaviour check as well (what `start` types, what
    the send gate does) gets that check in `test/brief-refusals.sh`.
+4. Nothing else: a row and a capture is all. `status` and `sessions` print the
+   row's own word (`model_state_word`), `probe` reports the account states the
+   rows name, and the GUI builds its badge text and colours from one
+   `states --json` call at startup, so there is no renderer to edit. The drift
+   check in `test/vendor-model.sh` fails when a renderer spells a state of its
+   own, and says so if you forgot one.
 
 <!-- model:begin -->
 Generated from `src/15-model.sh` by `scripts/model.sh`: `./build.sh`
@@ -111,11 +119,13 @@ send gate and the strike ledger all read one vocabulary.
 | `novalue` | the account answered without a usable figure | hours falls back to the pane |
 <!-- model:end -->
 
-The CSS class column is what the GUI and the static snapshot colour a card by
-(`state_class`), so a new state reaches the markup without a second list. The
-terminal column is what `state_is_terminal` answers: a `done`, `blocked`,
-`failed` or `stopped` run has no idle clock, because a done card reading
-`idle 5495s` is a contradiction, not a clock (#57).
+The CSS class column is what the GUI and the static snapshot colour a card by:
+`state_class` in the tool reads it, and `gui/server.py` gets the same rows from
+`states --json` at startup, so a new state reaches the markup without a second
+list (#496). The terminal column is what `state_is_terminal` answers and what
+the GUI's Stop button follows: a `done`, `blocked`, `failed` or `stopped` run
+has no idle clock, because a done card reading `idle 5495s` is a contradiction,
+not a clock (#57).
 
 The policy this model is a copy of is in
 [`vendor-policy.md`](vendor-policy.md); the tool's mitigation is a bug guard,

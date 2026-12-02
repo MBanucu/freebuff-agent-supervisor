@@ -41,7 +41,7 @@ function __spawn_freebuff_agent_areas
     return 0
 end
 for cmd in spawn-freebuff-agent
-    complete -c $cmd -f -n __fish_use_subcommand -a 'start resume status claims list ls sessions ps hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion help '
+    complete -c $cmd -f -n __fish_use_subcommand -a 'start resume status claims list ls sessions ps hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion help '
     complete -c $cmd -f -n '__fish_seen_subcommand_from pool' -a 'add assign status'
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l issue -r
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l name -r
@@ -114,6 +114,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from models' -l json
     complete -c $cmd -n '__fish_seen_subcommand_from models' -l source -x -a 'pane account'
     complete -c $cmd -f -n '__fish_seen_subcommand_from models' -a '(__spawn_freebuff_agent_worktrees)'
+    complete -c $cmd -n '__fish_seen_subcommand_from states' -l json
     complete -c $cmd -n '__fish_seen_subcommand_from probe' -l json
     complete -c $cmd -n '__fish_seen_subcommand_from probe' -l file-issues
     complete -c $cmd -n '__fish_seen_subcommand_from probe' -l max-issues -r
@@ -259,7 +260,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from gc' -l keep-warm
     complete -c $cmd -n '__fish_seen_subcommand_from gc' -l all
     complete -c $cmd -n '__fish_seen_subcommand_from completion' -l command -r
-    complete -c $cmd -f -n '__fish_seen_subcommand_from help' -a 'start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes'
+    complete -c $cmd -f -n '__fish_seen_subcommand_from help' -a 'start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes'
     complete -c $cmd -n '__fish_seen_subcommand_from pool; and __fish_seen_subcommand_from add' -l slots -r
     complete -c $cmd -n '__fish_seen_subcommand_from pool; and __fish_seen_subcommand_from add' -l base -x -a '(__spawn_freebuff_agent_refs)'
     complete -c $cmd -n '__fish_seen_subcommand_from pool; and __fish_seen_subcommand_from add' -l issue -r

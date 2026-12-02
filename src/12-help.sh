@@ -17,12 +17,12 @@
 
 # The commands in the order the manual prints them, one entry per command
 # group: `gui` is its snapshot and serve forms, `pool` its three verbs.
-HELP_ORDER=(start resume status claims list sessions hours models probe export
-    recordings replay gui attach tail send reuse watch wait autostop notify
-    monitor stop finish rebase land pool gc completion)
+HELP_ORDER=(start resume status claims list sessions hours models states probe
+    export recordings replay gui attach tail send reuse watch wait autostop
+    notify monitor stop finish rebase land pool gc completion)
 # Every command word help_section() answers for, which is also what a typo is
 # matched against. Space separated so `case " $HELP_NAMES "` tests a word.
-HELP_NAMES='start resume status claims list sessions hours models probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
+HELP_NAMES='start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
 # Whether the manual pages; --no-pager clears it. A pipe is never paged, which
 # help_page() decides from stdout alone, so the flag only matters on a pty.
 HELP_PAGER=on
@@ -48,8 +48,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
            get the work into the base branch, then end the session
   data     export recordings replay
            the conversation, the session casts and a replay of one
-  setup    claims gc notify probe completion
-           the account check, cleanup, and the shell's tab script
+  setup    claims gc notify probe states completion
+           the account check, the model's vocabulary, cleanup, and the
+           shell's tab script
 
 Shared flags:
   --root DIR  accepted before the command: act on that checkout
@@ -693,6 +694,21 @@ HELP
 HELP
             printf '\n'
             help_flags 'models'
+            ;;
+        'states') cat <<'HELP'
+  spawn-freebuff-agent states [--json]
+      Print the state model's own vocabulary: one
+      `state=<word> class=<css> source=<column> terminal=<yes|no>` line per
+      row of the table in `src/15-model.sh`, or the same rows as one JSON
+      object with a `count`. It is the reader every renderer outside that
+      table gets (#496): the GUI builds its badge text, its colours and its
+      terminal set from this call at startup, so adding a state is one row
+      and nothing else, and an unrecognised word renders as the table's
+      `unknown` row. The `--json` object is also the enum `session_state`
+      and `sessions --json` report.
+HELP
+            printf '\n'
+            help_flags 'states'
             ;;
         'probe') cat <<'HELP'
   spawn-freebuff-agent probe [--json] [--file-issues]

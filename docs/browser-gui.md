@@ -272,10 +272,13 @@ stream ends early; the phase-1 values stay on screen and no painted card is
 blanked.
 
 `GET /live.js` serves `gui/live.js`, the patcher next to `gui/server.py`, as
-`text/javascript` with `no-store`. It holds no state and fetches nothing but
-this server's own `/api/events` (`/api/live` once, when there is no stream): a
-patch fills the cell it names, `state` moves the badge text and
-the card's colour together (the same mapping as `state_class` in the CLI),
+`text/javascript` with `no-store`. The server fills its state map from one
+`spawn-freebuff-agent states --json` call at startup — the model table in
+`src/15-model.sh` — so the script spells no word or colour of its own and a
+state the table does not name is its `unknown` row (#496). It holds no state
+and fetches nothing but this server's own `/api/events` (`/api/live` once,
+when there is no stream): a patch fills the cell it names, `state` moves the
+badge text and the card's colour together from that map,
 `pr` becomes a link when its value is one, and `pr_mergeable` fills the tag
 beside it — `conflicting` for a PR GitHub cannot build, `-` when the answer is
 empty, as the other optional fields show it. A file that cannot be read is a

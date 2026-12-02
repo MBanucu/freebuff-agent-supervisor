@@ -155,6 +155,17 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--source SOURCE` | pane | ask the account API instead: one authenticated GET with the client's credentials, which needs no session and no NAME. Prints the same rows and models=<count> free=<n> session=- source=account, where `free` counts the entries that spend no hours and `daily` is a sessions-per-day cap. A rejected token prints model=none source=account status=unauthorized (exit 2); a missing token or curl, a timeout or no model data it can read prints account=<state> and falls back to the pane. |
 | `--help` | off | this text |
 
+## states
+
+```
+  spawn-freebuff-agent states [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | emit the states as one JSON object: `states`, one row per state with its word, its `class`, its `source` and whether it ends the run, plus `count`. The GUI reads this at startup, so a state row is the only place a word or a colour is spelled (#496) |
+| `--help` | off | this text |
+
 ## probe
 
 ```
