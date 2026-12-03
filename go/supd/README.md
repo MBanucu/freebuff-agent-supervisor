@@ -153,3 +153,14 @@ once" rather than the second daemon run after the first replied. The tests
 start no Freebuff and need no tmux server: the fake tmux is the test binary
 itself, resolved through `FREEBUFF_TMUX`, so the vendor is never reachable
 from a test.
+
+### Its files are not the project's
+
+At startup the daemon appends its own names — `.supd.pid`, `.supd.lock`,
+`.supd.sessions`, `.supd.log`, `.supd.refusal`, `.supd-events.jsonl` — to the
+checkout's `.git/info/exclude` when they are absent (#588). Running `supd`
+therefore leaves `git status` clean, and `finish`'s `root=clean|dirty` reading
+cannot mistake the machine's state for the agent's work. The socket is left out
+because `--socket` may put it outside the root. A root that is not a git
+checkout, or a git that cannot answer, starts exactly as before: the exclusion
+is a courtesy, not a precondition.

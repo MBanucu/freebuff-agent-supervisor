@@ -95,6 +95,11 @@ func runDaemon(opts options) int {
 	if err := writeLockInfo(pidPath, info); err != nil {
 		return fail(1, "cannot write the pid file: "+err.Error())
 	}
+	// The daemon's own files belong to the machine, not the project, so they
+	// are excluded from the checkout's status before anything is written:
+	// a start that left `root=dirty` behind would make the CLI's finish check
+	// read the daemon's state as the agent's work (#588).
+	d.excludeState()
 	recovered := d.rebuild()
 	d.log("supd: recovered=%d", recovered)
 	if err := d.store.save(); err != nil {
@@ -503,4 +508,57 @@ func (d *daemon) appendWorktreeLog(wt, line string) {
 	}
 	defer file.Close()
 	fmt.Fprintf(file, "%s\n", line)
+}
+
+// excludeState records the daemon's runtime files in the checkout's
+// `.git/info/exclude`, the same idempotent read-and-append the artifact's
+// ensure_excludes does for its own files (#588). It is best-effort: a root
+// that is not a git checkout, or a git that cannot answer, leaves the start
+// exactly as it was, because the exclusion is a courtesy rather than a
+// precondition.
+func (d *daemon) excludeState() {
+	git, err := gitBin()
+	if err != nil {
+		return
+	}
+	out, err := exec.Command(git, "-C", d.opts.root, "rev-parse", "--git-common-dir").Output()
+	if err != nil {
+		return
+	}
+	common := strings.TrimSpace(string(out))
+	if common == "" {
+		return
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(d.opts.root, common)
+	}
+	file := filepath.Join(common, "info", "exclude")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return
+	}
+	have, _ := os.ReadFile(file)
+	text := string(have)
+	var add strings.Builder
+	// The sock may live outside the root (--socket), so only the names a
+	// default start writes under the root are patterns here.
+	for _, name := range []string{pidName, lockName, storeName, logName, refusalName, eventsName} {
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+			add.WriteString("\n")
+		}
+		if strings.Contains(text, name+"\n") {
+			continue
+		}
+		add.WriteString(name + "\n")
+		text += name + "\n"
+	}
+	if add.Len() == 0 {
+		return
+	}
+	handle, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	handle.WriteString(add.String())
+	handle.Close()
 }

@@ -30,3 +30,4 @@ go/fbgo-*
 .supd.sock
 .supd.sessions
 .supd.refusal
+.supd-events.jsonl

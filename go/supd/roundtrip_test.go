@@ -822,3 +822,39 @@ func TestEventsJournal(t *testing.T) {
 		t.Fatalf("the cursor went from %d to %d", after.Cursor, restarted.Cursor)
 	}
 }
+
+// TestDaemonStateIsExcluded is #588: the daemon's runtime files are the
+// machine's, not the project's, so a start in a checkout leaves its status
+// clean and a second start does not duplicate an exclude line.
+func TestDaemonStateIsExcluded(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(0)
+	sb.status()
+
+	status := func() string {
+		t.Helper()
+		out, err := exec.Command("git", "-C", sb.root, "status", "--porcelain",
+			"--untracked-files=all").Output()
+		if err != nil {
+			t.Fatalf("git status: %v", err)
+		}
+		return string(out)
+	}
+	if out := status(); strings.Contains(out, ".supd") {
+		t.Fatalf("the daemon's own files are untracked:\n%s", out)
+	}
+
+	// A restart keeps one line per name instead of appending again.
+	sb.stopDaemon(proc)
+	proc = sb.startDaemon(0)
+	sb.status()
+	raw, err := os.ReadFile(filepath.Join(sb.root, ".git", "info", "exclude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{pidName, lockName, storeName, logName, refusalName, eventsName} {
+		if got := strings.Count(string(raw), name+"\n"); got != 1 {
+			t.Fatalf("%s appears %d times in .git/info/exclude", name, got)
+		}
+	}
+}
