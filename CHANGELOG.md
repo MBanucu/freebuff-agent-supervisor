@@ -81,6 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the tmux staleness probe no longer reads a healthy server as stale (#530).
+  The throwaway session it starts was created without a size, so its pane was
+  80 columns wide and `pwd` wrapped while this repository's worktree paths are
+  longer than that: the path never appeared on one line, the probe could not
+  match it and `start` refused with `reason=stale-tmux` — whose named recovery,
+  `--restart-tmux`, kills every `fb-*` session on the server, including the
+  ones still working. The probe now asks for a 300-column session, and the
+  fake tmux wraps its pane at the width it was given, so a probe that stops
+  asking for the width fails the launch checks instead of passing them.
+
 - the `Driven by another agent` refusal is modelled `strike=yes` (#522). The
   same sentence ends both `It was not counted as a strike` and `It counts as
   strike 1 today`, and the row said `no`, so a strike the account had already
