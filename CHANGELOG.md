@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no emulation reports `arm64-run=skipped reason=no-emulation` instead of
   failing.
 
+- `rebase --push` lands the head its replay rewrote (#525): the replay
+  changes the branch a PR names, so `git push --force-with-lease origin
+  BRANCH` is what makes the PR report the head CI tests. The verdict carries
+  it as `push=ok`, or `rebase=no reason=push` with git's own line, leaving
+  only that push to run again with --push. Without the flag nothing is pushed
+  and the `rebase=ok` line is followed by one hint naming that command, so a
+  replay stays local by default; `--json` carries the same fact as `pushed`.
+
 - `sessions` gets the instrument its phases promised (#509): with
   `FREEBUFF_DEBUG=1` it writes one `sessions: phase=N ms=… cpu=… rows=…` line
   per phase boundary to stderr, then the read's `total ms=… cpu=… rows=…

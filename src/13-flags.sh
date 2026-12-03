@@ -585,6 +585,8 @@ flag|finish|--json|off|-|emit one JSON object instead of the key=value line
 
 flag|rebase|--base:ref|the brief's base, main|-|the ref to replay onto (default: the brief's base, main)
 flag|rebase|--no-build|off|-|skip the rebuild and its --check
+flag|rebase|--push|off|-|force-push the replayed branch, so the PR's head is the
+  one CI re-runs (default: the replay stays local)
 flag|rebase|--json|off|-|emit one JSON object instead of the key=value line
 
 flag|land|--wait:num|1800|-|how long to wait for pending checks (default: 1800)

@@ -236,6 +236,7 @@ Find the area that owns the behaviour:
 | Transitions, the monitor ledger, stuck and flapping | `test/monitor.sh` |
 | Finishing a dead worktree, its merge/conflict and the PR | `test/finish.sh` |
 | Replaying a branch onto its base, the artifact and the stopped rebase | `test/finish.sh` |
+| Pushing a replayed branch, `--push` and the hint without it | `test/finish.sh` |
 | Slot worktrees, `pool add|assign|status`, the in-place swap | `test/pool.sh` |
 | `reuse` / `send --new`, generations and the hour guard | `test/reuse.sh` |
 | Session cast, `--record`, the writer's output and the byte cap | `test/record.sh` |

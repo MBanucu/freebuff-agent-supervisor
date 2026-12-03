@@ -231,6 +231,7 @@ flag|finish|--dry-run
 flag|finish|--json
 flag|rebase|--base:ref
 flag|rebase|--no-build
+flag|rebase|--push
 flag|rebase|--json
 flag|land|--wait:num
 flag|land|--base:ref
