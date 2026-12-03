@@ -560,8 +560,9 @@ HELP
             cat <<'HELP'
       The result file can also carry the PR's check verdict, written after
       `gh pr checks NAME`: checks=pass, checks=fail with
-      checks_job=<the failing job>, or checks=pending while a job is still
-      queued or running. status prints them, and --json adds `checks` and
+      checks_job=<the failing job>, checks=pending while a job is still
+      queued or running, or checks=none when GitHub created no run for the
+      head at all. status prints them, and --json adds `checks` and
       `checks_job`; a result with no checks= line prints neither and behaves
       exactly as it did before.
       A PR that already merged ends the run (#398): state reads done the way
@@ -667,10 +668,10 @@ HELP
       capture per live row is the expensive read; `--phases 4` alone reads
       the panes and changes nothing.
       A result whose check verdict is not pass is named beside the table
-      (`checks=fail name=<name> job=<job>`, or `checks=pending` with `job=-`),
-      counts as not finished and is left out of `finished=`; --json adds
-      `checks` and `checks_job` per row. A result with no checks= line is
-      unchanged.
+      (`checks=fail name=<name> job=<job>`, `checks=pending` with `job=-`, or
+      `checks=none` when GitHub created no run), counts as not finished and
+      is left out of `finished=`; --json adds `checks` and `checks_job` per
+      row. A result with no checks= line is unchanged.
 HELP
             printf '\n'
             help_flags 'sessions'

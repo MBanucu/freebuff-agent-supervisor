@@ -722,7 +722,7 @@ sessions_table() {
                 *) value=unknown ;;
             esac
             case "$check_value" in
-                pass|fail|pending) ;;
+                pass|fail|pending|none) ;;
                 *) check_value='' ;;
             esac
             # The job is named only for a failure, like status reads it.

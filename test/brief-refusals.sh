@@ -38,6 +38,15 @@ check test "$rc" -eq 0
 sent_b=$(sent_text test-brief-b)
 check contains "$sent_b" 'Issue #1003'
 check test "$sent_a" != "$sent_b"
+# GitHub creates no run for some fresh heads (#543), so the brief names the
+# one re-push and the way to finish without a green run: the fix is the text
+# an agent follows, not the agent noticing the silence itself.
+check contains "$(cat "$REPO/.worktrees/test-brief-b/.task.md")" \
+    'git commit --allow-empty -m "ci: trigger"'
+check contains "$(cat "$REPO/.worktrees/test-brief-b/.task.md")" 'gh pr comment'
+check contains "$(cat "$REPO/.worktrees/test-brief-b/.task.md")" \
+    'ci=none head=<sha>'
+check contains "$(cat "$REPO/.worktrees/test-brief-b/.task.md")" 'checks=none'
 check test "$(grep -c . "$REPO/.supervisor-briefs.jsonl" || true)" = 2
 
 # start --auto-stop persists the watcher pid in the log watcher_state reads,

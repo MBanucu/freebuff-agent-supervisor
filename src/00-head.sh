@@ -155,8 +155,8 @@
 #     chat_meta_state, export_doctor, export_fail, export_raw
 #     export_from_record, export_scrollback, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
-#     reap, retries_from_log, result_record_retries, watch_run, watch
-#     probe_state, wait_terminal, wait_code, wait_worst, wake_channel
+#     reap, retries_from_log, result_record_retries, watch_note, watch_run
+#     watch, probe_state, wait_terminal, wait_code, wait_worst, wake_channel
 #     wake_signal, wake_block, wait_for, autostop, warm_wait, notify
 #     warm_evict_one, gc, monitor_field_into, monitor_field, monitor_history
 #     monitor_record, monitor_print, monitor_append, monitor_first_seen

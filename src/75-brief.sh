@@ -24,6 +24,17 @@ free and has the cores this phone does not. Commit and push early (a draft PR
 is enough), read the checks with \`gh pr checks NAME --watch\`, and fix what
 they report; a re-run is another push, not a local suite. CI runs
 \`--changed\` on the pull request, which is the areas your diff touches.
+
+GitHub does not always create a run for a freshly pushed head: the PR then
+answers "no checks reported" forever, and polling that hour away leaves the
+work unmerged. After the PR is open, check that a run exists for its head
+commit (\`gh api repos/<owner>/<repo>/actions/runs?head_sha=<sha> --jq
+.total_count\`); if there is none after about five minutes, push once more to
+trigger one (\`git commit --allow-empty -m "ci: trigger" && git push\`) and
+check again. A head that still has no run is not a wait left to finish: note
+\`ci=none head=<sha>\` on the PR with \`gh pr comment\`, write
+\`checks=none\` in \`.agent-result\`, and finish. One re-push is the whole
+retry, never a loop.
 Use the local CPU only for a last-step verification when CI cannot answer for
 you, and then only the areas the change touches
 (\`./spawn-freebuff-agent-test.sh --areas ...\`, \`./gui-test.sh --no-wait\`).
@@ -59,9 +70,10 @@ branch, commit and tests in your final message.
 
 Then read the PR's checks with \`gh pr checks NAME --watch\` before you write
 the result: a green run is \`checks=pass\`, a failed job is \`checks=fail\` with
-\`checks_job=<the failing job>\`, and a job still queued or running is
-\`checks=pending\`. Pending is never pass, and a red check is a fix and another
-push rather than a finished run.
+\`checks_job=<the failing job>\`, a job still queued or running is
+\`checks=pending\`, and a head GitHub never ran is \`checks=none\`, after the
+re-push above. Pending and none are never pass, and a red check is a fix and
+another push rather than a finished run.
 
 As your last action, write \`.agent-result\` in this worktree root. Use one
 \`key=value\` per line, no JSON:
@@ -70,7 +82,7 @@ As your last action, write \`.agent-result\` in this worktree root. Use one
     pr=<PR URL, or none>
     commit=<short sha, or none>
     tests=<one line: what you ran>
-    checks=pass         # pass, fail or pending, read from gh pr checks
+    checks=pass         # pass, fail, pending or none, read from gh pr checks
     checks_job=<name>   # the failing job, only when checks=fail
 
 Use \`state=done\` when the work is finished and the checks are pass or still
@@ -515,6 +527,6 @@ compose_resume_brief() {
         printf '%s' "$prompt"
         return 0
     fi
-    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Do not run the suites locally: commit with a conventional message, push $branch, open the PR against main with gh pr create, read the PR's checks with gh pr checks NAME --watch and fix what they report; a local run is only the last-step check CI cannot answer. Write .agent-result in the worktree root only after the checks answer: checks=pass, checks=fail with checks_job=<the failing job>, or checks=pending while a job is still queued or running, which is never pass. Do not commit .task.md, .agent-result or local.properties."
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Do not run the suites locally: commit with a conventional message, push $branch, open the PR against main with gh pr create, read the PR's checks with gh pr checks NAME --watch and fix what they report; a local run is only the last-step check CI cannot answer. Write .agent-result in the worktree root only after the checks answer: checks=pass, checks=fail with checks_job=<the failing job>, checks=pending while a job is still queued or running, or checks=none when GitHub created no run for the head, none of which is pass. Do not commit .task.md, .agent-result or local.properties."
 }
 
