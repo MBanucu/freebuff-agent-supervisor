@@ -169,6 +169,9 @@
 #   attach, tail, send and stop [src/93-send.sh]
 #     attach_watcher, attach, tail_session, worktree_issue, queue_leave
 #     hours_leave, queue_policy
+#   the queued steer (#537) [src/93-send.sh]
+#     queued_record_file, queued_first_words, queued_read, queued_log
+#     queued_forget, queued_write, queued_lost, queued_settle
 #   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
 #     pane_released_proof, pane_type_message, pane_advance, send, reuse
@@ -410,6 +413,28 @@ HOURS_FRESH=0
 HOUR_FILE='.supervisor-hour'
 HOUR_SECONDS=3600
 HOUR_SKEW=60
+# A steer typed into a turn already in flight is accepted by the transport and
+# not by the agent (#537): `send` answers proof=queued, and a turn that outlives
+# the session's hour takes the text with it. The record a queued send leaves
+# beside the worktree is run evidence, so stop, watch and resume can say what
+# became of the steer, and `resume --resend` has the text to type again:
+#   session=fb-X hash=... chars=N ts=<epoch> state=pending|lost text=<first words>
+# The text itself is QUEUED_TEXT_FILE beside it, verbatim: a key=value record
+# cannot carry a multi-line instruction unchanged, and a re-send has to be the
+# same bytes. QUEUED_WORDS is how much of its first line the record keeps as
+# the line a person reads and the pane is searched for.
+QUEUED_FILE='.supervisor-queued'
+QUEUED_TEXT_FILE='.supervisor-queued.text'
+QUEUED_WORDS=40
+# Set by queued_read and queued_settle: the record's fields and what became of
+# the steer (pending, delivered or lost; empty when there is no record).
+QUEUED_VERDICT=''
+QUEUED_STATE=''
+QUEUED_TEXT=''
+QUEUED_MARKER=''
+QUEUED_SESSION=''
+QUEUED_TS=''
+QUEUED_CHARS=''
 # Set by hour_window: the window in use, the local record beside it, the
 # remaining seconds, the state (active|expired|unknown), the source
 # (account|local|empty) and whether the two sources disagreed.
@@ -2159,7 +2184,7 @@ HELP
         'resume') cat <<'HELP'
   spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
                                  [--assume-hour] [--max-sessions N]
-                                 [--launch-gap N]
+                                 [--launch-gap N] [--resend]
       Relaunch Freebuff in the worktree that is already there, on the branch
       it is already on: no new worktree, no new branch, no new base, and
       .supervisor.log is kept and appended to. It is the way back into a run
@@ -2180,6 +2205,10 @@ HELP
       The hour is guarded like reuse: an expired window needs --new-hour (a
       new admission and a new charge), and an unknown one needs
       --assume-hour.
+      A steer that was queued behind a turn and never consumed is still the
+      reason it was written (#537): the worktree's .supervisor-queued record
+      is named first words and all, and --resend types that text as this
+      resume's first message instead of the brief, then clears the record.
 HELP
             printf '\n'
             help_flags 'resume'
@@ -2899,15 +2928,21 @@ HELP
       `send=fb-NAME sent=yes|no proof=... elapsed=...s`, with reason=no-turn
       when the composer never cleared or no turn began (nothing is retyped and
       the pane is left for inspection). A pane already mid-turn queues the
-      text: that is sent=yes proof=queued queued=yes, not a failure. A queued
+      text: that is sent=yes proof=queued queued=yes delivered=no, not a
+      failure. proof=queued is the transport's acceptance and not the agent's,
+      so the steer is recorded in the worktree's .supervisor-queued: status
+      prints queued=pending, sessions names it beside the table, and a session
+      that ends with it still queued is logged as queued=lost with its first
+      words, which resume --resend types again. A pane that later draws the
+      text as a submitted turn clears the record as queued=delivered. A queued
       text then gets the bounded policy: it waits --queue-wait seconds, leaves
       the model for a clean zero-hour one, and re-sends the text, or prints
       queue=exhausted after 2 switches and sends nothing more. A pane on the
       concurrent-session, hours or released-session overlay is refused
-      instead of typed into; a released pane is refused with reason=released
+      instead of typed into; a released pane is refused       with reason=released
       and the hint that names --retry-released. `send --new ...` is an
-      alias for reuse. --json emits name, sent, proof, queued, reason and
-      chars.
+      alias for reuse. --json emits name, sent, proof, queued, delivered,
+      reason and chars.
 HELP
             printf '\n'
             help_flags 'send text'
@@ -3264,6 +3299,10 @@ flag|start|--dry-run|off|-|print the plan, change nothing. A dry run types
   one spaced (#501)
 
 flag|resume|--prompt:default|-|-|send this message instead of the resume brief
+flag|resume|--resend|off|-|type the text a queued steer recorded and never
+  delivered instead of the resume brief, and clear the record. A resume that
+  finds a record names its first words either way, so a steer that never
+  reached the agent is named rather than re-buried (#537)
 flag|resume|--new-hour|off|-|allow a resume after the paid hour expired, which
   is a new admission and a new charge
 flag|resume|--assume-hour|off|-|allow a resume when no paid-hour window is known
@@ -4491,6 +4530,7 @@ ensure_excludes() {
         "$RESULT_FILE.*" '.supervisor.log' "$CLIENT_ERR_FILE" \
         "$REFUSAL_FILE" "$GH_STATE_FILE" \
         "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
+        "$QUEUED_FILE" "$QUEUED_TEXT_FILE" \
         "$STRIKE_FILE" "$LAUNCH_FILE" \
         "$STATE_LEDGER" "$MODEL_MEMORY" "$STATE_TRANSITIONS" \
         "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
@@ -11381,6 +11421,7 @@ resume() {
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
     local no_local_suite=0 force=0 restart_tmux=0 launch_gap=''
+    local resend=0 queued_resend=0 resend_word=no
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local reason='' hint='' probe_rc=0
@@ -11388,6 +11429,7 @@ resume() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --prompt) prompt_text=${2:-}; shift 2 ;;
+            --resend) resend=1; shift ;;
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift 2 ;;
@@ -11430,6 +11472,26 @@ resume() {
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
     [ -d "$wt" ] || die "resume: no worktree at $wt (start the issue first)"
+    # A steer that queued behind a turn which never finished is still the reason
+    # it was written (#537): name it here, and --resend types that text again
+    # instead of the resume brief. A record with no text beside it is not a
+    # message this tool can re-send, so it says so rather than typing a guess.
+    if queued_read "$name"; then
+        [ "$resend" = 0 ] || resend_word=yes
+        note "queued=$QUEUED_STATE name=$name text=$QUEUED_TEXT resend=$resend_word"
+        if [ "$resend" = 1 ]; then
+            if [ -z "$prompt_text" ]; then
+                prompt_text=$(cat "$wt/$QUEUED_TEXT_FILE" 2>/dev/null || true)
+                [ -n "$prompt_text" ] ||
+                    die "resume: the queued record for $name has no text beside it ($wt/$QUEUED_TEXT_FILE); nothing was sent"
+            fi
+            queued_resend=1
+        else
+            note 'queued: resume --resend types that text again instead of the resume brief'
+        fi
+    elif [ "$resend" = 1 ]; then
+        die "resume: --resend needs a queued steer recorded for $name (none at $wt/$QUEUED_FILE); nothing was sent"
+    fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         die "resume: $session is running; use send"
@@ -11623,6 +11685,15 @@ resume() {
     printf '%s resume=yes name=%s branch=%s proof=%s elapsed=%s\n' \
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" \
         "$SUBMIT_PROOF" "$SUBMIT_ELAPSED" >>"$wt/.supervisor.log"
+    if [ "$queued_resend" = 1 ]; then
+        # The steer is typed and proven: the record it came from is done with,
+        # and the log keeps both halves — it was lost, and it was re-sent.
+        printf '%s queued=resent name=%s session=%s chars=%s text=%s\n' \
+            "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$session" \
+            "${#prompt_text}" "$(queued_first_words "$prompt_text")" \
+            >>"$wt/.supervisor.log"
+        queued_forget "$name"
+    fi
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
     # The accepted first message opened a new paid hour: the relaunch is a new
     # admission, so the old record (which the guard above just read) is the
@@ -11926,6 +11997,9 @@ status() {
     state=$(model_state_word "$state")
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
+    # What became of a steer that was queued here (#537): this read settles it,
+    # so `queued=pending` is the one state that still needs a look elsewhere.
+    queued_settle "$name" || true
     # The model is what start recorded at launch, the same evidence the wake
     # lock is: a run that chose none has no line and prints no field (#136).
     model=$(model_state "$wt")
@@ -11948,6 +12022,8 @@ status() {
         [ "$root" = clean ] || printf 'root=%s\n' "$root"
         printf 'watcher=%s\n' "$watcher"
         [ -z "$wake_lock" ] || printf 'wake_lock=%s\n' "$wake_lock"
+        [ -z "$QUEUED_VERDICT" ] ||
+            printf 'queued=%s text=%s\n' "$QUEUED_VERDICT" "$QUEUED_TEXT"
         [ -z "$model_name" ] ||
             printf 'model=%s hours=%s\n' "$model_name" "$model_hours"
     fi
@@ -12299,6 +12375,8 @@ status() {
     printf '  "idle_seconds": %s,\n' "$(json_nullable_num "$idle")"
     printf '  "watcher": %s,\n' "$(json_nullable_str "$watcher")"
     printf '  "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
+    printf '  "queued": %s,\n' "$(json_nullable_str "$QUEUED_VERDICT")"
+    printf '  "queued_text": %s,\n' "$(json_nullable_str "$QUEUED_TEXT")"
     printf '  "model": {\n'
     printf '    "name": %s,\n' "$(json_nullable_str "$model_name")"
     printf '    "hours": %s\n' "$(json_nullable_str "$model_hours")"
@@ -14538,6 +14616,14 @@ sessions() {
             printf 'checks=%s name=%s job=%s\n' "$check_state" "$name" \
                 "${SESS_CHECKS_JOB[$name]:--}"
         done
+        # A queued steer's fate beside the table, read from the record alone:
+        # settling one needs the pane, so a phase-1 read pays no capture here
+        # and `status` is what clears it (#537).
+        for name in "${names[@]}"; do
+            queued_read "$name" || continue
+            printf 'queued=%s name=%s text=%s\n' \
+                "$QUEUED_STATE" "$name" "$QUEUED_TEXT"
+        done
         # The pool's rows carry their task beside the table, because the table
         # keeps its width: a slot is a live row whose task is not its name.
         for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do
@@ -16208,6 +16294,12 @@ reap() {
         log="$ROOT/.worktrees/.orphans.log"
     fi
     mkdir -p "$(dirname "$log")"
+
+    # A steer that was still queued when the run ends dies with the session:
+    # settle it before the kill below removes the pane and its queue (#537).
+    if [ -d "$wt" ]; then
+        queued_settle "$name" 1 || true
+    fi
 
     if [ -d "$wt" ]; then
         branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
@@ -18886,6 +18978,178 @@ queue_policy() {
     done
 }
 
+# ---- the queued steer (#537) ----
+# `send` to a mid-turn agent is the transport's acceptance, not the agent's: the
+# text waits behind the running turn, and a turn that outlives the session's
+# hour takes it with it. Nothing in a turn frame can be read as proof that the
+# queue is still there — the vendor does not draw it — so the record below is
+# what makes "did my steer land?" answerable without a pane capture.
+
+queued_record_file() {
+    # queued_record_file NAME -> the record a queued send left in the worktree.
+    printf '%s/%s' "$ROOT/.worktrees/$1" "$QUEUED_FILE"
+}
+
+queued_first_words() {
+    # queued_first_words TEXT -> the record's single-line face: the first
+    # non-blank line with its whitespace collapsed, cut to QUEUED_WORDS
+    # characters. One awk that reads every line, because an early exit on a
+    # long text closes the pipe on the writer and `set -o pipefail` turns that
+    # into a failure of the send that is recording itself.
+    printf '%s\n' "${1-}" | awk -v max="$QUEUED_WORDS" '
+        taken == 0 && $0 ~ /[^[:space:]]/ {
+            gsub(/[[:space:]]+/, " ", $0)
+            sub(/^ /, "", $0)
+            sub(/ $/, "", $0)
+            print substr($0, 1, max)
+            taken = 1
+        }'
+}
+
+queued_read() {
+    # queued_read NAME -> 0 when a queued send left a record, filling the
+    # QUEUED_* fields from it. A read, not a settle: `sessions` prints what the
+    # record says without capturing a pane or changing anything.
+    local file
+    QUEUED_STATE=''
+    QUEUED_TEXT=''
+    QUEUED_MARKER=''
+    QUEUED_SESSION=''
+    QUEUED_TS=''
+    QUEUED_CHARS=''
+    file=$(queued_record_file "$1")
+    [ -f "$file" ] || return 1
+    QUEUED_STATE=$(sed -n 's/^state=//p' "$file" 2>/dev/null | head -n 1 || true)
+    QUEUED_TEXT=$(sed -n 's/^text=//p' "$file" 2>/dev/null | head -n 1 || true)
+    QUEUED_MARKER=$(sed -n 's/^marker=//p' "$file" 2>/dev/null | head -n 1 || true)
+    QUEUED_SESSION=$(sed -n 's/^session=//p' "$file" 2>/dev/null | head -n 1 || true)
+    QUEUED_TS=$(sed -n 's/^ts=//p' "$file" 2>/dev/null | head -n 1 || true)
+    QUEUED_CHARS=$(sed -n 's/^chars=//p' "$file" 2>/dev/null | head -n 1 || true)
+    [ -n "$QUEUED_STATE" ] || QUEUED_STATE=pending
+    return 0
+}
+
+queued_log() {
+    # queued_log NAME LINE -> one timestamped line in that worktree's
+    # .supervisor.log, where the rest of a run's evidence is. Best effort: the
+    # send or stop that records it is not failed by a log it cannot write.
+    local wt="$ROOT/.worktrees/$1" stamp
+    shift
+    [ -d "$wt" ] || return 0
+    stamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    printf '%s %s\n' "$stamp" "$*" >>"$wt/.supervisor.log" 2>/dev/null || true
+    return 0
+}
+
+queued_forget() {
+    # queued_forget NAME -> the record and its text are done with.
+    local wt="$ROOT/.worktrees/$1"
+    rm -f "$wt/$QUEUED_FILE" "$wt/$QUEUED_TEXT_FILE" 2>/dev/null || true
+    return 0
+}
+
+queued_write() {
+    # queued_write NAME SESSION TEXT -> record the steer a mid-turn send parked.
+    # Run evidence, so a worktree that cannot be written is not an error: the
+    # send has already reported the proof it had.
+    local name=$1 session=$2 text=$3 wt file prior='' prior_text='' marker
+    wt="$ROOT/.worktrees/$name"
+    [ -d "$wt" ] || return 0
+    file="$wt/$QUEUED_FILE"
+    marker=$(queued_first_words "$text")
+    [ -n "$marker" ] || marker='(unreadable text)'
+    # A record this one replaces is named first, so a steer is never dropped
+    # from the evidence: the record follows the newest queued send.
+    if [ -f "$file" ]; then
+        prior=$(sed -n 's/^state=//p' "$file" 2>/dev/null | head -n 1 || true)
+        prior_text=$(sed -n 's/^text=//p' "$file" 2>/dev/null | head -n 1 || true)
+        [ -z "$prior" ] ||
+            queued_log "$name" "queued=superseded name=$name state=$prior text=$prior_text"
+    fi
+    (
+        umask 077
+        {
+            printf 'session=%s\n' "$session"
+            printf 'hash=%s\n' "$(brief_hash "$text")"
+            printf 'chars=%s\n' "${#text}"
+            printf 'ts=%s\n' "$(date +%s)"
+            printf 'state=pending\n'
+            printf 'marker=%s\n' "$marker"
+            printf 'text=%s\n' "$marker"
+        } >"$file"
+        printf '%s' "$text" >"$wt/$QUEUED_TEXT_FILE"
+    ) 2>/dev/null || true
+    return 0
+}
+
+queued_lost() {
+    # queued_lost NAME -> the session ended, or is about to, with the steer
+    # still queued. The log names it with its first words and the record is
+    # kept as state=lost, whose text is what `resume --resend` types again.
+    local wt="$ROOT/.worktrees/$1" file
+    wt="$ROOT/.worktrees/$1"
+    file="$wt/$QUEUED_FILE"
+    [ -f "$file" ] || return 0
+    queued_read "$1" || return 0
+    if [ "$QUEUED_STATE" != lost ]; then
+        queued_log "$1" "queued=lost name=$1 session=$QUEUED_SESSION chars=$QUEUED_CHARS text=$QUEUED_TEXT"
+        (
+            umask 077
+            sed 's/^state=pending$/state=lost/' "$file" >"$file.new" &&
+                mv "$file.new" "$file"
+        ) 2>/dev/null || true
+        QUEUED_STATE=lost
+    fi
+    QUEUED_VERDICT=lost
+    return 0
+}
+
+queued_settle() {
+    # queued_settle NAME [CLOSING] -> what became of the queued steer, in
+    # QUEUED_VERDICT: empty (no record), pending, delivered or lost.
+    # The vendor's queue is not drawn in a turn frame, so absence proves
+    # nothing and only one sighting clears the record: the text drawn as a
+    # submitted turn — in the pane and outside the composer — which is what a
+    # later turn does with it. A session that is gone, or a CLOSING caller
+    # whose pane is about to be killed, settles the record as lost instead.
+    local name=$1 closing=${2:-0} tmux session pane composer
+    QUEUED_VERDICT=''
+    queued_read "$name" || return 0
+    if [ "$QUEUED_STATE" = lost ]; then
+        QUEUED_VERDICT=lost
+        return 0
+    fi
+    tmux=$(tmux_bin 2>/dev/null || true)
+    session=$QUEUED_SESSION
+    [ -n "$session" ] || session="fb-$name"
+    if [ -z "$tmux" ] ||
+        ! "$tmux" has-session -t "$session" 2>/dev/null; then
+        queued_lost "$name"
+        return 0
+    fi
+    if [ -n "$QUEUED_MARKER" ]; then
+        pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+        composer=$(composer_line "$pane")
+        if printf '%s\n' "$composer" | grep -qF -- "$QUEUED_MARKER"; then
+            # Still in the input box: the queue has not been consumed.
+            :
+        elif printf '%s\n' "$pane" | grep -qF -- "$QUEUED_MARKER"; then
+            # Drawn as a submitted turn, not in the composer: the client took
+            # it, and that is the one proof of delivery there is.
+            queued_log "$name" "queued=delivered name=$name session=$session chars=$QUEUED_CHARS"
+            queued_forget "$name"
+            QUEUED_VERDICT=delivered
+            return 0
+        fi
+    fi
+    if [ "$closing" = 1 ]; then
+        queued_lost "$name"
+        return 0
+    fi
+    QUEUED_VERDICT=pending
+    return 0
+}
+
 # ---- the lifecycle actor (#258) ----
 # One transition table for every state the TUI draws, and one actor that drives
 # the key that state accepts. `send`, `watch --retry-released` and `reuse` all
@@ -19313,7 +19577,7 @@ send() {
     # failure, because the turn it waits behind is the agent's own.
     local name='' text='' text_set=0 source='' file='' tmux pane arg line
     local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
-    local title_before sent queued_json refusal queue_rc=0 act_rc=0 delivered=0
+    local title_before sent queued_json delivered_json=false refusal queue_rc=0 act_rc=0 delivered=0
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
@@ -19443,6 +19707,11 @@ send() {
         record_finish "$ROOT/.worktrees/$name"
         die "send: session $session is not running"
     }
+    # A steer this worktree queued earlier is settled here, where the next send
+    # looks: a text the pane shows as a submitted turn was delivered, and a
+    # session that is gone took its queue with it (#537). A still-pending one
+    # stays in the record and the new send records its own beside it.
+    queued_settle "$name" || true
     # The overlay's Enter takes over and stops another live session; never
     # type into that one. The hours overlay's Enter opens the picker instead,
     # and #259 recovers it: an hours-empty model is left for a zero-hour one
@@ -19465,6 +19734,11 @@ send() {
         if [ "$hours_rc" = 2 ]; then
             queue_policy "$tmux" "$session" "$name" "$text" \
                 "$submit_timeout" "$poll" "$queue_wait" || hours_rc=$?
+        fi
+        if [ "$hours_rc" = 2 ]; then
+            # Accepted and parked on the new model: proof=queued is the
+            # transport's word and not the agent's, so record the steer (#537).
+            queued_write "$name" "$session" "$text"
         fi
         return "$hours_rc"
     fi
@@ -19489,6 +19763,11 @@ send() {
             # already in the ledger, so at most QUEUE_SWITCH_MAX-1 remain.
             queue_policy "$tmux" "$session" "$name" "$text" \
                 "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
+        fi
+        if [ "$queue_rc" = 2 ]; then
+            # Parked again on the model it left: the steer is queued, and the
+            # record is what says so after this call (#537).
+            queued_write "$name" "$session" "$text"
         fi
         return "$queue_rc"
     fi
@@ -19535,7 +19814,7 @@ send() {
                 ;;
             2)
                 if [ "$json" = 1 ]; then
-                    printf '{"name": %s, "sent": false, "proof": null, "queued": false, "reason": "released-retry", "chars": %s}\n' \
+                    printf '{"name": %s, "sent": false, "proof": null, "queued": false, "delivered": false, "reason": "released-retry", "chars": %s}\n' \
                         "$(json_str "$name")" "${#text}"
                 else
                     note "$PANE_VERDICT"
@@ -19636,19 +19915,31 @@ send() {
             proof=''
         fi
     fi
+    if [ "$sent" = yes ] && [ "$queued" = 1 ]; then
+        # proof=queued is the transport's acceptance only: record the steer, so
+        # stop, watch and resume can answer whether the agent ever saw it (#537).
+        queued_write "$name" "$session" "$text"
+    fi
     queued_json=false
     if [ "$sent" = yes ] && [ "$queued" = 1 ]; then
         queued_json=true
     fi
+    # `queued` is the transport's half and `delivered` the agent's: a queued
+    # text is accepted and not yet delivered, and a turn this send began is
+    # both (#537).
+    delivered_json=false
+    if [ "$sent" = yes ] && [ "$queued" = 0 ]; then
+        delivered_json=true
+    fi
     if [ "$json" = 1 ]; then
-        printf '{"name": %s, "sent": %s, "proof": %s, "queued": %s, "reason": %s, "chars": %s}\n' \
+        printf '{"name": %s, "sent": %s, "proof": %s, "queued": %s, "delivered": %s, "reason": %s, "chars": %s}\n' \
             "$(json_str "$name")" "$sent_json" "$(json_nullable_str "$proof")" \
-            "$queued_json" "$(json_nullable_str "$reason")" "${#text}"
+            "$queued_json" "$delivered_json" "$(json_nullable_str "$reason")" "${#text}"
     else
         line="send=$session sent=$sent"
         if [ "$sent" = yes ]; then
             line+=" proof=$proof elapsed=${SUBMIT_ELAPSED}s"
-            [ "$queued" = 0 ] || line+=' queued=yes'
+            [ "$queued" = 0 ] || line+=' queued=yes delivered=no'
         else
             line+=" proof=none elapsed=${SUBMIT_ELAPSED}s reason=$reason"
         fi
@@ -20050,6 +20341,9 @@ stop() {
         # still the action that clears the recorded refusal and any warm
         # marker for a slot nobody holds. A cast it left is settled here too,
         # so a session killed outside the tool still ends gzipped and named.
+        # A steer that was still queued here has lost its session: settle it
+        # before the evidence is cleared, so the log names it (#537).
+        queued_settle "$name" 1 || true
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         warm_clear "$ROOT/.worktrees/$name"
@@ -20060,6 +20354,9 @@ stop() {
     fi
 
     if [ "$graceful" = 0 ]; then
+        # The kill takes the pane, and the queue with it: a steer still parked
+        # behind the turn is lost here, and the log says so (#537).
+        queued_settle "$name" 1 || true
         record_detach "$tmux" "fb-$name" || true
         "$tmux" kill-session -t "fb-$name"
         # The session is over: wake anything blocking on it (#31).

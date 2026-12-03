@@ -169,6 +169,9 @@
 #   attach, tail, send and stop [src/93-send.sh]
 #     attach_watcher, attach, tail_session, worktree_issue, queue_leave
 #     hours_leave, queue_policy
+#   the queued steer (#537) [src/93-send.sh]
+#     queued_record_file, queued_first_words, queued_read, queued_log
+#     queued_forget, queued_write, queued_lost, queued_settle
 #   the lifecycle actor (#258) [src/94-lifecycle.sh]
 #     pane_row_name, pane_transition, pane_live_state, picker_paid_entry
 #     pane_released_proof, pane_type_message, pane_advance, send, reuse

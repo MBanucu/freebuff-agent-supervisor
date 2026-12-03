@@ -266,6 +266,17 @@ starts the clock, so `seen_s` is `0` there and grows on the next read; the
 human view prints the same five as `queue_model=`, `queue_position=`,
 `queue_eta_s=`, `queue_since=` and `queue_seen_s=` (#266).
 
+`queued` is what became of a steer `send` parked behind a turn (#537):
+`pending` while nothing proves the agent saw it, `delivered` when the pane drew
+the text as a submitted turn, `lost` when the session ended with it still
+queued, and `null` when no queued send left a record. `queued_text` is that
+record's first words, in the human view `queued=<state> text=<first words>`.
+The record is the worktree's `.supervisor-queued`, with the text itself in
+`.supervisor-queued.text`, which is what `resume --resend` types again; the log
+keeps `queued=delivered`, `queued=lost` and `queued=resent` lines beside the
+run's other evidence, and `sessions` names the same two fields as
+`queued=... name=... text=...` beside the table.
+
 The Concord map is exactly the status the agent reported: `active`,
 `assigned` and `handoff_offered` are `working`; `blocked` is `blocked`;
 `review_ready`, `handed_off`, `complete` and `closed` are `done`. A status

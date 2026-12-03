@@ -18,6 +18,12 @@ reap() {
     fi
     mkdir -p "$(dirname "$log")"
 
+    # A steer that was still queued when the run ends dies with the session:
+    # settle it before the kill below removes the pane and its queue (#537).
+    if [ -d "$wt" ]; then
+        queued_settle "$name" 1 || true
+    fi
+
     if [ -d "$wt" ]; then
         branch=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     fi

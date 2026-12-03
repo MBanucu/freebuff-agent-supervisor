@@ -1112,6 +1112,14 @@ sessions() {
             printf 'checks=%s name=%s job=%s\n' "$check_state" "$name" \
                 "${SESS_CHECKS_JOB[$name]:--}"
         done
+        # A queued steer's fate beside the table, read from the record alone:
+        # settling one needs the pane, so a phase-1 read pays no capture here
+        # and `status` is what clears it (#537).
+        for name in "${names[@]}"; do
+            queued_read "$name" || continue
+            printf 'queued=%s name=%s text=%s\n' \
+                "$QUEUED_STATE" "$name" "$QUEUED_TEXT"
+        done
         # The pool's rows carry their task beside the table, because the table
         # keeps its width: a slot is a live row whose task is not its name.
         for wt in "$ROOT"/.worktrees/"${SLOT_PREFIX}"*; do

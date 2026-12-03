@@ -509,7 +509,7 @@ HELP
         'resume') cat <<'HELP'
   spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
                                  [--assume-hour] [--max-sessions N]
-                                 [--launch-gap N]
+                                 [--launch-gap N] [--resend]
       Relaunch Freebuff in the worktree that is already there, on the branch
       it is already on: no new worktree, no new branch, no new base, and
       .supervisor.log is kept and appended to. It is the way back into a run
@@ -530,6 +530,10 @@ HELP
       The hour is guarded like reuse: an expired window needs --new-hour (a
       new admission and a new charge), and an unknown one needs
       --assume-hour.
+      A steer that was queued behind a turn and never consumed is still the
+      reason it was written (#537): the worktree's .supervisor-queued record
+      is named first words and all, and --resend types that text as this
+      resume's first message instead of the brief, then clears the record.
 HELP
             printf '\n'
             help_flags 'resume'
@@ -1249,15 +1253,21 @@ HELP
       `send=fb-NAME sent=yes|no proof=... elapsed=...s`, with reason=no-turn
       when the composer never cleared or no turn began (nothing is retyped and
       the pane is left for inspection). A pane already mid-turn queues the
-      text: that is sent=yes proof=queued queued=yes, not a failure. A queued
+      text: that is sent=yes proof=queued queued=yes delivered=no, not a
+      failure. proof=queued is the transport's acceptance and not the agent's,
+      so the steer is recorded in the worktree's .supervisor-queued: status
+      prints queued=pending, sessions names it beside the table, and a session
+      that ends with it still queued is logged as queued=lost with its first
+      words, which resume --resend types again. A pane that later draws the
+      text as a submitted turn clears the record as queued=delivered. A queued
       text then gets the bounded policy: it waits --queue-wait seconds, leaves
       the model for a clean zero-hour one, and re-sends the text, or prints
       queue=exhausted after 2 switches and sends nothing more. A pane on the
       concurrent-session, hours or released-session overlay is refused
-      instead of typed into; a released pane is refused with reason=released
+      instead of typed into; a released pane is refused       with reason=released
       and the hint that names --retry-released. `send --new ...` is an
-      alias for reuse. --json emits name, sent, proof, queued, reason and
-      chars.
+      alias for reuse. --json emits name, sent, proof, queued, delivered,
+      reason and chars.
 HELP
             printf '\n'
             help_flags 'send text'

@@ -57,12 +57,13 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 ```
   spawn-freebuff-agent resume NAME [--prompt TEXT] [--new-hour]
                                  [--assume-hour] [--max-sessions N]
-                                 [--launch-gap N]
+                                 [--launch-gap N] [--resend]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--prompt TEXT` | - | send this message instead of the resume brief |
+| `--resend` | off | type the text a queued steer recorded and never delivered instead of the resume brief, and clear the record. A resume that finds a record names its first words either way, so a steer that never reached the agent is named rather than re-buried (#537) |
 | `--new-hour` | off | allow a resume after the paid hour expired, which is a new admission and a new charge |
 | `--assume-hour` | off | allow a resume when no paid-hour window is known |
 | `--max-sessions N` | 0 | jitter the send when N > 1, like start |

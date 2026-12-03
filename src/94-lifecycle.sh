@@ -425,7 +425,7 @@ send() {
     # failure, because the turn it waits behind is the agent's own.
     local name='' text='' text_set=0 source='' file='' tmux pane arg line
     local session='' json=0 from_stdin=0 queued=0 submit_rc=0 proof='' reason=''
-    local title_before sent queued_json refusal queue_rc=0 act_rc=0 delivered=0
+    local title_before sent queued_json delivered_json=false refusal queue_rc=0 act_rc=0 delivered=0
     local submit_timeout="$SUBMIT_TIMEOUT" poll="$READY_POLL"
     local queue_wait="$QUEUE_WAIT"
     local -a reuse_args=() reuse_mode=0 resume_mode=0 resume_seen=0
@@ -555,6 +555,11 @@ send() {
         record_finish "$ROOT/.worktrees/$name"
         die "send: session $session is not running"
     }
+    # A steer this worktree queued earlier is settled here, where the next send
+    # looks: a text the pane shows as a submitted turn was delivered, and a
+    # session that is gone took its queue with it (#537). A still-pending one
+    # stays in the record and the new send records its own beside it.
+    queued_settle "$name" || true
     # The overlay's Enter takes over and stops another live session; never
     # type into that one. The hours overlay's Enter opens the picker instead,
     # and #259 recovers it: an hours-empty model is left for a zero-hour one
@@ -577,6 +582,11 @@ send() {
         if [ "$hours_rc" = 2 ]; then
             queue_policy "$tmux" "$session" "$name" "$text" \
                 "$submit_timeout" "$poll" "$queue_wait" || hours_rc=$?
+        fi
+        if [ "$hours_rc" = 2 ]; then
+            # Accepted and parked on the new model: proof=queued is the
+            # transport's word and not the agent's, so record the steer (#537).
+            queued_write "$name" "$session" "$text"
         fi
         return "$hours_rc"
     fi
@@ -601,6 +611,11 @@ send() {
             # already in the ledger, so at most QUEUE_SWITCH_MAX-1 remain.
             queue_policy "$tmux" "$session" "$name" "$text" \
                 "$submit_timeout" "$poll" "$queue_wait" || queue_rc=$?
+        fi
+        if [ "$queue_rc" = 2 ]; then
+            # Parked again on the model it left: the steer is queued, and the
+            # record is what says so after this call (#537).
+            queued_write "$name" "$session" "$text"
         fi
         return "$queue_rc"
     fi
@@ -647,7 +662,7 @@ send() {
                 ;;
             2)
                 if [ "$json" = 1 ]; then
-                    printf '{"name": %s, "sent": false, "proof": null, "queued": false, "reason": "released-retry", "chars": %s}\n' \
+                    printf '{"name": %s, "sent": false, "proof": null, "queued": false, "delivered": false, "reason": "released-retry", "chars": %s}\n' \
                         "$(json_str "$name")" "${#text}"
                 else
                     note "$PANE_VERDICT"
@@ -748,19 +763,31 @@ send() {
             proof=''
         fi
     fi
+    if [ "$sent" = yes ] && [ "$queued" = 1 ]; then
+        # proof=queued is the transport's acceptance only: record the steer, so
+        # stop, watch and resume can answer whether the agent ever saw it (#537).
+        queued_write "$name" "$session" "$text"
+    fi
     queued_json=false
     if [ "$sent" = yes ] && [ "$queued" = 1 ]; then
         queued_json=true
     fi
+    # `queued` is the transport's half and `delivered` the agent's: a queued
+    # text is accepted and not yet delivered, and a turn this send began is
+    # both (#537).
+    delivered_json=false
+    if [ "$sent" = yes ] && [ "$queued" = 0 ]; then
+        delivered_json=true
+    fi
     if [ "$json" = 1 ]; then
-        printf '{"name": %s, "sent": %s, "proof": %s, "queued": %s, "reason": %s, "chars": %s}\n' \
+        printf '{"name": %s, "sent": %s, "proof": %s, "queued": %s, "delivered": %s, "reason": %s, "chars": %s}\n' \
             "$(json_str "$name")" "$sent_json" "$(json_nullable_str "$proof")" \
-            "$queued_json" "$(json_nullable_str "$reason")" "${#text}"
+            "$queued_json" "$delivered_json" "$(json_nullable_str "$reason")" "${#text}"
     else
         line="send=$session sent=$sent"
         if [ "$sent" = yes ]; then
             line+=" proof=$proof elapsed=${SUBMIT_ELAPSED}s"
-            [ "$queued" = 0 ] || line+=' queued=yes'
+            [ "$queued" = 0 ] || line+=' queued=yes delivered=no'
         else
             line+=" proof=none elapsed=${SUBMIT_ELAPSED}s reason=$reason"
         fi
@@ -1162,6 +1189,9 @@ stop() {
         # still the action that clears the recorded refusal and any warm
         # marker for a slot nobody holds. A cast it left is settled here too,
         # so a session killed outside the tool still ends gzipped and named.
+        # A steer that was still queued here has lost its session: settle it
+        # before the evidence is cleared, so the log names it (#537).
+        queued_settle "$name" 1 || true
         record_finish "$ROOT/.worktrees/$name"
         clear_refusal "$ROOT/.worktrees/$name"
         warm_clear "$ROOT/.worktrees/$name"
@@ -1172,6 +1202,9 @@ stop() {
     fi
 
     if [ "$graceful" = 0 ]; then
+        # The kill takes the pane, and the queue with it: a steer still parked
+        # behind the turn is lost here, and the log says so (#537).
+        queued_settle "$name" 1 || true
         record_detach "$tmux" "fb-$name" || true
         "$tmux" kill-session -t "fb-$name"
         # The session is over: wake anything blocking on it (#31).

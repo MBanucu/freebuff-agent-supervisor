@@ -228,6 +228,10 @@ flag|start|--dry-run|off|-|print the plan, change nothing. A dry run types
   one spaced (#501)
 
 flag|resume|--prompt:default|-|-|send this message instead of the resume brief
+flag|resume|--resend|off|-|type the text a queued steer recorded and never
+  delivered instead of the resume brief, and clear the record. A resume that
+  finds a record names its first words either way, so a steer that never
+  reached the agent is named rather than re-buried (#537)
 flag|resume|--new-hour|off|-|allow a resume after the paid hour expired, which
   is a new admission and a new charge
 flag|resume|--assume-hour|off|-|allow a resume when no paid-hour window is known
