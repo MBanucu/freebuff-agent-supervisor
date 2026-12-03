@@ -261,3 +261,64 @@ if "$TOOL" --root "$REPO" start --issue 1111 --name gap-bad \
 check test "$rc" -eq 1
 check contains "$(cat "$TMP/start.out")" '--launch-gap must be a number'
 check test ! -e "$REPO/.worktrees/gap-bad"
+
+# ---- the launch evidence report (#577) -------------------------------------
+# The spacing question needs the history the machine already keeps, so the
+# report is read from a fixture root of its own: the launches above have left
+# records behind, and this section is about joining exactly three.
+evidence="$TMP/evidence"
+mkdir -p "$evidence/.worktrees/first" "$evidence/.worktrees/second" \
+    "$evidence/.worktrees/third"
+iso_at() {
+    date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'
+}
+base_epoch=1800000000
+for pair in "first $base_epoch" "second $((base_epoch + 1800))" \
+    "third $((base_epoch + 5400))"; do
+    set -- $pair
+    printf 'launch=proven at=%s name=%s\n' "$(iso_at "$2")" "$1" \
+        >"$evidence/.worktrees/$1/.supervisor.log"
+done
+# The model the picker recorded and the refusal a run ended with are read from
+# the same worktree records, not from the root ledger.
+printf ' pick model=Fast Thing price=free\nlaunch=proven at=%s name=second\n' \
+    "$(iso_at $((base_epoch + 1800)))" >>"$evidence/.worktrees/second/.supervisor.log"
+printf 'Refused: strike 2 today\n' >"$evidence/.worktrees/third/.refusal"
+printf 'at=%s\nepoch=%s\nname=third\n' \
+    "$(iso_at $((base_epoch + 5400)))" "$((base_epoch + 5400))" \
+    >"$evidence/.supervisor-launch"
+
+out=$("$TOOL" --root "$evidence" launch-gap)
+# Oldest first, with the interval between proven launches and the root
+# ledger's repeat of the newest one collapsed into its worktree row.
+check test "$(printf '%s\n' "$out" | sed -n 's/^launch at=\([^ ]*\).*$/\1/p')" = \
+    "$(iso_at "$base_epoch")
+$(iso_at $((base_epoch + 1800)))
+$(iso_at $((base_epoch + 5400)))"
+check contains "$out" "interval=- name=first"
+check contains "$out" 'interval=1800 name=second model=Fast Thing refusal=-'
+check contains "$out" 'interval=3600 name=third model=- refusal=Refused: strike 2 today'
+check contains "$out" 'launches=3 gap=600s'
+check test "$(printf '%s\n' "$out" | grep -c '^launch ')" = 3
+
+json=$("$TOOL" --root "$evidence" launch-gap --json)
+check contains "$json" '"count": 3'
+check contains "$json" '"interval": null, "name": "first"'
+check contains "$json" '"interval": 1800, "name": "second"'
+check contains "$json" '"refusal": "Refused: strike 2 today"'
+check test "$(printf '%s\n' "$json" | grep -c '"at":')" = 3
+
+# A machine with no record answers a count, not an error.
+empty="$TMP/evidence-empty"
+mkdir -p "$empty"
+out=$("$TOOL" --root "$empty" launch-gap)
+check test "$out" = 'launches=0'
+json=$("$TOOL" --root "$empty" launch-gap --json)
+check contains "$json" '"count": 0'
+check contains "$json" '"launches": []'
+
+# The report is read-only: it writes no record and moves no clock.
+before=$(cat "$evidence/.supervisor-launch")
+"$TOOL" --root "$evidence" launch-gap >/dev/null
+check test "$(cat "$evidence/.supervisor-launch")" = "$before"
+check test ! -e "$evidence/.worktrees/second/.supervisor-launch"

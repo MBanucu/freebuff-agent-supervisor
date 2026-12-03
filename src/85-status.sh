@@ -774,3 +774,155 @@ status() {
     return 0
 }
 
+# ---- the launch evidence report (#577) ----
+# The spacing precaution (#401) needs evidence before anyone can say whether
+# the vendor spaces launches, and the machine already keeps it: the root's
+# `.supervisor-launch` names the last proven launch, each worktree's
+# `.supervisor.log` records every proven send, and a refusal that ended a run
+# leaves its sentence in `.refusal`. This report joins those records; it never
+# calls the vendor, never writes, and carries no brief text.
+launch_report_rows() {
+    # launch_report_rows -> one line per proven launch, oldest first:
+    # EPOCH<TAB>AT<TAB>NAME<TAB>WORKTREE, with an empty WORKTREE for a launch
+    # the root record knows and no worktree log does. A row needs a readable
+    # epoch: a record that cannot say when it happened cannot be spaced
+    # against anything, so it is skipped rather than guessed.
+    local file wt line at name epoch
+    {
+        for file in "$ROOT"/.worktrees/*/.supervisor.log; do
+            [ -f "$file" ] || continue
+            wt=${file%/.supervisor.log}
+            while IFS= read -r line; do
+                case "$line" in
+                    'launch=proven '*) ;;
+                    *) continue ;;
+                esac
+                at=$(printf '%s\n' "$line" |
+                    sed -n 's/^launch=proven at=\([^ ]*\) .*$/\1/p')
+                name=$(printf '%s\n' "$line" |
+                    sed -n 's/^launch=proven at=[^ ]* name=\(.*\)$/\1/p')
+                [ -n "$at" ] || continue
+                epoch=$(hour_epoch "$at" 2>/dev/null || true)
+                is_num "$epoch" || continue
+                printf '%s\t%s\t%s\t%s\n' "$epoch" "$at" "${name:-${wt##*/}}" "$wt"
+            done <"$file"
+        done
+        # The root ledger is the wave's clock and outlives the worktree, so a
+        # launch whose worktree is gone still has a row. Two records of the
+        # same launch are one row: the sort below drops the duplicates.
+        file="$ROOT/$LAUNCH_FILE"
+        if [ -f "$file" ]; then
+            epoch=$(result_key "$file" epoch)
+            at=$(result_key "$file" at)
+            name=$(result_key "$file" name)
+            if is_num "$epoch" && [ -n "$at" ]; then
+                printf '%s\t%s\t%s\t%s\n' "$epoch" "$at" "${name:--}" ''
+            fi
+        fi
+    } | sort -t$'\t' -k1,1n | awk -F'\t' '
+        # One row per (epoch, name): the worktree log is the richer record, so
+        # its path wins when the root ledger repeats the launch without one.
+        {
+            key = $1 "\037" $3
+            if (!(key in seen)) {
+                seen[key] = 1
+                order[++n] = key
+            }
+            if ($4 != "" || !(key in wt)) wt[key] = $4
+            at[key] = $2
+            epoch[key] = $1
+            name[key] = $3
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                key = order[i]
+                printf "%s\t%s\t%s\t%s\n", epoch[key], at[key], name[key], wt[key]
+            }
+        }'
+}
+
+launch_gap() {
+    # launch-gap [--json] -> the launch history the machine already recorded:
+    # one row per proven launch, oldest first, with the seconds since the
+    # previous proven launch and the model and refusal when the records have
+    # them. A read-only view (#577): it types nothing, spends no launch, and
+    # touches no account. `launches=0` is a machine with no record, not an
+    # error, and the JSON is the same rows plus the count.
+    local json=0 epochs=() ats=() names=() wts=() prev='' count=0
+    local epoch at name wt model refusal interval gap i
+    local first=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=1; shift ;;
+            -h|--help) usage_for launch-gap; exit 0 ;;
+            *) die "launch-gap: unsupported argument: $1" ;;
+        esac
+    done
+    while IFS=$'\t' read -r epoch at name wt; do
+        [ -n "$epoch" ] || continue
+        epochs+=("$epoch")
+        ats+=("$at")
+        names+=("$name")
+        wts+=("$wt")
+    done <<<"$(launch_report_rows)"
+    count=${#epochs[@]}
+    gap=$(launch_gap_default)
+    if [ "$json" = 1 ]; then
+        printf '{"count": %s, "gap": %s, "launches": [' \
+            "$count" "$(json_nullable_num "$gap")"
+        for i in "${!epochs[@]}"; do
+            epoch=${epochs[$i]}
+            at=${ats[$i]}
+            name=${names[$i]}
+            wt=${wts[$i]}
+            interval=''
+            if [ -n "$prev" ]; then
+                interval=$((epoch - prev))
+            fi
+            prev=$epoch
+            model=''
+            refusal=''
+            if [ -n "$wt" ] && [ -d "$wt" ]; then
+                model=$(model_state "$wt" | cut -f1)
+                refusal=$(refusal_recorded "$wt")
+            fi
+            [ "$first" = 1 ] || printf ', '
+            first=0
+            printf '{"at": %s, "interval": %s, "name": %s, "model": %s, "refusal": %s}' \
+                "$(json_nullable_str "$at")" \
+                "$(json_nullable_num "$interval")" \
+                "$(json_nullable_str "$name")" \
+                "$(json_nullable_str "$model")" \
+                "$(json_nullable_str "$refusal")"
+        done
+        printf ']}\n'
+        return 0
+    fi
+    if [ "$count" -eq 0 ]; then
+        printf 'launches=0\n'
+        return 0
+    fi
+    for i in "${!epochs[@]}"; do
+        epoch=${epochs[$i]}
+        at=${ats[$i]}
+        name=${names[$i]}
+        wt=${wts[$i]}
+        interval='-'
+        if [ -n "$prev" ]; then
+            interval=$((epoch - prev))
+        fi
+        prev=$epoch
+        model='-'
+        refusal='-'
+        if [ -n "$wt" ] && [ -d "$wt" ]; then
+            model=$(model_state "$wt" | cut -f1)
+            refusal=$(refusal_recorded "$wt")
+            [ -n "$model" ] || model='-'
+            [ -n "$refusal" ] || refusal='-'
+        fi
+        printf 'launch at=%s interval=%s name=%s model=%s refusal=%s\n' \
+            "$at" "$interval" "$name" "$model" "$refusal"
+    done
+    printf 'launches=%s gap=%ss\n' "$count" "$gap"
+    return 0
+}

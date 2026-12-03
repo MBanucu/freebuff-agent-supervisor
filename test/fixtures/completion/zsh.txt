@@ -139,6 +139,7 @@ flag|recordings|--stale
 flag|recordings|--older-than:num
 flag|recordings|--prune
 flag|recordings|--max-bytes:num
+flag|launch-gap|--json
 flag|replay|--at:default
 flag|replay|--speed:num
 flag|replay|--text

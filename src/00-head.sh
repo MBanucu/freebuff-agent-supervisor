@@ -129,6 +129,8 @@
 #   status [src/85-status.sh]
 #     launch_branch, launch_base, launch_pr_base, worktree_branch
 #     print_explanation, status
+#   the launch evidence report (#577) [src/85-status.sh]
+#     launch_report_rows, launch_gap
 #   list [src/86-list.sh]
 #     list_agents
 #   sessions [src/87-sessions.sh]

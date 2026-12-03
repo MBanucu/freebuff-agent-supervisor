@@ -410,6 +410,9 @@ flag|recordings|--prune|off|-|delete casts only, oldest first, and print
   choice.
 flag|recordings|--max-bytes:num|0|-|with --prune, delete oldest first until the casts fit
 
+flag|launch-gap|--json|off|-|one object: the count, the configured gap and a row
+  per proven launch
+
 flag|replay|--at:default|-|-|seek to the last log line carrying EVENT before the end
 flag|replay|--speed:num|1|-|playback speed
 flag|replay|--text|off|-|print the stripped transcript instead of replaying it

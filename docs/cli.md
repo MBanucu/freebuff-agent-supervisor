@@ -228,6 +228,17 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--max-bytes N` | 0 | with --prune, delete oldest first until the casts fit |
 | `--help` | off | this text |
 
+## launch-gap
+
+```
+  spawn-freebuff-agent launch-gap [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--json` | off | one object: the count, the configured gap and a row per proven launch |
+| `--help` | off | this text |
+
 ## replay
 
 ```

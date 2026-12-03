@@ -344,6 +344,33 @@ wait on. `sessions` names it in `result_check` as `conflict`, and an `UNKNOWN`
 merge state — GitHub still computing — says nothing. The field comes back with
 the same `gh pr list` as `pr` and `pr_state`; `--no-gh` leaves it `null`.
 
+## `launch-gap`: the recorded launch history
+
+`launch-gap --json` is the machine's own view of the spacing question (#577),
+joined from records that already exist: the root's `.supervisor-launch`, each
+worktree's `.supervisor.log` and the `.refusal` a run ended with. It writes
+nothing, spends no launch, calls no vendor and carries no brief text — names,
+times, states and the vendor's sentence only.
+
+```json
+{"count": 3, "gap": 600, "launches": [
+  {"at": "2027-01-15T08:00:00Z", "interval": null, "name": "first", "model": null, "refusal": null},
+  {"at": "2027-01-15T08:30:00Z", "interval": 1800, "name": "second", "model": "Fast Thing", "refusal": null},
+  {"at": "2027-01-15T09:30:00Z", "interval": 3600, "name": "third", "model": null, "refusal": "Refused: strike 2 today"}
+]}
+```
+
+`launches` is oldest first, one row per proven launch; two records of the same
+launch (the root ledger and the worktree log) are one row, and the worktree
+log's fields win. `interval` is the seconds since the previous proven launch
+and `null` for the oldest row. `model` is the `model=<name>` line the picker
+recorded in that worktree, `refusal` the sentence `.refusal` holds, both
+`null` when the records have none. `gap` is the configured spacing (`--gap`
+reads `gap=` beside it in the human output). A machine with no record is
+`{"count": 0, "gap": 600, "launches": []}` and the human output `launches=0`,
+not an error. A record whose time cannot be parsed is skipped rather than
+guessed.
+
 ## The phased line stream
 
 `sessions --json-lines` asks the same read to stream instead of assembling,

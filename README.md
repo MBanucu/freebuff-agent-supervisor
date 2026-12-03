@@ -294,6 +294,14 @@ spawn-freebuff-agent recordings --prune --older-than 14
 spawn-freebuff-agent recordings --prune --max-bytes 200000000
 ```
 
+`launch-gap` reads the launch history the machine already records, one line per
+proven launch oldest first as `launch at=<UTC> interval=<seconds> name=<name>
+model=<model> refusal=<sentence>`, then `launches=<n> gap=<configured>s`; a
+machine with no record prints `launches=0`. The rows are joined from
+`.supervisor-launch`, each worktree's `.supervisor.log` and the `.refusal` a run
+ended with, and `--json` carries the same rows — it is read-only evidence for
+the spacing question (#533, #577), not a verdict.
+
 `--prune` walks the same casts oldest first and deletes only those, printing
 `pruned=N bytes=M kept=K`. It never deletes a live session's cast, a worktree
 or `.supervisor.log`. `--older-than N` removes casts older than N days;
