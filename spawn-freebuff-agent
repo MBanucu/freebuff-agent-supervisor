@@ -14203,19 +14203,31 @@ sessions() {
     fi
     # Live rows first, then the newest session: a fifty-line table where four
     # rows matter reads from the top instead of from the middle (#559). The
-    # age is the worktree or the log, whichever the row has.
-    local sort_key
+    # age is the log or the worktree, whichever the row has, read in two bulk
+    # passes: one `date` per row was a fork per row, which the hours area's
+    # fork count catches.
+    local -A sort_mtime=()
+    while IFS=$'\t' read -r ts p; do
+        [ -n "$p" ] || continue
+        ts=${ts%%.*}
+        is_num "$ts" || ts=0
+        p=${p%/*}; p=${p##*/}
+        [ -n "${sort_mtime[$p]-}" ] || sort_mtime[$p]=$ts
+    done < <(find "$ROOT/.worktrees" -mindepth 2 -maxdepth 2 -name .supervisor.log \
+        -printf '%T@\t%p\n' 2>/dev/null || true)
+    while IFS=$'\t' read -r ts p; do
+        [ -n "$p" ] || continue
+        ts=${ts%%.*}
+        is_num "$ts" || ts=0
+        [ -n "${sort_mtime[$p]-}" ] || sort_mtime[$p]=$ts
+    done < <(find "$ROOT/.worktrees" -mindepth 1 -maxdepth 1 -type d \
+        -printf '%T@\t%f\n' 2>/dev/null || true)
     mapfile -t names < <(
         for x in "${names[@]}"; do
-            wt="$ROOT/.worktrees/$x"
-            sort_key=$(date -r "$wt/.supervisor.log" +%s 2>/dev/null || true)
-            [ -n "$sort_key" ] ||
-                sort_key=$(date -r "$wt" +%s 2>/dev/null || true)
-            is_num "$sort_key" || sort_key=0
             if [ -n "${live_set[$x]-}" ]; then
-                printf '0\t%s\t%s\n' "$sort_key" "$x"
+                printf '0\t%s\t%s\n' "${sort_mtime[$x]:-0}" "$x"
             else
-                printf '1\t%s\t%s\n' "$sort_key" "$x"
+                printf '1\t%s\t%s\n' "${sort_mtime[$x]:-0}" "$x"
             fi
         done | LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2nr -k3,3 \
             | cut -f3
