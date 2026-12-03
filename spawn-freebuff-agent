@@ -145,9 +145,10 @@
 #   models [src/89-models.sh]
 #     models
 #   probe [src/89b-probe.sh]
-#     probe_reset, probe_row, probe_model_counts, probe_fingerprint
-#     probe_model_row, probe_issue_body, probe_issue_note, probe_issue_file
-#     probe_file_issues, probe
+#     probe_reset, probe_row, probe_model_counts, probe_age_text
+#     probe_run_read, probe_run_lazy, probe_run_note, probe_run_json_into
+#     probe_run_json, probe_fingerprint, probe_model_row, probe_issue_body
+#     probe_issue_note, probe_issue_file, probe_file_issues, probe
 #   export [src/90-export.sh]
 #     chat_store_dir, chat_project_dir, chat_chats_dir, chat_known
 #     chat_meta_mtime, chat_latest, chat_message_count, chat_json_shape
@@ -12237,6 +12238,13 @@ status() {
             fi
         fi
     fi
+    # The probe schedule's own health (#544) is read from the same account
+    # answer: one `gh run list` for the newest vendor-probe run, so a detector
+    # that stopped firing is visible where the hours are. A repo with no gh
+    # prints no line instead of guessing fresh, and --no-gh spends nothing.
+    if [ "$no_gh" = 0 ]; then
+        probe_run_read "$slug"
+    fi
     if [ -z "$pr_state" ] && ! state_is_terminal "$state" &&
         pr_merged_local "$wt" "$(finish_base_name "$wt")"; then
         pr_state=merged
@@ -12536,6 +12544,9 @@ status() {
                 *) printf 'reuse=unknown reason=no-record\n' ;;
             esac
         fi
+        # The day's detector is named beside the hours it does not spend
+        # (#544): a schedule that stopped firing is silent otherwise.
+        probe_run_note
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -12651,6 +12662,7 @@ status() {
     else
         printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     fi
+    printf '  "probe": %s,\n' "$(probe_run_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"
@@ -13969,7 +13981,7 @@ sessions() {
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
-    local check_state check_job stalled_key_val
+    local check_state check_job stalled_key_val probe_loaded=0 j_probe='null'
     local finished=no finished_count=0 slots=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row prs_loaded=0
@@ -14493,6 +14505,14 @@ sessions() {
                         --json headRefName,number,url,state,title,mergeable,mergeStateStatus \
                         --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)\t\(.mergeable)\t\(.mergeStateStatus)"' \
                         2>/dev/null || true)
+                    # The probe schedule's health (#544) rides on the same
+                    # network phase: one run-list read for the table, not one
+                    # per row, and none at all under --no-gh.
+                    if [ "$probe_loaded" = 0 ]; then
+                        probe_loaded=1
+                        probe_run_read "$slug"
+                        probe_run_json_into j_probe
+                    fi
                 fi
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
@@ -14594,6 +14614,11 @@ sessions() {
                     "$j_name" "$j_root"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "root_behind", "value": %s}\n' \
                     "$j_name" "$j_root_behind"
+                # The probe schedule is table-wide like the root, but the
+                # stream carries --json's fields per row, so it is patched per
+                # row with that one value (#544).
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "probe", "value": %s}\n' \
+                    "$j_name" "$j_probe"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
                     "$j_name" "$j_pr"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_state", "value": %s}\n' \
@@ -14772,6 +14797,10 @@ sessions() {
             json_nullable_str_into j_since "$TRANSITION_SINCE"
             json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
             json_nullable_str_into j_phrase "$tr_phrase"
+            if [ "$probe_loaded" = 0 ] && [ "$p3" = 1 ]; then
+                probe_loaded=1
+                probe_run_json_into j_probe
+            fi
             printf '  {\n'
             printf '    "name": %s,\n' "$j_name"
             printf '    "state": %s,\n' "$j_state"
@@ -14805,6 +14834,10 @@ sessions() {
             # reads it from the same object shape (#402).
             printf '    "root": %s,\n' "$j_root"
             printf '    "root_behind": %s,\n' "$j_root_behind"
+            # The probe schedule is table-wide like the root, and an array has
+            # no hint line: the value is read once and carried by every row
+            # (#544), null when gh was not asked.
+            printf '    "probe": %s,\n' "$j_probe"
             printf '    "result": %s,\n' "$j_result"
             printf '    "checks": %s,\n' "$j_checks"
             printf '    "checks_job": %s,\n' "$j_job"
@@ -14856,8 +14889,14 @@ sessions() {
         # `done` is the one line in the stream that is not a row. `slots` is
         # the count the same read prints as `slots=` (#493); both are added
         # last, so a reader keyed on the fields before them still parses.
-        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s}\n' \
-            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots"
+        # Phase 3 is the network phase (#443): a stream asked for the files
+        # or the pane alone spends no gh on a line it was not asked for.
+        if [ "$no_gh" = 0 ] && [ "$p3" = 1 ]; then
+            probe_run_lazy
+            probe_run_json_into j_probe
+        fi
+        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s, "probe": %s}\n' \
+            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots" "$j_probe"
     else
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s slots=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" \
@@ -14906,6 +14945,12 @@ sessions() {
         # The wave's spacing is why the next launch would wait, so the hint
         # sits beside the table an operator reads before starting one (#401).
         launch_gap_note || true
+        # The day's detector, read once for the table (#544): a schedule that
+        # stopped firing is silent otherwise. --no-gh prints no line.
+        if [ "$no_gh" = 0 ] && [ "$p3" = 1 ]; then
+            probe_run_lazy
+            probe_run_note
+        fi
     fi
 
     if [ "$dbg" = 1 ]; then
@@ -15353,6 +15398,138 @@ probe_model_counts() {
         refusals=$((refusals + 1))
     done <<<"$MODEL_REFUSALS"
     printf '%s\t%s\t%s' "$states" "$refusals" "$accounts"
+}
+
+# The schedule's own health (#544): #481's acceptance is that a vendor change
+# is a red scheduled run and a filed issue within a day. The workflow existed
+# with a daily cron and had never fired, and nothing said so, because a
+# detector that never runs looks exactly like one that runs and finds nothing.
+# `status` and `sessions` ask GitHub for the newest run and print its age
+# beside the hours, so a quiet schedule is visible where a refusal is.
+#
+# The answer is read, never written: there is no local record that could go
+# stale in its own way, and a machine without gh prints no line rather than
+# guessing `fresh`. `never` is a workflow with no run at all (a fork, or the
+# first day after the file lands), and `unknown` is a run whose date this
+# machine cannot parse, which still names the run.
+PROBE_WORKFLOW='vendor-probe.yml'
+PROBE_PERIOD_SECONDS=86400
+PROBE_RUN_LOADED=0
+PROBE_RUN_STATE=''
+PROBE_RUN_AT=''
+PROBE_RUN_AGE=''
+PROBE_RUN_VERDICT=''
+
+probe_age_text() {
+    # probe_age_text SECONDS -> `27h` or `2d`: the age an operator compares
+    # with the cron's day, not a second-precision number.
+    local seconds=${1-}
+    is_num "$seconds" || {
+        printf '-'
+        return 0
+    }
+    if [ "$seconds" -lt 3600 ]; then
+        printf '%dm' "$((seconds / 60))"
+    elif [ "$seconds" -lt 172800 ]; then
+        printf '%dh' "$((seconds / 3600))"
+    else
+        printf '%dd' "$((seconds / 86400))"
+    fi
+}
+
+probe_run_read() {
+    # probe_run_read [SLUG] -> PROBE_RUN_STATE (fresh, stale, never or
+    # unknown), PROBE_RUN_AT, PROBE_RUN_AGE and PROBE_RUN_VERDICT from the
+    # newest run of the probe workflow. An empty state means nothing was read
+    # at all: no repo, no gh, or a gh that could not answer. One request, so
+    # a status that already asks gh for a PR pays one more and --no-gh pays
+    # none.
+    local slug=${1-} line at verdict at_epoch now
+    PROBE_RUN_LOADED=1
+    PROBE_RUN_STATE=''
+    PROBE_RUN_AT=''
+    PROBE_RUN_AGE=''
+    PROBE_RUN_VERDICT=''
+    if [ -z "$slug" ]; then
+        slug=$(repo_slug || true)
+    fi
+    [ -n "$slug" ] || return 0
+    command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
+    if ! line=$("${GH_BIN:-gh}" run list -R "$slug" \
+        --workflow "$PROBE_WORKFLOW" --limit 1 --json createdAt,conclusion \
+        --jq '(.[0] // empty) | "\(.createdAt)\t\(.conclusion // "-")"' \
+        2>/dev/null); then
+        # gh could not answer (missing auth, no network, a rate limit): the
+        # line is silence, not `never`, because only an answer says the
+        # workflow has no run.
+        return 0
+    fi
+    if [ -z "$line" ]; then
+        # gh answered, and the workflow has no run at all.
+        PROBE_RUN_STATE=never
+        return 0
+    fi
+    IFS=$'\t' read -r at verdict <<<"$line"
+    PROBE_RUN_AT=$at
+    PROBE_RUN_VERDICT=$verdict
+    at_epoch=$(hour_epoch "$at" 2>/dev/null || true)
+    if ! is_num "$at_epoch"; then
+        PROBE_RUN_STATE=unknown
+        return 0
+    fi
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=$at_epoch
+    PROBE_RUN_AGE=$((now - at_epoch))
+    [ "$PROBE_RUN_AGE" -ge 0 ] || PROBE_RUN_AGE=0
+    if [ "$PROBE_RUN_AGE" -ge "$PROBE_PERIOD_SECONDS" ]; then
+        PROBE_RUN_STATE=stale
+    else
+        PROBE_RUN_STATE=fresh
+    fi
+}
+
+probe_run_lazy() {
+    # probe_run_lazy -> probe_run_read once per process, so a table and its
+    # summary share one request and one answer.
+    [ "$PROBE_RUN_LOADED" = 1 ] || probe_run_read
+}
+
+probe_run_note() {
+    # probe_run_note -> `probe=fresh age=3h`, `probe=stale age=27h` or
+    # `probe=never age=-`, and nothing at all when no answer was read. A
+    # stable-looking `fresh` is the line that says the detector is alive.
+    case "$PROBE_RUN_STATE" in
+        fresh|stale)
+            printf 'probe=%s age=%s\n' "$PROBE_RUN_STATE" \
+                "$(probe_age_text "$PROBE_RUN_AGE")"
+            ;;
+        never) printf 'probe=never age=-\n' ;;
+    esac
+}
+
+probe_run_json_into() {
+    # probe_run_json_into VAR -> VAR gets the same answer as one object:
+    # `state`, `age_seconds` (null when never run or the date was unreadable),
+    # `at` and `conclusion`; and null when no answer was read, so a consumer
+    # can tell "gh was not asked" from "the workflow has never run".
+    local __dest=${1:?}
+    if [ -z "$PROBE_RUN_STATE" ]; then
+        printf -v "$__dest" '%s' null
+        return 0
+    fi
+    printf -v "$__dest" '{"state": %s, "age_seconds": %s, "at": %s, "conclusion": %s}' \
+        "$(json_str "$PROBE_RUN_STATE")" \
+        "$(json_nullable_num "$PROBE_RUN_AGE")" \
+        "$(json_nullable_str "$PROBE_RUN_AT")" \
+        "$(json_nullable_str "$PROBE_RUN_VERDICT")"
+}
+
+probe_run_json() {
+    # probe_run_json -> probe_run_json_into's answer, for a caller that has no
+    # variable to spare (the status object).
+    local out
+    probe_run_json_into out
+    printf '%s' "$out"
 }
 
 # Filing one issue per divergence (#485, phase 3 of #481) is the rest of this

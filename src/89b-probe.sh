@@ -77,6 +77,138 @@ probe_model_counts() {
     printf '%s\t%s\t%s' "$states" "$refusals" "$accounts"
 }
 
+# The schedule's own health (#544): #481's acceptance is that a vendor change
+# is a red scheduled run and a filed issue within a day. The workflow existed
+# with a daily cron and had never fired, and nothing said so, because a
+# detector that never runs looks exactly like one that runs and finds nothing.
+# `status` and `sessions` ask GitHub for the newest run and print its age
+# beside the hours, so a quiet schedule is visible where a refusal is.
+#
+# The answer is read, never written: there is no local record that could go
+# stale in its own way, and a machine without gh prints no line rather than
+# guessing `fresh`. `never` is a workflow with no run at all (a fork, or the
+# first day after the file lands), and `unknown` is a run whose date this
+# machine cannot parse, which still names the run.
+PROBE_WORKFLOW='vendor-probe.yml'
+PROBE_PERIOD_SECONDS=86400
+PROBE_RUN_LOADED=0
+PROBE_RUN_STATE=''
+PROBE_RUN_AT=''
+PROBE_RUN_AGE=''
+PROBE_RUN_VERDICT=''
+
+probe_age_text() {
+    # probe_age_text SECONDS -> `27h` or `2d`: the age an operator compares
+    # with the cron's day, not a second-precision number.
+    local seconds=${1-}
+    is_num "$seconds" || {
+        printf '-'
+        return 0
+    }
+    if [ "$seconds" -lt 3600 ]; then
+        printf '%dm' "$((seconds / 60))"
+    elif [ "$seconds" -lt 172800 ]; then
+        printf '%dh' "$((seconds / 3600))"
+    else
+        printf '%dd' "$((seconds / 86400))"
+    fi
+}
+
+probe_run_read() {
+    # probe_run_read [SLUG] -> PROBE_RUN_STATE (fresh, stale, never or
+    # unknown), PROBE_RUN_AT, PROBE_RUN_AGE and PROBE_RUN_VERDICT from the
+    # newest run of the probe workflow. An empty state means nothing was read
+    # at all: no repo, no gh, or a gh that could not answer. One request, so
+    # a status that already asks gh for a PR pays one more and --no-gh pays
+    # none.
+    local slug=${1-} line at verdict at_epoch now
+    PROBE_RUN_LOADED=1
+    PROBE_RUN_STATE=''
+    PROBE_RUN_AT=''
+    PROBE_RUN_AGE=''
+    PROBE_RUN_VERDICT=''
+    if [ -z "$slug" ]; then
+        slug=$(repo_slug || true)
+    fi
+    [ -n "$slug" ] || return 0
+    command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
+    if ! line=$("${GH_BIN:-gh}" run list -R "$slug" \
+        --workflow "$PROBE_WORKFLOW" --limit 1 --json createdAt,conclusion \
+        --jq '(.[0] // empty) | "\(.createdAt)\t\(.conclusion // "-")"' \
+        2>/dev/null); then
+        # gh could not answer (missing auth, no network, a rate limit): the
+        # line is silence, not `never`, because only an answer says the
+        # workflow has no run.
+        return 0
+    fi
+    if [ -z "$line" ]; then
+        # gh answered, and the workflow has no run at all.
+        PROBE_RUN_STATE=never
+        return 0
+    fi
+    IFS=$'\t' read -r at verdict <<<"$line"
+    PROBE_RUN_AT=$at
+    PROBE_RUN_VERDICT=$verdict
+    at_epoch=$(hour_epoch "$at" 2>/dev/null || true)
+    if ! is_num "$at_epoch"; then
+        PROBE_RUN_STATE=unknown
+        return 0
+    fi
+    now=$(date +%s 2>/dev/null || true)
+    is_num "$now" || now=$at_epoch
+    PROBE_RUN_AGE=$((now - at_epoch))
+    [ "$PROBE_RUN_AGE" -ge 0 ] || PROBE_RUN_AGE=0
+    if [ "$PROBE_RUN_AGE" -ge "$PROBE_PERIOD_SECONDS" ]; then
+        PROBE_RUN_STATE=stale
+    else
+        PROBE_RUN_STATE=fresh
+    fi
+}
+
+probe_run_lazy() {
+    # probe_run_lazy -> probe_run_read once per process, so a table and its
+    # summary share one request and one answer.
+    [ "$PROBE_RUN_LOADED" = 1 ] || probe_run_read
+}
+
+probe_run_note() {
+    # probe_run_note -> `probe=fresh age=3h`, `probe=stale age=27h` or
+    # `probe=never age=-`, and nothing at all when no answer was read. A
+    # stable-looking `fresh` is the line that says the detector is alive.
+    case "$PROBE_RUN_STATE" in
+        fresh|stale)
+            printf 'probe=%s age=%s\n' "$PROBE_RUN_STATE" \
+                "$(probe_age_text "$PROBE_RUN_AGE")"
+            ;;
+        never) printf 'probe=never age=-\n' ;;
+    esac
+}
+
+probe_run_json_into() {
+    # probe_run_json_into VAR -> VAR gets the same answer as one object:
+    # `state`, `age_seconds` (null when never run or the date was unreadable),
+    # `at` and `conclusion`; and null when no answer was read, so a consumer
+    # can tell "gh was not asked" from "the workflow has never run".
+    local __dest=${1:?}
+    if [ -z "$PROBE_RUN_STATE" ]; then
+        printf -v "$__dest" '%s' null
+        return 0
+    fi
+    printf -v "$__dest" '{"state": %s, "age_seconds": %s, "at": %s, "conclusion": %s}' \
+        "$(json_str "$PROBE_RUN_STATE")" \
+        "$(json_nullable_num "$PROBE_RUN_AGE")" \
+        "$(json_nullable_str "$PROBE_RUN_AT")" \
+        "$(json_nullable_str "$PROBE_RUN_VERDICT")"
+}
+
+probe_run_json() {
+    # probe_run_json -> probe_run_json_into's answer, for a caller that has no
+    # variable to spare (the status object).
+    local out
+    probe_run_json_into out
+    printf '%s' "$out"
+}
+
 # Filing one issue per divergence (#485, phase 3 of #481) is the rest of this
 # part; it is not a banner because the map names one area per part, and this is
 # still the probe.

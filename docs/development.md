@@ -375,7 +375,7 @@ neither names is `pair`.
 | `87-sessions-output.sh` | `state-evidence lifecycle-sessions hours launch-gap` |
 | `88-hours.sh` | `hours model-choice` |
 | `89-models.sh` | `model-choice hours probe` |
-| `89b-probe.sh` | `probe` |
+| `89b-probe.sh` | `probe cli-json state-evidence` |
 | `90-export.sh` | `export` |
 | `91-watch.sh` | `released monitor state-evidence lifecycle-sessions recovery wait` |
 | `92-gui.sh` | `wait-actions snapshot-gui` |

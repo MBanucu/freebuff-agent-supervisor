@@ -270,7 +270,9 @@ suite_area_src() {
         87-sessions-output.sh) printf 'state-evidence lifecycle-sessions hours launch-gap\n' ;;
         88-hours.sh) printf 'hours model-choice\n' ;;
         89-models.sh) printf 'model-choice hours probe\n' ;;
-        89b-probe.sh) printf 'probe\n' ;;
+        # The probe's schedule health is printed by status and sessions, so
+        # the part's behaviour lands in their areas too (#544).
+        89b-probe.sh) printf 'probe cli-json state-evidence\n' ;;
         90-export.sh) printf 'export\n' ;;
         91-watch.sh) printf 'released monitor state-evidence lifecycle-sessions recovery wait\n' ;;
         92-gui.sh) printf 'wait-actions snapshot-gui\n' ;;

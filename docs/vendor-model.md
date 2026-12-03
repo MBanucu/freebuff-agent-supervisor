@@ -132,4 +132,7 @@ The policy this model is a copy of is in
 [`vendor-policy.md`](vendor-policy.md); the tool's mitigation is a bug guard,
 not a policy argument. Phase 0 of the #481 epic built this table; later phases
 probe the live account on a schedule and file an issue when the vendor's answer
-and the table disagree.
+and the table disagree. The schedule is daily, with a fallback after a green
+`deviceless` build on `main` and at most one probe a day; `status` and
+`sessions` print `probe=fresh|stale|never` with the newest run's age, so a
+schedule that stopped firing is visible rather than silent (#544).

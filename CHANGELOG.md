@@ -1059,6 +1059,18 @@ Add a fragment, never a line here.
   every part, and `.agent-result`, `status`, `recordings` and `replay` report
   and read the whole turn with its `parts=<n>` count (#538).
 
+- The daily vendor probe has a second path: `vendor-probe` also runs after a
+  `deviceless` build on `main`, and skips itself when the newest probe run is
+  younger than a day, so #481's "within a day" detector no longer depends on a
+  schedule that had never fired (#544).
+- `status` and `sessions` print the probe schedule's own health —
+  `probe=fresh age=3h`, `probe=stale age=27h` or `probe=never age=-` — read
+  from the newest `vendor-probe` run, so a quiet detector is visible where the
+  hours and the vendor state already are; a machine without `gh` or a
+  `--no-gh` read prints nothing, and `status --json`, `sessions --json` and
+  the stream's `done` object carry the same answer with a null age when there
+  is no run (#544).
+
 - `go/` resolves command names with `os.Stat` instead of `exec.LookPath`, which
   calls `faccessat2` — a syscall Android's seccomp policy blocks, so the
   `linux/arm64` binary died with `SIGSYS` before it answered anything on

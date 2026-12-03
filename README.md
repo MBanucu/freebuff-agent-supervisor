@@ -564,9 +564,19 @@ model=DeepSeek V4.1 Flash Fast hours=free   # recorded at start; absent
                             # without --model
 record=session.cast.gz duration=52 bytes=8123   # the session cast; absent
                             # when the run recorded nothing
+probe=fresh age=3h          # the newest vendor-probe run: stale once it is
+                            # older than the daily cron, never when it has
+                            # not run at all (#544)
 session_state=done          # live: done, blocked, failed, idle, working, refused,
                             #       unknown or missing
 ```
+
+`probe=` is the detector's own health, read from the newest `vendor-probe`
+run: `fresh` inside the cron's day, `stale` past it, `never` when the workflow
+has no run at all. It is printed only when the repository has an origin and
+`gh` answers, so a machine with neither — or a `--no-gh` read — prints no line
+instead of guessing, and `status --json`, `sessions --json` and the stream's
+`done` object carry the same answer with a `null` age when there is no run.
 
 `session_state` is one of:
 
