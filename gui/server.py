@@ -809,15 +809,43 @@ def hours_reading(root, now):
     return value, max(0, int(now) - stamp), source
 
 
-def index_row(name, source, fields, ledger):
-    """One phase-1 row: the ten keys `sessions --json-lines` prints.
+def strike_reading(root):
+    """The account's strike, read from `.supervisor-strike`, or (0, None).
+
+    Mirrors `strike_read` in src/50-refusal.sh: a missing or expired record
+    reads as no strike, so the page never invents one.
+    """
+    path = os.path.join(root, ".supervisor-strike")
+    count = 0
+    reset = None
+    try:
+        values = {}
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if "=" in line:
+                    key, _, val = line.strip().partition("=")
+                    values[key] = val
+        raw = values.get("count", "")
+        if raw.isdigit() and int(raw) > 0:
+            count = int(raw)
+            reset_raw = values.get("reset", "-")
+            if reset_raw and reset_raw != "-":
+                reset = reset_raw
+    except OSError:
+        pass
+    return count, reset
+
+
+def index_row(name, source, fields, ledger, strike):
+    """One phase-1 row: the keys `sessions --json-lines` prints.
 
     In their order: name, source, worktree, result, checks, checks_job, slot,
-    task, generation, hours. A field the index cannot read is `null`, as it
-    is in the CLI's row, and never a guess: the page shows an empty cell.
+    task, generation, hours, strikes, reset_at. A field the index cannot
+    read is `null`, as it is in the CLI's row, and never a guess.
     """
     value, age, origin = ledger
     generation = fields["generation"]
+    strikes, reset = strike
     return {
         "name": name,
         "source": source,
@@ -829,6 +857,8 @@ def index_row(name, source, fields, ledger):
         "task": fields["task"] or None,
         "generation": int(generation) if is_num(generation) else None,
         "hours": {"value": value, "age_seconds": age, "source": origin},
+        "strikes": strikes if strikes > 0 else None,
+        "reset_at": reset,
     }
 
 
@@ -869,6 +899,7 @@ class Index:
         if now is None:
             now = time.time()
         ledger = hours_reading(self.root, now)
+        strike = strike_reading(self.root)
         with self.lock:
             rows = {}
             extras = {}
@@ -886,7 +917,7 @@ class Index:
                     fields = row_fields(worktree, key)
                     opened += sum(1 for part in key if part is not None)
                 cache[name] = (key, fields)
-                rows[name] = index_row(name, source, fields, ledger)
+                rows[name] = index_row(name, source, fields, ledger, strike)
                 extras[name] = {"commit": fields["commit"],
                                 "tests": fields["tests"]}
             self.cached = cache

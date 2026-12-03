@@ -551,7 +551,7 @@ out=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$TMP/stream-empty" sessions -
 # no phase read it (#402), rather than the key being absent, and the slot count
 # is the read's own zero rather than a missing key (#493).
 check test "$out" = \
-    '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null, "slots": 0}'
+    '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null, "slots": 0, "probe": null, "strikes": null, "reset_at": null}'
 
 # FREEBUFF_DEBUG=1 is the read's instrument (#509): one line per phase boundary
 # that ran, then the total, on stderr -- and nothing on stdout, in --json or in
