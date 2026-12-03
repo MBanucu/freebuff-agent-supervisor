@@ -405,9 +405,8 @@ check contains "$out" 'build=ok'
 check contains "$out" 'base=main'
 # A replay stays local, so the command the operator used to type by hand is
 # the tool's own hint rather than gh's "head branch is not up to date" (#525).
-check contains "$(cat "$finish_err")" 'hint=push the replayed branch with:'
-check contains "$(cat "$finish_err")" \
-    'push --force-with-lease origin feat/178-finish'
+check contains "$out" 'hint=push the replayed branch with:'
+check contains "$out" 'push --force-with-lease origin feat/178-finish'
 # The replay landed on main, the artifact is what src/ builds, and nothing is
 # left dirty: no stash to pop before a push.
 check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
@@ -604,7 +603,8 @@ rebase_run t178-finish --push
 check test "$rc" -eq 0
 check contains "$out" 'rebase=ok'
 check contains "$out" 'build=ok push=ok'
-check test -z "$(grep -F 'hint=push the replayed branch' "$finish_err" || true)"
+check test -z "$(printf '%s\n' "$out" |
+    grep -F 'hint=push the replayed branch' || true)"
 check test "$(git --git-dir="$finish_remote" rev-parse \
     refs/heads/feat/178-finish 2>/dev/null || true)" = \
     "$(git -C "$finish_wt" rev-parse HEAD)"
