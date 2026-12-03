@@ -484,6 +484,36 @@ Add a fragment, never a line here.
   through Concord stays disabled, and what the `curl | sh` installer writes so
   it can be removed.
 
+- `supd`, the Go daemon that owns every session (#552): one process per
+  machine, kept one by `$ROOT/.supd.lock` with `$ROOT/.supd.pid` naming the
+  pid, the boot id, the start and the socket. Two daemons started at once
+  give one server, and the second exits 0 naming the first; a lock whose pid
+  is gone or whose boot id differs is taken over, with a line in
+  `.supd.log`. `start`, `resume` and `stop` reach it over a temporary
+  socket, and the store it writes atomically holds each session's worktree,
+  tmux session, the brief hash `start --brief` was given, the model and last
+  transition.
+
+- `supd start` counts the live sessions before it spends a worktree
+  (#552): at `--max-sessions N` it records `concurrent-session limit`
+  against the session that hit it, prints that sentence and creates
+  nothing, so no tmux pane is parked behind a slot nobody can see. That
+  sentence is the daemon's own, not one the vendor gave: the vendor never
+  saw the start. Only a sentence a worktree's `.refusal` already carries,
+  which a later `start` or `resume` reads back, is the vendor's. The last
+  refusal appears in `supd status --json`, which answers in one object
+  — the daemon's pid and uptime, one row per session with `state`, `age`
+  and `reason`, slots used and free, the refusal and the wave's next
+  allowed launch — and `supd sessions` stays one read of the store plus one
+  `tmux list-sessions`, so 262 worktrees is milliseconds rather than
+  seconds. After a `kill -9` the next start rebuilds the same list from the
+  worktrees and tmux and logs `recovered=N`.
+
+- the lock, the store and the scripted start/refuse/stop round trip are
+  tested by `go test ./...` in the `go` job (#552): over a temporary
+  socket, with the test binary as a fake tmux, so no test depends on the
+  vendor being reachable.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
@@ -698,6 +728,24 @@ Add a fragment, never a line here.
   fragment whose first line is not one of the six sections is refused by name
   instead of dropped, and the release commit folds the rendered entries into
   its version section and removes the fragments it folded in.
+
+- `land` replays a branch only when the PR is BEHIND or conflicting (#542).
+  It used to rebase and force-push every head it landed, and a force-push on a
+  head that just passed starts a fresh CI round of 4–6 minutes, so a wave of
+  parallel PRs paid a replay each for nothing. A head GitHub already finds up
+  to date is merged as it stands; the verdict carries `replays=N` for the
+  replays it made and `waited=Ns` for the checks it waited out.
+
+### Added
+
+- `land --dry-run` prints the plan and changes nothing (#542): `replay=` and
+  `merge=` are the two decisions, with the check buckets the run would poll,
+  and no session is stopped, no draft readied, and nothing replayed, pushed,
+  merged or closed.
+- `land --pr N` names the PR instead of finding it from the branch (#542). It
+  is refused as `reason=pr-branch` unless the PR's head is the worktree's
+  branch, because the replay pushes that branch, so a wrong number still
+  cannot merge someone else's work.
 
 ### Fixed
 
@@ -1022,6 +1070,26 @@ Add a fragment, never a line here.
   `--no-gh` read prints nothing, and `status --json`, `sessions --json` and
   the stream's `done` object carry the same answer with a null age when there
   is no run (#544).
+
+- `go/` resolves command names with `os.Stat` instead of `exec.LookPath`, which
+  calls `faccessat2` — a syscall Android's seccomp policy blocks, so the
+  `linux/arm64` binary died with `SIGSYS` before it answered anything on
+  Termux. `bashArtifact`, `gitTopLevel`, `output`, `execOK` and `tmuxBin` now
+  resolve through `lookPath` and hand `exec.Command` absolute paths, so no
+  delegated call consults `PATH` itself. `go/*.go` contains no `exec.LookPath`,
+  and the `go-port` job fails if one is added back.
+
+- A slot refusal no longer poisons the brief ledger: the concurrency overlay is classified as retryable, so the same brief can be dispatched again once a slot frees, and the session is stopped to release it (issue #556).
+
+- `start --auto-stop` launches its watcher through the interpreter that is
+  running the file (`"${BASH:-bash}" spawn-freebuff-agent …`) instead of through
+  the artifact's `#!/usr/bin/env bash` line. On Termux, where `/usr/bin/env` does
+  not exist, the old spawn died with `setsid: failed to execute …` and the
+  finished session was never stopped: it stayed live and held its vendor slot
+  until someone noticed.
+- `start` says `autostop=failed pid:N reason=did-not-start` on its output when
+  the watcher does not survive its own launch, instead of leaving one `setsid:`
+  line in `.supervisor.log` that no read prints.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
