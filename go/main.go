@@ -105,7 +105,7 @@ func bashArtifact() string {
 			}
 		}
 	}
-	if path, err := exec.LookPath(prog); err == nil {
+	if path, err := lookPath(prog); err == nil {
 		return path
 	}
 	return ""
@@ -122,7 +122,11 @@ func fail(code int, msg string) int {
 }
 
 func gitTopLevel() string {
-	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	git, err := lookPath("git")
+	if err != nil {
+		return ""
+	}
+	out, err := exec.Command(git, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return ""
 	}
@@ -172,7 +176,11 @@ func isDir(path string) bool {
 // paths read what the bash helpers read through the same programs (git, tmux,
 // date), so the suite's fakes on PATH keep working.
 func output(name string, args ...string) string {
-	out, err := exec.Command(name, args...).Output()
+	resolved, err := lookPath(name)
+	if err != nil {
+		return ""
+	}
+	out, err := exec.Command(resolved, args...).Output()
 	if err != nil {
 		return ""
 	}
@@ -182,9 +190,9 @@ func output(name string, args ...string) string {
 // execOK answers whether COMMAND exits 0, the shape `tmux has-session` and
 // friends are read in.
 func execOK(name string, args ...string) bool {
-	return exec.Command(name, args...).Run() == nil
-}
-
-func lookPath(name string) (string, error) {
-	return exec.LookPath(name)
+	resolved, err := lookPath(name)
+	if err != nil {
+		return false
+	}
+	return exec.Command(resolved, args...).Run() == nil
 }
