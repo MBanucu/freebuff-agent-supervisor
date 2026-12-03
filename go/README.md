@@ -142,3 +142,13 @@ is its page.
   runs started around a second boundary report ages one apart. It is a
   measurement artefact, not a field difference; `parity-smoke.sh` drops the
   value before comparing and prints both.
+
+## Termux constraint
+
+A shipped Go slice may not use `exec.LookPath`, `Eaccess`, or any `AT_EACCESS`
+call. On Android's seccomp policy `faccessat2` (syscall 439) is blocked, so a
+`linux/arm64` binary that resolves a command through `exec.LookPath` dies with
+`SIGSYS` before it answers anything (verified on this host, 2026-12-03).
+Resolve names with `os.Stat` instead, check the execute bit on the mode, and hand
+`exec.Command` an absolute path so it never consults `PATH` itself.
+`go/lookpath.go` is the only resolver in `go/`.

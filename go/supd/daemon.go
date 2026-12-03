@@ -320,8 +320,21 @@ func tmuxBin() string {
 	if v := os.Getenv("FREEBUFF_TMUX"); v != "" {
 		return v
 	}
-	if path, err := exec.LookPath("tmux"); err == nil {
-		return path
+	// Resolve without exec.LookPath, which calls faccessat2 and is blocked
+	// by Android's seccomp policy (issue #550).
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			dir = "."
+		}
+		candidate := filepath.Join(dir, "tmux")
+		st, err := os.Stat(candidate)
+		if err != nil {
+			continue
+		}
+		if st.IsDir() || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
+			continue
+		}
+		return candidate
 	}
 	return ""
 }

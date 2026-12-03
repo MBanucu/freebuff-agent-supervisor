@@ -82,6 +82,16 @@ was built, but it was not run on the phone: the ssh host refused the connection
 and no adb device was attached. The result is `[unverified]`, not a pass. That
 is why the first slice carries the phone run as its acceptance gate.
 
+**Termux constraint (issue #550).** A shipped Go slice may not use
+`exec.LookPath`, `Eaccess`, or any `AT_EACCESS` call. On Android's seccomp
+policy `faccessat2` (syscall 439) is blocked, so a `linux/arm64` binary that
+resolves a command through `exec.LookPath` dies with `SIGSYS` before it answers
+anything — verified on this repository's own host on 2026-12-03 (`uname -a` =
+`Linux localhost 6.1.99-android14-… aarch64 Android`, `go version` =
+`go1.27.4 android/arm64`). Resolve names with `os.Stat` instead, check the
+execute bit on the mode, and hand `exec.Command` an absolute path so it never
+consults `PATH` itself. `go/lookpath.go` is the only resolver in `go/`.
+
 ## What changes for a user
 
 At the last slice:

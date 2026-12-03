@@ -51,6 +51,14 @@ jobs:
       # socket (#552). No test starts Freebuff or needs a tmux server: the
       # fake tmux is the test binary, so the case runs where the vendor is
       # unreachable and where the gate is the tests themselves.
+      - name: "Guard: no exec.LookPath in go/*.go"
+        run: |
+          if grep -n 'exec\.LookPath' go/*.go; then
+            printf 'go/*.go must not use exec.LookPath (Termux SIGSYS, issue #550)\n' >&2
+            exit 1
+          fi
+          printf 'lookpath-guard=ok\n'
+
       - name: Test the Go tree
         working-directory: go
         run: |

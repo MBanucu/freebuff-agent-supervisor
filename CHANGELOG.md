@@ -1059,6 +1059,14 @@ Add a fragment, never a line here.
   every part, and `.agent-result`, `status`, `recordings` and `replay` report
   and read the whole turn with its `parts=<n>` count (#538).
 
+- `go/` resolves command names with `os.Stat` instead of `exec.LookPath`, which
+  calls `faccessat2` — a syscall Android's seccomp policy blocks, so the
+  `linux/arm64` binary died with `SIGSYS` before it answered anything on
+  Termux. `bashArtifact`, `gitTopLevel`, `output`, `execOK` and `tmuxBin` now
+  resolve through `lookPath` and hand `exec.Command` absolute paths, so no
+  delegated call consults `PATH` itself. `go/*.go` contains no `exec.LookPath`,
+  and the `go-port` job fails if one is added back.
+
 - `start --auto-stop` launches its watcher through the interpreter that is
   running the file (`"${BASH:-bash}" spawn-freebuff-agent …`) instead of through
   the artifact's `#!/usr/bin/env bash` line. On Termux, where `/usr/bin/env` does
