@@ -484,6 +484,32 @@ Add a fragment, never a line here.
   through Concord stays disabled, and what the `curl | sh` installer writes so
   it can be removed.
 
+- `supd`, the Go daemon that owns every session (#552): one process per
+  machine, kept one by `$ROOT/.supd.lock` with `$ROOT/.supd.pid` naming the
+  pid, the boot id, the start and the socket. Two daemons started at once
+  give one server, and the second exits 0 naming the first; a lock whose pid
+  is gone or whose boot id differs is taken over, with a line in
+  `.supd.log`. `start`, `resume` and `stop` reach it over a temporary
+  socket, and the store it writes atomically holds each session's worktree,
+  tmux session, brief hash, model and last transition.
+
+- `supd start` counts the live sessions before it spends a worktree
+  (#552): at `--max-sessions N` it records `concurrent-session limit`
+  against the session that hit it, prints that sentence and creates
+  nothing, so no tmux pane is parked behind a slot nobody can see. The
+  last refusal appears in `supd status --json`, which answers in one object
+  — the daemon's pid and uptime, one row per session with `state`, `age`
+  and `reason`, slots used and free, the refusal and the wave's next
+  allowed launch — and `supd sessions` stays one read of the store plus one
+  `tmux list-sessions`, so 262 worktrees is milliseconds rather than
+  seconds. After a `kill -9` the next start rebuilds the same list from the
+  worktrees and tmux and logs `recovered=N sessions=M`.
+
+- the lock, the store and the scripted start/refuse/stop round trip are
+  tested by `go test ./...` in the `go` job (#552): over a temporary
+  socket, with the test binary as a fake tmux, so no test depends on the
+  vendor being reachable.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

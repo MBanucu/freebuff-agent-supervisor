@@ -1,0 +1,439 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestMain is both the test runner and the binary the round trip starts. The
+// test binary is re-executed with SUPD_EXEC=1 and the argv after `--`, so the
+// CLI, the daemon and the socket between them are exercised without a `go
+// build`; with SUPD_FAKE_TMUX=1 it answers as the fake tmux, so the daemon
+// reads a recorder instead of a server. Nothing here needs Freebuff, tmux or
+// the network: the vendor is never reachable from a test.
+func TestMain(m *testing.M) {
+	if args, ok := helperArgs(os.Args); ok {
+		os.Exit(runCLI(args))
+	}
+	if os.Getenv("SUPD_FAKE_TMUX") == "1" {
+		os.Exit(fakeTmux(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func helperArgs(argv []string) ([]string, bool) {
+	if os.Getenv("SUPD_EXEC") != "1" {
+		return nil, false
+	}
+	for i, arg := range argv {
+		if arg == "--" {
+			return argv[i+1:], true
+		}
+	}
+	return nil, false
+}
+
+// fakeTmux is the tmux the daemon finds: `new-session` records a name,
+// `has-session` and `list-sessions` read the record back and `kill-session`
+// drops one, so a test can tell a pane that was left behind from one that
+// was not.
+func fakeTmux(args []string) int {
+	dir := os.Getenv("FAKE_TMUX_DIR")
+	if dir == "" || len(args) == 0 {
+		return 1
+	}
+	sessions := filepath.Join(dir, "sessions")
+	flagValue := func(name string) string {
+		for i := 1; i < len(args); i++ {
+			if args[i] == name && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	switch args[0] {
+	case "new-session":
+		name := flagValue("-s")
+		if name == "" {
+			return 1
+		}
+		file, err := os.OpenFile(sessions, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return 1
+		}
+		defer file.Close()
+		fmt.Fprintf(file, "%s\n", name)
+		return 0
+	case "has-session":
+		name := flagValue("-t")
+		for _, have := range tmuxSessions(sessions) {
+			if name != "" && have == name {
+				return 0
+			}
+		}
+		return 1
+	case "list-sessions":
+		for _, name := range tmuxSessions(sessions) {
+			fmt.Println(name)
+		}
+		return 0
+	case "kill-session":
+		name := flagValue("-t")
+		var kept []string
+		for _, have := range tmuxSessions(sessions) {
+			if have != name {
+				kept = append(kept, have)
+			}
+		}
+		body := ""
+		if len(kept) > 0 {
+			body = strings.Join(kept, "\n") + "\n"
+		}
+		os.WriteFile(sessions, []byte(body), 0o600)
+		return 0
+	}
+	return 0
+}
+
+func tmuxSessions(path string) []string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line != "" {
+			names = append(names, line)
+		}
+	}
+	return names
+}
+
+type sandbox struct {
+	t       *testing.T
+	root    string
+	sock    string
+	tmux    string
+	tmuxDir string
+}
+
+func newSandbox(t *testing.T) *sandbox {
+	t.Helper()
+	root := t.TempDir()
+	// A Unix socket path is bounded at about 108 bytes, so the socket lives in
+	// a short directory of its own instead of under a long test name.
+	sockDir, err := os.MkdirTemp("", "supd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	tmuxDir, err := os.MkdirTemp("", "supd-tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmuxDir) })
+
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.email", "test@example.invalid")
+	git("config", "user.name", "Test")
+	git("config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "README.md")
+	git("commit", "-qm", "init")
+	git("branch", "-M", "main")
+
+	// The fake tmux is this test binary: FREEBUFF_TMUX is the same override
+	// the artifact honours, so the daemon resolves it without a server.
+	t.Setenv("FREEBUFF_TMUX", os.Args[0])
+	t.Setenv("FAKE_TMUX_DIR", tmuxDir)
+	t.Setenv("SUPD_FAKE_TMUX", "1")
+	return &sandbox{t: t, root: root, sock: filepath.Join(sockDir, "s"),
+		tmux: os.Args[0], tmuxDir: tmuxDir}
+}
+
+func (sb *sandbox) run(args ...string) (string, string, int) {
+	sb.t.Helper()
+	return sb.runWithin(30*time.Second, args...)
+}
+
+func (sb *sandbox) runWithin(timeout time.Duration, args ...string) (string, string, int) {
+	sb.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	argv := append([]string{"-test.run=TestNoTestRuns", "--",
+		"--root", sb.root, "--socket", sb.sock}, args...)
+	cmd := exec.CommandContext(ctx, os.Args[0], argv...)
+	cmd.Dir = sb.root
+	cmd.Env = append(os.Environ(), "SUPD_EXEC=1")
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			sb.t.Fatalf("run %v: %v (stdout=%s stderr=%s)", args, err, out.String(), errOut.String())
+		}
+		code = exitErr.ExitCode()
+	}
+	return out.String(), errOut.String(), code
+}
+
+func (sb *sandbox) startDaemon(max int) *exec.Cmd {
+	sb.t.Helper()
+	argv := []string{"-test.run=TestNoTestRuns", "--", "--root", sb.root, "--socket", sb.sock}
+	if max > 0 {
+		argv = append(argv, "--max-sessions", strconv.Itoa(max))
+	}
+	cmd := exec.Command(os.Args[0], argv...)
+	cmd.Dir = sb.root
+	cmd.Env = append(os.Environ(), "SUPD_EXEC=1")
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Start(); err != nil {
+		sb.t.Fatalf("start the daemon: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, _, code := sb.run("status", "--json"); code == 0 {
+			sb.t.Cleanup(func() { sb.stopDaemon(cmd) })
+			return cmd
+		}
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			cmd.Wait()
+			sb.t.Fatalf("the daemon did not answer: stdout=%s stderr=%s", out.String(), errOut.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (sb *sandbox) stopDaemon(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	cmd.Wait()
+}
+
+func (sb *sandbox) killDaemon(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+}
+
+func (sb *sandbox) haveSession(name string) bool {
+	for _, have := range tmuxSessions(filepath.Join(sb.tmuxDir, "sessions")) {
+		if have == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (sb *sandbox) status() statusDoc {
+	sb.t.Helper()
+	out, errOut, code := sb.run("status", "--json")
+	if code != 0 {
+		sb.t.Fatalf("status --json: code=%d stderr=%s", code, errOut)
+	}
+	var doc statusDoc
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		sb.t.Fatalf("status --json: %v\n%s", err, out)
+	}
+	return doc
+}
+
+func (sb *sandbox) logText() string {
+	raw, err := os.ReadFile(filepath.Join(sb.root, logName))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func TestTwoDaemonsGiveOneDaemon(t *testing.T) {
+	sb := newSandbox(t)
+	first := sb.startDaemon(0)
+	out, errOut, code := sb.runWithin(10 * time.Second)
+	if code != 0 {
+		t.Fatalf("the second daemon: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "already running") {
+		t.Fatalf("the second daemon did not name the first: %q", out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("pid=%d", first.Process.Pid)) {
+		t.Fatalf("the second daemon did not name pid %d: %q", first.Process.Pid, out)
+	}
+	if !strings.Contains(out, sb.sock) {
+		t.Fatalf("the second daemon did not name the socket %s: %q", sb.sock, out)
+	}
+	if doc := sb.status(); doc.PID != first.Process.Pid {
+		t.Fatalf("status answered pid=%d, want %d", doc.PID, first.Process.Pid)
+	}
+}
+
+func TestStartRefuseStopRoundTrip(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(1)
+
+	out, errOut, code := sb.run("start", "exp-1")
+	if code != 0 {
+		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "session=exp-1") || !strings.Contains(out, "tmux=fb-exp-1") {
+		t.Fatalf("start exp-1 answered %q", out)
+	}
+	if !sb.haveSession("fb-exp-1") {
+		t.Fatal("start exp-1 left no tmux session")
+	}
+	if !isDir(filepath.Join(sb.root, worktrees, "exp-1")) {
+		t.Fatal("start exp-1 left no worktree")
+	}
+
+	// The account is at its limit: the refusal is recorded against the session
+	// that hit it, it appears in status --json, and nothing was created.
+	_, errOut, code = sb.run("start", "exp-2")
+	if code != 1 {
+		t.Fatalf("start exp-2: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "concurrent-session limit") {
+		t.Fatalf("the refusal did not name the vendor's sentence: %s", errOut)
+	}
+	if sb.haveSession("fb-exp-2") {
+		t.Fatal("a refused start left a tmux pane behind")
+	}
+	if isDir(filepath.Join(sb.root, worktrees, "exp-2")) {
+		t.Fatal("a refused start left a worktree behind")
+	}
+	doc := sb.status()
+	if doc.Refusal == nil {
+		t.Fatal("status --json names no refusal")
+	}
+	if doc.Refusal.Session != "exp-2" || !strings.Contains(doc.Refusal.Sentence, "concurrent-session limit") {
+		t.Fatalf("the refusal reads %+v", *doc.Refusal)
+	}
+	if doc.Slots.Used != 1 || doc.Slots.Max != 1 || doc.Slots.Free == nil || *doc.Slots.Free != 0 {
+		t.Fatalf("slots read %+v", doc.Slots)
+	}
+	if doc.Count != 1 || len(doc.Sessions) != 1 ||
+		doc.Sessions[0].Name != "exp-1" || !doc.Sessions[0].Live {
+		t.Fatalf("sessions read %+v", doc.Sessions)
+	}
+
+	// stop frees the slot and takes the derived refusal back; the next start
+	// passes and the session it was refused for is created.
+	out, errOut, code = sb.run("stop", "exp-1")
+	if code != 0 {
+		t.Fatalf("stop exp-1: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "stop=exp-1 live=yes") {
+		t.Fatalf("stop exp-1 answered %q", out)
+	}
+	if sb.haveSession("fb-exp-1") {
+		t.Fatal("stop exp-1 left the tmux session live")
+	}
+	if doc := sb.status(); doc.Refusal != nil || doc.Slots.Used != 0 {
+		t.Fatalf("after the stop: refusal=%v slots=%+v", doc.Refusal, doc.Slots)
+	}
+	if _, errOut, code := sb.run("start", "exp-2"); code != 0 {
+		t.Fatalf("start exp-2 after the stop: code=%d stderr=%s", code, errOut)
+	}
+	if !sb.haveSession("fb-exp-2") {
+		t.Fatal("start exp-2 after the stop left no tmux session")
+	}
+}
+
+// TestRecoveryAfterKill is the acceptance's -9: the pid file and the socket
+// stay behind, and the next daemon takes the lock over, reads the list back
+// from the worktrees and tmux, and says what it recovered.
+func TestRecoveryAfterKill(t *testing.T) {
+	sb := newSandbox(t)
+	first := sb.startDaemon(0)
+	if _, errOut, code := sb.run("start", "exp-1"); code != 0 {
+		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
+	}
+	sb.killDaemon(first)
+
+	sb.startDaemon(0)
+	logs := sb.logText()
+	if !strings.Contains(logs, "reason=stale") {
+		t.Fatalf("the log does not say the stale lock was taken over:\n%s", logs)
+	}
+	if !strings.Contains(logs, "recovered=1") {
+		t.Fatalf("the log does not say what it recovered:\n%s", logs)
+	}
+	doc := sb.status()
+	if doc.Count != 1 || len(doc.Sessions) != 1 {
+		t.Fatalf("status reads %d sessions, want 1", doc.Count)
+	}
+	if doc.Sessions[0].Name != "exp-1" || !doc.Sessions[0].Live {
+		t.Fatalf("the recovered session reads %+v", doc.Sessions[0])
+	}
+}
+
+// TestSessionsReadOver262Worktrees is the acceptance's read bound. The rows
+// are the daemon's own list, so the checkout is 262 worktree directories
+// rather than 262 `git worktree add`s; the timing is the warm read, which is
+// what the acceptance names, not the spawn of a process around it.
+func TestSessionsReadOver262Worktrees(t *testing.T) {
+	sb := newSandbox(t)
+	for i := 0; i < 262; i++ {
+		if err := os.MkdirAll(filepath.Join(sb.root, worktrees, fmt.Sprintf("exp-%03d", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb.startDaemon(0)
+
+	out, errOut, code := sb.run("sessions", "--json")
+	if code != 0 {
+		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
+	}
+	var doc sessionsDoc
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("sessions --json: %v\n%s", err, out)
+	}
+	if doc.Count != 262 {
+		t.Fatalf("sessions read %d rows, want 262", doc.Count)
+	}
+
+	dmn := &daemon{
+		opts:    options{root: sb.root, socket: sb.sock},
+		tmux:    sb.tmux,
+		store:   loadStore(filepath.Join(sb.root, storeName)),
+		started: time.Now(),
+	}
+	if len(dmn.store.names()) != 262 {
+		t.Fatalf("the store holds %d sessions, want 262", len(dmn.store.names()))
+	}
+	if _, _, code := dmn.cmdSessions([]string{"--json"}); code != 0 {
+		t.Fatal("the warm read failed")
+	}
+	start := time.Now()
+	if _, _, code := dmn.cmdSessions([]string{"--json"}); code != 0 {
+		t.Fatal("the timed read failed")
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("sessions over 262 worktrees took %s, want under 100ms", elapsed)
+	}
+}
