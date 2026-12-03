@@ -112,11 +112,12 @@
 #   the session cast [src/81-cast.sh]
 #     asciinema_bin, record_ns_now, record_time, asciinema_v2
 #     record_mode_resolve, record_geometry, record_header, record_write_state
-#     record_state, record_log, record_detach, record_annotate_result
-#     record_cast_lines, record_finish, record_marker, record_writer_args
-#     record_writer_pid_set, record_writer_pid_clear, record_writer_stop
-#     record_writer, record_cast_read, record_cast_text, record_disk_bytes
-#     record_mtime
+#     record_cast_parts, record_cast_bytes, record_state, record_log
+#     record_detach, record_annotate_result, record_cast_lines, record_finish
+#     record_marker, record_writer_args, record_writer_pid_set
+#     record_writer_pid_clear, record_writer_stop, record_part_name
+#     record_part_open, record_writer, record_cast_read, record_cast_text
+#     record_disk_bytes, record_mtime
 #   claims [src/82-claims.sh]
 #     concord_identity, claims_bin, claims_paths_parse, claims_claimant
 #     claims_check, claims_task_note, claims_changed_files, claims

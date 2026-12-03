@@ -45,7 +45,9 @@ record_cast_meta() {
     CAST_BYTES=''
     [ -n "$file" ] && [ -f "$file" ] || return 1
     record_cast_read "$file" >/dev/null 2>&1 || return 1
-    CAST_BYTES=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+    # The size of the whole cast, every rotated part included, so the row's
+    # bytes are the disk the turn took and not the first part's share (#538).
+    CAST_BYTES=$(record_cast_bytes "$file")
     is_num "$CAST_BYTES" || CAST_BYTES=''
     header=$(record_cast_read "$file" 2>/dev/null | head -n 1 || true)
     if [ -n "$header" ]; then
@@ -324,11 +326,12 @@ is_offset() {
 recordings_rows() {
     # recordings_rows [NAME] -> one tab-separated row per cast in the index:
     # mtime, name, file, live, start epoch, start ISO, duration, bytes,
-    # events, result, branch, issue, cast name. Both the newest-first index
-    # and the oldest-first prune read this set, so they cannot disagree about
-    # which casts exist (#181, #182).
+    # events, result, branch, issue, cast name, parts. Both the newest-first
+    # index and the oldest-first prune read this set, so they cannot disagree
+    # about which casts exist (#181, #182). Parts is how many files a rotated
+    # cast occupies, 1 for the usual one (#538).
     local filter=${1:-} tmux wt name file live mtime bytes duration events
-    local result branch issue start start_iso start_key
+    local result branch issue start start_iso start_key parts
     tmux=$(tmux_bin 2>/dev/null || true)
     [ -d "$ROOT/.worktrees" ] || return 0
     for wt in "$ROOT"/.worktrees/*; do
@@ -346,6 +349,8 @@ recordings_rows() {
         is_num "$duration" || duration=$CAST_END_SEC
         bytes=$RECORD_BYTES
         is_num "$bytes" || bytes=$CAST_BYTES
+        parts=${RECORD_PARTS:-1}
+        is_num "$parts" || parts=1
         events=$CAST_EVENTS
         start=$CAST_START
         if ! is_num "$start"; then
@@ -367,10 +372,10 @@ recordings_rows() {
         issue=$(worktree_issue "$wt")
         result=$(result_state "$wt")
         [ -n "$result" ] || result=-
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$mtime" "$name" "$file" "$live" "$start_key" "${start_iso:--}" \
             "$duration" "$bytes" "$events" "$result" "$branch" \
-            "${issue:--}" "$(basename -- "$file")"
+            "${issue:--}" "$(basename -- "$file")" "$parts"
     done
 }
 
@@ -386,7 +391,7 @@ recordings() {
     local json=0 stale=0 prune=0 older='' max='' name_filter='' policy=0
     local now cutoff=0 total count=0 pruned=0 freed=0 kept=0 newest_file=''
     local mtime name file live start_key start_iso duration bytes events
-    local result branch issue cast_name excerpt first=1 row rows=''
+    local result branch issue cast_name parts part removed excerpt first=1 row rows=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json=1; shift ;;
@@ -431,7 +436,7 @@ recordings() {
     if [ "$stale" = 1 ] && [ -n "$rows" ]; then
         local kept_rows=''
         while IFS=$'\t' read -r mtime name file live start_key start_iso \
-            duration bytes events result branch issue cast_name; do
+            duration bytes events result branch issue cast_name parts; do
             [ -n "$name" ] || continue
             # An undated cast cannot be proven old, so it is not listed for
             # review or pruning.
@@ -439,7 +444,7 @@ recordings() {
             [ "$start_key" -lt "$cutoff" ] || continue
             kept_rows+="$mtime"$'\t'"$name"$'\t'"$file"$'\t'"$live"$'\t'\
 "$start_key"$'\t'"$start_iso"$'\t'"$duration"$'\t'"$bytes"$'\t'\
-"$events"$'\t'"$result"$'\t'"$branch"$'\t'"$issue"$'\t'"$cast_name"$'\n'
+"$events"$'\t'"$result"$'\t'"$branch"$'\t'"$issue"$'\t'"$cast_name"$'\t'"$parts"$'\n'
         done <<<"$rows"
         rows=$kept_rows
     fi
@@ -461,7 +466,7 @@ recordings() {
         newest_file=$(printf '%s\n' "$ordered" |
             awk -F '\t' 'NF { f = $3 } END { print f }')
         while IFS=$'\t' read -r mtime name file live start_key start_iso \
-            duration bytes events result branch issue cast_name; do
+            duration bytes events result branch issue cast_name parts; do
             [ -n "$file" ] || continue
             if [ "$live" = yes ]; then
                 printf 'prune=skipped reason=live name=%s\n' "$name"
@@ -474,8 +479,18 @@ recordings() {
                 [ "$total" -gt "$max" ] || continue
                 [ "$file" != "$newest_file" ] || continue
             fi
-            rm -f -- "$file" 2>/dev/null || continue
-            printf 'prune=deleted name=%s bytes=%s\n' "$name" "$bytes"
+            # A rotated cast is every part it occupies, so a prune that took
+            # only the first would leave the rest of the turn on the mount
+            # (#538).
+            removed=0
+            while IFS= read -r part; do
+                [ -n "$part" ] || continue
+                rm -f -- "$part" 2>/dev/null || continue
+                removed=$((removed + 1))
+            done < <(record_cast_parts "$file" 2>/dev/null || true)
+            [ "$removed" -gt 0 ] || continue
+            printf 'prune=deleted name=%s bytes=%s parts=%s\n' \
+                "$name" "$bytes" "$removed"
             pruned=$((pruned + 1))
             freed=$((freed + bytes))
             total=$((total - bytes))
@@ -498,7 +513,7 @@ recordings() {
     if [ "$json" = 1 ]; then
         printf '{\n  "recordings": [\n'
         while IFS=$'\t' read -r mtime name file live start_key start_iso \
-            duration bytes events result branch issue cast_name; do
+            duration bytes events result branch issue cast_name parts; do
             [ -n "$name" ] || continue
             excerpt=$(record_cast_text "$file" 12 2>/dev/null | redact_text || true)
             [ "$first" = 1 ] || printf ',\n'
@@ -511,6 +526,7 @@ recordings() {
             printf '    "duration": %s,\n' "$(json_nullable_num "$duration")"
             printf '    "bytes": %s,\n' "$(json_nullable_num "$bytes")"
             printf '    "events": %s,\n' "$events"
+            printf '    "parts": %s,\n' "${parts:-1}"
             printf '    "result": %s,\n' \
                 "$(json_nullable_str "$([ "$result" = - ] || printf '%s' "$result")")"
             printf '    "cast": %s,\n' "$(json_str "$cast_name")"
@@ -526,11 +542,11 @@ recordings() {
         return 0
     fi
     while IFS=$'\t' read -r mtime name file live start_key start_iso \
-        duration bytes events result branch issue cast_name; do
+        duration bytes events result branch issue cast_name parts; do
         [ -n "$name" ] || continue
-        printf 'name=%s branch=%s issue=%s start=%s duration=%s bytes=%s events=%s result=%s\n' \
+        printf 'name=%s branch=%s issue=%s start=%s duration=%s bytes=%s events=%s result=%s parts=%s\n' \
             "$name" "$branch" "$issue" "$start_iso" "$duration" "$bytes" \
-            "$events" "$result"
+            "$events" "$result" "${parts:-1}"
     done <<<"$ordered"
     printf 'casts=%s total_bytes=%s\n' "$count" "$total"
 }

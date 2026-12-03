@@ -164,7 +164,7 @@ flag|start|--record=record|auto|-|record the session as an asciicast v2 file at
   ends, and .agent-result and `status --json` name it.
   FREEBUFF_ASCIINEMA points the lookup at another
   recorder.
-flag|start|--record-max-bytes:num|8388608|-|stop recording at N bytes with a truncation marker
+flag|start|--record-max-bytes:num|8388608|-|rotate the cast at N bytes into another part
   event instead of filling the disk (default:
   8388608)
 flag|start|--prompt:default|-|-|send this message instead of the default brief

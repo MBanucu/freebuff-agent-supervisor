@@ -1004,6 +1004,12 @@ Add a fragment, never a line here.
   `queued=delivered`. `resume` names a lost steer and `resume --resend` types
   that text again and clears the record, and `send --json` carries `queued` and
   `delivered` separately, so `queued=yes delivered=no` is visible to a script.
+
+- a session long enough to reach `--record-max-bytes` no longer loses its
+  cast: the writer rotates into `session.cast.2`, `.3` … instead of stopping,
+  each part carries the same header and a marker naming the next, `stop` gzips
+  every part, and `.agent-result`, `status`, `recordings` and `replay` report
+  and read the whole turn with its `parts=<n>` count (#538).
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

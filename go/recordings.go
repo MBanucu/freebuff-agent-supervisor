@@ -20,6 +20,7 @@ import (
 
 const (
 	recordFile      = "session.cast"
+	recordMaxParts  = 64
 	recordStateFile = ".supervisor-record"
 	ghStateFile     = ".supervisor-gh"
 	resultFile      = ".agent-result"
@@ -35,6 +36,7 @@ type castRow struct {
 	duration string
 	bytes    string
 	events   int64
+	parts    int64
 	result   string
 	branch   string
 	issue    string
@@ -179,6 +181,7 @@ func cmdRecordings(args []string) int {
 		fmt.Fprintf(&b, "    \"duration\": %s,\n", jsonNullableNum(row.duration))
 		fmt.Fprintf(&b, "    \"bytes\": %s,\n", jsonNullableNum(row.bytes))
 		fmt.Fprintf(&b, "    \"events\": %d,\n", row.events)
+		fmt.Fprintf(&b, "    \"parts\": %d,\n", row.parts)
 		result := row.result
 		if result == "-" {
 			result = ""
@@ -223,6 +226,10 @@ func recordingsRows(filter string) []castRow {
 		if !isNum(bytes) {
 			bytes = strconv.FormatInt(meta.bytes, 10)
 		}
+		parts := int64(len(castPartPaths(file)))
+		if parts < 1 {
+			parts = 1
+		}
 		start := meta.start
 		if !isNum(start) {
 			start = sidecarValue(wt, "started_at")
@@ -253,6 +260,7 @@ func recordingsRows(filter string) []castRow {
 			duration: duration,
 			bytes:    bytes,
 			events:   meta.events,
+			parts:    parts,
 			result:   result,
 			branch:   worktreeBranch(wt),
 			issue:    worktreeIssue(wt),
@@ -307,19 +315,52 @@ type castMetaInfo struct {
 	bytes  int64
 }
 
+// castPartPaths is record_cast_parts: session.cast and the .2, .3 ...
+// continuations a turn long enough to reach the cap rotates into (#538),
+// gzipped or not, in order.
+func castPartPaths(file string) []string {
+	var out []string
+	base := filepath.Join(filepath.Dir(file), recordFile)
+	for i := 1; i <= recordMaxParts; i++ {
+		part := base
+		if i > 1 {
+			part = base + "." + strconv.Itoa(i)
+		}
+		if isFile(part + ".gz") {
+			out = append(out, part+".gz")
+		} else if isFile(part) {
+			out = append(out, part)
+		} else {
+			break
+		}
+	}
+	return out
+}
+
+// castPartsBytes is record_cast_bytes: the disk the whole cast occupies.
+func castPartsBytes(parts []string) int64 {
+	var total int64
+	for _, part := range parts {
+		if st, err := os.Stat(part); err == nil {
+			total += st.Size()
+		}
+	}
+	return total
+}
+
 // castMeta is record_cast_meta: the header's epoch, the last event's time, the
-// event count and the file's size.
+// event count and the size of every part.
 func castMeta(file string) (castMetaInfo, bool) {
-	data, err := readCast(file)
+	parts := castPartPaths(file)
+	if len(parts) == 0 {
+		return castMetaInfo{}, false
+	}
+	data, err := readCast(parts[0])
 	if err != nil {
 		return castMetaInfo{}, false
 	}
 	info := castMetaInfo{end: "0.000"}
-	st, err := os.Stat(file)
-	if err != nil {
-		return castMetaInfo{}, false
-	}
-	info.bytes = st.Size()
+	info.bytes = castPartsBytes(parts)
 	lines := strings.Split(data, "\n")
 	if len(lines) > 0 {
 		info.start = scrapeNumber(lines[0], `"timestamp"`)
@@ -328,21 +369,27 @@ func castMeta(file string) (castMetaInfo, bool) {
 		}
 	}
 	var max float64
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "[") {
+	for _, part := range parts {
+		data, err := readCast(part)
+		if err != nil {
 			continue
 		}
-		t := strings.TrimPrefix(line, "[")
-		if i := strings.Index(t, ","); i >= 0 {
-			t = t[:i]
-		}
-		v, err := strconv.ParseFloat(t, 64)
-		if err != nil || t == "" {
-			continue
-		}
-		info.events++
-		if info.events == 1 || v > max {
-			max = v
+		for _, line := range strings.Split(data, "\n") {
+			if !strings.HasPrefix(line, "[") {
+				continue
+			}
+			t := strings.TrimPrefix(line, "[")
+			if i := strings.Index(t, ","); i >= 0 {
+				t = t[:i]
+			}
+			v, err := strconv.ParseFloat(t, 64)
+			if err != nil || t == "" {
+				continue
+			}
+			info.events++
+			if info.events == 1 || v > max {
+				max = v
+			}
 		}
 	}
 	if info.events == 0 {
@@ -440,9 +487,7 @@ func recordSidecar(wt string) (duration, bytes, name string) {
 		bytes = ""
 	}
 	if bytes == "" {
-		if st, err := os.Stat(filepath.Join(wt, file)); err == nil {
-			bytes = strconv.FormatInt(st.Size(), 10)
-		}
+		bytes = strconv.FormatInt(castPartsBytes(castPartPaths(filepath.Join(wt, file))), 10)
 	}
 	return duration, bytes, file
 }
@@ -460,9 +505,7 @@ func recordDiskBytes() int64 {
 		if file == "" {
 			continue
 		}
-		if st, err := os.Stat(file); err == nil {
-			total += st.Size()
-		}
+		total += castPartsBytes(castPartPaths(file))
 	}
 	return total
 }
