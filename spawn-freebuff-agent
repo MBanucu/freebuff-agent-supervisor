@@ -2748,16 +2748,28 @@ HELP
             help_flags 'rebase'
             ;;
         'land') cat <<'HELP'
-  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
-                          [--retries N] [--json]
+  spawn-freebuff-agent land NAME [--pr N] [--wait SECONDS] [--base REF]
+                          [--force] [--retries N] [--dry-run] [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
-      is still live and its run is over, rebase onto the base, push the branch,
-      wait for the PR's checks, ready it when it is a draft, squash-merge it
-      with the `type: sentence (#issue) (#PR)` subject, fast-forward the root
-      checkout and run ./build.sh there, then close the issue with
-      `gh issue close` (a squash subject does not close anything). The PR is
-      found from the worktree's branch, so a wrong number cannot merge someone
-      else's work.
+      is still live and its run is over, wait for the PR's checks, ready it
+      when it is a draft, squash-merge it with the `type: sentence (#issue)
+      (#PR)` subject, fast-forward the root checkout and run ./build.sh there,
+      then close the issue with `gh issue close` (a squash subject does not
+      close anything). The PR is found from the worktree's branch, so a wrong
+      number cannot merge someone else's work; --pr N names one instead, and
+      it is refused as `reason=pr-branch` unless its head is that branch.
+            A head that is BEHIND or conflicting is replayed onto the base and
+      force-pushed first: a moving base is what those two states mean, and a
+      replay is what fixes them. One GitHub already finds up to date is merged
+      as it stands, because a force-push there starts a fresh CI round (4-6
+      minutes) for work that just passed -- the cost a wave of parallel PRs
+      pays. `replays=N` counts the replays and `waited=Ns` the checks, so the
+      verdict says what the run cost.
+            --dry-run reads the PR, its checks and the merge queue and prints
+      the plan with no write: nothing is stopped, readied, replayed, pushed,
+      merged or closed. `land=dry-run ... replay=yes|no merge=yes|no` names
+      the two decisions, and `checks`, `pending` and `checks_failed` are the
+      buckets the run would poll.
             A PR that is BEHIND once its checks pass lost a race with another
       merge, not the rebase: the tree is fine and only the base moved. land
       fetches the base, replays onto it, force-pushes and waits for the new
@@ -2779,11 +2791,14 @@ HELP
       agent mid-task, and stopping it would kill the run and merge the branch
       as it stands, so it is refused as `reason=working` and nothing is
       rebased or merged; the hint names waiting and --force.
-            Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
-      `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
-      `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
-      `fetch`, `merge`, `queued`, `queue`, `queue-timeout`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
-      refused as `reason=conflict` before the checks loop: GitHub creates no
+            Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok
+      replays=1 waited=42s`, or `land=no` with a reason (`no-pr`, `pr-view`,
+      `pr-branch`, `draft`, `behind`, `not-green`, `checks-failed`,
+      `checks-pending`, `conflict`, `working`, `push`, `fetch`, `merge`,
+      `queued`, `queue`, `queue-timeout`) and `pr=N`. A replay that conflicts
+      is `reason=conflict`: the worktree is left mid-rebase with the files
+      named, so a human decides. A PR whose merge state is CONFLICTING or DIRTY
+      is refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
@@ -3682,12 +3697,17 @@ flag|rebase|--push|off|-|force-push the replayed branch, so the PR's head is the
   one CI re-runs (default: the replay stays local)
 flag|rebase|--json|off|-|emit one JSON object instead of the key=value line
 
+flag|land|--pr:num|-|N|name the PR instead of finding it from the branch, so
+  a lookup that answers nothing is not the end; it is refused unless the
+  PR's head is the worktree's branch
 flag|land|--wait:num|1800|-|how long to wait for pending checks (default: 1800)
 flag|land|--base:ref|the brief's base, main|-|the ref to replay onto (default: the brief's base, main)
 flag|land|--force|off|-|stop a live session even when its run is not over, for
   the case where the agent is wedged
 flag|land|--retries:num|2|-|replay and retry at most N times when the base
   moves between the checks and the merge (default: 2)
+flag|land|--dry-run|off|-|print the plan (replay, merge, checks) and change
+  nothing: no session stopped, no draft readied, no replay, merge or close
 flag|land|--json|off|-|emit one JSON object instead of the key=value line
 
 flag|pool add|--slots:num|1|-|number of slots (default: 1)
@@ -22245,9 +22265,11 @@ rebase() {
 
 # ---- land ----
 # Landing a green PR without the seven hand steps (#341): stop a live session
-# whose run is over, rebase onto the base, push, wait for the checks,
-# squash-merge with the subject convention, fast-forward the root checkout and
-# rebuild it, then close the issue. Every failure is a named refusal, so a
+# whose run is over, wait for the checks, squash-merge with the subject
+# convention, fast-forward the root checkout and rebuild it, then close the
+# issue. A head that is behind or conflicting is replayed and pushed first
+# (#542); one GitHub already finds up to date is merged as it stands, because
+# a force-push there buys a fresh CI round for work that just passed. Every failure is a named refusal, so a
 # supervisor can tell "wait" (checks-pending) from "fix" (conflict,
 # checks-failed) without reading git. A base that moves between the checks and
 # the merge is the parallel case land exists for, so the replay is retried
@@ -22277,6 +22299,11 @@ LAND_PENDING=''
 LAND_SUBJECT=''
 LAND_QUEUE=''
 LAND_QUEUED=''
+LAND_REPLAY=''
+LAND_MERGE=''
+LAND_REPLAYS=''
+LAND_WAITED=''
+LAND_VIEW_STATE=''
 
 land_reset() {
     # land_reset -> the empty verdict, the same way finish_reset does: a
@@ -22296,6 +22323,11 @@ land_reset() {
     LAND_SUBJECT=''
     LAND_QUEUE=''
     LAND_QUEUED=''
+    LAND_REPLAY=''
+    LAND_MERGE=''
+    LAND_REPLAYS=''
+    LAND_WAITED=''
+    LAND_VIEW_STATE=''
 }
 
 land_emit() {
@@ -22326,6 +22358,10 @@ land_emit() {
             "$(json_nullable_num "$LAND_CHECKS_FAILED")"
         printf '  "pending": %s,\n' "$(json_nullable_num "$LAND_PENDING")"
         printf '  "url": %s,\n' "$(json_nullable_str "$LAND_URL")"
+        printf '  "replay": %s,\n' "$(json_nullable_str "$LAND_REPLAY")"
+        printf '  "merge": %s,\n' "$(json_nullable_str "$LAND_MERGE")"
+        printf '  "replays": %s,\n' "$(json_nullable_num "$LAND_REPLAYS")"
+        printf '  "waited": %s,\n' "$(json_nullable_num "$LAND_WAITED")"
         printf '  "files": %s\n' "$files"
         printf '}\n'
         return 0
@@ -22340,6 +22376,10 @@ land_emit() {
     [ -z "$LAND_COMMIT" ] || printf ' commit=%s' "$LAND_COMMIT"
     [ -z "$LAND_ISSUE" ] || printf ' issue=%s' "$LAND_ISSUE"
     [ -z "$LAND_BUILD" ] || printf ' build=%s' "$LAND_BUILD"
+    [ -z "$LAND_REPLAY" ] || printf ' replay=%s' "$LAND_REPLAY"
+    [ -z "$LAND_MERGE" ] || printf ' merge=%s' "$LAND_MERGE"
+    [ -z "$LAND_REPLAYS" ] || printf ' replays=%s' "$LAND_REPLAYS"
+    [ -z "$LAND_WAITED" ] || printf ' waited=%ss' "$LAND_WAITED"
     printf ' name=%s branch=%s stopped=%s' "$name" "$branch" "$LAND_STOPPED"
     [ -z "$LAND_CHECKS" ] || printf ' checks=%s' "$LAND_CHECKS"
     [ -z "$LAND_CHECKS_FAILED" ] || printf ' checks_failed=%s' "$LAND_CHECKS_FAILED"
@@ -22387,6 +22427,10 @@ land_subject() {
         LAND_REASON=pr-view
         return 1
     fi
+    # The state the PR is in decides whether land replays at all (#542): a
+    # head GitHub already finds up to date is merged as it stands, so the
+    # force-push and the CI round it starts are not paid for nothing.
+    LAND_VIEW_STATE=$merge_state
     # Neither path can wait on a draft: the checks never run for one and the
     # queue would enqueue it and never merge it, so it is readied before the
     # wait rather than in the middle of one.
@@ -22474,9 +22518,9 @@ land_retry() {
 
 land() {
     local name='' base_arg='' wait_s=1800 json=0 poll=${FREEBUFF_LAND_POLL:-15}
-    local force=0 retries=2
-    local attempt=0 max_attempts=0 fetch_base=''
-    local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url=''
+    local force=0 retries=2 pr_arg='' dry=0
+    local attempt=0 max_attempts=0 fetch_base='' replay=no wait_start=''
+    local wt='' branch='' gh='' slug='' tmux='' pr_line='' pr='' url='' head=''
     local title='' draft='' merge_state='' out='' rc=0 run_state=''
     local issue='' base='' counts='' p='' f='' ok='' total=''
     local deadline='' reason='' build=''
@@ -22485,10 +22529,12 @@ land() {
 
     while [ $# -gt 0 ]; do
         case "$1" in
+            --pr) pr_arg=${2:-}; shift 2 ;;
             --wait) wait_s=${2:-}; shift 2 ;;
             --base) base_arg=${2:-}; shift 2 ;;
             --force) force=1; shift ;;
             --retries) retries=${2:-}; shift 2 ;;
+            --dry-run) dry=1; shift ;;
             --json) json=1; shift ;;
             -h|--help) usage_for land; exit 0 ;;
             -*) die "land: unsupported argument: $1" ;;
@@ -22503,6 +22549,7 @@ land() {
     valid_name "$name" || die "land: invalid name"
     is_num "$wait_s" || die "land: --wait must be a number"
     is_num "$retries" || die "land: --retries must be a number"
+    [ -z "$pr_arg" ] || is_num "$pr_arg" || die "land: --pr must be a number"
     is_num "$poll" || poll=15
 
     land_reset
@@ -22527,20 +22574,100 @@ land() {
         return 2
     fi
 
-    # The PR is derived from the branch, not passed: a wrong number would
-    # merge someone else's work.
-    pr_line=$("$gh" pr list -R "$slug" --head "$branch" --state open \
-        --json number,url --jq '.[0] | "\(.number)\t\(.url)"' 2>/dev/null || true)
-    pr_line=$(printf '%s\n' "$pr_line" | head -n 1)
-    if [ -z "$pr_line" ]; then
-        land_stop no no-pr "$name" "$branch" "$json"
-        [ "$json" = 1 ] || note "hint=open the PR first (finish NAME), or check the branch is pushed"
-        return 2
+    # The PR is found from the branch, so a wrong number cannot merge someone
+    # else's work; --pr names one when the lookup cannot (#542), and it is
+    # checked the same way before anything is pushed.
+    if [ -n "$pr_arg" ]; then
+        line=$("$gh" pr view "$pr_arg" -R "$slug" \
+            --json number,url,headRefName \
+            --jq '"\(.number)\t\(.url)\t\(.headRefName)"' 2>/dev/null || true)
+        line=$(printf '%s\n' "$line" | head -n 1)
+        IFS=$'\t' read -r pr url head <<<"$line"
+        if [ -z "$pr" ] || [ -z "$head" ]; then
+            land_stop no pr-view "$name" "$branch" "$json"
+            [ "$json" = 1 ] || note "hint=read PR $pr_arg: gh could not answer its number and head"
+            return 2
+        fi
+        LAND_PR=$pr
+        LAND_URL=$url
+        if [ "$head" != "$branch" ]; then
+            land_stop no pr-branch "$name" "$branch" "$json"
+            [ "$json" = 1 ] ||
+                note "hint=PR $pr has head $head, the worktree has $branch; land replays and merges the worktree's branch"
+            return 2
+        fi
+    else
+        pr_line=$("$gh" pr list -R "$slug" --head "$branch" --state open \
+            --json number,url --jq '.[0] | "\(.number)\t\(.url)"' 2>/dev/null || true)
+        pr_line=$(printf '%s\n' "$pr_line" | head -n 1)
+        if [ -z "$pr_line" ]; then
+            land_stop no no-pr "$name" "$branch" "$json"
+            [ "$json" = 1 ] || note "hint=open the PR first (finish NAME), or check the branch is pushed"
+            return 2
+        fi
+        pr=${pr_line%%$'\t'*}
+        url=${pr_line#*$'\t'}
+        LAND_PR=$pr
+        LAND_URL=$url
     fi
-    pr=${pr_line%%$'\t'*}
-    url=${pr_line#*$'\t'}
-    LAND_PR=$pr
-    LAND_URL=$url
+
+    # The base the replay uses, and the one the queue question is asked of.
+    [ -z "$base_arg" ] || rebase_args=(--base "$base_arg")
+    fetch_base=${base_arg#origin/}
+    [ -n "$fetch_base" ] || fetch_base=$(finish_base_name "$wt")
+
+    # 0. --dry-run: the reads and the plan, none of the writes (#542). The
+    # session is not stopped, a draft is not readied, and nothing is replayed,
+    # pushed, merged or closed. The queue is read because it decides what the
+    # plan is: a base with a queue lands by the queue, so its PR never
+    # replays, and a PR already queued gets the refusal the real run gives.
+    if [ "$dry" = 1 ]; then
+        land_queue_read "$gh" "$slug" "$pr" "$fetch_base"
+        if [ "$LAND_QUEUED" = yes ]; then
+            land_stop no queued "$name" "$branch" "$json"
+            [ "$json" = 1 ] || note "$(queue_hint "$LAND_URL")"
+            return 2
+        fi
+        land_pr_view "$gh" "$slug" "$pr"
+        IFS=$'\t' read -r draft merge_state title <<<"$LAND_VIEW"
+        if [ -z "$title" ]; then
+            land_stop no pr-view "$name" "$branch" "$json"
+            [ "$json" = 1 ] || note "hint=read the PR: $LAND_URL"
+            return 2
+        fi
+        LAND_REPLAY=no
+        if [ "$LAND_QUEUE" != yes ]; then
+            case "$merge_state" in
+                BEHIND|DIRTY|CONFLICTING) LAND_REPLAY=yes ;;
+            esac
+        fi
+        # The same poll the run would do, one read: green is what decides the
+        # merge, and a pending count is the wait the plan cannot forecast.
+        counts=$("$gh" pr checks "$pr" -R "$slug" --json bucket \
+            --jq '[(map(select(.bucket=="pending"))|length), (map(select(.bucket=="fail"))|length), (map(select(.bucket=="pass"))|length), length] | @tsv' \
+            2>/dev/null || true)
+        IFS=$'\t' read -r p f ok total <<<"$counts"
+        is_num "$p" || p=''
+        is_num "$f" || f=''
+        is_num "$total" || total=''
+        LAND_CHECKS=$total
+        LAND_CHECKS_FAILED=$f
+        LAND_PENDING=$p
+        # merge=yes only when nothing stands between the read and the merge:
+        # a CLEAN head, no replay and green checks. A conflict, a red check or
+        # a pending one is `merge=no`, which is what the plan is for.
+        LAND_MERGE=no
+        if [ "$LAND_REPLAY" = no ] && [ "$merge_state" = CLEAN ] &&
+            [ -n "$total" ] && [ "$total" -gt 0 ] &&
+            { [ -z "$p" ] || [ "$p" -eq 0 ]; } &&
+            { [ -z "$f" ] || [ "$f" -eq 0 ]; }; then
+            LAND_MERGE=yes
+        fi
+        LAND_RESULT=dry-run
+        land_emit "$json" "$name" "$branch"
+        [ "$json" = 1 ] || note "hint=run land $name to replay, wait and merge"
+        return 0
+    fi
 
     # 1. A live session writes the worktree the rebase is about to replay, so
     # it is stopped first. stop is also what clears the warm marker and the
@@ -22573,9 +22700,6 @@ land() {
     # wait for the new head's checks, merge again -- bounded by --retries, since
     # a base under constant traffic can lose every time. The capped attempt is
     # the `behind` refusal land made before the retry existed.
-    [ -z "$base_arg" ] || rebase_args=(--base "$base_arg")
-    fetch_base=${base_arg#origin/}
-    [ -n "$fetch_base" ] || fetch_base=$(finish_base_name "$wt")
     # The two questions land asks before the loop are one read (#488): the
     # PR's own node says whether it already has a queue entry and whether its
     # base requires the queue, so the guard and the base's rules are one round
@@ -22606,6 +22730,17 @@ land() {
         return 2
     fi
     issue=$LAND_ISSUE
+
+    # What the head needs decides the replay (#542). BEHIND and the two
+    # conflict states are what a moving base makes, and a replay is what fixes
+    # them; a head GitHub already finds up to date is merged as it stands. The
+    # replay is a repair, not a step: force-pushing a green head starts a fresh
+    # CI round (4-6 minutes) for work that just passed.
+    case "$LAND_VIEW_STATE" in
+        BEHIND|DIRTY|CONFLICTING) replay=yes ;;
+        *) replay=no ;;
+    esac
+    LAND_REPLAYS=0
 
     max_attempts=$((retries + 1))
     while :; do
@@ -22675,43 +22810,47 @@ land() {
             esac
         fi
 
-        # A retry has to see the base that moved. rebase merges the ref it
-        # finds and never fetches, so a stale origin/BASE would replay onto
-        # the commit that just made the PR behind and the push would change
-        # nothing.
-        if [ "$attempt" -gt 1 ]; then
-            if ! out=$(git -C "$wt" fetch -q origin "$fetch_base" 2>&1); then
-                [ -z "$out" ] || printf '%s\n' "$out" >&2
-                land_stop no fetch "$name" "$branch" "$json"
+        # 2-3. Replay and push, when the head needs it (#542): a retry always
+        # replays, because the race is what moved it.
+        if [ "$attempt" -gt 1 ] || [ "$replay" = yes ]; then
+            # A retry has to see the base that moved. rebase merges the ref it
+            # finds and never fetches, so a stale origin/BASE would replay onto
+            # the commit that just made the PR behind and the push would change
+            # nothing.
+            if [ "$attempt" -gt 1 ]; then
+                if ! out=$(git -C "$wt" fetch -q origin "$fetch_base" 2>&1); then
+                    [ -z "$out" ] || printf '%s\n' "$out" >&2
+                    land_stop no fetch "$name" "$branch" "$json"
+                    [ "$json" = 1 ] ||
+                        note "hint=the checks passed; fetching $fetch_base failed, run land $name again"
+                    return 2
+                fi
+            fi
+
+            # rebase prints its own line, so it is captured: land's stdout
+            # stays one line. A conflict is land's conflict too, and names the
+            # same files. No command substitution: rebase reports its verdict
+            # in globals, and a subshell would lose the reason and the
+            # conflicting files with it.
+            rc=0
+            rebase "$name" "${rebase_args[@]+"${rebase_args[@]}"}" >/dev/null || rc=$?
+            if [ "$rc" -ne 0 ]; then
+                LAND_FILES=$REBASE_FILES
+                reason=${REBASE_REASON:-rebase}
+                land_stop no "$reason" "$name" "$branch" "$json"
                 [ "$json" = 1 ] ||
-                    note "hint=the checks passed; fetching $fetch_base failed, run land $name again"
+                    note "hint=run rebase $name, fix what it names, then land $name again"
                 return 2
             fi
-        fi
 
-        # 2. Rebase onto the base. rebase prints its own line, so it is
-        # captured: land's stdout stays one line. A conflict is land's
-        # conflict too, and names the same files. No command substitution:
-        # rebase reports its verdict in globals, and a subshell would lose the
-        # reason and the conflicting files with it.
-        rc=0
-        rebase "$name" "${rebase_args[@]+"${rebase_args[@]}"}" >/dev/null || rc=$?
-        LAND_COMMIT=$REBASE_COMMIT
-        if [ "$rc" -ne 0 ]; then
-            LAND_FILES=$REBASE_FILES
-            reason=${REBASE_REASON:-rebase}
-            land_stop no "$reason" "$name" "$branch" "$json"
-            [ "$json" = 1 ] ||
-                note "hint=run rebase $name, fix what it names, then land $name again"
-            return 2
-        fi
-
-        # 3. Push the replayed branch. --force-with-lease keeps a concurrent
-        # push safe: the rebase rewrote the history the lease names.
-        if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
-            [ -z "$out" ] || printf '%s\n' "$out" >&2
-            land_stop no push "$name" "$branch" "$json"
-            return 2
+            # --force-with-lease keeps a concurrent push safe: the rebase
+            # rewrote the history the lease names.
+            if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
+                [ -z "$out" ] || printf '%s\n' "$out" >&2
+                land_stop no push "$name" "$branch" "$json"
+                return 2
+            fi
+            LAND_REPLAYS=$(( ${LAND_REPLAYS:-0} + 1 ))
         fi
         LAND_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
 
@@ -22722,6 +22861,7 @@ land() {
         # --wait budget, because it has a new head whose run has not registered
         # yet.
         deadline=$(( $(date +%s) + wait_s ))
+        [ -n "$wait_start" ] || wait_start=$(date +%s)
         reason=''
         while :; do
             land_pr_view "$gh" "$slug" "$pr"
@@ -22794,6 +22934,10 @@ land() {
             fi
             break
         done
+        # The wait is part of the verdict: a replayed head waits out a whole
+        # CI round, and that is a number the operator should not have to
+        # reconstruct from the log (#542).
+        LAND_WAITED=$(( $(date +%s) - wait_start ))
         case "$reason" in
             '')
                 case "$merge_state" in

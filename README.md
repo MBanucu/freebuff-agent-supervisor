@@ -669,6 +669,8 @@ spawn-freebuff-agent finish 103-example --dry-run  # print the recipe
 spawn-freebuff-agent finish 103-example          # commit, merge, check, push, PR
 spawn-freebuff-agent rebase 103-example          # replay the branch onto main
 spawn-freebuff-agent rebase 103-example --no-build
+spawn-freebuff-agent land 103-example --dry-run  # plan the replay, wait and merge
+spawn-freebuff-agent land 103-example            # replay if behind, wait, merge
 spawn-freebuff-agent pool add --slots 2
 spawn-freebuff-agent pool assign slot-1 --issue 104
 spawn-freebuff-agent pool status --json
