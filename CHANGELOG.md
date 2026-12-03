@@ -729,6 +729,24 @@ Add a fragment, never a line here.
   instead of dropped, and the release commit folds the rendered entries into
   its version section and removes the fragments it folded in.
 
+- `land` replays a branch only when the PR is BEHIND or conflicting (#542).
+  It used to rebase and force-push every head it landed, and a force-push on a
+  head that just passed starts a fresh CI round of 4–6 minutes, so a wave of
+  parallel PRs paid a replay each for nothing. A head GitHub already finds up
+  to date is merged as it stands; the verdict carries `replays=N` for the
+  replays it made and `waited=Ns` for the checks it waited out.
+
+### Added
+
+- `land --dry-run` prints the plan and changes nothing (#542): `replay=` and
+  `merge=` are the two decisions, with the check buckets the run would poll,
+  and no session is stopped, no draft readied, and nothing replayed, pushed,
+  merged or closed.
+- `land --pr N` names the PR instead of finding it from the branch (#542). It
+  is refused as `reason=pr-branch` unless the PR's head is the worktree's
+  branch, because the replay pushes that branch, so a wrong number still
+  cannot merge someone else's work.
+
 ### Fixed
 
 - the tmux staleness probe no longer reads a healthy server as stale (#530).
@@ -1040,6 +1058,16 @@ Add a fragment, never a line here.
   each part carries the same header and a marker naming the next, `stop` gzips
   every part, and `.agent-result`, `status`, `recordings` and `replay` report
   and read the whole turn with its `parts=<n>` count (#538).
+
+- `start --auto-stop` launches its watcher through the interpreter that is
+  running the file (`"${BASH:-bash}" spawn-freebuff-agent …`) instead of through
+  the artifact's `#!/usr/bin/env bash` line. On Termux, where `/usr/bin/env` does
+  not exist, the old spawn died with `setsid: failed to execute …` and the
+  finished session was never stopped: it stayed live and held its vendor slot
+  until someone noticed.
+- `start` says `autostop=failed pid:N reason=did-not-start` on its output when
+  the watcher does not survive its own launch, instead of leaving one `setsid:`
+  line in `.supervisor.log` that no read prints.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

@@ -687,6 +687,7 @@ land_setup() {
     printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
     : >"$FAKE_GH_PR_VIEW"
     : >"$FAKE_GH_CHECKS"
+    printf '7\thttps://example.test/pr/7\tfeat/178-finish\n' >"$FAKE_GH_PR_REF"
     # A first-polls-empty wrapper from the previous test must not outlive it.
     GH_BIN="$TMP/gh-bin/gh"
     rm -f "$TMP/land-gh-left"
@@ -754,6 +755,43 @@ SH
     GH_BIN="$TMP/land-gh-queue"
 }
 
+land_view_frames() {
+    # land_view_frames LINES... -> $GH_BIN answers each `pr view` with the next
+    # line, the last repeating: the state GitHub reports for a head, then the
+    # one it reports for the head a replay pushed (#542). The calls made are
+    # counted in $TMP/land-view/calls. Every other call, including the `--pr`
+    # read that names the head, is the suite's stub.
+    local i=0 line
+    rm -rf "$TMP/land-view"
+    mkdir -p "$TMP/land-view"
+    for line in "$@"; do
+        i=$((i + 1))
+        printf '%s\n' "$line" >"$TMP/land-view/$i"
+    done
+    printf '0\n' >"$TMP/land-view/calls"
+    cat >"$TMP/land-view-gh" <<SH
+#!/usr/bin/env bash
+real=\${FAKE_GH_REAL:?}
+if [ "\${1:-}" = pr ] && [ "\${2:-}" = view ]; then
+    case " \$* " in
+        *headRefName*) ;;
+        *)
+            n=\$((\$(cat "$TMP/land-view/calls" 2>/dev/null || printf 0) + 1))
+            printf '%s\\n' "\$n" >"$TMP/land-view/calls"
+            last=\$(ls "$TMP/land-view" | grep -c '^[0-9]')
+            [ "\$n" -le "\$last" ] || n=\$last
+            cat "$TMP/land-view/\$n"
+            exit 0
+            ;;
+    esac
+fi
+exec "\$real" "\$@"
+SH
+    chmod +x "$TMP/land-view-gh"
+    export FAKE_GH_REAL="$TMP/gh-bin/gh"
+    GH_BIN="$TMP/land-view-gh"
+}
+
 land_push_log() {
     # land_push_log -> record every push the bare remote receives as
     # `<ref> <new-head>` in $TMP/land-pushes, so a check can count the
@@ -797,9 +835,16 @@ SH
     GH_BIN="$TMP/land-gh-race"
 }
 
+# ---- land: an up-to-date, green PR is merged without a replay (#542) ----
+
+# land removes the hand sequence; it must not add one. A force-push on a head
+# that already passed starts a fresh CI round (4-6 minutes), which is exactly
+# what a wave of parallel PRs pays for nothing, so a CLEAN head is merged as
+# it stands.
 land_setup
 rebase_branch_commit 'feat: branch work' feature.txt
 finish_main_moves
+land_push_log
 land_run t178-finish
 check test "$rc" -eq 0
 check contains "$out" 'land=merged'
@@ -807,14 +852,42 @@ check contains "$out" 'pr=7'
 check contains "$out" 'issue=178'
 check contains "$out" 'build=ok'
 check contains "$out" 'stopped=no'
+check contains "$out" 'replays=0'
 check test ! -s "$finish_err"
+check test ! -s "$TMP/land-pushes"
+check test -z "$(grep 'rebase=retry' "$finish_err" || true)"
 # The merge subject carries the title once, the issue once and the PR once.
 check grep -q -- 'pr merge 7 .*--squash --delete-branch=false --subject feat: branch work (#178) (#7)' "$GH_LOG"
 check grep -q -- 'issue close 178 .*--reason completed' "$GH_LOG"
-# The branch was pushed at the head land built, and it is on top of main.
+
+# ---- land: a BEHIND PR is replayed once, then merged (#542) ----
+
+# The state an operator fixes by hand every time: another PR landed, GitHub
+# reports the head BEHIND and `gh pr merge` refuses it. The replay is the fix,
+# the push is the head CI re-runs, and the CLEAN the next read answers is what
+# the merge sees.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+land_view_frames $'false\tBEHIND\tfeat: branch work (#178)' \
+    $'false\tCLEAN\tfeat: branch work (#178)'
+land_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'replays=1'
+check contains "$out" 'pr=7'
+check contains "$out" 'issue=178'
+check contains "$out" 'stopped=no'
+check test ! -s "$finish_err"
+check test "$(cat "$TMP/land-view/calls")" -ge 2
+# One replay, one force-push, at the head land built and on top of main.
+check test "$(grep -c '^refs/heads/feat/178-finish ' "$TMP/land-pushes")" -eq 1
 check test "$(git --git-dir="$finish_remote" rev-parse refs/heads/feat/178-finish)" = \
     "$(git -C "$finish_wt" rev-parse HEAD)"
 check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
+check grep -q -- 'pr merge 7 .*--squash' "$GH_LOG"
+check grep -q -- 'issue close 178 .*--reason completed' "$GH_LOG"
 
 # ---- land: a PR in the merge queue is refused, not replayed (#478) ----
 
@@ -936,6 +1009,9 @@ land_run t178-finish --wait 30
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=conflict'
 check contains "$out" 'pr=7'
+# A DIRTY head is replayed first -- that is the fix a human applies -- and the
+# state it reports after the replay is still the conflict.
+check contains "$out" 'replays=1'
 check test -z "$(grep 'pr checks' "$GH_LOG" || true)"
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
@@ -947,6 +1023,7 @@ printf 'false\tCONFLICTING\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
 land_run t178-finish --wait 30
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=conflict'
+check contains "$out" 'replays=1'
 check test -z "$(grep 'pr checks' "$GH_LOG" || true)"
 
 # ---- land: a failing check refuses with the count ----
@@ -959,6 +1036,11 @@ land_run t178-finish
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=checks-failed'
 check contains "$out" 'checks=3 checks_failed=1'
+# A red check is not a reason to rewrite the branch: nothing was replayed or
+# pushed, and nothing was merged.
+check contains "$out" 'replays=0'
+check test -z "$(git --git-dir="$finish_remote" rev-parse --verify --quiet \
+    refs/heads/feat/178-finish 2>/dev/null || true)"
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
 # ---- land: a base that moves between the checks poll and the merge (#438) ----
@@ -977,8 +1059,9 @@ land_run t178-finish
 check test "$rc" -eq 0
 check contains "$out" 'land=merged'
 check contains "$(cat "$finish_err")" 'rebase=retry n=2'
-# Two force-pushes: the first head, and the replayed one.
-check test "$(grep -c '^refs/heads/feat/178-finish ' "$TMP/land-pushes")" -eq 2
+# One force-push: the first attempt merged the head as it stood (CLEAN), so
+# only the retry replayed one.
+check test "$(grep -c '^refs/heads/feat/178-finish ' "$TMP/land-pushes")" -eq 1
 # The replayed head is on the base that moved, not the one the first replay
 # saw, which is the whole point of the retry.
 check test -f "$finish_wt/race.txt"
@@ -1112,10 +1195,14 @@ printf 'branch side\n' >"$finish_wt/part.sh"
 git -C "$finish_wt" add part.sh
 git -C "$finish_wt" commit -qm 'fix: branch changes the source'
 rebase_main_moves_file part.sh 'main side'
+# The PR is BEHIND, so the replay runs -- and it conflicts, which is left in
+# place for a human rather than resolved for them.
+printf 'false\tBEHIND\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
 land_run t178-finish
 check test "$rc" -eq 2
 check contains "$out" 'land=no reason=conflict'
 check contains "$out" 'files=part.sh'
+check rebase_in_progress
 check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
 
 # ---- land: a root checkout on another branch names it (#366) ----
@@ -1141,6 +1228,80 @@ check contains "$out" 'checkout main'
 check grep -q -- 'pr merge 7 .*--squash' "$GH_LOG"
 git -C "$finish_root" checkout -q main
 
+# ---- land --dry-run prints the plan and writes nothing (#542) ----
+
+# The plan is the two decisions a run makes -- replay and merge -- read from
+# the PR, and none of the writes: the live session is not stopped, nothing is
+# replayed, pushed, merged or closed, and the head stays where it is.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+fake_session t178-finish "$IDLE_PANE"
+printf 'state=done\n' >"$finish_wt/.agent-result"
+head_before=$(git -C "$finish_wt" rev-parse HEAD)
+land_run t178-finish --dry-run
+check test "$rc" -eq 0
+check contains "$out" 'land=dry-run'
+check contains "$out" 'replay=no'
+check contains "$out" 'merge=yes'
+check contains "$out" 'checks=3'
+check contains "$out" 'stopped=no'
+check test "$(git -C "$finish_wt" rev-parse HEAD)" = "$head_before"
+check test ! -s "$TMP/land-pushes"
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+check test -z "$(grep 'issue close' "$GH_LOG" || true)"
+check contains "$(cat "$FAKE_DIR/session")" 'fb-t178-finish'
+
+# A pending check is a wait the plan cannot forecast, so it merges nothing.
+printf '2\t0\t1\t3\n' >"$FAKE_GH_CHECKS"
+land_run t178-finish --dry-run
+check test "$rc" -eq 0
+check contains "$out" 'land=dry-run'
+check contains "$out" 'merge=no'
+check contains "$out" 'pending=2'
+rm -f "$finish_wt/.agent-result"
+fake_clear
+
+# A BEHIND head is the replay, and the plan says so without making one.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+land_push_log
+printf 'false\tBEHIND\tfeat: branch work (#178)\n' >"$FAKE_GH_PR_VIEW"
+land_run t178-finish --dry-run
+check test "$rc" -eq 0
+check contains "$out" 'land=dry-run'
+check contains "$out" 'replay=yes'
+check contains "$out" 'merge=no'
+check test ! -s "$TMP/land-pushes"
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# ---- land --pr names the PR and refuses another branch (#542) ----
+
+# A lookup that answers nothing is not the end: the operator names the PR. The
+# head is checked before anything is pushed, because the replay and the merge
+# subject are the worktree branch's, not some other PR's.
+land_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+: >"$FAKE_GH_PR_LIST"
+printf '7\thttps://example.test/pr/7\tfeat/999-other\n' >"$FAKE_GH_PR_REF"
+land_run t178-finish --pr 7
+check test "$rc" -eq 2
+check contains "$out" 'land=no reason=pr-branch'
+check contains "$out" 'pr=7'
+check contains "$out" 'the worktree has feat/178-finish'
+check test -z "$(grep 'pr merge' "$GH_LOG" || true)"
+
+# The same number with the worktree's head lands it, without the lookup.
+printf '7\thttps://example.test/pr/7\tfeat/178-finish\n' >"$FAKE_GH_PR_REF"
+land_run t178-finish --pr 7
+check test "$rc" -eq 0
+check contains "$out" 'land=merged'
+check contains "$out" 'pr=7'
+check grep -q -- 'pr merge 7' "$GH_LOG"
+
 # ---- land --json and argument handling ----
 
 land_setup
@@ -1158,8 +1319,10 @@ check contains "$out" '"build": "ok"'
 check contains "$out" '"stopped": "no"'
 check contains "$out" '"reason": null'
 check contains "$out" '"checks": 3'
+check contains "$out" '"replays": 0'
+check contains "$out" '"replay": null'
 
-check contains "$("$TOOL" help land 2>&1)" 'land NAME [--wait SECONDS]'
+check contains "$("$TOOL" help land 2>&1)" 'land NAME [--pr N] [--wait SECONDS]'
 if out=$("$TOOL" --root "$finish_root" land 2>&1); then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
 check contains "$out" 'NAME is required'
@@ -1168,6 +1331,9 @@ check test "$rc" -eq 1
 land_run t178-finish --retries nope
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" '--retries must be a number'
+land_run t178-finish --pr nope
+check test "$rc" -eq 1
+check contains "$(cat "$finish_err")" '--pr must be a number'
 land_run no-such-worktree
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" 'no worktree at'
