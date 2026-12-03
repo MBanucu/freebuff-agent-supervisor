@@ -234,10 +234,12 @@ flag|rebase|--base:ref
 flag|rebase|--no-build
 flag|rebase|--push
 flag|rebase|--json
+flag|land|--pr:num
 flag|land|--wait:num
 flag|land|--base:ref
 flag|land|--force
 flag|land|--retries:num
+flag|land|--dry-run
 flag|land|--json
 flag|pool add|--slots:num
 flag|pool add|--base:ref

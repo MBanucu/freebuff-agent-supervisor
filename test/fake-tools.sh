@@ -57,6 +57,15 @@ case " ${1:-} ${2:-} " in
         if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
             exit 1
         fi
+        case " $* " in
+            *headRefName*)
+                # `land --pr` names a PR and checks it is the worktree's
+                # branch before anything is pushed (#542): number, url and
+                # head, one line, opt-in through $FAKE_GH_PR_REF.
+                cat "${FAKE_GH_PR_REF:-/dev/null}" 2>/dev/null || true
+                exit 0
+                ;;
+        esac
         if [ -s "${FAKE_GH_PR_VIEW:-/nonexistent}" ]; then
             cat "$FAKE_GH_PR_VIEW"
         else
@@ -145,6 +154,11 @@ export FAKE_GH_PR_URL="https://example.test/pr/1"
 # opt-in files so an area that never lands is no worse off.
 : >"$TMP/gh-pr-view"
 export FAKE_GH_PR_VIEW="$TMP/gh-pr-view"
+# The `number<TAB>url<TAB>head` line `land --pr` reads before it pushes
+# (#542); empty by default, because an unreadable head is a refusal, not a
+# guess.
+: >"$TMP/gh-pr-ref"
+export FAKE_GH_PR_REF="$TMP/gh-pr-ref"
 : >"$TMP/gh-checks"
 export FAKE_GH_CHECKS="$TMP/gh-checks"
 # The merge-queue answers (#478): the PR's queue line for `api graphql` (its

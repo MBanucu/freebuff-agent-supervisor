@@ -1070,16 +1070,28 @@ HELP
             help_flags 'rebase'
             ;;
         'land') cat <<'HELP'
-  spawn-freebuff-agent land NAME [--wait SECONDS] [--base REF] [--force]
-                          [--retries N] [--json]
+  spawn-freebuff-agent land NAME [--pr N] [--wait SECONDS] [--base REF]
+                          [--force] [--retries N] [--dry-run] [--json]
       Land a green PR without the seven hand steps: stop NAME when its session
-      is still live and its run is over, rebase onto the base, push the branch,
-      wait for the PR's checks, ready it when it is a draft, squash-merge it
-      with the `type: sentence (#issue) (#PR)` subject, fast-forward the root
-      checkout and run ./build.sh there, then close the issue with
-      `gh issue close` (a squash subject does not close anything). The PR is
-      found from the worktree's branch, so a wrong number cannot merge someone
-      else's work.
+      is still live and its run is over, wait for the PR's checks, ready it
+      when it is a draft, squash-merge it with the `type: sentence (#issue)
+      (#PR)` subject, fast-forward the root checkout and run ./build.sh there,
+      then close the issue with `gh issue close` (a squash subject does not
+      close anything). The PR is found from the worktree's branch, so a wrong
+      number cannot merge someone else's work; --pr N names one instead, and
+      it is refused as `reason=pr-branch` unless its head is that branch.
+            A head that is BEHIND or conflicting is replayed onto the base and
+      force-pushed first: a moving base is what those two states mean, and a
+      replay is what fixes them. One GitHub already finds up to date is merged
+      as it stands, because a force-push there starts a fresh CI round (4-6
+      minutes) for work that just passed -- the cost a wave of parallel PRs
+      pays. `replays=N` counts the replays and `waited=Ns` the checks, so the
+      verdict says what the run cost.
+            --dry-run reads the PR, its checks and the merge queue and prints
+      the plan with no write: nothing is stopped, readied, replayed, pushed,
+      merged or closed. `land=dry-run ... replay=yes|no merge=yes|no` names
+      the two decisions, and `checks`, `pending` and `checks_failed` are the
+      buckets the run would poll.
             A PR that is BEHIND once its checks pass lost a race with another
       merge, not the rebase: the tree is fine and only the base moved. land
       fetches the base, replays onto it, force-pushes and waits for the new
@@ -1101,11 +1113,14 @@ HELP
       agent mid-task, and stopping it would kill the run and merge the branch
       as it stands, so it is refused as `reason=working` and nothing is
       rebased or merged; the hint names waiting and --force.
-            Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok`, or
-      `land=no` with a reason (`no-pr`, `draft`, `behind`, `not-green`,
-      `checks-failed`, `checks-pending`, `conflict`, `working`, `push`,
-      `fetch`, `merge`, `queued`, `queue`, `queue-timeout`) and `pr=N`. A PR whose merge state is CONFLICTING or DIRTY is
-      refused as `reason=conflict` before the checks loop: GitHub creates no
+            Prints `land=merged pr=338 commit=3f95c94 issue=334 build=ok
+      replays=1 waited=42s`, or `land=no` with a reason (`no-pr`, `pr-view`,
+      `pr-branch`, `draft`, `behind`, `not-green`, `checks-failed`,
+      `checks-pending`, `conflict`, `working`, `push`, `fetch`, `merge`,
+      `queued`, `queue`, `queue-timeout`) and `pr=N`. A replay that conflicts
+      is `reason=conflict`: the worktree is left mid-rebase with the files
+      named, so a human decides. A PR whose merge state is CONFLICTING or DIRTY
+      is refused as `reason=conflict` before the checks loop: GitHub creates no
       pull_request run for it, so waiting would never end. A failure after
       the merge is `land=partial` with the step that
       is left (`root`, `build` or `close`), because a merge cannot be undone.
