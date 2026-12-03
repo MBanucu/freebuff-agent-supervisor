@@ -410,6 +410,9 @@ flag|recordings|--prune|off|-|delete casts only, oldest first, and print
   choice.
 flag|recordings|--max-bytes:num|0|-|with --prune, delete oldest first until the casts fit
 
+flag|launch-gap|--json|off|-|one object: the count, the configured gap and a row
+  per proven launch
+
 flag|replay|--at:default|-|-|seek to the last log line carrying EVENT before the end
 flag|replay|--speed:num|1|-|playback speed
 flag|replay|--text|off|-|print the stripped transcript instead of replaying it
@@ -680,7 +683,7 @@ value|phases|1 2 3 4
 # so `help ls` stays a typo), then the three closures. test/completion.sh
 # compares this row against the command rows, so a new command cannot ship
 # unsuggestible.
-value|topic|start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
+value|topic|start resume status claims list sessions hours models states probe export recordings launch-gap replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes
 value|source|@SOURCE_VALUES@
 value|source@hours|pane account
 value|source@models|pane account

@@ -65,6 +65,7 @@ case "$cmd" in
     states) states "$@" ;;
     probe) probe "$@" ;;
     export) export_chat "$@" ;;
+    launch-gap) launch_gap "$@" ;;
     replay) replay "$@" ;;
     recordings) recordings "$@" ;;
     gui) gui "$@" ;;

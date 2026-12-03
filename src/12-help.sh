@@ -18,11 +18,11 @@
 # The commands in the order the manual prints them, one entry per command
 # group: `gui` is its snapshot and serve forms, `pool` its three verbs.
 HELP_ORDER=(start resume status claims list sessions hours models states probe
-    export recordings replay gui attach tail send reuse watch wait autostop
-    notify monitor stop finish rebase land pool gc completion)
+    export recordings launch-gap replay gui attach tail send reuse watch wait
+    autostop notify monitor stop finish rebase land pool gc completion)
 # Every command word help_section() answers for, which is also what a typo is
 # matched against. Space separated so `case " $HELP_NAMES "` tests a word.
-HELP_NAMES='start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
+HELP_NAMES='start resume status claims list sessions hours models states probe export recordings launch-gap replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion'
 # Whether the manual pages; --no-pager clears it. A pipe is never paged, which
 # help_page() decides from stdout alone, so the flag only matters on a pty.
 HELP_PAGER=on
@@ -46,8 +46,9 @@ Spawn parallel Freebuff agents in isolated git worktrees.
            read a run, its pane, its hours, or the dashboard
   review   finish rebase land stop autostop
            get the work into the base branch, then end the session
-  data     export recordings replay
-           the conversation, the session casts and a replay of one
+  data     export recordings launch-gap replay
+           the conversation, the session casts, the launch history and a
+           replay of one
   setup    claims gc notify probe states completion
            the account check, the model's vocabulary, cleanup, and the
            shell's tab script
@@ -807,6 +808,25 @@ HELP
 HELP
             printf '\n'
             help_flags 'recordings'
+            ;;
+        'launch-gap') cat <<'HELP'
+  spawn-freebuff-agent launch-gap [--json]
+      Read the launch history the machine already records (#577): one row
+      per proven launch, oldest first, as
+      launch at=<UTC> interval=<seconds> name=<name> model=<model>
+      refusal=<sentence>, where interval is the seconds since the previous
+      proven launch and `-` names a value the records do not have. The rows
+      come from the root's .supervisor-launch, each worktree's
+      .supervisor.log and the .refusal a run ended with; nothing is typed,
+      no launch is spent, and no brief text is included.
+      The last line is launches=<n> gap=<configured spacing>s, and a machine
+      with no record prints only launches=0. --json emits
+      {count, gap, launches: [{at, interval, name, model, refusal}]}.
+      This is evidence, not a verdict: whether the vendor spaces launches is
+      still open (#533), and the local gap remains a precaution.
+HELP
+            printf '\n'
+            help_flags 'launch-gap'
             ;;
         'replay') cat <<'HELP'
   spawn-freebuff-agent replay NAME [--at EVENT] [--speed N] [--text]
