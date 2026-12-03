@@ -667,6 +667,10 @@ HELP
       `idle_seconds`, `finished` and pane `hours` to phase 4, since one
       capture per live row is the expensive read; `--phases 4` alone reads
       the panes and changes nothing.
+      --live keeps only the live set and --limit caps the rows after the
+      live-first sort. --count prints the one number instead of a table:
+      `active=N`, the same table-wide count every row's `active` carries, so
+      a filter that matches nothing still answers the count (#570).
       A result whose check verdict is not pass is named beside the table
       (`checks=fail name=<name> job=<job>`, `checks=pending` with `job=-`, or
       `checks=none` when GitHub created no run), counts as not finished and

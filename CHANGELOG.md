@@ -514,6 +514,10 @@ Add a fragment, never a line here.
   socket, with the test binary as a fake tmux, so no test depends on the
   vendor being reachable.
 
+- `sessions --count` prints `active=N` without a table: the same table-wide
+  live count each row carries, so a consumer can read the number even when
+  `--live` or `--limit` leaves no row to read it from (#570).
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
