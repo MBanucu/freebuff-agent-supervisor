@@ -491,7 +491,7 @@ state=done            # done, blocked or failed
 pr=<PR URL, or none>
 commit=<short sha, or none>
 tests=<one line: what you ran>
-checks=pass           # pass, fail or pending, read from gh pr checks
+checks=pass           # pass, fail, pending or none, read from gh pr checks
 checks_job=<name>     # the failing job, only when checks=fail
 ```
 
@@ -509,10 +509,15 @@ says whether CI agreed. `checks=pass` is the finish; `checks=fail` names the
 job that failed in `checks_job` and is a row that needs a look — `sessions`
 leaves it out of `finished=` and names it under the table, and `watch` exits
 `5` instead of `0`. `checks=pending` is never pass, because a job still queued
-or running has not answered, so the watch keeps polling. `status` prints
-`checks=` with `checks_job`, and `status --json` adds both fields. A result
-with no `checks=` line is every worktree from before this, and it prints
-neither field and keeps its old meaning.
+or running has not answered, so the watch keeps polling. `checks=none` is a
+head GitHub created no run for at all: event delivery for a fresh push is not
+guaranteed, so the brief waits for a run on the head commit, pushes once more,
+and writes `none` when the head still has none. It is no more a pass than
+`pending`, so `sessions` names it under the table too, but there is no red
+check to fix: `watch` logs `state=done checks=none ci=none` and exits `0`.
+`status` prints `checks=` with `checks_job`, and `status --json` adds both
+fields. A result with no `checks=` line is every worktree from before this,
+and it prints neither field and keeps its old meaning.
 
 **The idle pane (fallback).** `watch` captures the visible pane, looks at the
 bottom lines, and treats the session as idle when the input prompt is visible,

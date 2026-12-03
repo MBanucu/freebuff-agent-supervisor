@@ -324,8 +324,10 @@ status() {
         result_commit=$(result_key "$wt/$RESULT_FILE" commit)
         result_tests=$(result_key "$wt/$RESULT_FILE" tests)
         # The PR's check verdict (#320): a done run says whether CI agreed,
-        # and names the job that did not. No checks= line is every result
-        # written before this, and it prints nothing, exactly as it used to.
+        # and names the job that did not. `checks=none` says GitHub created
+        # no run for the head, which the brief names as its own state
+        # (#543). No checks= line is every result written before this, and
+        # it prints nothing, exactly as it used to.
         result_checks=$(result_checks "$wt")
         if [ "$result_checks" = fail ]; then
             result_check_job=$(result_key "$wt/$RESULT_FILE" checks_job)

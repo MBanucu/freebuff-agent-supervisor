@@ -481,6 +481,16 @@ if "$TOOL" --root "$REPO" watch test-999 --timeout 5 --poll 1 \
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/watch.out")" 'state=done'
 
+# none is a run GitHub never created: there is no red check to fix, so the
+# watch ends, names ci=none once, and the session log keeps it (#543)
+printf 'state=done\npr=none\nchecks=none\n' >"$WT/.agent-result"
+if "$TOOL" --root "$REPO" watch test-999 --timeout 5 --poll 1 \
+    >"$TMP/watch.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/watch.out")" 'state=done checks=none ci=none'
+check contains "$(cat "$WT/.supervisor.log")" \
+    'state=done checks=none ci=none'
+
 # pending is never pass: the watch keeps polling and the timeout stops it
 printf 'state=done\npr=none\nchecks=pending\n' >"$WT/.agent-result"
 if "$TOOL" --root "$REPO" watch test-999 --timeout 2 --poll 1 \
@@ -507,6 +517,22 @@ printf 'state=done\npr=none\nchecks=pending\n' >"$WT/.agent-result"
 out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check contains "$out" 'finished=0'
 check contains "$out" 'checks=pending name=test-999 job=-'
+
+# none is a head GitHub never ran: named so a script can tell it from no
+# checks= line at all, and no more a finish than pending (#543)
+printf 'state=done\npr=none\nchecks=none\n' >"$WT/.agent-result"
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'checks=none'
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
+check json_ok "$out"
+check contains "$out" '"checks": "none"'
+check contains "$out" '"checks_job": null'
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'finished=0'
+check contains "$out" 'checks=none name=test-999 job=-'
+out=$("$TOOL" --root "$REPO" sessions --json --no-gh)
+check json_ok "$out"
+check contains "$out" '"checks": "none"'
 
 # pass is finished again, and nothing is named
 printf 'state=done\npr=none\nchecks=pass\n' >"$WT/.agent-result"

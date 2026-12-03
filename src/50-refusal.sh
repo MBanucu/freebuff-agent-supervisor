@@ -20,16 +20,19 @@ result_state() {
 }
 
 result_checks() {
-    # result_checks WORKTREE -> pass|fail|pending, empty when the result has
-    # no usable checks= line. The line is the PR's check verdict (#320), read
-    # with `gh pr checks` after the PR was opened. A result written before
-    # that, or one whose value the tool does not know, reads as no line at
-    # all: a typo must not change what a finished run means.
+    # result_checks WORKTREE -> pass|fail|pending|none, empty when the result
+    # has no usable checks= line. The line is the PR's check verdict (#320),
+    # read with `gh pr checks` after the PR was opened. `none` says GitHub
+    # created no run for the head, which the brief's one re-push path names
+    # (#543), so it is kept apart from no line at all: a script can tell "no
+    # run" from "not started". A result written before the verdict, or one
+    # whose value the tool does not know, reads as no line: a typo must not
+    # change what a finished run means.
     local file="$1/$RESULT_FILE" value
     [ -f "$file" ] || return 0
     value=$(result_key "$file" checks)
     case "$value" in
-        pass|fail|pending) printf '%s' "$value" ;;
+        pass|fail|pending|none) printf '%s' "$value" ;;
     esac
 }
 

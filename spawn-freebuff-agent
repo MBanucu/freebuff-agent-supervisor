@@ -155,8 +155,8 @@
 #     chat_meta_state, export_doctor, export_fail, export_raw
 #     export_from_record, export_scrollback, export_chat
 #   watch, autostop, notify, reap and gc [src/91-watch.sh]
-#     reap, retries_from_log, result_record_retries, watch_run, watch
-#     probe_state, wait_terminal, wait_code, wait_worst, wake_channel
+#     reap, retries_from_log, result_record_retries, watch_note, watch_run
+#     watch, probe_state, wait_terminal, wait_code, wait_worst, wake_channel
 #     wake_signal, wake_block, wait_for, autostop, warm_wait, notify
 #     warm_evict_one, gc, monitor_field_into, monitor_field, monitor_history
 #     monitor_record, monitor_print, monitor_append, monitor_first_seen
@@ -2245,8 +2245,9 @@ HELP
             cat <<'HELP'
       The result file can also carry the PR's check verdict, written after
       `gh pr checks NAME`: checks=pass, checks=fail with
-      checks_job=<the failing job>, or checks=pending while a job is still
-      queued or running. status prints them, and --json adds `checks` and
+      checks_job=<the failing job>, checks=pending while a job is still
+      queued or running, or checks=none when GitHub created no run for the
+      head at all. status prints them, and --json adds `checks` and
       `checks_job`; a result with no checks= line prints neither and behaves
       exactly as it did before.
       A PR that already merged ends the run (#398): state reads done the way
@@ -2352,10 +2353,10 @@ HELP
       capture per live row is the expensive read; `--phases 4` alone reads
       the panes and changes nothing.
       A result whose check verdict is not pass is named beside the table
-      (`checks=fail name=<name> job=<job>`, or `checks=pending` with `job=-`),
-      counts as not finished and is left out of `finished=`; --json adds
-      `checks` and `checks_job` per row. A result with no checks= line is
-      unchanged.
+      (`checks=fail name=<name> job=<job>`, `checks=pending` with `job=-`, or
+      `checks=none` when GitHub created no run), counts as not finished and
+      is left out of `finished=`; --json adds `checks` and `checks_job` per
+      row. A result with no checks= line is unchanged.
 HELP
             printf '\n'
             help_flags 'sessions'
@@ -4844,16 +4845,19 @@ result_state() {
 }
 
 result_checks() {
-    # result_checks WORKTREE -> pass|fail|pending, empty when the result has
-    # no usable checks= line. The line is the PR's check verdict (#320), read
-    # with `gh pr checks` after the PR was opened. A result written before
-    # that, or one whose value the tool does not know, reads as no line at
-    # all: a typo must not change what a finished run means.
+    # result_checks WORKTREE -> pass|fail|pending|none, empty when the result
+    # has no usable checks= line. The line is the PR's check verdict (#320),
+    # read with `gh pr checks` after the PR was opened. `none` says GitHub
+    # created no run for the head, which the brief's one re-push path names
+    # (#543), so it is kept apart from no line at all: a script can tell "no
+    # run" from "not started". A result written before the verdict, or one
+    # whose value the tool does not know, reads as no line: a typo must not
+    # change what a finished run means.
     local file="$1/$RESULT_FILE" value
     [ -f "$file" ] || return 0
     value=$(result_key "$file" checks)
     case "$value" in
-        pass|fail|pending) printf '%s' "$value" ;;
+        pass|fail|pending|none) printf '%s' "$value" ;;
     esac
 }
 
@@ -7794,6 +7798,17 @@ free and has the cores this phone does not. Commit and push early (a draft PR
 is enough), read the checks with \`gh pr checks NAME --watch\`, and fix what
 they report; a re-run is another push, not a local suite. CI runs
 \`--changed\` on the pull request, which is the areas your diff touches.
+
+GitHub does not always create a run for a freshly pushed head: the PR then
+answers "no checks reported" forever, and polling that hour away leaves the
+work unmerged. After the PR is open, check that a run exists for its head
+commit (\`gh api repos/<owner>/<repo>/actions/runs?head_sha=<sha> --jq
+.total_count\`); if there is none after about five minutes, push once more to
+trigger one (\`git commit --allow-empty -m "ci: trigger" && git push\`) and
+check again. A head that still has no run is not a wait left to finish: note
+\`ci=none head=<sha>\` on the PR with \`gh pr comment\`, write
+\`checks=none\` in \`.agent-result\`, and finish. One re-push is the whole
+retry, never a loop.
 Use the local CPU only for a last-step verification when CI cannot answer for
 you, and then only the areas the change touches
 (\`./spawn-freebuff-agent-test.sh --areas ...\`, \`./gui-test.sh --no-wait\`).
@@ -7829,9 +7844,10 @@ branch, commit and tests in your final message.
 
 Then read the PR's checks with \`gh pr checks NAME --watch\` before you write
 the result: a green run is \`checks=pass\`, a failed job is \`checks=fail\` with
-\`checks_job=<the failing job>\`, and a job still queued or running is
-\`checks=pending\`. Pending is never pass, and a red check is a fix and another
-push rather than a finished run.
+\`checks_job=<the failing job>\`, a job still queued or running is
+\`checks=pending\`, and a head GitHub never ran is \`checks=none\`, after the
+re-push above. Pending and none are never pass, and a red check is a fix and
+another push rather than a finished run.
 
 As your last action, write \`.agent-result\` in this worktree root. Use one
 \`key=value\` per line, no JSON:
@@ -7840,7 +7856,7 @@ As your last action, write \`.agent-result\` in this worktree root. Use one
     pr=<PR URL, or none>
     commit=<short sha, or none>
     tests=<one line: what you ran>
-    checks=pass         # pass, fail or pending, read from gh pr checks
+    checks=pass         # pass, fail, pending or none, read from gh pr checks
     checks_job=<name>   # the failing job, only when checks=fail
 
 Use \`state=done\` when the work is finished and the checks are pass or still
@@ -8285,7 +8301,7 @@ compose_resume_brief() {
         printf '%s' "$prompt"
         return 0
     fi
-    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Do not run the suites locally: commit with a conventional message, push $branch, open the PR against main with gh pr create, read the PR's checks with gh pr checks NAME --watch and fix what they report; a local run is only the last-step check CI cannot answer. Write .agent-result in the worktree root only after the checks answer: checks=pass, checks=fail with checks_job=<the failing job>, or checks=pending while a job is still queued or running, which is never pass. Do not commit .task.md, .agent-result or local.properties."
+    printf '%s' "Resume session $name on branch $branch in worktree $wt: it was stopped before it finished. Read .task.md and the uncommitted diff (git status, git diff) in this worktree, then finish what is left. Do not run the suites locally: commit with a conventional message, push $branch, open the PR against main with gh pr create, read the PR's checks with gh pr checks NAME --watch and fix what they report; a local run is only the last-step check CI cannot answer. Write .agent-result in the worktree root only after the checks answer: checks=pass, checks=fail with checks_job=<the failing job>, checks=pending while a job is still queued or running, or checks=none when GitHub created no run for the head, none of which is pass. Do not commit .task.md, .agent-result or local.properties."
 }
 
 # ---- the model picker ----
@@ -12293,8 +12309,10 @@ status() {
         result_commit=$(result_key "$wt/$RESULT_FILE" commit)
         result_tests=$(result_key "$wt/$RESULT_FILE" tests)
         # The PR's check verdict (#320): a done run says whether CI agreed,
-        # and names the job that did not. No checks= line is every result
-        # written before this, and it prints nothing, exactly as it used to.
+        # and names the job that did not. `checks=none` says GitHub created
+        # no run for the head, which the brief names as its own state
+        # (#543). No checks= line is every result written before this, and
+        # it prints nothing, exactly as it used to.
         result_checks=$(result_checks "$wt")
         if [ "$result_checks" = fail ]; then
             result_check_job=$(result_key "$wt/$RESULT_FILE" checks_job)
@@ -13482,7 +13500,7 @@ sessions_table() {
                 *) value=unknown ;;
             esac
             case "$check_value" in
-                pass|fail|pending) ;;
+                pass|fail|pending|none) ;;
                 *) check_value='' ;;
             esac
             # The job is named only for a failure, like status reads it.
@@ -14651,12 +14669,13 @@ sessions() {
             fi
             # A finished run whose TUI is still alive holds a vendor slot.
             # The count is what a refused start points at; gc frees it. A
-            # done whose PR checks failed, or are still pending, is a row
-            # that needs a look, not a finished one: it is kept out of the
-            # finished set (#320). Pending is never pass.
+            # done whose PR checks failed, are still pending, or never ran is
+            # a row that needs a look, not a finished one: it is kept out of
+            # the finished set (#320, #543). Only pass is the finish;
+            # pending has not answered yet and none was never asked.
             if [ "$finished_locked" = 0 ]; then
                 case "$check_state" in
-                    fail|pending) ;;
+                    fail|pending|none) ;;
                     *)
                         if state_is_terminal "$state"; then
                             finished=yes
@@ -14907,11 +14926,13 @@ sessions() {
         [ "$root" = clean ] || printf 'root=%s\n' "$root"
         # A result whose check verdict is not pass is named beside the table:
         # the result column keeps its width, and the line is what says the row
-        # needs a look rather than reading as a finished run (#320).
+        # needs a look rather than reading as a finished run (#320). A `none`
+        # is named too: it is the head GitHub created no run for, the one
+        # state a script could not otherwise tell from no line at all (#543).
         for name in "${names[@]}"; do
             check_state=${SESS_CHECKS[$name]-}
             case "$check_state" in
-                fail|pending) ;;
+                fail|pending|none) ;;
                 *) continue ;;
             esac
             printf 'checks=%s name=%s job=%s\n' "$check_state" "$name" \
@@ -16858,6 +16879,19 @@ result_record_retries() {
     ' "$file" >"$tmp" && mv "$tmp" "$file"
 }
 
+watch_note() {
+    # watch_note WORKTREE LINE -> one line on stdout and in .supervisor.log,
+    # so a verdict is in the session's log after the terminal that printed it
+    # is gone. Like ready_note, a worktree that is late or gone is not a
+    # failure: the line on stdout is the verdict the caller already has.
+    local wt=$1
+    shift
+    note "$*"
+    [ -d "$wt" ] || return 0
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" \
+        >>"$wt/.supervisor.log" 2>/dev/null || true
+}
+
 watch_run() {
     # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF [QUEUE_WAIT]]]
     # -> 0 done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed, 5 a done
@@ -16923,6 +16957,18 @@ watch_run() {
                             note 'state=done checks=pending'
                             checks_noted=1
                         fi
+                        ;;
+                    none)
+                        # GitHub created no run for the head (#543). That is
+                        # not a red check to fix, so the run ends here; the
+                        # line names why it ended without a green one, and
+                        # the session log keeps that after the terminal is
+                        # gone.
+                        if [ "$checks_noted" = 0 ]; then
+                            watch_note "$wt" 'state=done checks=none ci=none'
+                            checks_noted=1
+                        fi
+                        return 0
                         ;;
                     *)
                         note 'state=done'

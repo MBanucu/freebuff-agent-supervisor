@@ -141,6 +141,19 @@ result_record_retries() {
     ' "$file" >"$tmp" && mv "$tmp" "$file"
 }
 
+watch_note() {
+    # watch_note WORKTREE LINE -> one line on stdout and in .supervisor.log,
+    # so a verdict is in the session's log after the terminal that printed it
+    # is gone. Like ready_note, a worktree that is late or gone is not a
+    # failure: the line on stdout is the verdict the caller already has.
+    local wt=$1
+    shift
+    note "$*"
+    [ -d "$wt" ] || return 0
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" \
+        >>"$wt/.supervisor.log" 2>/dev/null || true
+}
+
 watch_run() {
     # watch_run NAME IDLE_SECONDS POLL TIMEOUT [RETRY_MAX [BACKOFF [QUEUE_WAIT]]]
     # -> 0 done/idle, 1 timeout, 2 missing, 3 blocked, 4 failed, 5 a done
@@ -206,6 +219,18 @@ watch_run() {
                             note 'state=done checks=pending'
                             checks_noted=1
                         fi
+                        ;;
+                    none)
+                        # GitHub created no run for the head (#543). That is
+                        # not a red check to fix, so the run ends here; the
+                        # line names why it ended without a green one, and
+                        # the session log keeps that after the terminal is
+                        # gone.
+                        if [ "$checks_noted" = 0 ]; then
+                            watch_note "$wt" 'state=done checks=none ci=none'
+                            checks_noted=1
+                        fi
+                        return 0
                         ;;
                     *)
                         note 'state=done'

@@ -873,12 +873,13 @@ sessions() {
             fi
             # A finished run whose TUI is still alive holds a vendor slot.
             # The count is what a refused start points at; gc frees it. A
-            # done whose PR checks failed, or are still pending, is a row
-            # that needs a look, not a finished one: it is kept out of the
-            # finished set (#320). Pending is never pass.
+            # done whose PR checks failed, are still pending, or never ran is
+            # a row that needs a look, not a finished one: it is kept out of
+            # the finished set (#320, #543). Only pass is the finish;
+            # pending has not answered yet and none was never asked.
             if [ "$finished_locked" = 0 ]; then
                 case "$check_state" in
-                    fail|pending) ;;
+                    fail|pending|none) ;;
                     *)
                         if state_is_terminal "$state"; then
                             finished=yes
@@ -1129,11 +1130,13 @@ sessions() {
         [ "$root" = clean ] || printf 'root=%s\n' "$root"
         # A result whose check verdict is not pass is named beside the table:
         # the result column keeps its width, and the line is what says the row
-        # needs a look rather than reading as a finished run (#320).
+        # needs a look rather than reading as a finished run (#320). A `none`
+        # is named too: it is the head GitHub created no run for, the one
+        # state a script could not otherwise tell from no line at all (#543).
         for name in "${names[@]}"; do
             check_state=${SESS_CHECKS[$name]-}
             case "$check_state" in
-                fail|pending) ;;
+                fail|pending|none) ;;
                 *) continue ;;
             esac
             printf 'checks=%s name=%s job=%s\n' "$check_state" "$name" \
