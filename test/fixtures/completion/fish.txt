@@ -270,7 +270,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from gc' -l keep-warm
     complete -c $cmd -n '__fish_seen_subcommand_from gc' -l all
     complete -c $cmd -n '__fish_seen_subcommand_from completion' -l command -r
-    complete -c $cmd -f -n '__fish_seen_subcommand_from help' -a 'start resume status claims list sessions hours models states probe export recordings replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes'
+    complete -c $cmd -f -n '__fish_seen_subcommand_from help' -a 'start resume status claims list sessions hours models states probe export recordings launch-gap replay gui attach tail send reuse watch wait autostop notify monitor stop finish rebase land pool gc completion all env notes'
     complete -c $cmd -n '__fish_seen_subcommand_from pool; and __fish_seen_subcommand_from add' -l slots -r
     complete -c $cmd -n '__fish_seen_subcommand_from pool; and __fish_seen_subcommand_from add' -l base -x -a '(__spawn_freebuff_agent_refs)'
     complete -c $cmd -n '__fish_seen_subcommand_from pool; and __fish_seen_subcommand_from add' -l issue -r
