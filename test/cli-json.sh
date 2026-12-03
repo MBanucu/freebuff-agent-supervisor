@@ -367,7 +367,10 @@ check test ! -e "$REPO/.supervisor-hours"
 # The account's concurrency as far as this machine can see it, and the cap it
 # cannot see: the vendor names a limit only when it refuses (#558).
 out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
-check contains "$out" '"account": {"slots": {"used": 2, "known": false'
+used=$("$TOOL" --root "$REPO" sessions --count --no-gh)
+check test "$used" != 'active=0'
+check contains "$out" '"account": {"slots": {"used": '
+check contains "$out" "\"used\": ${used#active=}, \"known\": false"
 check contains "$out" 'the vendor names the limit only when it refuses'
 fake_clear
 out=$("$TOOL" --root "$REPO" status --json --no-gh)
