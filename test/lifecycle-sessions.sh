@@ -608,11 +608,11 @@ fake_session live-a "$IDLE_PANE"
 fake_add_session live-b
 out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | sed -n '2,3p' | awk '{print $1}')" = "$(printf 'live-a\nlive-b')"
-check test "$(printf '%s\n' "$out" | tail -n +2 | awk '$(NF-1) == "*"' | wc -l | tr -d ' ')" = 2
+check test "$(printf '%s\n' "$out" | sed '1d;$d' | awk '$(NF-3) == "*"' | wc -l | tr -d ' ')" = 2
 out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --no-gh --live)
-check test "$(printf '%s\n' "$out" | tail -n +2 | grep -c .)" = 2
+check test "$(printf '%s\n' "$out" | sed '1d;$d' | grep -c .)" = 2
 out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --no-gh --limit 3)
-check test "$(printf '%s\n' "$out" | tail -n +2 | grep -c .)" = 3
+check test "$(printf '%s\n' "$out" | sed '1d;$d' | grep -c .)" = 3
 out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --json --no-gh)
 check contains "$out" '"active": 2'
 check json_ok "$out"

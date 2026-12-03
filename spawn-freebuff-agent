@@ -14253,11 +14253,11 @@ sessions() {
     elif [ "$json" = 1 ]; then
         printf '[\n'
     elif [ -n "$prs" ]; then
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %-4s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH PR MODEL WAKE WARM LIVE HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %-4s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH PR MODEL LIVE WAKE WARM HOURS
     else
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %-4s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH MODEL WAKE WARM LIVE HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %-4s %s %-30s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH MODEL LIVE WAKE WARM HOURS
     fi
 
     # The setup is phase 0: the inventory, the names and the one table pass
@@ -15042,15 +15042,15 @@ sessions() {
             [ "$running" = yes ] && live_cell='*'
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 [ -n "$pr" ] || pr=-
-                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %-4s %s\n' \
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %-4s %s %-30s %s\n' \
                     "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
                     "${check_val:--}" "$branch" "$pr" "$model_show" \
-                    "${wake_lock:--}" "$warm_show" "$live_cell" "$hours"
+                    "$live_cell" "${wake_lock:--}" "$warm_show" "$hours"
             else
-                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %-4s %s\n' \
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %-4s %s %-30s %s\n' \
                     "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
                     "${check_val:--}" "$branch" "$model_show" \
-                    "${wake_lock:--}" "$warm_show" "$live_cell" "$hours"
+                    "$live_cell" "${wake_lock:--}" "$warm_show" "$hours"
             fi
         fi
     done
