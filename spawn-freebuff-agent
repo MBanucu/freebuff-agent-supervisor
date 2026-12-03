@@ -12689,6 +12689,7 @@ status() {
     printf '  "phrase": %s,\n' "$(json_nullable_str "$tr_phrase")"
     printf '  "pane": %s\n' "$(json_nullable_str "$pane")"
     printf '}\n'
+    return 0
 }
 
 # ---- list ----
@@ -12770,6 +12771,9 @@ live_sessions() {
     local tmux
     tmux=$(tmux_bin 2>/dev/null || true)
     [ -n "$tmux" ] || return 0
+    # A machine with zero sessions is the normal resting state: keep the
+    # server alive so the query never depends on a live session (#565).
+    "$tmux" start-server 2>/dev/null || true
     "$tmux" list-sessions -F '#{session_name}' 2>/dev/null | grep '^fb-' || true
 }
 
@@ -14907,6 +14911,7 @@ sessions() {
     if [ "$dbg" = 1 ]; then
         sessions_debug_report "$total" "$trees" "$live"
     fi
+    return 0
 }
 # ---- hours ----
 # The remaining hour budget of one session or the account.

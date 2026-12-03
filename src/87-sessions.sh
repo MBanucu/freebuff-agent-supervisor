@@ -23,6 +23,9 @@ live_sessions() {
     local tmux
     tmux=$(tmux_bin 2>/dev/null || true)
     [ -n "$tmux" ] || return 0
+    # A machine with zero sessions is the normal resting state: keep the
+    # server alive so the query never depends on a live session (#565).
+    "$tmux" start-server 2>/dev/null || true
     "$tmux" list-sessions -F '#{session_name}' 2>/dev/null | grep '^fb-' || true
 }
 

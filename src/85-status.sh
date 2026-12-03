@@ -721,5 +721,6 @@ status() {
     printf '  "phrase": %s,\n' "$(json_nullable_str "$tr_phrase")"
     printf '  "pane": %s\n' "$(json_nullable_str "$pane")"
     printf '}\n'
+    return 0
 }
 
