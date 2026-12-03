@@ -1028,6 +1028,16 @@ Add a fragment, never a line here.
   each part carries the same header and a marker naming the next, `stop` gzips
   every part, and `.agent-result`, `status`, `recordings` and `replay` report
   and read the whole turn with its `parts=<n>` count (#538).
+
+- `start --auto-stop` launches its watcher through the interpreter that is
+  running the file (`"${BASH:-bash}" spawn-freebuff-agent …`) instead of through
+  the artifact's `#!/usr/bin/env bash` line. On Termux, where `/usr/bin/env` does
+  not exist, the old spawn died with `setsid: failed to execute …` and the
+  finished session was never stopped: it stayed live and held its vendor slot
+  until someone noticed.
+- `start` says `autostop=failed pid:N reason=did-not-start` on its output when
+  the watcher does not survive its own launch, instead of leaving one `setsid:`
+  line in `.supervisor.log` that no read prints.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

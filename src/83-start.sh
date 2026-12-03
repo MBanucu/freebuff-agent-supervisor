@@ -1283,22 +1283,31 @@ start() {
 
     if [ "$autostop" = 1 ]; then
         local script log watcher_pid
-        local -a watcher_flags=(--idle-seconds "$idle" --poll "$poll")
+        local -a watcher_flags=(--idle-seconds "$idle" --poll "$poll") watcher_cmd=()
         [ "$keep_warm" = 0 ] || watcher_flags+=(--keep-warm)
         case "$0" in
             */*) script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0") ;;
             *) script=$(command -v "$0" 2>/dev/null || printf '%s' "$0") ;;
         esac
+        # Re-exec through the interpreter that is running this file rather than
+        # through its shebang. `#!/usr/bin/env bash` is how the artifact is
+        # written, and on Termux there is no `/usr/bin/env` at all: the watcher
+        # died on launch with `setsid: failed to execute ...: No such file or
+        # directory`, so a finished session was never stopped, stayed live, and
+        # held its vendor slot until a person noticed. `$BASH` is the running
+        # shell, so the watcher starts wherever this file can.
+        if [ -n "${BASH:-}" ]; then watcher_cmd=("$BASH" "$script");
+        else watcher_cmd=(bash "$script"); fi
         log="$wt/.supervisor.log"
         # setsid puts the watcher in its own session, so tearing down the
         # caller's process group (a closed terminal, a finished CI step) no
         # longer takes the watcher with it. It is optional; without it nohup
         # still ignores SIGHUP, but the watcher stays in the caller's group.
         if command -v setsid >/dev/null 2>&1; then
-            setsid "$script" --root "$ROOT" autostop "$name" \
+            setsid "${watcher_cmd[@]}" --root "$ROOT" autostop "$name" \
                 "${watcher_flags[@]}" </dev/null >>"$log" 2>&1 &
         else
-            nohup "$script" --root "$ROOT" autostop "$name" \
+            nohup "${watcher_cmd[@]}" --root "$ROOT" autostop "$name" \
                 "${watcher_flags[@]}" </dev/null >>"$log" 2>&1 &
         fi
         watcher_pid=$!
@@ -1306,6 +1315,15 @@ start() {
         # seen by sessions or status.
         printf 'autostop=pid:%s\n' "$watcher_pid" >>"$log"
         note "autostop=pid:$watcher_pid"
+        # A watcher that died on launch used to leave one `setsid:` line in a
+        # log nobody prints, and the finished session stayed live with its slot
+        # (#560). Say it on the output the caller reads.
+        sleep 0.2
+        if ! kill -0 "$watcher_pid" 2>/dev/null; then
+            printf 'autostop=failed pid:%s reason=did-not-start\n' \
+                "$watcher_pid" >>"$log"
+            note "autostop=failed pid:$watcher_pid reason=did-not-start (the session will not stop itself; stop it by name)"
+        fi
         note "log=$log"
     fi
     [ "$json" = 0 ] || launch_json_verdict ok
