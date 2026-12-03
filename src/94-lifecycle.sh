@@ -1176,6 +1176,9 @@ stop() {
             *) name=$1; shift ;;
         esac
     done
+    # A live supd owns every session: a stop behind it kills a pane its store
+    # still says is started, so both forms refuse before any kill (#585).
+    supd_gate stop
     if [ "$pr_merged" = 1 ]; then
         [ -z "$name" ] || die "stop: --pr-merged takes no NAME"
         stop_pr_merged

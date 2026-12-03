@@ -74,6 +74,10 @@ resume() {
     is_num "$launch_gap" ||
         die "resume: --launch-gap must be a number of seconds (0 disables the spacing)"
 
+    # A live supd owns every session, so a pane resumed behind it is invisible
+    # to the store (#585); the refusal comes before the worktree is touched.
+    supd_gate resume
+
     # A resume types a brief, so the day's gate covers it too, before the
     # worktree, the hour and the pane are touched (#391).
     strike_gate resume "$force"

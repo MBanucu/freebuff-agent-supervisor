@@ -313,6 +313,38 @@ strike_gate() {
     die "$command: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last send as scripted or automated use, so nothing was typed and the session was left alone; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to send anyway."
 }
 
+supd_owner() {
+    # supd_owner -> the pid of a live supd daemon for this root, empty when no
+    # daemon owns the machine. The daemon records `pid=` in `.supd.pid` and the
+    # kernel answers whether that process still exists; a missing, unreadable
+    # or stale file means no owner, so a machine that never ran supd behaves as
+    # it always did. A read, so it writes nothing and needs no socket (#585).
+    local file="$ROOT/$SUPD_PID_FILE" pid
+    [ -f "$file" ] || return 0
+    pid=$(result_key "$file" pid)
+    is_num "$pid" || return 0
+    kill -0 "$pid" 2>/dev/null || return 0
+    printf '%s' "$pid"
+}
+
+supd_gate() {
+    # supd_gate COMMAND -> refuse a machine mutation while a supd daemon owns
+    # the sessions. The daemon is the singleton owner (ADR 0004, #552): a pane
+    # the CLI creates here is invisible to it, and a session the CLI kills
+    # leaves the store saying started, so the bypass is refused before any
+    # worktree, key or kill. Routing these verbs through the daemon is #571;
+    # this is the half that stops the race (#585). send is not gated: steering
+    # a live pane is not a mutation, and the daemon does not own the keys.
+    local command=${1:-} pid what
+    pid=$(supd_owner)
+    [ -n "$pid" ] || return 0
+    case "$command" in
+        stop) what='Nothing was stopped.' ;;
+        *) what='Nothing was created.' ;;
+    esac
+    die "$command: a supd daemon owns this machine (pid=$pid); mutate through it (supd $command NAME), or stop the daemon (kill $pid) and use the CLI. $what"
+}
+
 launch_gap_default() {
     # launch_gap_default -> the gap a caller enforces when it was given no
     # --launch-gap: LAUNCH_GAP, or FREEBUFF_LAUNCH_GAP when that is a number.

@@ -10,6 +10,12 @@
   supersedes the "until the last slice" clause: the binary is the shipped tool
   now, and `src/` stays only as the oracle it is checked against.
 
+While the daemon is live it is the only owner of sessions: the Bash CLI's
+`start`, `resume` and `stop` refuse instead of racing it, reading `.supd.pid`
+and naming the pid and the way out (#585). They are otherwise unchanged, so a
+machine that never ran `supd` behaves exactly as before; routing them through
+the daemon is #571.
+
 ## The decision
 
 The target runtime is **one Go multicall binary** named

@@ -2296,3 +2296,43 @@ check contains "$out" '"base_behind": null'
 
 # The line is in the manual, not only in the code.
 check contains "$("$TOOL" help start)" 'base_behind'
+
+# ---- a live supd daemon owns the machine (#585) ---------------------------
+# ADR 0004 makes the daemon the singleton owner of sessions; while it is live
+# the CLI refuses to mutate the machine behind it. The pid file is the read, so
+# the checks need no daemon: the test's own shell is the live process, and a
+# number no process holds is the stale one.
+printf 'pid=%s\n' "$$" >"$REPO/.supd.pid"
+if out=$("$TOOL" --root "$REPO" start --issue 585 --name daemon-bypass \
+    --branch test/daemon-bypass --title T --url U 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'a supd daemon owns this machine'
+check contains "$out" "pid=$$"
+check contains "$out" 'supd start'
+check contains "$out" 'Nothing was created.'
+check test ! -e "$REPO/.worktrees/daemon-bypass"
+
+if out=$("$TOOL" --root "$REPO" resume test-999 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'resume: a supd daemon owns this machine'
+check contains "$out" 'Nothing was created.'
+
+if out=$("$TOOL" --root "$REPO" stop test-999 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'stop: a supd daemon owns this machine'
+check contains "$out" 'Nothing was stopped.'
+
+# A dry run is a read, so it still prints the plan the daemon would refuse.
+if out=$("$TOOL" --root "$REPO" start --issue 585 --name daemon-dry \
+    --branch test/daemon-dry --title T --url U --dry-run 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'worktree='
+check test -z "$(printf '%s\n' "$out" | grep 'supd daemon' || true)"
+
+# A stale pid is not an owner: the CLI behaves exactly as it did before.
+printf 'pid=999999\n' >"$REPO/.supd.pid"
+if out=$("$TOOL" --root "$REPO" stop no-such-session 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'stop: unknown session: no-such-session'
+check test -z "$(printf '%s\n' "$out" | grep 'supd daemon' || true)"
+rm -f "$REPO/.supd.pid"
