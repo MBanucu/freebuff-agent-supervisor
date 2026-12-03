@@ -6,7 +6,9 @@
   [PR #368](https://github.com/MBanucu/freebuff-agent-supervisor/pull/368)
 - **Decided:** 2026-11-30
 - **Status:** accepted. The bash artifact stays the shipped tool until the last
-  migration slice.
+  migration slice. [ADR 0004](adr/0004-one-binary-daemon.md) (2026-12-03)
+  supersedes the "until the last slice" clause: the binary is the shipped tool
+  now, and `src/` stays only as the oracle it is checked against.
 
 ## The decision
 
