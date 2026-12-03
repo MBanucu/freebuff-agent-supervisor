@@ -165,6 +165,10 @@ REFUSAL_FILE='.refusal'
 # the root records it and the next launch is refused from it (#388).
 STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
+# The daemon writes its pid here when it takes the machine (#552). A live one
+# means supd owns every session, so the CLI refuses to start, resume or stop
+# behind it instead of creating a pane the daemon cannot see (#585).
+SUPD_PID_FILE='.supd.pid'
 # Launching issue after issue in seconds is the shape an automated-use
 # detector reads as a script, so the time of the last *proven* launch is
 # recorded in the root beside the strike ledger and the next launch reads it

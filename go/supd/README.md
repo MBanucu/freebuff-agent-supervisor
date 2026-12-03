@@ -113,6 +113,13 @@ supd status [--json]
 with exit 2, naming the artifact's command: they type into a session and
 land a PR, and neither is answered here yet.
 
+While a daemon is live, the artifact's own `start`, `resume` and `stop` refuse
+rather than race it (#585): `.supd.pid` names a process `kill -0` still finds,
+and the refusal names the pid and both ways out — mutate through `supd`, or
+stop the daemon first. `send` is not gated, because steering a live pane is not
+a machine mutation. Routing those verbs through the daemon is #571; this is
+the half that stops two owners.
+
 ## The protocol
 
 One request per connection, one line per frame:
