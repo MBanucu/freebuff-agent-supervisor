@@ -40,6 +40,9 @@ type options struct {
 	root   string
 	socket string
 	max    int
+	// gap is the wave's launch spacing, in seconds: the same precaution the
+	// artifact's --launch-gap keeps. 0 disables it (#573).
+	gap int64
 }
 
 func main() {
@@ -83,7 +86,7 @@ func runCLI(args []string) int {
 // parseGlobals peels --root, --socket and --max-sessions, which may come
 // before the verb like the artifact's own --root.
 func parseGlobals(args []string) (options, []string, int, bool) {
-	var opts options
+	opts := options{gap: launchGapDefault()}
 	i := 0
 	for i < len(args) {
 		arg := args[i]
@@ -109,6 +112,15 @@ func parseGlobals(args []string) (options, []string, int, bool) {
 			}
 			opts.max = atoi(args[i+1])
 			i += 2
+		case "--launch-gap":
+			if i+1 >= len(args) {
+				return opts, nil, fail(2, "--launch-gap needs a number"), false
+			}
+			if !isNum(args[i+1]) {
+				return opts, nil, fail(2, "--launch-gap must be a number"), false
+			}
+			opts.gap = atoi64(args[i+1])
+			i += 2
 		case "-h", "--help":
 			usage()
 			return opts, nil, 0, false
@@ -126,7 +138,8 @@ func usage() {
 	fmt.Fprintf(os.Stdout, `%s: the one process that starts a session
 
 usage:
-  %s [--root DIR] [--socket PATH] [--max-sessions N]     run the daemon
+  %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
+                                                         run the daemon
   %s start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
   %s resume NAME
   %s stop NAME
