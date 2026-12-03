@@ -51,6 +51,13 @@ auto_pid=$(sed -n 's/^autostop=pid:\([0-9]*\)$/\1/p' \
     "$AUTO_WT/.supervisor.log" | tail -n 1)
 check test -n "$auto_pid"
 check kill -0 "$auto_pid"
+# The watcher must start through the interpreter, not through the artifact's
+# shebang: a host without `/usr/bin/env` (Termux) kills a shebang exec with
+# `setsid: failed to execute ...`, and the finished session stays live holding
+# its slot (#560). /proc is the observable; a host without it skips the check.
+if [ -r "/proc/$auto_pid/cmdline" ]; then
+    check contains "$(tr '\0' ' ' <"/proc/$auto_pid/cmdline" | awk '{ print $1 }')" bash
+fi
 out=$("$TOOL" --root "$REPO" sessions --no-gh)
 check test "$(printf '%s\n' "$out" | awk '$1 == "test-auto-pid" { print $4 }')" = "pid:$auto_pid"
 kill "$auto_pid" 2>/dev/null || true
