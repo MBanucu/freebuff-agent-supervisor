@@ -152,17 +152,19 @@ the exit status is non-zero when `sent` is false.
 `hours` object, the `hour` and `reuse` objects, the `result_*` keys from
 `.agent-result` (`result_check` and `result_check_reason` included: the same
 verdict the table's CHECK column carries, `null` for a result that is not
-`done`), `record`, `duration` and `bytes` from the session cast, the
+`done`), `record`, `duration`, `bytes` and `parts` from the session cast, the
 pane tail as a `pane` string, the classifier's decision as the `evidence`
 object documented below, the queue as the `queue` object, and the same ledger
 fields `sessions` carries:
 `since`, `attempts`, `transitions` and `phrase`. A live `status` appends to
 the ledger when `session_state` changed, so repeated calls do not grow it.
 
-`record` is the cast's file name (`session.cast` while a session is live,
-`session.cast.gz` after `stop` gzipped it), and `duration` and `bytes` are its
-length in seconds and its size; all three are `null` for a run launched with
-`--record=off` or a worktree that never recorded. They are the same three
+`record` is the cast's first file name (`session.cast` while a session is
+live, `session.cast.gz` after `stop` gzipped it), and `duration` and `bytes`
+are the whole cast's length in seconds and its size across every part;
+`parts` is the number of files it took and `null` when the cast is a single
+one (#538). All of them are `null` for a run launched with `--record=off` or a
+worktree that never recorded. They are the same three
 fields `stop` writes into `.agent-result`, so a reviewer finds the recording
 from either file, and the human view prints them as one `record=... duration=...
 bytes=...` line when there is one. `cast_total_bytes` is `null`: the key keeps
@@ -171,10 +173,11 @@ the object's shape, and the project-wide disk — every worktree's cast together
 for one row made `status` the slowest read on a full tree (#450).
 
 `recordings [NAME] --json` is one object: `recordings` is an array of
-`{name, branch, issue, start, duration, bytes, events, result, cast, record,
-age_seconds, live, excerpt}` (the excerpt is a short redacted tail of the
-cast), and `count` and `total_bytes` are the number of casts and their
-combined size. `recordings --prune --older-than N --json` (or `--max-bytes
+`{name, branch, issue, start, duration, bytes, events, parts, result, cast,
+record, age_seconds, live, excerpt}` (the excerpt is a short redacted tail of
+the cast, `bytes` and `events` are the whole rotated cast, and `parts` is how
+many files it took), and `count` and `total_bytes` are the number of casts and
+their combined size. `recordings --prune --older-than N --json` (or `--max-bytes
 N`) is `{pruned, bytes, kept}` instead. `replay NAME --json` is
 `{name, at, event, duration, cast, lines}`, where `at` and `event` are `null`
 when no `--at` was given. The filing path never reads `session.cast*`: an

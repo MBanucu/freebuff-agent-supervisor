@@ -136,13 +136,15 @@ record_header() {
 }
 
 record_write_state() {
-    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT EMPTY]
+    # record_write_state WT MODE FILE START_NS START_AT [DURATION BYTES CLOSED_AT EMPTY PARTS]
     # -> the sidecar status reads. Written whole then renamed, so a reader
     # never sees half of it and a second stop cannot leave two records.
     # EMPTY=1 marks a cast that holds nothing but its header: it is named, but
-    # no duration or size is ever reported for it (#199).
+    # no duration or size is ever reported for it (#199). PARTS is how many
+    # files the cast occupies after a rotation, written only when it is more
+    # than one (#538).
     local wt=${1-} mode=${2-} file=${3-} started_ns=${4-} started_at=${5-}
-    local duration=${6-} bytes=${7-} closed_at=${8-} empty=${9-} tmp
+    local duration=${6-} bytes=${7-} closed_at=${8-} empty=${9-} parts=${10-} tmp
     [ -n "$wt" ] && [ -d "$wt" ] || return 1
     tmp="$wt/$RECORD_STATE.tmp"
     {
@@ -153,6 +155,8 @@ record_write_state() {
         [ -z "$bytes" ] || printf 'bytes=%s\n' "$bytes"
         [ -z "$closed_at" ] || printf 'closed_at=%s\n' "$closed_at"
         [ "$empty" != 1 ] || printf 'empty=1\n'
+        { ! is_num "$parts" || [ "$parts" -le 1 ]; } ||
+            printf 'parts=%s\n' "$parts"
     } >"$tmp" 2>/dev/null || {
         rm -f "$tmp" 2>/dev/null || true
         return 1
@@ -164,15 +168,69 @@ record_write_state() {
     return 0
 }
 
+record_cast_parts() {
+    # record_cast_parts FILE -> every part of the cast FILE belongs to, one
+    # path per line, in order. A session long enough to reach the byte cap
+    # rotates into `session.cast.2`, `.3` ... instead of ending (#538), and
+    # stop gzips each one, so a part's name is its own number with the gzip
+    # suffix the stop left. The loop ends at the first missing part: the
+    # writer only ever adds the next one, so a gap is the end of the set.
+    local file=${1-} dir base i part
+    [ -n "$file" ] || return 1
+    dir=$(dirname -- "$file" 2>/dev/null) || return 1
+    base=$dir/$RECORD_FILE
+    i=1
+    while [ "$i" -le "$RECORD_MAX_PARTS" ]; do
+        if [ "$i" = 1 ]; then
+            part=$base
+        else
+            part=$base.$i
+        fi
+        if [ -f "$part.gz" ]; then
+            printf '%s\n' "$part.gz"
+        elif [ -f "$part" ]; then
+            printf '%s\n' "$part"
+        else
+            break
+        fi
+        i=$((i + 1))
+    done
+    return 0
+}
+
+record_cast_bytes() {
+    # record_cast_bytes FILE -> the bytes the whole cast occupies on disk, one
+    # `wc -c` over every part. Empty when there is no part to measure.
+    local file=${1-} p total
+    local -a files=()
+    [ -n "$file" ] || return 0
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        [ -f "$p" ] || continue
+        files+=("$p")
+    done < <(record_cast_parts "$file" 2>/dev/null || true)
+    [ "${#files[@]}" -gt 0 ] || return 0
+    # `wc -c` sums its arguments on a last `total` line and prints the size
+    # alone for a single file; the last line's first field is the answer.
+    total=$(wc -c -- "${files[@]}" 2>/dev/null | awk 'END { print $1 }' || true)
+    is_num "$total" || return 0
+    printf '%s' "$total"
+}
+
 record_state() {
-    # record_state WORKTREE -> RECORD_NAME, RECORD_DURATION and RECORD_BYTES,
-    # empty when the run recorded nothing. The sidecar start wrote answers
-    # after the cast is closed; while the session is live the file itself
-    # answers, with the age of its start as the duration.
+    # record_state WORKTREE -> RECORD_NAME, RECORD_DURATION, RECORD_BYTES and
+    # RECORD_PARTS, empty when the run recorded nothing. The sidecar start
+    # wrote answers after the cast is closed; while the session is live the
+    # file itself answers, with the age of its start as the duration.
+    # RECORD_PARTS is the number of files a rotated cast occupies and stays
+    # empty for a single one, so a caller prints it only when the turn needed
+    # more than one part (#538).
     local wt=${1-} state file='' duration='' bytes='' started_ns='' now_ns diff empty=''
+    local parts=''
     RECORD_NAME=''
     RECORD_DURATION=''
     RECORD_BYTES=''
+    RECORD_PARTS=''
     [ -n "$wt" ] && [ -d "$wt" ] || return 0
     state="$wt/$RECORD_STATE"
     if [ -f "$state" ]; then
@@ -181,6 +239,7 @@ record_state() {
         duration=$(sed -n 's/^duration=//p' "$state" 2>/dev/null | head -n 1 || true)
         bytes=$(sed -n 's/^bytes=//p' "$state" 2>/dev/null | head -n 1 || true)
         empty=$(sed -n 's/^empty=//p' "$state" 2>/dev/null | head -n 1 || true)
+        parts=$(sed -n 's/^parts=//p' "$state" 2>/dev/null | head -n 1 || true)
     fi
     case "$file" in
         ''|-) file='' ;;
@@ -204,6 +263,14 @@ record_state() {
     fi
     is_num "$started_ns" || started_ns=''
     is_num "$duration" || duration=''
+    # A live session's sidecar has no number yet, so the parts on disk are
+    # counted instead; a sidecar a rotation wrote names the count itself.
+    is_num "$parts" || parts=''
+    if [ -z "$parts" ]; then
+        parts=$(record_cast_parts "$wt/$file" 2>/dev/null | grep -c . || true)
+        is_num "$parts" || parts=''
+    fi
+    [ -z "$parts" ] || [ "$parts" -gt 1 ] || parts=''
     if [ -z "$duration" ] && [ -n "$started_ns" ]; then
         now_ns=$(record_ns_now)
         diff=$((now_ns - started_ns))
@@ -212,11 +279,12 @@ record_state() {
     fi
     is_num "$bytes" || bytes=''
     if [ -z "$bytes" ]; then
-        bytes=$(wc -c <"$wt/$file" 2>/dev/null | tr -d ' ' || true)
+        bytes=$(record_cast_bytes "$wt/$file")
         is_num "$bytes" || bytes=''
     fi
     RECORD_DURATION=$duration
     RECORD_BYTES=$bytes
+    RECORD_PARTS=$parts
     return 0
 }
 
@@ -255,11 +323,15 @@ record_annotate_result() {
     record_state "$wt"
     [ -n "$RECORD_NAME" ] || return 0
     tmp="$file.record.tmp"
-    if awk '!/^(record|duration|bytes)=/' "$file" >"$tmp" 2>/dev/null; then
+    if awk '!/^(record|duration|bytes|parts)=/' "$file" >"$tmp" 2>/dev/null; then
         {
             printf 'record=%s\n' "$RECORD_NAME"
             [ -z "$RECORD_DURATION" ] || printf 'duration=%s\n' "$RECORD_DURATION"
             [ -z "$RECORD_BYTES" ] || printf 'bytes=%s\n' "$RECORD_BYTES"
+            # A rotated cast is several files, so the result names the count
+            # beside the name: a reviewer reads how much of the turn is there
+            # without opening them (#538).
+            [ -z "$RECORD_PARTS" ] || printf 'parts=%s\n' "$RECORD_PARTS"
         } >>"$tmp" 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null || true
     fi
     rm -f "$tmp" 2>/dev/null || true
@@ -286,15 +358,16 @@ record_cast_lines() {
 
 record_finish() {
     # record_finish WORKTREE -> settle the cast a session left. The writer is
-    # ended first, so nothing appends to the file this is about to gzip. The
-    # bare file is gzipped when gzip is there, the duration and size are
-    # written beside the worktree, and the three fields are put into
-    # .agent-result. A cast that holds only its header is named as empty
-    # instead, with neither number. Without gzip the bare file stays and is
-    # still readable, and no cookbook installs a dependency for this.
+    # ended first, so nothing appends to the file this is about to gzip. Every
+    # part a long session rotated into is gzipped when gzip is there, the
+    # duration and the size of the whole cast are written beside the worktree,
+    # and the fields are put into .agent-result. A cast that holds only its
+    # header is named as empty instead, with neither number. Without gzip the
+    # bare files stay and are still readable, and no cookbook installs a
+    # dependency for this.
     local wt=${1-} state='' file mode='' started_ns='' started_at='' now_ns diff
     local duration='' bytes='' closed_at='' old_duration='' old_closed_at=''
-    local empty=0 lines=''
+    local empty=0 lines='' lines_n='' part parts=0
     [ -n "$wt" ] && [ -d "$wt" ] || return 0
     [ -f "$wt/$RECORD_FILE" ] || [ -f "$wt/$RECORD_FILE.gz" ] ||
         [ -f "$wt/$RECORD_STATE" ] || return 0
@@ -311,9 +384,17 @@ record_finish() {
     fi
     is_num "$old_duration" || old_duration=''
     is_num "$old_closed_at" || old_closed_at=''
-    if [ -f "$wt/$RECORD_FILE" ] && command -v gzip >/dev/null 2>&1; then
-        gzip -n -f "$wt/$RECORD_FILE" 2>/dev/null || true
-    fi
+    # Every part is gzipped on its own, so a rotated cast is as readable after
+    # the stop as a single one and the parts are named alike.
+    while IFS= read -r part; do
+        [ -n "$part" ] || continue
+        case "$part" in
+            *.gz) continue ;;
+        esac
+        if command -v gzip >/dev/null 2>&1; then
+            gzip -n -f "$part" 2>/dev/null || true
+        fi
+    done < <(record_cast_parts "$wt/$RECORD_FILE")
     if [ -f "$wt/$RECORD_FILE.gz" ]; then
         file="$RECORD_FILE.gz"
     elif [ -f "$wt/$RECORD_FILE" ]; then
@@ -333,13 +414,21 @@ record_finish() {
         [ "$diff" -ge 0 ] || diff=0
         duration=$((diff / 1000000000))
     fi
-    bytes=$(wc -c <"$wt/$file" 2>/dev/null | tr -d ' ' || true)
+    bytes=$(record_cast_bytes "$wt/$file")
     is_num "$bytes" || bytes=''
     # A header and no event is not a recording. The file is still named so a
     # reviewer can see there is one, but the duration and size would read as
-    # evidence a run that captured nothing never left (#199).
-    lines=$(record_cast_lines "$wt/$file")
-    if is_num "$lines" && [ "$lines" -le 1 ]; then
+    # evidence a run that captured nothing never left (#199). One part is the
+    # empty case; a rotation only happens after an event was written.
+    parts=0
+    lines=''
+    while IFS= read -r part; do
+        parts=$((parts + 1))
+        lines_n=$(record_cast_lines "$part")
+        is_num "$lines_n" || continue
+        lines=$(( ${lines:-0} + lines_n ))
+    done < <(record_cast_parts "$wt/$file")
+    if is_num "$lines" && [ "$lines" -le 1 ] && [ "$parts" -le 1 ]; then
         empty=1
         duration=''
     fi
@@ -349,13 +438,13 @@ record_finish() {
     fi
     record_write_state "$wt" "${mode:-builtin}" "$file" \
         "$started_ns" "$started_at" "$duration" "$bytes" "$closed_at" \
-        "$empty" || true
+        "$empty" "$parts" || true
     record_annotate_result "$wt"
     if [ "$empty" = 1 ]; then
         ready_note "$wt" "record=empty bytes=$bytes"
         return 0
     fi
-    ready_note "$wt" "record=closed file=$file${duration:+ duration=${duration}s}${bytes:+ bytes=$bytes}"
+    ready_note "$wt" "record=closed file=$file${duration:+ duration=${duration}s}${bytes:+ bytes=$bytes}$([ "$parts" -le 1 ] || printf ' parts=%s' "$parts")"
     return 0
 }
 record_marker() {
@@ -367,19 +456,21 @@ record_marker() {
     [ -n "$wt" ] && [ -d "$wt" ] || return 0
     state="$wt/$RECORD_STATE"
     [ -f "$state" ] || return 0
-    file=$(sed -n 's/^file=//p' "$state" 2>/dev/null | head -n 1 || true)
-    file=${file:-$RECORD_FILE}
+    # The marker goes into the part the writer is on, which is the last one,
+    # so a generation's boundary lands where the turn it names continues.
+    file=$(record_cast_parts "$wt/$RECORD_FILE" 2>/dev/null | tail -n 1 || true)
+    [ -n "$file" ] || return 0
     case "$file" in
         *.gz) return 0 ;;
     esac
-    [ -f "$wt/$file" ] || return 0
+    [ -f "$file" ] || return 0
     started_ns=$(sed -n 's/^started_ns=//p' "$state" 2>/dev/null | head -n 1 || true)
     is_num "$started_ns" || return 0
     now_ns=$(record_ns_now)
     diff=$((now_ns - started_ns))
     [ "$diff" -ge 0 ] || diff=0
     printf '[%s, "m", %s]\n' "$(record_time "$diff")" "$(json_str "$text")" \
-        >>"$wt/$file" 2>/dev/null || true
+        >>"$file" 2>/dev/null || true
     return 0
 }
 
@@ -452,18 +543,53 @@ record_writer_stop() {
     return 0
 }
 
+record_part_name() {
+    # record_part_name FILE N -> the path of part N beside FILE. The writer's
+    # continuations are named after the file it was started with, which is
+    # always the constant, so `session.cast` grows `session.cast.2`.
+    local file=${1-} n=${2-}
+    case "$file" in
+        *.gz) file=${file%.gz} ;;
+    esac
+    printf '%s.%s' "$file" "$n"
+}
+
+record_part_open() {
+    # record_part_open FROM TO -> a new part opened with FROM's own header, so
+    # every part of a rotated cast carries the same geometry, session clock and
+    # tool version and replays on its own. FROM is the part being closed, whose
+    # header is already complete.
+    local from=${1-} to=${2-} header
+    [ -n "$from" ] && [ -n "$to" ] || return 1
+    [ -f "$from" ] || return 1
+    header=$(sed -n '1p' "$from" 2>/dev/null || true)
+    case "$header" in
+        '{'*) ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$header" >"$to" 2>/dev/null || return 1
+    return 0
+}
+
 record_writer() {
     # record_writer --file CAST --start-ns NS --max-bytes N --worktree WT ->
-    # the pane's stdout becomes asciicast events, one per line read, until EOF,
-    # the byte cap or a failed write. tmux runs it as the pipe-pane command and
-    # closes the pipe when it exits; a TUI that keeps running never notices.
+    # the pane's stdout becomes asciicast events, one per line read, until EOF
+    # or a failed write. tmux runs it as the pipe-pane command and closes the
+    # pipe when it exits; a TUI that keeps running never notices.
     # -t 0.2 bounds the wait for a newline, so a redraw that never writes one
     # is still on disk within 200 ms without a subprocess per poll. A timeout
     # is a quiet pane, not a close: the writer stays. EOF, EAGAIN on a pipe that
     # cannot be read yet and a closed socket all end it, and exiting is what
     # closes the pipe; looping over a fd that will not answer is what spun a
     # core after stop (#199).
+    # Reaching the cap does not end the cast (#538): the part is closed with a
+    # marker naming its continuation and the writer goes on into
+    # `session.cast.2`, `.3` ..., each opened with part 1's header, so the whole
+    # turn is on disk and every part replays alone. The cap is per part, and
+    # RECORD_MAX_PARTS bounds a writer that would otherwise fill the mount;
+    # only past that bound does a part get the truncation marker again.
     local file='' start_ns='' max='' wt='' chunk='' rc=0 now_ns diff t line total=0
+    local part=1 next=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --file) file=${2:-}; shift 2 ;;
@@ -509,14 +635,31 @@ record_writer() {
         t=$(record_time "$diff")
         # One event per line, so a redraw split by the 200 ms flush across two
         # events still replays in order. The whole line is written or none of
-        # it is: a line that does not fit becomes the marker event instead,
-        # which keeps every line of the file parseable.
+        # it is: a line that does not fit in the part opens the next one whole,
+        # which keeps every line of every part parseable.
         line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$chunk")")
         if [ $((total + ${#line} + 1)) -gt "$max" ]; then
-            record_log "$wt" "stopped reason=max-bytes bytes=$total"
-            line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
-            printf '%s\n' "$line" >>"$file" 2>/dev/null || true
-            break
+            next=$(record_part_name "$file" $((part + 1)))
+            if [ "$part" -lt "$RECORD_MAX_PARTS" ] &&
+                record_part_open "$file" "$next"; then
+                # The part that filled up says where the turn continues, and
+                # the event that did not fit opens the new part whole: a cut
+                # inside an escape sequence would leave a line no reader can
+                # parse (#207).
+                printf '[%s, "m", %s]\n' "$t" \
+                    "$(json_str "continued in ${next##*/}")" \
+                    >>"$file" 2>/dev/null || true
+                file=$next
+                part=$((part + 1))
+                total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+                is_num "$total" || total=0
+                record_log "$wt" "rotated part=$part file=${file##*/} max_bytes=$max"
+            else
+                record_log "$wt" "stopped reason=max-bytes bytes=$total part=$part"
+                line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
+                printf '%s\n' "$line" >>"$file" 2>/dev/null || true
+                break
+            fi
         fi
         if ! printf '%s\n' "$line" >>"$file" 2>/dev/null; then
             record_log "$wt" "stopped reason=write bytes=$total"
@@ -531,19 +674,28 @@ record_writer() {
 record_cast_read() {
     # record_cast_read FILE -> the cast's raw bytes, decompressing the gzip
     # copy stop leaves. gzip is optional everywhere else, so a machine that
-    # cannot decompress says why instead of replaying a binary file.
-    local file=${1-}
+    # cannot decompress says why instead of replaying a binary file. A cast a
+    # long session rotated is one stream here: its parts are the writer's own
+    # continuation and a reader that saw only the first would replay a third
+    # of the turn (#538).
+    local file=${1-} parts p
     [ -n "$file" ] && [ -f "$file" ] || return 1
-    case "$file" in
-        *.gz)
-            command -v gzip >/dev/null 2>&1 || {
-                printf 'gzip is required to read %s\n' "$file" >&2
-                return 1
-            }
-            gzip -dc -- "$file"
-            ;;
-        *) cat -- "$file" ;;
-    esac
+    parts=$(record_cast_parts "$file" 2>/dev/null || true)
+    [ -n "$parts" ] || parts=$file
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        case "$p" in
+            *.gz)
+                command -v gzip >/dev/null 2>&1 || {
+                    printf 'gzip is required to read %s\n' "$p" >&2
+                    return 1
+                }
+                gzip -dc -- "$p" || return 1
+                ;;
+            *) cat -- "$p" || return 1 ;;
+        esac
+    done <<<"$parts"
+    return 0
 }
 
 record_cast_text() {
@@ -611,14 +763,15 @@ record_disk_bytes() {
         printf '%s' "$RECORD_DISK_BYTES"
         return 0
     }
-    local wt total=0 files=()
+    local wt total=0 p files=()
     for wt in "$ROOT"/.worktrees/*; do
         [ -d "$wt" ] || continue
-        if [ -f "$wt/$RECORD_FILE.gz" ]; then
-            files+=("$wt/$RECORD_FILE.gz")
-        elif [ -f "$wt/$RECORD_FILE" ]; then
-            files+=("$wt/$RECORD_FILE")
-        fi
+        # Every part counts: a rotated cast occupies more than one file, and
+        # the disk report is what a phone filling up is read against (#538).
+        while IFS= read -r p; do
+            [ -n "$p" ] || continue
+            files+=("$p")
+        done < <(record_cast_parts "$wt/$RECORD_FILE" 2>/dev/null || true)
     done
     if [ ${#files[@]} -gt 0 ]; then
         # `wc -c` sums its arguments on a last `total` line, and prints the
