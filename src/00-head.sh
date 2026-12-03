@@ -75,7 +75,8 @@
 #     json_nullable_num_into, json_nullable_num, html_escape_into, html_escape
 #     json_unescape_into, json_unescape, json_scalar_into, json_scalar
 #     state_class_into, state_class, action_form, send_form, stylesheet_file
-#     pr_json_array, hour_window_json_into, hour_window_json, hour_reuse_json
+#     pr_json_array, hour_window_json_into, slots_json, hour_window_json
+#     hour_reuse_json
 #   state classification and evidence [src/70-evidence.sh]
 #     sha256_hex, normalise_window, first_match, refusal_verdict
 #     evidence_field, queue_names_agree, classify_chrome, freebuff_config_dir

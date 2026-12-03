@@ -514,6 +514,11 @@ Add a fragment, never a line here.
   socket, with the test binary as a fake tmux, so no test depends on the
   vendor being reachable.
 
+- `status --json` carries `account.slots` — `{used, known, unknown_reason}` — so
+  a caller can read how many live sessions the machine sees, and why the
+  account's cap is not a number it can schedule by: the vendor names the limit
+  only when it refuses (#558).
+
 - `sessions --count` prints `active=N` without a table: the same table-wide
   live count each row carries, so a consumer can read the number even when
   `--live` or `--limit` leaves no row to read it from (#570).
