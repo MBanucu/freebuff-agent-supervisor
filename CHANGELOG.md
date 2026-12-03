@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- changelog:begin -->
+Generated from the fragments in `changelog.d/` by `scripts/changelog.sh`:
+`./build.sh` rewrites this region and `--check` fails when it is stale.
+Add a fragment, never a line here.
+
 ### Added
 
 - `start` names a base that is behind its remote instead of handing it out
@@ -88,55 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `running`, beside `finished`, because a finished run with its TUI still
   open is exactly the row `stop` exists for. `--json-lines`'s `done` line
   carries the same slot count.
-
-### Fixed
-
-- the tmux staleness probe no longer reads a healthy server as stale (#530).
-  The throwaway session it starts was created without a size, so its pane was
-  80 columns wide and `pwd` wrapped while this repository's worktree paths are
-  longer than that: the path never appeared on one line, the probe could not
-  match it and `start` refused with `reason=stale-tmux` — whose named recovery,
-  `--restart-tmux`, kills every `fb-*` session on the server, including the
-  ones still working. The probe now asks for a 300-column session, and the
-  fake tmux wraps its pane at the width it was given, so a probe that stops
-  asking for the width fails the launch checks instead of passing them.
-
-- the `Driven by another agent` refusal is modelled `strike=yes` (#522). The
-  same sentence ends both `It was not counted as a strike` and `It counts as
-  strike 1 today`, and the row said `no`, so a strike the account had already
-  charged was never written to the ledger and `strike_read` kept answering
-  nothing. Both endings are captures under `testdata/vendor/`, and the number
-  the sentence carries is what decides, which is the rule `scripted` has
-  always used.
-
-- `start --dry-run` is no longer refused by `--launch-gap` (#501). The spacing
-  is a gate on typing, and a dry run types nothing and spends nothing, so a
-  supervisor kept waiting out the gap can now still ask what the next launch
-  would do. The clock is untouched: the launch that follows a dry run is still
-  spaced. The gap's refusal now also names the recovery a refused session
-  actually needs — `stop NAME`, then `resume NAME` in the worktree it left —
-  instead of pointing `send` at a pane a refusal makes unsteerable.
-
-- The vendor's `Driven by another agent` refusal is its own kind (#502). The
-  refusal table listed the envelope sentence `did not send this message to the
-  model` above every sentence a refusal is about, so the new answer matched it
-  first and was read as `scripted` with a strike — for a sentence that ends
-  "It was not counted as a strike". A `driven-by-agent` row now sits above the
-  envelope with `strike=no`, the corpus carries the capture, and a supervisor
-  that reads the strike gate no longer backs off for a refusal the vendor
-  explicitly did not charge for.
-
-- `start` names the worktree holding a leftover branch again (#497). The
-  holder lookup read the listing with an `awk` that exits on the first match,
-  which kills `git` with SIGPIPE once the tree is large enough, and under
-  `set -euo pipefail` that returned 141 from the substitution and exited
-  before `branch already exists: … checked out in <path>` was printed — so the
-  one message that says what to do next was lost on a machine with 239
-  worktrees. The reader now consumes the whole stream, in the picker's
-  `picker_selected`/`picker_price` too, and the area reproduces it with a fake
-  `git` whose listing outruns the pipe buffer.
-
-### Added
 
 - `probe` compares the vendor's account answers with the model (#484, phase 2
   of #481). It is read-only — the one authenticated GET `models --source
@@ -717,7 +673,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per cast, and `record_disk_bytes` keeps its answer for the rest of the
   process.
 
+- A changelog entry is a fragment in `changelog.d/`, rendered by `./build.sh`
+  (#534). Every pull request added its bullet to the same block under
+  `## [Unreleased]`, so merging one made the rest of the wave textually
+  conflicting in the changelog while their code did not overlap at all: #531
+  was replayed twice and spent two full CI rounds on a four-line entry. A PR now
+  adds `changelog.d/<issue>.md` — the section, then its bullets — and
+  `scripts/changelog.sh` renders the Unreleased body from the fragments in
+  issue-number order, so the same set always renders the same bytes whatever
+  order the fragments arrived in. Two fragments are two paths and the wave
+  merges without a replay. `--check` reports a forgotten rebuild as
+  `stale=changelog file=CHANGELOG.md` beside the other generated regions, a
+  fragment whose first line is not one of the six sections is refused by name
+  instead of dropped, and the release commit folds the rendered entries into
+  its version section and removes the fragments it folded in.
+
 ### Fixed
+
+- the tmux staleness probe no longer reads a healthy server as stale (#530).
+  The throwaway session it starts was created without a size, so its pane was
+  80 columns wide and `pwd` wrapped while this repository's worktree paths are
+  longer than that: the path never appeared on one line, the probe could not
+  match it and `start` refused with `reason=stale-tmux` — whose named recovery,
+  `--restart-tmux`, kills every `fb-*` session on the server, including the
+  ones still working. The probe now asks for a 300-column session, and the
+  fake tmux wraps its pane at the width it was given, so a probe that stops
+  asking for the width fails the launch checks instead of passing them.
+
+- the `Driven by another agent` refusal is modelled `strike=yes` (#522). The
+  same sentence ends both `It was not counted as a strike` and `It counts as
+  strike 1 today`, and the row said `no`, so a strike the account had already
+  charged was never written to the ledger and `strike_read` kept answering
+  nothing. Both endings are captures under `testdata/vendor/`, and the number
+  the sentence carries is what decides, which is the rule `scripted` has
+  always used.
+
+- `start --dry-run` is no longer refused by `--launch-gap` (#501). The spacing
+  is a gate on typing, and a dry run types nothing and spends nothing, so a
+  supervisor kept waiting out the gap can now still ask what the next launch
+  would do. The clock is untouched: the launch that follows a dry run is still
+  spaced. The gap's refusal now also names the recovery a refused session
+  actually needs — `stop NAME`, then `resume NAME` in the worktree it left —
+  instead of pointing `send` at a pane a refusal makes unsteerable.
+
+- The vendor's `Driven by another agent` refusal is its own kind (#502). The
+  refusal table listed the envelope sentence `did not send this message to the
+  model` above every sentence a refusal is about, so the new answer matched it
+  first and was read as `scripted` with a strike — for a sentence that ends
+  "It was not counted as a strike". A `driven-by-agent` row now sits above the
+  envelope with `strike=no`, the corpus carries the capture, and a supervisor
+  that reads the strike gate no longer backs off for a refusal the vendor
+  explicitly did not charge for.
+
+- `start` names the worktree holding a leftover branch again (#497). The
+  holder lookup read the listing with an `awk` that exits on the first match,
+  which kills `git` with SIGPIPE once the tree is large enough, and under
+  `set -euo pipefail` that returned 141 from the substitution and exited
+  before `branch already exists: … checked out in <path>` was printed — so the
+  one message that says what to do next was lost on a machine with 239
+  worktrees. The reader now consumes the whole stream, in the picker's
+  `picker_selected`/`picker_price` too, and the area reproduces it with a fake
+  `git` whose listing outruns the pipe buffer.
 
 - A refusal sentence no refusal row models reads `unknown` above the resting
   prompt instead of `idle` (#491). The envelope check ran after the
@@ -934,8 +950,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the ttyd it found — and probes ttyd on every render, so a binary
   installed under a running server shows up at the next reload (#254).
 
-### Fixed
-
 - A dashboard with hundreds of cards renders in about a tenth of the time it
   took (#449). `gui --snapshot` escaped every value, classified every state and
   read each `.agent-result` through a `$(...)` per value and per key — about
@@ -956,6 +970,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a launch log, a result and an hour record goes from 141 to 21 traced clones,
   and the markup, the `--json-lines` stream and the table are byte for byte
   unchanged.
+<!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
 

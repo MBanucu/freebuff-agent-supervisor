@@ -335,6 +335,10 @@ suite_changed_areas() {
             scripts/*|docs/development.md|docs/cli.md|docs/vendor-model.md)
                 out+='build-sync'$'\n'
                 ;;
+            # The changelog is generated too (#534): the fragments and the file
+            # they render are the build's business, not docs that name no area,
+            # so a PR adding an entry still runs the render it can make stale.
+            changelog.d/*|CHANGELOG.md) out+='build-sync'$'\n' ;;
             build.sh|spawn-freebuff-agent) out+='build-sync'$'\n' ;;
             # The GUI suite is the other half of the pair and the CLI runner's
             # areas do not cover it.
