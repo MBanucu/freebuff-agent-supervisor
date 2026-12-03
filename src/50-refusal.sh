@@ -429,6 +429,17 @@ refusal_is_hours() {
     [ "$(refusal_kind_in "${1-}" || true)" = hours ]
 }
 
+refusal_is_slots() {
+    # refusal_is_slots SENTENCE -> 0 for the concurrent-session overlay, a
+    # retryable refusal: the account's slots are full, not the brief's text.
+    # Such a refusal must never poison the brief ledger (issue #556): the
+    # same brief is allowed again once a slot frees. It matches the vendor's
+    # concurrency sentence, which is the `concurrent` row of the refusal
+    # table (#482).
+    printf '%s\n' "${1-}" | grep -qiE "$REFUSAL_OVERLAY_RE"
+}
+
+
 hours_quota() {
     # hours_quota PANE -> the `N/M` usage the hours panel draws when it shows
     # one, empty otherwise. Only a fraction on a line that mentions hours

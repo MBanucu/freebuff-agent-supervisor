@@ -269,7 +269,9 @@ resume() {
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
         refusal_record "$wt" "$refusal"
-        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
         "$tmux" kill-session -t "$session" 2>/dev/null || true
         ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
         note "session=$session"

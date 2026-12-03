@@ -485,7 +485,9 @@ pool_assign() {
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
         refusal_record "$wt" "$refusal"
-        brief_ledger_mark_refused "$brief_hash_value" "$slot" "$branch"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$slot" "$branch"
+        fi
         printf '%s\n' '--- pane lines the check read ---'
         printf '%s\n' "$pane"
         note "assign=$slot task=$name generation=$generation hour=$HOUR_STATE sent=no reason=refused"

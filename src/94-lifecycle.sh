@@ -1046,7 +1046,9 @@ reuse() {
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
         refusal_record "$wt" "$refusal"
-        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
         if [ "$json" = 1 ]; then
             printf '%s\n' '--- pane lines the check read ---' >&2
             printf '%s\n' "$pane" >&2

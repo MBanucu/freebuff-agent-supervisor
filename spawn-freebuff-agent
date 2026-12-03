@@ -60,16 +60,16 @@
 #     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
 #     clear_refusal, strike_count_in, strike_read, strike_record, strike_gate
 #     launch_gap_default, launch_gap_read, launch_gap_line, launch_gap_note
-#     launch_gate, launch_record, refusal_is_hours, hours_quota, hours_panel
-#     hours_footer, hours_source, hours_age_label_into, hours_age_label
-#     account_credentials_file, account_token, account_hours_div
-#     account_price_slug, account_slug_same, account_price, account_read
-#     hours_over_budget, hours_remaining, account_model_values
-#     account_pool_body, account_price_hours, account_daily_json
-#     account_models, hours_read, hours_read_cell_into, hours_read_cell
-#     hours_note, hours_note_account, hour_iso, hour_epoch, hour_record
-#     hour_window, hour_reuse_verdict, hour_reuse_reason, warm_record
-#     warm_marked, warm_clear, refusal_notes
+#     launch_gate, launch_record, refusal_is_hours, refusal_is_slots
+#     hours_quota, hours_panel, hours_footer, hours_source
+#     hours_age_label_into, hours_age_label, account_credentials_file
+#     account_token, account_hours_div, account_price_slug, account_slug_same
+#     account_price, account_read, hours_over_budget, hours_remaining
+#     account_model_values, account_pool_body, account_price_hours
+#     account_daily_json, account_models, hours_read, hours_read_cell_into
+#     hours_read_cell, hours_note, hours_note_account, hour_iso, hour_epoch
+#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
+#     warm_record, warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
 #     json_nullable_num_into, json_nullable_num, html_escape_into, html_escape
@@ -5251,6 +5251,17 @@ refusal_is_hours() {
     # there and not again here (#482).
     [ "$(refusal_kind_in "${1-}" || true)" = hours ]
 }
+
+refusal_is_slots() {
+    # refusal_is_slots SENTENCE -> 0 for the concurrent-session overlay, a
+    # retryable refusal: the account's slots are full, not the brief's text.
+    # Such a refusal must never poison the brief ledger (issue #556): the
+    # same brief is allowed again once a slot frees. It matches the vendor's
+    # concurrency sentence, which is the `concurrent` row of the refusal
+    # table (#482).
+    printf '%s\n' "${1-}" | grep -qiE "$REFUSAL_OVERLAY_RE"
+}
+
 
 hours_quota() {
     # hours_quota PANE -> the `N/M` usage the hours panel draws when it shows
@@ -11438,9 +11449,20 @@ start() {
     fi
     if [ "$submit_rc" -eq 2 ]; then
         refusal_record "$wt" "$refusal"
-        # Reuse the #48 ledger: this exact text was refused, so it must never
-        # be typed again, even after it would have aged out of the window.
-        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        # The ledger honours the anti-automation refusal, not a full queue:
+        # a slot refusal is retryable, so it must not poison the brief hash
+        # (issue #556). Only a scripted/automated refusal is remembered.
+        if ! refusal_is_slots "$refusal"; then
+            # Reuse the #48 ledger: this exact text was refused, so it must
+            # never be typed again, even after it would have aged out of the
+            # window.
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
+        # A slot refusal leaves nothing to inspect: stop the session so the
+        # vendor slot is freed (issue #556).
+        if refusal_is_slots "$refusal"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+        fi
         note "session=$session"
         refusal_notes "$refusal" "$pane" "$tmux" "$session"
         note "refusal=$refusal"
@@ -11465,6 +11487,30 @@ start() {
         note 'resent=no'
         launch_show '--- pane lines the check read ---' "$pane"
         die "start: the brief did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --ready-poll $ready_poll): the turn never began and the chat title did not change. No keys were retyped, stopped it, worktree kept ($wt)."
+    fi
+
+    # A turn that began can still draw a refusal as its reply: the vendor's
+    # anti-automation (or slot) box is painted in the same pane after the
+    # keystroke, and proof=turn-began reads that change as a turn. Catch it
+    # here, before the launch is recorded as proven: record the strike, leave
+    # submit unproven, stop the session and fail (issue #563).
+    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+    refusal=$(refusal_sentence "$pane")
+    if [ -n "$refusal" ]; then
+        refusal_record "$wt" "$refusal"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
+        note "session=$session"
+        note "refusal=$refusal"
+        note 'resent=no'
+        if strike_read; then
+            die "start: Freebuff refused the brief after submit: $refusal (refused=scripted strikes=$STRIKE_COUNT reset=${STRIKE_RESET:--}; not resent; worktree kept at $wt)"
+        else
+            die "start: Freebuff refused the brief after submit: $refusal (refused=scripted; not resent; worktree kept at $wt)"
+        fi
     fi
 
     # Recorded only once the send is proven, so a launch that was swallowed
@@ -11861,7 +11907,9 @@ resume() {
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
         refusal_record "$wt" "$refusal"
-        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
         "$tmux" kill-session -t "$session" 2>/dev/null || true
         ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
         note "session=$session"
@@ -20408,7 +20456,9 @@ reuse() {
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
         refusal_record "$wt" "$refusal"
-        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
         if [ "$json" = 1 ]; then
             printf '%s\n' '--- pane lines the check read ---' >&2
             printf '%s\n' "$pane" >&2
@@ -23729,7 +23779,9 @@ pool_assign() {
         refusal=$(refusal_sentence "$pane")
         [ -n "$refusal" ] || refusal='Freebuff refused the brief'
         refusal_record "$wt" "$refusal"
-        brief_ledger_mark_refused "$brief_hash_value" "$slot" "$branch"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$slot" "$branch"
+        fi
         printf '%s\n' '--- pane lines the check read ---'
         printf '%s\n' "$pane"
         note "assign=$slot task=$name generation=$generation hour=$HOUR_STATE sent=no reason=refused"
