@@ -41,6 +41,16 @@ flag|start|--issue:num|required|-|GitHub issue number (required)
 flag|start|--name:default|issue-N|NAME|worktree/session name (default: issue-N)
 flag|start|--branch:branch|issue/N|-|new branch (default: issue/N)
 flag|start|--base:ref|main|-|base ref (default: main)
+  The branch point. A local branch is cut at its own
+  tip and compared with origin/<base> as the last
+  fetch left it, without fetching: when that ref is
+  ahead, the launch prints base=main base_behind=N
+  hint=git fetch origin (or pass --base origin/main)
+  before the worktree exists, and --json carries
+  base_behind (0 when they are level, null when the
+  base names the remote tip itself). It is a warning,
+  never a refusal: a stale base still builds. Pass
+  --base origin/main to cut at the fetched tip.
 flag|start|--pr-base:ref|--base|-|ref the brief tells the agent to open its PR
   against (default: --base). The branch point and the
   PR base are separate: a tree cut from a feature
