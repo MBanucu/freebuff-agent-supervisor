@@ -130,6 +130,8 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--json-lines` | off | stream the same read as one object per line |
 | `--phases PHASES` | - | which phases the streamed read runs |
 | `--source SOURCE` | - | the live STATE column's source, as status reads it |
+| `--live` | off | print only sessions that are not stopped (the live set) |
+| `--limit N` | - | print at most N rows after the live-first sort |
 | `--help` | off | this text |
 
 ## hours

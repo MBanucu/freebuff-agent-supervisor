@@ -630,7 +630,8 @@ GH_STATE_FILE = ".supervisor-gh"
 TASK_FILE = ".task.md"
 HOURS_LEDGER = ".supervisor-hours"
 INDEX_KEYS = ("name", "source", "worktree", "result", "checks",
-              "checks_job", "slot", "task", "generation", "hours")
+              "checks_job", "slot", "task", "generation", "active",
+              "hours", "strikes", "reset_at")
 BRANCH_MARK = "Branch: `"
 BASE_MARK = "(based on `"
 ISSUE_MARK = "# Task: issue #"
@@ -840,7 +841,7 @@ def index_row(name, source, fields, ledger, strike):
     """One phase-1 row: the keys `sessions --json-lines` prints.
 
     In their order: name, source, worktree, result, checks, checks_job, slot,
-    task, generation, hours, strikes, reset_at. A field the index cannot
+    task, generation, active, hours, strikes, reset_at. A field the index cannot
     read is `null`, as it is in the CLI's row, and never a guess.
     """
     value, age, origin = ledger
@@ -856,6 +857,9 @@ def index_row(name, source, fields, ledger, strike):
         "slot": name.startswith(SLOT_PREFIX),
         "task": fields["task"] or None,
         "generation": int(generation) if is_num(generation) else None,
+        # The file-only index never asks tmux, so the live count is null, as
+        # it is in the CLI's phase-1 row (#559).
+        "active": None,
         "hours": {"value": value, "age_seconds": age, "source": origin},
         "strikes": strikes if strikes > 0 else None,
         "reset_at": reset,
