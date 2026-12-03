@@ -970,6 +970,16 @@ Add a fragment, never a line here.
   a launch log, a result and an hour record goes from 141 to 21 traced clones,
   and the markup, the `--json-lines` stream and the table are byte for byte
   unchanged.
+
+- `sessions` stops paying `git status` again for a row it already judged
+  (#528): one such call in a stopped worktree measured 16 s on the phone mount
+  this tree lives on, and phase 3 pays it once per row an idle stop left with
+  no result — two such rows were 32 s of the command's 45 s of git. The
+  verdict is kept in `.supervisor-stalled` beside the stop line it was read
+  for, so a row whose log has not moved is answered without git and anything
+  else asks exactly as before. The rows, the `key=value` summary and `--json`
+  are unchanged. The per-worktree file reads (58 s of the same listing) are
+  the next slice.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

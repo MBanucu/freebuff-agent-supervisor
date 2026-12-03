@@ -591,6 +591,84 @@ FREEBUFF_DEBUG=1 PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --no-gh \
 check test -z "$(grep 'phase=' "$TMP/dbgtab.out" || true)"
 check contains "$(cat "$TMP/dbgtab.err")" 'sessions: total ms='
 
+# ---- the stalled probe's cache (#528) ----
+# On this tree's phone mount one `git status` in a worktree measured 16 s, and
+# phase 3 pays it once per row an idle stop left with no result, which is what
+# made a 254-worktree listing minutes long. The verdict is kept beside the stop
+# line it was read for; this check pins the cost shape devicelessly, without
+# needing this phone: two roots of the same shape and different sizes, each
+# listed twice, and the second listing of the larger one makes no more git
+# calls than the second listing of the smaller one. A per-row call shows up as
+# delta calls whatever a mount costs.
+cache_root() {
+    # cache_root DIR N -> a root of N rows, each a real worktree with
+    # uncommitted work, an idle stop and no result: the state whose probe used
+    # to cost one `git status` per row.
+    local dir=$1 n=${2:-0} i=0 wt
+    rm -rf "$dir"
+    git init -q "$dir"
+    git -C "$dir" -c user.email=a@b -c user.name=a \
+        commit -q --allow-empty -m init
+    while [ "$i" -lt "$n" ]; do
+        i=$((i + 1))
+        wt="$dir/.worktrees/row-$i"
+        git -C "$dir" worktree add -q --detach "$wt" HEAD
+        printf '# Task: issue #%s - cached row\n\nRepo: x\n\nBranch: `test/row-%s` (based on `main`)\n' \
+            "$i" "$i" >"$wt/.task.md"
+        printf '=== 2026-01-01T00:00:00Z stop name=row-%s reason=idle session=fb-row-%s ===\n' \
+            "$i" "$i" >"$wt/.supervisor.log"
+        printf 'dirty\n' >"$wt/dirty.txt"
+    done
+}
+
+REAL_GIT=${REAL_GIT:-$(command -v git)}
+mkdir -p "$TMP/cache-git-bin"
+cat >"$TMP/cache-git-bin/git" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$TMP/cache-git-calls"
+exec "$REAL_GIT" "\$@"
+FAKE
+chmod +x "$TMP/cache-git-bin/git"
+CPATH="$TMP/cache-git-bin:$FAKE_CLOCK_BIN:$PATH"
+
+fake_clear
+cache_root "$TMP/cache-rows-a" 4
+cache_root "$TMP/cache-rows-b" 12
+# The first listing of each root is what fills the cache.
+PATH="$CPATH" "$TOOL" --root "$TMP/cache-rows-a" sessions --json-lines \
+    --phases 1,2,3 --no-gh >/dev/null
+PATH="$CPATH" "$TOOL" --root "$TMP/cache-rows-b" sessions --json-lines \
+    --phases 1,2,3 --no-gh >/dev/null
+check test -f "$TMP/cache-rows-b/.supervisor-stalled"
+check test "$(grep -c '^v1' "$TMP/cache-rows-b/.supervisor-stalled" || true)" = 12
+
+: >"$TMP/cache-git-calls"
+small=$(PATH="$CPATH" "$TOOL" --root "$TMP/cache-rows-a" sessions \
+    --json-lines --phases 1,2,3 --no-gh)
+small_calls=$(grep -c . "$TMP/cache-git-calls" || true)
+: >"$TMP/cache-git-calls"
+big=$(PATH="$CPATH" "$TOOL" --root "$TMP/cache-rows-b" sessions \
+    --json-lines --phases 1,2,3 --no-gh)
+big_calls=$(grep -c . "$TMP/cache-git-calls" || true)
+# Eight more rows, no more git: a row costs no external command once it has
+# been read.
+check test "$((big_calls - small_calls))" = 0
+# ... and the answer the cache keeps is the one the probe gave: a dirty tree
+# under an idle stop with no result is still stalled.
+check test "$(printf '%s\n' "$big" |
+    grep -c '"field": "state", "value": "stalled"' || true)" = 12
+
+# A row whose files moved is read again: the cache is an answer about bytes,
+# never a source of its own.
+printf 'state=done\n' >"$TMP/cache-rows-a/.worktrees/row-1/.agent-result"
+moved=$(PATH="$CPATH" "$TOOL" --root "$TMP/cache-rows-a" sessions \
+    --json-lines --phases 1,2,3 --no-gh)
+check test "$(printf '%s\n' "$moved" | grep '"name": "row-1"' |
+    grep -c '"result": "done"' || true)" = 1
+check test -z "$(printf '%s\n' "$moved" | grep '"name": "row-1"' |
+    grep 'value": "stalled"' || true)"
+rm -rf "$TMP/cache-rows-a" "$TMP/cache-rows-b"
+
 # put the shared fixture back for the rest of the area
 : >"$FAKE_GH_PR_LIST"
 fake_clear

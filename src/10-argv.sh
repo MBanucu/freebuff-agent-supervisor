@@ -6,6 +6,15 @@ COLS=180
 ROWS=55
 PROMPT='Read the file .task.md in this directory and execute it autonomously. Do not commit .task.md, .agent-result or local.properties. Follow the PR instructions in it exactly. Do not ask questions; if blocked, open a draft PR and explain.'
 RESULT_FILE='.agent-result'
+# The stalled probe's cache (#528): phase 3 asks `git status` in a stopped
+# worktree to tell an idle stop that left work inside (`stalled`) from one that
+# left nothing (`stopped`), and one such call measured 16 s on the phone mount
+# this tree lives on. A stopped run's tree cannot move again without appending
+# to its log — a `resume=yes`, or the next stop line — so the answer is kept
+# beside the stop line it was read for in the repository root and reused while
+# that line is still the last one. It holds run evidence, not a source:
+# deleting it costs the next listing the probes it would have asked anyway.
+STALLED_CACHE='.supervisor-stalled'
 # Concord writes this export under the worktree's own .concord/ when an agent
 # uses its work-state tools. status can read it instead of the pane (#68).
 CONCORD_FILE='.concord/WORK_STATE.json'

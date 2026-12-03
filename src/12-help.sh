@@ -652,7 +652,9 @@ HELP
       stands in front of the first patch (#443).
       --phases selects the phases: `1` is files only and calls no git, gh or
       tmux, `2` is the tmux inventory and the local fields, `3` is git and gh
-      plus the one git status for `stalled`, and `4` is the per-row pane read
+      plus the one git status for `stalled` (asked once for a row whose stop
+      line has not moved since the last listing, which is what
+      `.supervisor-stalled` keeps), and `4` is the per-row pane read
       that answers a live row's state, idle time, hours and ledger view; all
       four by default. A phase can be selected alone (`--phases 1` for a
       first paint, `--phases 2,3` for the fill-in), and `--phases` needs

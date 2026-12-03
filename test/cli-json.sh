@@ -180,6 +180,9 @@ check grep -qxF '.worktrees/' "$REPO/.git/info/exclude"
 check grep -qxF '.agent-result' "$REPO/.git/info/exclude"
 check grep -qxF '.supervisor.log' "$REPO/.git/info/exclude"
 check grep -qxF '.supervisor-hours' "$REPO/.git/info/exclude"
+# the listing's stalled-probe cache is run evidence in the root, not project
+# content
+check grep -qxF '.supervisor-stalled' "$REPO/.git/info/exclude"
 # Concord's export is local coordination state, excluded the same way (#154)
 check grep -qxF '.concord/' "$REPO/.git/info/exclude"
 

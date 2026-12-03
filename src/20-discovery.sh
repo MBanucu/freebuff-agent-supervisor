@@ -170,7 +170,8 @@ ensure_excludes() {
         "$STRIKE_FILE" "$LAUNCH_FILE" \
         "$STATE_LEDGER" "$MODEL_MEMORY" "$STATE_TRANSITIONS" \
         "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \
-        "$RECORD_WRITER_PID" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE" "$SLOT_RECORD"; do
+        "$RECORD_WRITER_PID" "$STATE_ISSUE_LEDGER" "$STATE_IGNORE" "$SLOT_RECORD" \
+        "$STALLED_CACHE"; do
         grep -qxF "$entry" "$file" 2>/dev/null || printf '%s\n' "$entry" >>"$file"
     done
 }
