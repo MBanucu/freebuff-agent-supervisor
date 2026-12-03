@@ -1217,6 +1217,14 @@ start() {
         if refusal_is_slots "$refusal"; then
             "$tmux" kill-session -t "$session" 2>/dev/null || true
         fi
+        # A retryable refusal (slot, hours) never took a turn, so the
+        # checkout it just made holds nothing: drop it so the next dispatch
+        # of the same task does not trip over worktree-exists (#562).
+        if { refusal_is_slots "$refusal" || refusal_is_hours "$refusal"; } && \
+            worktree_unused "$wt" "$branch" "$session"; then
+            git -C "$ROOT" worktree remove --force "$wt" 2>/dev/null || true
+            git -C "$ROOT" branch -D "$branch" 2>/dev/null || true
+        fi
         note "session=$session"
         refusal_notes "$refusal" "$pane" "$tmux" "$session"
         note "refusal=$refusal"
@@ -1256,6 +1264,14 @@ start() {
             brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
         fi
         "$tmux" kill-session -t "$session" 2>/dev/null || true
+        # A retryable refusal (slot, hours) never took a turn: drop the
+        # checkout so the next dispatch does not trip over worktree-exists
+        # (#562). Scripted refusals keep their worktree for inspection.
+        if { refusal_is_slots "$refusal" || refusal_is_hours "$refusal"; } && \
+            worktree_unused "$wt" "$branch" "$session"; then
+            git -C "$ROOT" worktree remove --force "$wt" 2>/dev/null || true
+            git -C "$ROOT" branch -D "$branch" 2>/dev/null || true
+        fi
         ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
         note "session=$session"
         note "refusal=$refusal"

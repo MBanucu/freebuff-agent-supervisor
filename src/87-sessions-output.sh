@@ -212,6 +212,8 @@ sessions() {
     local j_hours j_age j_hsrc j_hour j_branch j_model j_mname j_mhours
     local j_watcher j_wake j_idle j_state j_since j_attempts j_phrase
     local j_verdict j_reason j_pr j_prstate j_prmerge j_result b
+    local j_strikes j_reset_at
+    local strikes=0 reset_at=''
     local state_locked=0 finished_locked=0 pane_state
     local j_root='null' j_root_behind='null'
     local root='' root_word='' root_behind='' root_known=0
@@ -247,6 +249,15 @@ sessions() {
     fi
     source_arg sessions "$source"
     started=$(date +%s)
+    # The account's strike is one number for the whole machine, not per row;
+    # read it once so sessions --json can carry it for the account (#563).
+    if strike_read; then
+        strikes=$STRIKE_COUNT
+        reset_at=${STRIKE_RESET:--}
+    else
+        strikes=0
+        reset_at=''
+    fi
     now=$started
     # The instrument (#509) is off unless asked for. Its counters are reset
     # here so a second read in one process starts at zero.
@@ -300,8 +311,10 @@ sessions() {
         if [ "$json" = 1 ]; then
             printf '[]\n'
         elif [ "$json_lines" = 1 ]; then
-            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0}\n' \
-                "$(($(date +%s) - started))"
+            if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
+            if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
+            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0, "strikes": %s, "reset_at": %s}\n' \
+                "$(($(date +%s) - started))" "$j_strikes" "$j_reset_at"
         else
             note 'no sessions'
         fi
@@ -435,10 +448,12 @@ sessions() {
                 json_nullable_str_into j_hours "$HOURS_VALUE"
                 json_nullable_num_into j_age "$HOURS_AGE"
                 json_nullable_str_into j_hsrc "$HOURS_SOURCE"
-                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "checks": %s, "checks_job": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}}\n' \
+                if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
+                if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
+                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "checks": %s, "checks_job": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}, "strikes": %s, "reset_at": %s}\n' \
                     "$j_name" "$j_source" "$j_worktree" "$j_result" \
                     "$j_checks" "$j_job" "$b" "$j_task" "$j_gen" \
-                    "$j_hours" "$j_age" "$j_hsrc"
+                    "$j_hours" "$j_age" "$j_hsrc" "$j_strikes" "$j_reset_at"
             fi
         fi
 
@@ -1082,7 +1097,21 @@ sessions() {
             printf '    "since": %s,\n' "$j_since"
             printf '    "attempts": %s,\n' "$j_attempts"
             printf '    "transitions": %s,\n' "$tr_json"
-            printf '    "phrase": %s\n' "$j_phrase"
+            printf '    "phrase": %s,\n' "$j_phrase"
+            # The account's strike is the same on every row: a refused session
+            # names why the machine is quiet, and a clean account reads zero.
+            if [ "$strikes" -gt 0 ] 2>/dev/null; then
+                j_strikes=$strikes
+            else
+                j_strikes=null
+            fi
+            if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then
+                json_str_into j_reset_at "$reset_at"
+            else
+                j_reset_at=null
+            fi
+            printf '    "strikes": %s,\n' "$j_strikes"
+            printf '    "reset_at": %s\n' "$j_reset_at"
             printf '  }'
         elif [ "$json_lines" = 0 ]; then
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
@@ -1118,8 +1147,10 @@ sessions() {
             probe_run_lazy
             probe_run_json_into j_probe
         fi
-        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s, "probe": %s}\n' \
-            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots" "$j_probe"
+        if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
+        if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
+        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s, "probe": %s, "strikes": %s, "reset_at": %s}\n' \
+            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots" "$j_probe" "$j_strikes" "$j_reset_at"
     else
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s slots=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" \
