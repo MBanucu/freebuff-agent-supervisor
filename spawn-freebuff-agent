@@ -14614,6 +14614,11 @@ sessions() {
                     "$j_name" "$j_root"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "root_behind", "value": %s}\n' \
                     "$j_name" "$j_root_behind"
+                # The probe schedule is table-wide like the root, but the
+                # stream carries --json's fields per row, so it is patched per
+                # row with that one value (#544).
+                printf '{"type": "patch", "name": %s, "phase": 3, "field": "probe", "value": %s}\n' \
+                    "$j_name" "$j_probe"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr", "value": %s}\n' \
                     "$j_name" "$j_pr"
                 printf '{"type": "patch", "name": %s, "phase": 3, "field": "pr_state", "value": %s}\n' \
