@@ -139,6 +139,7 @@ func (d *daemon) startLocked(name, model, branch, base, brief string) ([]string,
 		return nil, []string{"start: cannot write the store: " + err.Error()}, 1
 	}
 	d.clearRefusal(name)
+	d.journal.append(name, "", "started", "")
 	d.log("supd: start name=%s worktree=%s branch=%s model=%s", name, wt, branch, modelOrDash(model))
 	return []string{fmt.Sprintf("session=%s worktree=%s branch=%s tmux=%s",
 		name, wt, branch, tmuxName)}, nil, 0
@@ -191,11 +192,13 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 		sess = &session{Name: name, Worktree: wt, Tmux: tmuxName}
 		d.store.put(sess)
 	}
+	prevState := sess.State
 	sess.Worktree, sess.Tmux, sess.State, sess.At = wt, tmuxName, "resumed", now()
 	if err := d.store.save(); err != nil {
 		return nil, []string{"resume: cannot write the store: " + err.Error()}, 1
 	}
 	d.clearRefusal(name)
+	d.journal.append(name, prevState, "resumed", "")
 	d.log("supd: resume name=%s tmux=%s", name, tmuxName)
 	return []string{"resumed=" + name + " tmux=" + tmuxName}, nil, 0
 }
@@ -222,7 +225,9 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	if isDir(wt) {
 		os.Remove(filepath.Join(wt, refusalFile))
 	}
+	prevState := "unknown"
 	if sess, ok := d.store.get(name); ok {
+		prevState = sess.State
 		sess.State, sess.At = "stopped", now()
 	} else {
 		d.store.put(&session{Name: name, Worktree: wt, Tmux: tmuxName, State: "stopped", At: now()})
@@ -238,6 +243,7 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 		d.opts.max > 0 && len(d.liveNames()) < d.opts.max {
 		d.clearRefusal(d.refusal.Session)
 	}
+	d.journal.append(name, prevState, "stopped", "")
 	d.log("supd: stop name=%s live=%t", name, live)
 	answer := "no"
 	if live {
