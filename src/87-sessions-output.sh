@@ -1014,7 +1014,7 @@ sessions() {
             json_nullable_str_into j_since "$TRANSITION_SINCE"
             json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
             json_nullable_str_into j_phrase "$tr_phrase"
-            if [ "$probe_loaded" = 0 ]; then
+            if [ "$probe_loaded" = 0 ] && [ "$p3" = 1 ]; then
                 probe_loaded=1
                 probe_run_json_into j_probe
             fi
@@ -1106,7 +1106,9 @@ sessions() {
         # `done` is the one line in the stream that is not a row. `slots` is
         # the count the same read prints as `slots=` (#493); both are added
         # last, so a reader keyed on the fields before them still parses.
-        if [ "$no_gh" = 0 ]; then
+        # Phase 3 is the network phase (#443): a stream asked for the files
+        # or the pane alone spends no gh on a line it was not asked for.
+        if [ "$no_gh" = 0 ] && [ "$p3" = 1 ]; then
             probe_run_lazy
             probe_run_json_into j_probe
         fi
@@ -1162,7 +1164,7 @@ sessions() {
         launch_gap_note || true
         # The day's detector, read once for the table (#544): a schedule that
         # stopped firing is silent otherwise. --no-gh prints no line.
-        if [ "$no_gh" = 0 ]; then
+        if [ "$no_gh" = 0 ] && [ "$p3" = 1 ]; then
             probe_run_lazy
             probe_run_note
         fi

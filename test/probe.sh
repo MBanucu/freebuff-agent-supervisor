@@ -299,6 +299,12 @@ check json_ok "$out"
 check contains "$out" '"probe": {"state": "never"'
 out=$("$TOOL" --root "$REPO" sessions --json-lines 2>/dev/null)
 check contains "$out" '"probe": {"state": "never"'
+# The stream's file-only phases spend no network (#443): no call, and a null
+# probe rather than an invented `never`.
+: >"$GH_LOG"
+out=$("$TOOL" --root "$REPO" sessions --json-lines --phases 1 2>/dev/null)
+check test -z "$(cat "$GH_LOG")"
+check contains "$out" '"probe": null'
 
 # A gh that cannot answer prints no line and does not fail the read: the
 # probe's health enriches the row, it is not required for one.

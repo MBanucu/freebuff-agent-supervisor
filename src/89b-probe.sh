@@ -132,10 +132,15 @@ probe_run_read() {
     fi
     [ -n "$slug" ] || return 0
     command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
-    line=$("${GH_BIN:-gh}" run list -R "$slug" --workflow "$PROBE_WORKFLOW" \
-        --limit 1 --json createdAt,conclusion \
+    if ! line=$("${GH_BIN:-gh}" run list -R "$slug" \
+        --workflow "$PROBE_WORKFLOW" --limit 1 --json createdAt,conclusion \
         --jq '(.[0] // empty) | "\(.createdAt)\t\(.conclusion // "-")"' \
-        2>/dev/null || true)
+        2>/dev/null); then
+        # gh could not answer (missing auth, no network, a rate limit): the
+        # line is silence, not `never`, because only an answer says the
+        # workflow has no run.
+        return 0
+    fi
     if [ -z "$line" ]; then
         # gh answered, and the workflow has no run at all.
         PROBE_RUN_STATE=never

@@ -14792,7 +14792,7 @@ sessions() {
             json_nullable_str_into j_since "$TRANSITION_SINCE"
             json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
             json_nullable_str_into j_phrase "$tr_phrase"
-            if [ "$probe_loaded" = 0 ]; then
+            if [ "$probe_loaded" = 0 ] && [ "$p3" = 1 ]; then
                 probe_loaded=1
                 probe_run_json_into j_probe
             fi
@@ -14884,7 +14884,9 @@ sessions() {
         # `done` is the one line in the stream that is not a row. `slots` is
         # the count the same read prints as `slots=` (#493); both are added
         # last, so a reader keyed on the fields before them still parses.
-        if [ "$no_gh" = 0 ]; then
+        # Phase 3 is the network phase (#443): a stream asked for the files
+        # or the pane alone spends no gh on a line it was not asked for.
+        if [ "$no_gh" = 0 ] && [ "$p3" = 1 ]; then
             probe_run_lazy
             probe_run_json_into j_probe
         fi
@@ -14940,7 +14942,7 @@ sessions() {
         launch_gap_note || true
         # The day's detector, read once for the table (#544): a schedule that
         # stopped firing is silent otherwise. --no-gh prints no line.
-        if [ "$no_gh" = 0 ]; then
+        if [ "$no_gh" = 0 ] && [ "$p3" = 1 ]; then
             probe_run_lazy
             probe_run_note
         fi
@@ -15448,10 +15450,15 @@ probe_run_read() {
     fi
     [ -n "$slug" ] || return 0
     command -v "${GH_BIN:-gh}" >/dev/null 2>&1 || return 0
-    line=$("${GH_BIN:-gh}" run list -R "$slug" --workflow "$PROBE_WORKFLOW" \
-        --limit 1 --json createdAt,conclusion \
+    if ! line=$("${GH_BIN:-gh}" run list -R "$slug" \
+        --workflow "$PROBE_WORKFLOW" --limit 1 --json createdAt,conclusion \
         --jq '(.[0] // empty) | "\(.createdAt)\t\(.conclusion // "-")"' \
-        2>/dev/null || true)
+        2>/dev/null); then
+        # gh could not answer (missing auth, no network, a rate limit): the
+        # line is silence, not `never`, because only an answer says the
+        # workflow has no run.
+        return 0
+    fi
     if [ -z "$line" ]; then
         # gh answered, and the workflow has no run at all.
         PROBE_RUN_STATE=never
