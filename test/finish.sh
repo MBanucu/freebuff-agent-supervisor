@@ -3,7 +3,8 @@
 # vendor session: the commit and its subject, the merge and its conflict, the
 # rebuild, the area gate, push and `gh pr create`, the refusals, --dry-run and
 # --json. Also `rebase` (#325), the replay onto the base that drops the built
-# artifact and continues a stopped rebase without blaming a conflict. Every
+# artifact and continues a stopped rebase without blaming a conflict, and its
+# `--push` (#525), which lands the head that replay rewrote. Every
 # fixture is a repo and a bare remote of its own, so no session, no vendor slot
 # and no network is involved.
 
@@ -402,7 +403,10 @@ check contains "$out" 'rebase=ok'
 check contains "$out" 'artifact=discarded'
 check contains "$out" 'build=ok'
 check contains "$out" 'base=main'
-check test ! -s "$finish_err"
+# A replay stays local, so the command the operator used to type by hand is
+# the tool's own hint rather than gh's "head branch is not up to date" (#525).
+check contains "$out" 'hint=push the replayed branch with:'
+check contains "$out" 'push --force-with-lease origin feat/178-finish'
 # The replay landed on main, the artifact is what src/ builds, and nothing is
 # left dirty: no stash to pop before a push.
 check git -C "$finish_wt" merge-base --is-ancestor origin/main HEAD
@@ -557,6 +561,7 @@ check contains "$out" '"name": "t178-finish"'
 check contains "$out" '"branch": "feat/178-finish"'
 check contains "$out" '"base": "main"'
 check contains "$out" '"build": "ok"'
+check contains "$out" '"pushed": false'
 check contains "$out" '"artifact": "discarded"'
 check contains "$out" '"reason": null'
 check contains "$out" '"files": []'
@@ -580,6 +585,42 @@ check test "$rc" -eq 1
 rebase_run no-such-worktree
 check test "$rc" -eq 1
 check contains "$(cat "$finish_err")" 'no worktree at'
+
+# ---- rebase: --push lands the head the replay rewrote (#525) ----
+
+# Without the flag the bare remote keeps what it had, so the PR would still
+# report the head the replay replaced. --push is that one command, and the
+# verdict says so; the branch the remote has is the replayed one.
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+rebase_run t178-finish
+check test "$rc" -eq 0
+check contains "$out" 'rebase=ok'
+check test -z "$(git --git-dir="$finish_remote" rev-parse --verify --quiet \
+    refs/heads/feat/178-finish 2>/dev/null || true)"
+rebase_run t178-finish --push
+check test "$rc" -eq 0
+check contains "$out" 'rebase=ok'
+check contains "$out" 'build=ok push=ok'
+check test -z "$(printf '%s\n' "$out" |
+    grep -F 'hint=push the replayed branch' || true)"
+check test "$(git --git-dir="$finish_remote" rev-parse \
+    refs/heads/feat/178-finish 2>/dev/null || true)" = \
+    "$(git -C "$finish_wt" rev-parse HEAD)"
+
+# The queue tests the head its entry names, so a --push on a queued PR is the
+# queue refusal and not a force-push: nothing reaches the remote.
+finish_setup
+rebase_branch_commit 'feat: branch work' feature.txt
+finish_main_moves
+printf '7\thttps://example.test/pr/7\n' >"$FAKE_GH_PR_LIST"
+printf 'OPEN\ttrue\t1\tQUEUED\n' >"$FAKE_GH_QUEUE"
+rebase_run t178-finish --push
+check test "$rc" -eq 2
+check contains "$out" 'rebase=no reason=queued'
+check test -z "$(git --git-dir="$finish_remote" rev-parse --verify --quiet \
+    refs/heads/feat/178-finish 2>/dev/null || true)"
 
 # ---- finish: a branch whose PR is in the merge queue is refused (#478) ----
 

@@ -713,6 +713,11 @@ finish() {
 # GIT_EDITOR=true: the environment has no $EDITOR and the message needs no
 # edit, so a bare `git rebase --continue` stops at `nano` and looks like a
 # failed commit over a conflict that is already resolved (#431).
+#
+# The replay rewrites the head a PR names, so a replay left local leaves
+# that PR on the head it no longer has (#525). --push is the force-push the
+# operator used to type by hand; without it nothing is pushed, because a
+# force-push is not something to do by surprise.
 REBASE_ARTIFACT='spawn-freebuff-agent'
 REBASE_RESULT=''
 REBASE_REASON=''
@@ -720,6 +725,7 @@ REBASE_FILES=''
 REBASE_BUILD=''
 REBASE_ARTIFACT_STATE=''
 REBASE_COMMIT=''
+REBASE_PUSH=''
 
 rebase_reset() {
     # rebase_reset -> the empty result, so a function that runs twice in one
@@ -730,6 +736,7 @@ rebase_reset() {
     REBASE_BUILD=''
     REBASE_ARTIFACT_STATE=''
     REBASE_COMMIT=''
+    REBASE_PUSH=''
 }
 
 rebase_dirty_paths() {
@@ -847,7 +854,10 @@ rebase_emit() {
     # line or one JSON object. Both carry the same fields, so a reviewer and a
     # script read the same verdict.
     local json=$1 name=$2 branch=$3 base=$4 session=$5
-    local files='[]' joined='' f line
+    local files='[]' joined='' f line pushed=false
+    # A replay that was not pushed is the issue's stale PR, so the object
+    # says which of the two a caller has before it reads the branch.
+    [ -z "$REBASE_PUSH" ] || pushed=true
     if [ "$json" = 1 ]; then
         if [ -n "$REBASE_FILES" ]; then
             joined=''
@@ -864,6 +874,7 @@ rebase_emit() {
         printf '  "base": %s,\n' "$(json_str "$base")"
         printf '  "commit": %s,\n' "$(json_nullable_str "$REBASE_COMMIT")"
         printf '  "build": %s,\n' "$(json_nullable_str "$REBASE_BUILD")"
+        printf '  "pushed": %s,\n' "$pushed"
         printf '  "artifact": %s,\n' "$(json_str "$REBASE_ARTIFACT_STATE")"
         printf '  "reason": %s,\n' "$(json_nullable_str "$REBASE_REASON")"
         printf '  "files": %s\n' "$files"
@@ -879,13 +890,14 @@ rebase_emit() {
     printf ' name=%s branch=%s base=%s commit=%s' \
         "$name" "$branch" "$base" "${REBASE_COMMIT:--}"
     [ -z "$REBASE_BUILD" ] || printf ' build=%s' "$REBASE_BUILD"
+    [ -z "$REBASE_PUSH" ] || printf ' push=%s' "$REBASE_PUSH"
     [ -z "$REBASE_ARTIFACT_STATE" ] || printf ' artifact=%s' "$REBASE_ARTIFACT_STATE"
     [ -z "$session" ] || printf ' session=%s' "$session"
     printf '\n'
 }
 
 rebase() {
-    local name='' base_arg='' no_build=0 json=0
+    local name='' base_arg='' no_build=0 json=0 push=0
     local wt='' branch='' base_name='' base_ref='' tmux=''
     local out='' files='' running=0 issue='' subject='' artifact=''
     local queued_pr='' qgh='' qslug='' qurl=''
@@ -894,6 +906,7 @@ rebase() {
         case "$1" in
             --base) base_arg=${2:-}; shift 2 ;;
             --no-build) no_build=1; shift ;;
+            --push) push=1; shift ;;
             --json) json=1; shift ;;
             -h|--help) usage_for rebase; exit 0 ;;
             -*) die "rebase: unsupported argument: $1" ;;
@@ -936,7 +949,9 @@ rebase() {
         return 2
     fi
 
-    if [ "$running" = 0 ] && [ "$branch" = '?' ]; then
+    # A replay onto a base needs the branch, and so does a --push: there is
+    # no ref to force-push without it.
+    if [ "$branch" = '?' ] && { [ "$running" = 0 ] || [ "$push" = 1 ]; }; then
         die "rebase: cannot read the branch of $wt"
     fi
     # A replay of a queued branch is the same break finish and land refuse
@@ -1100,6 +1115,24 @@ rebase() {
         REBASE_ARTIFACT_STATE=committed
     fi
 
+    # The replay rewrote the head its PR names, so landing that head is the
+    # force-push the operator typed by hand from memory twice (#512, #523).
+    # --force-with-lease keeps a concurrent push safe: the lease names the
+    # head the replay just rewrote. Without the flag nothing is pushed, because
+    # a force-push is not something to do by surprise.
+    if [ "$push" = 1 ]; then
+        if ! out=$(git -C "$wt" push --force-with-lease origin "$branch" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            REBASE_RESULT=no
+            REBASE_REASON=push
+            rebase_emit "$json" "$name" "$branch" "$base_name" ''
+            [ "$json" = 1 ] ||
+                note "hint=the replay landed and only the push failed, so run rebase $name --push again"
+            return 2
+        fi
+        REBASE_PUSH=ok
+    fi
+
     REBASE_COMMIT=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)
     # Whatever a skipped build or a build step left behind is named, so a caller
     # never has to run git status to learn why the branch is not clean.
@@ -1109,6 +1142,12 @@ rebase() {
     fi
     REBASE_RESULT=ok
     rebase_emit "$json" "$name" "$branch" "$base_name" ''
+    # A local replay leaves the PR on the head it no longer has, so the hint
+    # names the one command that fixes it instead of letting gh refuse later.
+    if [ "$push" = 0 ]; then
+        [ "$json" = 1 ] ||
+            note "hint=push the replayed branch with: git -C $wt push --force-with-lease origin $branch"
+    fi
     return 0
 }
 

@@ -512,13 +512,14 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 ## rebase
 
 ```
-  spawn-freebuff-agent rebase NAME [--base REF] [--no-build] [--json]
+  spawn-freebuff-agent rebase NAME [--base REF] [--no-build] [--push] [--json]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--base REF` | the brief's base, main | the ref to replay onto (default: the brief's base, main) |
 | `--no-build` | off | skip the rebuild and its --check |
+| `--push` | off | force-push the replayed branch, so the PR's head is the one CI re-runs (default: the replay stays local) |
 | `--json` | off | emit one JSON object instead of the key=value line |
 | `--help` | off | this text |
 

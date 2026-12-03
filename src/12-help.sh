@@ -1034,7 +1034,7 @@ HELP
             help_flags 'finish'
             ;;
         'rebase') cat <<'HELP'
-  spawn-freebuff-agent rebase NAME [--base REF] [--no-build] [--json]
+  spawn-freebuff-agent rebase NAME [--base REF] [--no-build] [--push] [--json]
       Replay a worktree's branch onto its base, without a vendor session: the
       base is `origin/REF` when it resolves (else REF), defaulting to the one
       the brief names, else main. The generated artifact is dropped when it
@@ -1046,10 +1046,19 @@ HELP
       it runs `./build.sh` and `./build.sh --check`, commits a changed
       artifact as `chore: rebuild the artifact (#N)`, and prints
       `rebase=ok name=... branch=... base=... commit=... build=ok`.
+            --push then lands the head the replay rewrote: the replay
+      changed the branch the PR names, so the PR reports the head it no
+      longer has until `git push --force-with-lease origin BRANCH` runs.
+      The verdict says `push=ok`, or `rebase=no reason=push` with git's own
+      line, leaving only that push to run again with --push. Without the
+      flag nothing is pushed, because a force-push is not something to do by
+      surprise: the `rebase=ok` line is followed by one hint naming that
+      command. `--json` carries the same fact as `pushed`.
             A branch whose PR is in the merge queue is refused as
       `rebase=no reason=queued`: the queue tests the head its entry names, so a
-      replay there is the same break by another name. `gh` cannot dequeue, so
-      the hint names the PR page.
+      replay there is the same break by another name, and --push is refused
+      before it begins because that force-push is what breaks the entry.
+      `gh` cannot dequeue, so the hint names the PR page.
 HELP
             printf '\n'
             help_flags 'rebase'
