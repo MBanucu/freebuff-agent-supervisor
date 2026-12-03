@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `start` names a base that is behind its remote instead of handing it out
+  (#529): when the local branch it would cut from is behind `origin/<base>` as
+  the last fetch left it — the tool never fetches, because a fetch costs
+  minutes on a phone — the launch prints `base=main base_behind=N hint=git
+  fetch origin (or pass --base origin/main)` before the worktree is created,
+  and `--json` carries `base_behind`. The count is 0 when the two are level and
+  null when `--base` names the remote tip itself. It is a warning, not a
+  refusal: a stale base still builds, and a phone that cannot fetch right now
+  is not blocked. The `--slot` form inherits it through `pool assign`.
+
 - the `go` job runs the arm64 binary it cross-compiles (#524): the step after
   `./go/build.sh --arm64` registers arm64 emulation and starts that binary
   twice — `--help` with `FREEBUFF_BASH_ARTIFACT` set, which proves an emulated

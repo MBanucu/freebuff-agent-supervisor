@@ -140,9 +140,17 @@ Run it from the target repository:
 `--dry-run` prints the plan and changes nothing, and `--no-start` creates only
 the worktree, branch and `.task.md`.
 
+A local base is cut at its own tip and compared with `origin/<base>` as the
+last fetch left it, because the tool never fetches on its own. When the remote
+ref is ahead, the launch says `base=main base_behind=2 hint=git fetch origin (or
+pass --base origin/main)` before the worktree exists and still cuts the branch:
+a stale base builds and tests, and a phone that cannot fetch right now should
+not be blocked. `--base origin/main` cuts at the fetched tip instead.
+
 `--json` answers a scripted launch with one object when it ends, on the success
 and the refused path alike: `name`, `session`, `worktree`, `branch`, `issue`,
-`sent` (`yes|no`), `ready` (`yes|no|timeout`) and `model`, plus `reason` when
+`base_behind`, `sent` (`yes|no`), `ready` (`yes|no|timeout`) and `model`, plus
+`reason` when
 the launch was refused. The pane lines a failure prints move to stderr, so
 stdout stays one parseable object, and the exit status is unchanged. `--slot`
 and `--reuse` print the object of the command they delegate to.

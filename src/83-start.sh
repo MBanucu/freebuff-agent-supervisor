@@ -89,11 +89,41 @@ launch_json_verdict() {
     printf '  "worktree": %s,\n' "$(json_nullable_str "$LAUNCH_WORKTREE")"
     printf '  "branch": %s,\n' "$(json_nullable_str "$LAUNCH_BRANCH")"
     printf '  "issue": %s,\n' "$(json_nullable_num "$LAUNCH_ISSUE")"
+    printf '  "base_behind": %s,\n' "$(json_nullable_num "${LAUNCH_BASE_BEHIND:-}")"
     printf '  "sent": %s,\n' "$(json_str "$sent")"
     printf '  "ready": %s,\n' "$(json_str "$ready")"
     printf '  "model": %s,\n' "$(json_nullable_str "$model")"
     printf '  "reason": %s\n' "$(json_nullable_str "$reason")"
     printf '}\n'
+}
+
+base_behind() {
+    # base_behind ROOT BASE -> how many commits origin/BASE is ahead of the
+    # local branch BASE, from the last fetch and nothing else (#529). `start`
+    # cuts from the local ref, so a checkout left behind by a merge hands out a
+    # base that is already behind: the branch is behind before the agent types
+    # a key, and the PR comes back unmergeable. Nothing here fetches -- a fetch
+    # costs 100-160 s on the phone this is built on, and a launch that silently
+    # blocks on the network is worse than a stale branch.
+    #
+    # Prints the distance, 0 included, only when the refs can be compared. A
+    # base that is not a local branch (origin/main, a tag, a sha) names the tip
+    # itself and has nothing to compare, and a local branch with commits of its
+    # own has diverged, which no fetch fixes: both print nothing.
+    local root=$1 base=$2 counts ahead behind
+    git -C "$root" rev-parse --verify --quiet "refs/heads/$base^{commit}" >/dev/null 2>&1 ||
+        return 1
+    git -C "$root" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1 ||
+        return 1
+    counts=$(git -C "$root" rev-list --left-right --count "$base...origin/$base" 2>/dev/null) ||
+        return 1
+    ahead=$(printf '%s' "$counts" | cut -f1)
+    behind=$(printf '%s' "$counts" | cut -f2)
+    case "$ahead$behind" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$ahead" -eq 0 ] || return 1
+    printf '%s' "$behind"
 }
 
 start() {
@@ -103,7 +133,7 @@ start() {
     local idle_set=0 poll_set=0 max_sessions=0 wait_slot=0 slot_wait=300
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" queue_wait="$QUEUE_WAIT"
-    local trust_agents=0
+    local trust_agents=0 base_behind_count=''
     local prompt_text="" sent brief_hash_value jitter_max jitter=0
     local launch_jitter_max=0 launch_jitter=0 live_before=0 launch_slots=0
     local model_want="" model_key_set="" fits=""
@@ -268,6 +298,7 @@ start() {
     LAUNCH_WORKTREE="$ROOT/.worktrees/$name"
     LAUNCH_BRANCH=$branch
     LAUNCH_ISSUE=$issue
+    LAUNCH_BASE_BEHIND=''
 
     # `start --slot N --issue N` is the pool's one-line form: it creates the
     # slot if it is missing and hands the launch to pool assign, which keeps
@@ -430,6 +461,14 @@ start() {
     if ! git -C "$ROOT" rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
         die "start: base ref not found: $base"
     fi
+    # The branch point is named before a worktree is spent on it: a local main
+    # left behind by a merge is already behind origin/main, and the branch cut
+    # from it is behind before the agent types a key (#529). The last fetch is
+    # the authority because nothing here fetches, and the launch still goes
+    # ahead -- a stale base builds and tests, and refusing would block a phone
+    # that cannot fetch right now. --base origin/main is the fetched tip.
+    base_behind_count=$(base_behind "$ROOT" "$base" || true)
+    LAUNCH_BASE_BEHIND=$base_behind_count
     # `auto` is resolved once, before a worktree is spent, so the dry-run plan
     # names the recorder that would actually run.
     record_mode=$(record_mode_resolve "$record_want")
@@ -480,6 +519,8 @@ start() {
         [ "$adopt" = 0 ] || note 'adopt=yes reason=no-record'
         note "branch=$branch"
         note "base=$base"
+        [ -z "$base_behind_count" ] || [ "$base_behind_count" = 0 ] ||
+            note "base_behind=$base_behind_count hint=git fetch origin (or pass --base origin/$base)"
         [ "$pr_base" = "$base" ] || note "pr_base=$pr_base"
         note "session=$session"
         note "task=$wt/.task.md"
@@ -623,6 +664,9 @@ start() {
     mkdir -p "$ROOT/.worktrees"
     # An adopted worktree is already on the branch; only a new name spends one.
     if [ "$adopt" = 0 ]; then
+        if [ -n "$base_behind_count" ] && [ "$base_behind_count" != 0 ]; then
+            note "base=$base base_behind=$base_behind_count hint=git fetch origin (or pass --base origin/$base)"
+        fi
         git -C "$ROOT" worktree add -b "$branch" "$wt" "$base" >/dev/null
     fi
 

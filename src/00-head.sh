@@ -121,7 +121,7 @@
 #     concord_identity, claims_bin, claims_paths_parse, claims_claimant
 #     claims_check, claims_task_note, claims_changed_files, claims
 #   start [src/83-start.sh]
-#     launch_show, launch_json_verdict, start, worktree_unused
+#     launch_show, launch_json_verdict, base_behind, start, worktree_unused
 #   resume [src/84-resume.sh]
 #     worktree_has_own_commits, resume
 #   status [src/85-status.sh]

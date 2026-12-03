@@ -15,7 +15,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--issue N` | required | GitHub issue number (required) |
 | `--name TEXT` | issue-N | worktree/session name (default: issue-N) |
 | `--branch BRANCH` | issue/N | new branch (default: issue/N) |
-| `--base REF` | main | base ref (default: main) |
+| `--base REF` | main | base ref (default: main) The branch point. A local branch is cut at its own tip and compared with origin/<base> as the last fetch left it, without fetching: when that ref is ahead, the launch prints base=main base_behind=N hint=git fetch origin (or pass --base origin/main) before the worktree exists, and --json carries base_behind (0 when they are level, null when the base names the remote tip itself). It is a warning, never a refusal: a stale base still builds. Pass --base origin/main to cut at the fetched tip. |
 | `--pr-base REF` | --base | ref the brief tells the agent to open its PR against (default: --base). The branch point and the PR base are separate: a tree cut from a feature branch still opens its PR against main. |
 | `--task-file FILE` | - | use a custom brief instead of the generic one |
 | `--claims FILE` | - | check the paths this session intends to edit against a Concord workspace before anything is created (`concord check`). PATHS is comma- or space-separated; a path an active task already claims fails the launch with the claimant named, and the paths are also written into .task.md so the agent claims them. Without the concord binary the launch prints claims=skipped reason=no-concord and behaves as if the flag were absent (FREEBUFF_CONCORD points at another binary). |

@@ -2000,3 +2000,84 @@ for name in test-json-live test-json; do
         >/dev/null 2>&1 || true
 done
 git -C "$REPO" branch -D test/json test/test-json-live >/dev/null 2>&1 || true
+
+# ---- a launch names a stale base instead of cutting from it (#529) --------
+# `start` cuts from the local main and never fetches, so a checkout left behind
+# by a merge hands out a base that is already behind: the branch is behind
+# before the agent types a key, and the PR comes back unmergeable. origin/<base>
+# is what the last fetch left, so the launch names the distance and --json
+# carries it. It is a warning, not a refusal, and --base origin/main is the
+# fetched tip itself.
+BREPO="$TMP/behind-base"
+git init -q "$BREPO"
+git -C "$BREPO" config user.email test@example.invalid
+git -C "$BREPO" config user.name Test
+git -C "$BREPO" config commit.gpgsign false
+printf 'hello\n' >"$BREPO/README.md"
+git -C "$BREPO" add README.md
+git -C "$BREPO" commit -qm init
+git -C "$BREPO" branch -M main
+git -C "$BREPO" remote add origin https://github.com/owner/behind.git
+# Two commits origin/main has and this main does not, left by a fetch nobody
+# ran again: the ref is set directly, so nothing here touches a network.
+git -C "$BREPO" checkout -q -b fetched main
+for n in one two; do
+    printf '%s\n' "$n" >"$BREPO/fetched-$n.txt"
+    git -C "$BREPO" add "fetched-$n.txt"
+    git -C "$BREPO" commit -qm "test: fetched $n"
+done
+git -C "$BREPO" update-ref refs/remotes/origin/main refs/heads/fetched
+git -C "$BREPO" checkout -q main
+
+if out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-base \
+    --branch test/behind-base --title T --url U --no-start 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$out" 'base=main base_behind=2 hint=git fetch origin (or pass --base origin/main)'
+# The count is a warning: the worktree is still cut, from the ref it was given,
+# and the line comes before the worktree exists.
+check test -d "$BREPO/.worktrees/behind-base"
+check test "$(git -C "$BREPO" rev-parse main)" = "$(git -C "$BREPO" rev-parse test/behind-base)"
+
+# --base origin/main is the documented answer, and it has nothing to compare:
+# the ref is the fetched tip, so no warning and no count.
+if out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-remote \
+    --branch test/behind-remote --base origin/main --title T --url U --no-start 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test -z "$(printf '%s\n' "$out" | grep 'base_behind=' || true)"
+check test "$(git -C "$BREPO" rev-parse origin/main)" = "$(git -C "$BREPO" rev-parse test/behind-remote)"
+
+# A base level with its remote says nothing at all.
+git -C "$BREPO" update-ref refs/remotes/origin/main refs/heads/main
+if out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-level \
+    --branch test/behind-level --title T --url U --no-start 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test -z "$(printf '%s\n' "$out" | grep 'base_behind=' || true)"
+
+# The plan names it too, and nothing is created by a plan.
+git -C "$BREPO" update-ref refs/remotes/origin/main refs/heads/fetched
+out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-plan \
+    --branch test/behind-plan --title T --url U --dry-run)
+check contains "$out" 'base=main'
+check contains "$out" 'base_behind=2 hint=git fetch origin (or pass --base origin/main)'
+check test ! -e "$BREPO/.worktrees/behind-plan"
+
+# --json carries the same answer as the number a script reads: 0 when the base
+# is level, the distance when it is behind, and null when --base names the tip.
+out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-json-dry \
+    --branch test/behind-json-dry --title T --url U --json --dry-run)
+check json_ok "$out"
+check contains "$out" '"base_behind": 2'
+check test ! -e "$BREPO/.worktrees/behind-json-dry"
+git -C "$BREPO" update-ref refs/remotes/origin/main refs/heads/main
+out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-json-level \
+    --branch test/behind-json-level --title T --url U --json --dry-run)
+check json_ok "$out"
+check contains "$out" '"base_behind": 0'
+out=$("$TOOL" --root "$BREPO" start --issue 529 --name behind-json-remote \
+    --branch test/behind-json-remote --base origin/main --title T --url U \
+    --json --dry-run)
+check json_ok "$out"
+check contains "$out" '"base_behind": null'
+
+# The line is in the manual, not only in the code.
+check contains "$("$TOOL" help start)" 'base_behind'
