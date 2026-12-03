@@ -1143,6 +1143,12 @@ Add a fragment, never a line here.
 - `start` says `autostop=failed pid:N reason=did-not-start` on its output when
   the watcher does not survive its own launch, instead of leaving one `setsid:`
   line in `.supervisor.log` that no read prints.
+
+- `supd` records its runtime files in the checkout's `.git/info/exclude` when it
+  starts, so running the daemon no longer leaves `git status` reporting
+  `.supd.pid`, `.supd.lock`, `.supd.sessions`, `.supd.log`, `.supd.refusal` and
+  `.supd-events.jsonl` as the agent's untracked work (#588). The exclusion is
+  best-effort, idempotent, and a root that is not a checkout starts as before.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
