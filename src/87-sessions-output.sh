@@ -184,10 +184,15 @@ sessions_debug_report() {
 
 sessions() {
     # sessions [--json | --json-lines] [--phases 1,2,3,4] [--no-gh] [--source S]
+    #          [--live] [--limit N]
     # -> one table over every fb-* session and every worktree, so a session
-    # with no worktree is visible before gc reaps it. --json is a
-    # serialization of the same rows: one array of objects, `[]` when empty.
-    # --json-lines is the same read as a stream, one JSON object per line: a
+    # with no worktree is visible before gc reaps it. Rows sort live-first,
+    # then newest first, and a live row is marked with `*` so a table of fifty
+    # stopped sessions still shows the four that matter (#559). --live keeps
+    # only the live set and --limit caps the rows after the sort. --json is a
+    # serialization of the same rows: one array of objects, `[]` when empty,
+    # each carrying the table-wide `active` count. --json-lines is the same
+    # read as a stream, one JSON object per line: a
     # `row` per session from the file-only fields, then a `patch` per slow
     # field as it is read, then a `done` summary. printf flushes, so a reader
     # paints the rows before the slow reads finish (#240), and the patches
@@ -199,6 +204,7 @@ sessions() {
     # `running` is the pane's answer, per row, and the summary's `slots=` is
     # the slot limit's: the rows doing work, not every live pane (#493).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1 p4=1
+    local live_only=0 limit='' active=0 shown=0
     local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
@@ -231,6 +237,12 @@ sessions() {
                 ;;
             --no-gh) no_gh=1; shift ;;
             --source) source=${2:-}; shift 2 ;;
+            --live) live_only=1; shift ;;
+            --limit)
+                limit=${2:-}
+                is_num "$limit" || die 'sessions: --limit must be a number'
+                shift 2
+                ;;
             -h|--help) usage_for sessions; exit 0 ;;
             *) die "sessions: unsupported argument: $1" ;;
         esac
@@ -307,13 +319,25 @@ sessions() {
         names+=("$name")
     done
 
+    # The live set is the active count the table-wide `active` carries (#559):
+    # a session with a live pane, whether or not a worktree remains.
+    for x in ${names[@]+"${names[@]}"}; do
+        [ -n "${live_set[$x]-}" ] && active=$((active + 1))
+    done
+    if [ "$live_only" = 1 ]; then
+        local kept=()
+        for x in ${names[@]+"${names[@]}"}; do
+            [ -n "${live_set[$x]-}" ] && kept+=("$x")
+        done
+        if [ ${#kept[@]} -gt 0 ]; then names=("${kept[@]}"); else names=(); fi
+    fi
     if [ ${#names[@]} -eq 0 ]; then
         if [ "$json" = 1 ]; then
             printf '[]\n'
         elif [ "$json_lines" = 1 ]; then
             if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
             if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
-            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0, "probe": null, "strikes": %s, "reset_at": %s}\n' \
+            printf '{"type": "done", "sessions": 0, "active": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0, "probe": null, "strikes": %s, "reset_at": %s}\n' \
                 "$(($(date +%s) - started))" "$j_strikes" "$j_reset_at"
         else
             note 'no sessions'
@@ -323,7 +347,48 @@ sessions() {
         fi
         return 0
     fi
-    mapfile -t names < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
+    # Live rows first, then the newest session: a fifty-line table where four
+    # rows matter reads from the top instead of from the middle (#559). The
+    # age is the worktree or the log, whichever the row has.
+    local sort_key
+    mapfile -t names < <(
+        for x in "${names[@]}"; do
+            wt="$ROOT/.worktrees/$x"
+            sort_key=$(date -r "$wt/.supervisor.log" +%s 2>/dev/null || true)
+            [ -n "$sort_key" ] ||
+                sort_key=$(date -r "$wt" +%s 2>/dev/null || true)
+            is_num "$sort_key" || sort_key=0
+            if [ -n "${live_set[$x]-}" ]; then
+                printf '0\t%s\t%s\n' "$sort_key" "$x"
+            else
+                printf '1\t%s\t%s\n' "$sort_key" "$x"
+            fi
+        done | LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2nr -k3,3 \
+            | cut -f3
+    )
+    if [ -n "$limit" ]; then
+        local capped=()
+        for x in "${names[@]}"; do
+            [ "$shown" -lt "$limit" ] || break
+            capped+=("$x")
+            shown=$((shown + 1))
+        done
+        if [ ${#capped[@]} -gt 0 ]; then names=("${capped[@]}"); else names=(); fi
+    fi
+    if [ ${#names[@]} -eq 0 ]; then
+        if [ "$json" = 1 ]; then
+            printf '[]\n'
+        elif [ "$json_lines" = 1 ]; then
+            printf '{"type": "done", "sessions": 0, "active": %s, "seconds": %s, "root": null, "root_behind": null, "slots": 0}\n' \
+                "$active" "$(($(date +%s) - started))"
+        else
+            note 'no sessions'
+        fi
+        if [ "$dbg" = 1 ]; then
+            sessions_debug_report 0 0 0
+        fi
+        return 0
+    fi
 
     # One pass for the per-row files, before any row is printed: the row loop
     # then reads the table instead of calling a helper per field (#233).
@@ -450,9 +515,9 @@ sessions() {
                 json_nullable_str_into j_hsrc "$HOURS_SOURCE"
                 if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
                 if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
-                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "checks": %s, "checks_job": %s, "slot": %s, "task": %s, "generation": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}, "strikes": %s, "reset_at": %s}\n' \
+                printf '{"type": "row", "name": %s, "source": %s, "worktree": %s, "result": %s, "checks": %s, "checks_job": %s, "slot": %s, "task": %s, "generation": %s, "active": %s, "hours": {"value": %s, "age_seconds": %s, "source": %s}, "strikes": %s, "reset_at": %s}\n' \
                     "$j_name" "$j_source" "$j_worktree" "$j_result" \
-                    "$j_checks" "$j_job" "$b" "$j_task" "$j_gen" \
+                    "$j_checks" "$j_job" "$b" "$j_task" "$j_gen" "${active_row:-$active}" \
                     "$j_hours" "$j_age" "$j_hsrc" "$j_strikes" "$j_reset_at"
             fi
         fi
@@ -1058,6 +1123,9 @@ sessions() {
             b=false
             [ "$slot_row" = yes ] && b=true
             printf '    "slot": %s,\n' "$b"
+            # The table-wide live count (#559): one number a consumer reads
+            # instead of recounting the rows, carried by every row like root.
+            printf '    "active": %s,\n' "$active"
             printf '    "task": %s,\n' "$j_task"
             printf '    "generation": %s,\n' "$j_gen"
             printf '    "watcher": %s,\n' "$j_watcher"
@@ -1114,15 +1182,19 @@ sessions() {
             printf '    "reset_at": %s\n' "$j_reset_at"
             printf '  }'
         elif [ "$json_lines" = 0 ]; then
+            # A live row wears a `*` so the top of a long table is readable
+            # without counting (#559); the JSON name never carries it.
+            local name_cell=$name
+            [ "$running" = yes ] && name_cell="*$name"
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 [ -n "$pr" ] || pr=-
                 printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %s\n' \
-                    "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
+                    "$name_cell" "$state" "$idle" "$watcher" "$worktree" "$result" \
                     "${check_val:--}" "$branch" "$pr" "$model_show" \
                     "${wake_lock:--}" "$warm_show" "$hours"
             else
                 printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %s\n' \
-                    "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
+                    "$name_cell" "$state" "$idle" "$watcher" "$worktree" "$result" \
                     "${check_val:--}" "$branch" "$model_show" \
                     "${wake_lock:--}" "$warm_show" "$hours"
             fi
@@ -1149,8 +1221,8 @@ sessions() {
         fi
         if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
         if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
-        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s, "probe": %s, "strikes": %s, "reset_at": %s}\n' \
-            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots" "$j_probe" "$j_strikes" "$j_reset_at"
+        printf '{"type": "done", "sessions": %s, "active": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s, "probe": %s, "strikes": %s, "reset_at": %s}\n' \
+            "$total" "$active" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots" "$j_probe" "$j_strikes" "$j_reset_at"
     else
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s slots=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" \

@@ -551,7 +551,7 @@ out=$(PATH="$FAKE_CLOCK_BIN:$PATH" "$TOOL" --root "$TMP/stream-empty" sessions -
 # no phase read it (#402), rather than the key being absent, and the slot count
 # is the read's own zero rather than a missing key (#493).
 check test "$out" = \
-    '{"type": "done", "sessions": 0, "seconds": 0, "root": null, "root_behind": null, "slots": 0, "probe": null, "strikes": null, "reset_at": null}'
+    '{"type": "done", "sessions": 0, "active": 0, "seconds": 0, "root": null, "root_behind": null, "slots": 0, "probe": null, "strikes": null, "reset_at": null}'
 
 # FREEBUFF_DEBUG=1 is the read's instrument (#509): one line per phase boundary
 # that ran, then the total, on stderr -- and nothing on stdout, in --json or in
@@ -590,6 +590,45 @@ FREEBUFF_DEBUG=1 PATH="$SPATH" "$TOOL" --root "$SREPO" sessions --no-gh \
     >"$TMP/dbgtab.out" 2>"$TMP/dbgtab.err"
 check test -z "$(grep 'phase=' "$TMP/dbgtab.out" || true)"
 check contains "$(cat "$TMP/dbgtab.err")" 'sessions: total ms='
+
+# ---- a long table keeps the live rows on top (#559) ----
+# Sixty stopped worktrees and two live sessions: the table sorts live first,
+# marks them with `*`, --live keeps exactly those two and --json reports the
+# table-wide count instead of making the reader recount. A bare status answers
+# with the live set rather than a usage error.
+LIVE_ROOT="$TMP/live-root"
+mkdir -p "$LIVE_ROOT/.worktrees"
+for n in $(seq 1 60); do
+    mkdir -p "$LIVE_ROOT/.worktrees/stop-$n"
+    printf 'state=done\n' >"$LIVE_ROOT/.worktrees/stop-$n/.agent-result"
+done
+mkdir -p "$LIVE_ROOT/.worktrees/live-a" "$LIVE_ROOT/.worktrees/live-b"
+fake_clear
+fake_session live-a "$IDLE_PANE"
+fake_add_session live-b
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --no-gh)
+check test "$(printf '%s\n' "$out" | sed -n '2,3p' | awk '{print $1}')" = "$(printf '*live-a\n*live-b')"
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --no-gh --live)
+check test "$(printf '%s\n' "$out" | tail -n +2 | grep -c .)" = 2
+check test "$(printf '%s\n' "$out" | tail -n +2 | grep -c '^\*live-')" = 2
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --no-gh --limit 3)
+check test "$(printf '%s\n' "$out" | tail -n +2 | grep -c .)" = 3
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" sessions --json --no-gh)
+check contains "$out" '"active": 2'
+check json_ok "$out"
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" status --no-gh)
+check test "$(printf '%s\n' "$out" | grep -c '^name=')" = 2
+check contains "$out" 'name=live-a'
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" status --json --no-gh)
+check contains "$out" '"active": 2'
+check json_ok "$out"
+fake_clear
+fake_session live-a "$IDLE_PANE"
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" status --no-gh)
+check contains "$out" 'name=live-a'
+fake_clear
+out=$(PATH="$SPATH" "$TOOL" --root "$LIVE_ROOT" status --no-gh)
+check contains "$out" 'status: no live sessions'
 
 # ---- the stalled probe's cache (#528) ----
 # On this tree's phone mount one `git status` in a worktree measured 16 s, and

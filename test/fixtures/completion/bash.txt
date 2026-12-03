@@ -107,6 +107,8 @@ flag|sessions|--json
 flag|sessions|--json-lines
 flag|sessions|--phases:phases
 flag|sessions|--source:source
+flag|sessions|--live
+flag|sessions|--limit:num
 flag|hours|--source:source
 flag|hours|--json
 flag|models|--free

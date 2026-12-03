@@ -176,7 +176,41 @@ status() {
             *) name=$1; shift ;;
         esac
     done
-    [ -n "$name" ] || require_name status
+    # A bare `status` answers with the live set instead of a usage error
+    # (#559): one live session is rendered as its own status, several are
+    # named so the caller can pick one, and none says so. The JSON reader
+    # gets the same answer as an object.
+    if [ -z "$name" ]; then
+        local live_names live_count names_json='' jn
+        live_names=$(live_sessions | sed 's/^fb-//' | LC_ALL=C sort)
+        live_count=$(printf '%s\n' "$live_names" | grep -c . || true)
+        if [ "$live_count" = 0 ]; then
+            if [ "$json" = 1 ]; then
+                printf '{"active": 0, "names": []}\n'
+            else
+                note 'status: no live sessions'
+            fi
+            exit 0
+        elif [ "$live_count" = 1 ]; then
+            name=$live_names
+        else
+            if [ "$json" = 1 ]; then
+                while IFS= read -r jn; do
+                    [ -n "$jn" ] || continue
+                    json_str_into jn "$jn"
+                    names_json="${names_json:+$names_json, }$jn"
+                done <<<"$live_names"
+                printf '{"active": %s, "names": [%s]}\n' "$live_count" "$names_json"
+            else
+                while IFS= read -r jn; do
+                    [ -n "$jn" ] || continue
+                    printf 'name=%s\n' "$jn"
+                done <<<"$live_names"
+                printf 'status: NAME is required; choose one of the live sessions above\n' >&2
+            fi
+            exit 0
+        fi
+    fi
     valid_name "$name" || die "status: invalid name"
     case "$lines" in
         ''|*[!0-9]*) die "status: --lines must be a number" ;;
