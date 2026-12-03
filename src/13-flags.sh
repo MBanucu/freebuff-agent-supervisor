@@ -105,15 +105,20 @@ flag|start|--force|off|-|launch even though a vendor strike is recorded for
   #391). --slot and --reuse forward it to the command
   they delegate to.
 flag|start|--launch-gap:num|600|-|refuse a launch that lands within N seconds of the
-  last proven one (default: 600). A wave launched one
-  issue at a time is a burst the vendor's
-  automated-use detector answers with a strike, so the
-  refusal is `launch=no reason=launch-gap
-  age=42s gap=600s next=...` before tmux, with the
-  worktree kept and no key typed. Only a proven send
-  moves the clock, a strike or a new day's reset
-  stands it down, and 0 disables the spacing.
-  FREEBUFF_LAUNCH_GAP sets the default (#401).
+  last proven one (default: 600). The spacing is a
+  precaution, not a measured threshold: a wave that
+  launches issue after issue in seconds is the shape
+  an automated-use detector reads as a script, but on
+  2026-12-03 three launches inside twenty minutes --
+  the last 172 s after the one before -- were all
+  accepted, while the one refusal on record came with
+  26 minutes between launches (#533). The refusal is
+  `launch=no reason=launch-gap age=42s gap=600s
+  next=...` before tmux, with the worktree kept and no
+  key typed. Only a proven send moves the clock, a
+  strike or a new day's reset stands it down, and 0
+  disables the spacing. FREEBUFF_LAUNCH_GAP sets the
+  default (#401).
 flag|start|--max-sessions:num|0|-|refuse to start while N fb-* sessions are live
 flag|start|--wait-slot|300|-|wait up to N seconds (default: 300) for a free slot
   instead of failing; requires --max-sessions

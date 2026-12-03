@@ -160,9 +160,12 @@ REFUSAL_FILE='.refusal'
 # the root records it and the next launch is refused from it (#388).
 STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
-# A wave launched one issue at a time is the burst the vendor's automated-use
-# detector has answered, so the time of the last *proven* launch is recorded
-# in the root beside the strike ledger and the next launch reads it (#401).
+# Launching issue after issue in seconds is the shape an automated-use
+# detector reads as a script, so the time of the last *proven* launch is
+# recorded in the root beside the strike ledger and the next launch reads it
+# (#401). The spacing is a precaution and no threshold was measured: three
+# launches 172 s apart were all accepted on 2026-12-03, while the one refusal
+# on record came 26 minutes after the launch before it (#533).
 # The gap is the account's, not the worktree's: every process launching in
 # this repository sees the same record, only a proven send moves it, and
 # --launch-gap 0 (or FREEBUFF_LAUNCH_GAP=0) turns the spacing off.

@@ -398,7 +398,7 @@ launch_gate() {
     [ "$force" = 0 ] || return 0
     launch_gap_read "$gap" || return 0
     printf '%s\n' "$(launch_gap_line)"
-    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), so a wave one issue at a time cannot reach the vendor's automated-use detector as one burst. Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force. A follow-up to a live session is not spaced: send NAME TEXT steers a running agent. A session that is on a refusal cannot be steered at all; stop NAME, then resume NAME in the worktree it left once this spacing has passed (#501)."
+    die "$command: the last proven launch was ${LAUNCH_GAP_AGE}s ago (${LAUNCH_GAP_NAME:--}) and launches are spaced ${gap}s apart (--launch-gap), as a precaution against a wave's launches reading as one script to the vendor's automated-use detector -- no threshold was measured (#533). Nothing was typed and nothing was created; wait until $LAUNCH_GAP_NEXT, pass --launch-gap 0, or pass --force. A follow-up to a live session is not spaced: send NAME TEXT steers a running agent. A session that is on a refusal cannot be steered at all; stop NAME, then resume NAME in the worktree it left once this spacing has passed (#501)."
 }
 
 launch_record() {
