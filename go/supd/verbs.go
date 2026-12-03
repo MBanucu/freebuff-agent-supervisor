@@ -109,7 +109,11 @@ func (d *daemon) startLocked(name, model, branch, base, brief string) ([]string,
 	if err := os.MkdirAll(filepath.Join(d.opts.root, worktrees), 0o700); err != nil {
 		return nil, []string{"start: cannot create " + worktrees + ": " + err.Error()}, 1
 	}
-	if out, err := exec.Command("git", "-C", d.opts.root, "worktree", "add",
+	git, err := gitBin()
+	if err != nil {
+		return nil, []string{"start: " + err.Error()}, 2
+	}
+	if out, err := exec.Command(git, "-C", d.opts.root, "worktree", "add",
 		"-b", branch, wt, base).CombinedOutput(); err != nil {
 		return nil, []string{"start: git worktree add failed: " + firstLine(string(out))}, 1
 	}
@@ -510,6 +514,16 @@ func (d *daemon) launchGate(verb, name string) ([]string, []string, int) {
 	return nil, []string{verb + ": " + sentence}, 1
 }
 
+// gitBin resolves git once per call through lookPath, so no production path
+// reaches exec.LookPath and Android's seccomp policy cannot kill it (#572).
+func gitBin() (string, error) {
+	git, err := lookPath("git")
+	if err != nil {
+		return "", fmt.Errorf("git not found on PATH (install git or put it on PATH)")
+	}
+	return git, nil
+}
+
 func launchGapDefault() int64 {
 	if v := os.Getenv("FREEBUFF_LAUNCH_GAP"); isNum(v) {
 		return atoi64(v)
@@ -545,9 +559,13 @@ func (d *daemon) undo(tmuxName, wt, branch string) {
 	if d.tmux != "" {
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
 	}
-	exec.Command("git", "-C", d.opts.root, "worktree", "remove", "--force", wt).Run()
+	git, err := gitBin()
+	if err != nil {
+		return
+	}
+	exec.Command(git, "-C", d.opts.root, "worktree", "remove", "--force", wt).Run()
 	if branch != "" {
-		exec.Command("git", "-C", d.opts.root, "branch", "-D", branch).Run()
+		exec.Command(git, "-C", d.opts.root, "branch", "-D", branch).Run()
 	}
 }
 

@@ -321,22 +321,12 @@ func tmuxBin() string {
 		return v
 	}
 	// Resolve without exec.LookPath, which calls faccessat2 and is blocked
-	// by Android's seccomp policy (issue #550).
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if dir == "" {
-			dir = "."
-		}
-		candidate := filepath.Join(dir, "tmux")
-		st, err := os.Stat(candidate)
-		if err != nil {
-			continue
-		}
-		if st.IsDir() || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
-			continue
-		}
-		return candidate
+	// by Android's seccomp policy (#550, #572).
+	path, err := lookPath("tmux")
+	if err != nil {
+		return ""
 	}
-	return ""
+	return path
 }
 
 func execOK(name string, args ...string) bool {
