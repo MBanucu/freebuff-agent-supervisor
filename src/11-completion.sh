@@ -43,6 +43,7 @@ cmd|states
 cmd|probe
 cmd|export
 cmd|recordings
+cmd|launch-gap
 cmd|replay
 cmd|gui
 cmd|attach

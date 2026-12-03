@@ -101,7 +101,7 @@ shebang, the map and the constants and has no banner of its own).
 | `82-claims.sh` | claims |
 | `83-start.sh` | start |
 | `84-resume.sh` | resume |
-| `85-status.sh` | status |
+| `85-status.sh` | status; the launch evidence report (#577) |
 | `86-list.sh` | list |
 | `87-sessions.sh` | sessions |
 | `87-sessions-output.sh` | sessions output |

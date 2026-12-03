@@ -370,6 +370,7 @@ parser_command() {
     case $1 in
         list_agents) printf 'list' ;;
         export_chat) printf 'export' ;;
+        launch_gap) printf 'launch-gap' ;;
         tail_session) printf 'tail' ;;
         wait_for) printf 'wait' ;;
         pool_add) printf 'pool add' ;;
@@ -384,7 +385,7 @@ parser_command() {
 # terminator every parser offers without a row of their own.
 internal=' --terminal-links --session-links --terminal-note --form-nonce --flash-file --meta-refresh --refresh-link --help --root -- '
 for fn in start resume status claims list_agents sessions hours models \
-    export_chat recordings replay gui attach tail_session send reuse watch \
+    export_chat recordings launch_gap replay gui attach tail_session send reuse watch \
     wait_for autostop monitor stop finish rebase land pool_add pool_assign \
     pool_status gc completion; do
     key=$(parser_command "$fn")

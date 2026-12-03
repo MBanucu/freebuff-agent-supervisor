@@ -523,6 +523,12 @@ Add a fragment, never a line here.
   live count each row carries, so a consumer can read the number even when
   `--live` or `--limit` leaves no row to read it from (#570).
 
+- `launch-gap` prints the launch history the machine already records: one row
+  per proven launch with the UTC time, the seconds since the previous proven
+  launch, the session, the model when the record has it and the refusal when
+  the run ended in one, plus `--json`. It is read-only evidence for #533 —
+  no vendor call, no new state file, no brief text (#577).
+
 - `supd --http ADDR` serves `GET /status` on a loopback listener (default
   `127.0.0.1:0`), returning exactly the document `supd status --json` prints, so
   a client on the same device can read the machine without the socket. Every

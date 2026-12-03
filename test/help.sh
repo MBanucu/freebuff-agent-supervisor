@@ -11,7 +11,7 @@
 index=$("$TOOL" --help 2>&1)
 check test "$(printf '%s\n' "$index" | wc -l)" -le 80
 check contains "$index" 'land stop autostop'
-check contains "$index" 'export recordings replay'
+check contains "$index" 'export recordings launch-gap replay'
 check contains "$index" 'help all'
 # The groups are the reader's tasks, so each one is named.
 for group in launch observe review data setup; do
