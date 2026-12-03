@@ -1519,9 +1519,11 @@ accident and does not make automation permissible. A refusal that names
 path that types a brief -- `start` and its `--slot`/`--reuse` forms,
 `pool assign`, `reuse`, `resume` and `send` -- until the reset the refusal
 named; each takes `--force` to send anyway. Between one launch and the next,
-`--launch-gap` (default 600s) is the spacing a wave keeps, so a supervisor
-working a list of issues one at a time is not itself the burst the detector
-answers; a strike or a new day's reset stands that spacing down. See [vendor
+`--launch-gap` (default 600s) is the spacing a wave keeps, as a precaution
+rather than a measured threshold: three launches 172 s apart were accepted on
+2026-12-03, the last inside the default window, while the one refusal on
+record arrived 26 minutes after the launch before it (#533). A strike or a new
+day's reset stands that spacing down. See [vendor
 policy](docs/vendor-policy.md).
 
 ## Safety
