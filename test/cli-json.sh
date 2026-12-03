@@ -364,8 +364,22 @@ check contains "$out" '"value": "3/4"'
 check contains "$out" '"source": "footer"'
 check test ! -e "$REPO/.supervisor-hours"
 
-rm -f "$REPO/.supervisor-hours"
+# The account's concurrency as far as this machine can see it, and the cap it
+# cannot see: the vendor names a limit only when it refuses (#558).
+out=$("$TOOL" --root "$REPO" status --json --no-gh test-999)
+check contains "$out" '"account": {"slots": {"used": 2, "known": false'
+check contains "$out" 'the vendor names the limit only when it refuses'
 fake_clear
+out=$("$TOOL" --root "$REPO" status --json --no-gh)
+check contains "$out" '"used": 0'
+check contains "$out" 'a refusal is the only read'
+# A machine that never launched anything says exactly that instead of naming a
+# cap it could not have measured.
+out=$("$TOOL" --root "$TMP/empty-json" status --json --no-gh)
+check contains "$out" '"used": 0'
+check contains "$out" 'no launch has run on this machine yet'
+
+rm -f "$REPO/.supervisor-hours"
 
 # ---- remaining checks ----
 

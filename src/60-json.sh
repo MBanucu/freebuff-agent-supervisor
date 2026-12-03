@@ -293,6 +293,26 @@ hour_window_json_into() {
         "$source_json" "$local_json" "$disagree"
 }
 
+slots_json() {
+    # slots_json -> the account's slots object status --json carries (#558).
+    # `used` is the live fb-* sessions this machine can see. The account-wide
+    # cap has no measured number (docs/tui-constraints.md quotes the refusal
+    # but no figure), so `known` stays false and says why: the supervisor does
+    # not invent a limit it never saw.
+    local used reason
+    used=$(live_session_count 2>/dev/null || printf 0)
+    is_num "$used" || used=0
+    if [ "$used" -gt 0 ]; then
+        reason='the vendor names the limit only when it refuses'
+    elif [ -d "$ROOT/.worktrees" ] && [ -n "$(ls -A "$ROOT/.worktrees" 2>/dev/null)" ]; then
+        reason='no live session to count a cap against; a refusal is the only read'
+    else
+        reason='no launch has run on this machine yet'
+    fi
+    printf '{"used": %s, "known": false, "unknown_reason": %s}' \
+        "$used" "$(json_str "$reason")"
+}
+
 hour_window_json() {
     # hour_window_json -> the `hour` object sessions and status share (#129).
     local out

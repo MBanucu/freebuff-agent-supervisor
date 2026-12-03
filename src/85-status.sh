@@ -186,7 +186,8 @@ status() {
         live_count=$(printf '%s\n' "$live_names" | grep -c . || true)
         if [ "$live_count" = 0 ]; then
             if [ "$json" = 1 ]; then
-                printf '{"active": 0, "names": []}\n'
+                printf '{"active": 0, "names": [], "account": {"slots": %s}}\n' \
+                    "$(slots_json)"
             else
                 note 'status: no live sessions'
             fi
@@ -200,7 +201,8 @@ status() {
                     json_str_into jn "$jn"
                     names_json="${names_json:+$names_json, }$jn"
                 done <<<"$live_names"
-                printf '{"active": %s, "names": [%s]}\n' "$live_count" "$names_json"
+                printf '{"active": %s, "names": [%s], "account": {"slots": %s}}\n' \
+                    "$live_count" "$names_json" "$(slots_json)"
             else
                 while IFS= read -r jn; do
                     [ -n "$jn" ] || continue
@@ -730,6 +732,7 @@ status() {
         printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     fi
     printf '  "probe": %s,\n' "$(probe_run_json)"
+    printf '  "account": {"slots": %s},\n' "$(slots_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"

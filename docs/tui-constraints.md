@@ -54,7 +54,9 @@ session, and a second launch on the model already in use drew `Your paid
 session is in use elsewhere. Take over to move it here and stop its current
 instance.` That overlay is narrower than the account-wide `concurrent-session
 limit across CLI and Desktop`, and its Enter moves that model's session here
-and stops the other instance. `start` and `resume` therefore type nothing when
+and stops the other instance. That account-wide sentence names **no number**:
+the cap is unknown, a refusal is the only read, and `status --json` reports it
+as `account.slots.known=false` with the live count it can actually see (#558). `start` and `resume` therefore type nothing when
 they find it, write no `.refusal` (the same brief runs on another model) and
 name the ways out: `--model NAME` for a launch, `stop NAME` for both. Spreading
 parallel agents over different models is what makes them parallel at all.

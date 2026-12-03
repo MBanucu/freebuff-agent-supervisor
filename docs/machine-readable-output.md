@@ -159,6 +159,24 @@ fields `sessions` carries:
 `since`, `attempts`, `transitions` and `phrase`. A live `status` appends to
 the ledger when `session_state` changed, so repeated calls do not grow it.
 
+`status --json` also carries `account.slots`, the account's concurrency as far
+as this machine can see it (#558):
+
+```json
+"account": {"slots": {"used": 2, "known": false, "unknown_reason": "the vendor names the limit only when it refuses"}}
+```
+
+`used` is the number of live `fb-*` sessions; it is 0 on a machine with none.
+`known` is whether the account-wide cap itself is a number this tool measured,
+and it is `false`: the vendor's sentence (`Your concurrent-session limit across
+CLI and Desktop is reached`) names no figure, so the only read is a refusal.
+`unknown_reason` says why — `no launch has run on this machine yet` before the
+first launch, `no live session to count a cap against; a refusal is the only
+read` on an idle machine that has launched, and `the vendor names the limit
+only when it refuses` while sessions are live. A bare `status --json` carries
+the same object beside its `active` and `names`. No limit is inferred from
+`--max-sessions` or `--max-parallel`: those are this tool's own policy.
+
 `record` is the cast's first file name (`session.cast` while a session is
 live, `session.cast.gz` after `stop` gzipped it), and `duration` and `bytes`
 are the whole cast's length in seconds and its size across every part;
