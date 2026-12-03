@@ -59,17 +59,26 @@ check test "$(sed -n '/^<!-- map:begin -->$/,/^<!-- map:end -->$/p' "$ROOT/docs/
     "$(cat "$TMP/map.docs")"
 check bash -n "$ROOT/scripts/map.sh"
 
+# Every scratch tree below is a build input for input: the parts, the three
+# generators, the completion fixtures, the generated docs and the changelog
+# fragments (#534). One helper, so a tree that lacks a new input is not a
+# different failure in each of the seven.
+copy_build_inputs() {
+    cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$1/"
+    cp "$ROOT/src/"*.sh "$1/src/"
+    cp -R "$ROOT/scripts" "$1/scripts"
+    cp -R "$ROOT/test/fixtures/completion" "$1/test/fixtures/"
+    cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" \
+        "$ROOT/docs/vendor-model.md" "$1/docs/"
+    cp -R "$ROOT/changelog.d" "$1/changelog.d"
+    cp "$ROOT/CHANGELOG.md" "$1/"
+}
+
 # A stale artifact is a hard error, so the check must fail when it is stale.
 # Copy one part with a trailing edit, point the check at a scratch copy of the
 # tree, and prove it refuses: the check is only useful if it can fail.
 mkdir -p "$TMP/stale/src" "$TMP/stale/docs" "$TMP/stale/test/fixtures"
-cp "$ROOT/build.sh" "$TMP/stale/build.sh"
-cp "$ROOT/spawn-freebuff-agent" "$TMP/stale/spawn-freebuff-agent"
-cp "$ROOT/src/"*.sh "$TMP/stale/src/"
-cp -R "$ROOT/scripts" "$TMP/stale/scripts"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/stale/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/stale/docs/"
+copy_build_inputs "$TMP/stale"
 printf '\n# stale marker\n' >>"$TMP/stale/src/99-dispatch.sh"
 if bash "$TMP/stale/build.sh" --check >"$TMP/stale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -79,15 +88,8 @@ check contains "$(cat "$TMP/stale.out")" 'run ./build.sh'
 # A new function without a map entry is the failure the generated index exists
 # to catch (#139): add one to a part, leave the map alone, and the check names
 # the stale region instead of shipping an index that does not list it.
-mkdir -p "$TMP/mapstale/src" "$TMP/mapstale/docs" "$TMP/mapstale/scripts" \
-    "$TMP/mapstale/test/fixtures"
-cp "$ROOT/build.sh" "$TMP/mapstale/build.sh"
-cp "$ROOT/spawn-freebuff-agent" "$TMP/mapstale/spawn-freebuff-agent"
-cp "$ROOT/src/"*.sh "$TMP/mapstale/src/"
-cp "$ROOT/scripts/map.sh" "$ROOT/scripts/model.sh" "$TMP/mapstale/scripts/"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/mapstale/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/mapstale/docs/"
+mkdir -p "$TMP/mapstale/src" "$TMP/mapstale/docs" "$TMP/mapstale/test/fixtures"
+copy_build_inputs "$TMP/mapstale"
 printf '\nmap_new_function() {\n    :\n}\n' >>"$TMP/mapstale/src/50-refusal.sh"
 if bash "$TMP/mapstale/build.sh" --check >"$TMP/mapstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 1
@@ -121,12 +123,7 @@ check test "$(printf '%s\n' "$cli_docs" | grep -c '^| --- | --- | --- |$')" -gt 
 # A spec edit without a rebuild is a stale reference, and one rebuild writes it
 # and the check passes again.
 mkdir -p "$TMP/clistale/src" "$TMP/clistale/docs" "$TMP/clistale/test/fixtures"
-cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/clistale/"
-cp "$ROOT/src/"*.sh "$TMP/clistale/src/"
-cp -R "$ROOT/scripts" "$TMP/clistale/scripts"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/clistale/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/clistale/docs/"
+copy_build_inputs "$TMP/clistale"
 if bash "$TMP/clistale/build.sh" --check >"$TMP/clistale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/clistale.out")" 'build=ok'
@@ -150,14 +147,8 @@ check contains "$(cat "$TMP/clistale.out")" 'build=ok'
 check test -s "$ROOT/test/fixtures/completion/bash.txt"
 check contains "$(cat "$ROOT/test/fixtures/completion/bash.txt")" \
     'complete -F _spawn_freebuff_agent_complete <tool>'
-mkdir -p "$TMP/complstale/src" "$TMP/complstale/docs" \
-    "$TMP/complstale/test/fixtures"
-cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/complstale/"
-cp "$ROOT/src/"*.sh "$TMP/complstale/src/"
-cp -R "$ROOT/scripts" "$TMP/complstale/scripts"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/complstale/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/complstale/docs/"
+mkdir -p "$TMP/complstale/src" "$TMP/complstale/docs" "$TMP/complstale/test/fixtures"
+copy_build_inputs "$TMP/complstale"
 if bash "$TMP/complstale/build.sh" --check >"$TMP/complstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/complstale.out")" 'build=ok'
@@ -195,14 +186,8 @@ check contains "$model_docs" '| `missing` | tmux |'
 check contains "$model_docs" '| `unauthorized` |'
 
 # A row edited without a rebuild is a stale page, and one rebuild writes it.
-mkdir -p "$TMP/modelstale/src" "$TMP/modelstale/docs" \
-    "$TMP/modelstale/test/fixtures"
-cp "$ROOT/build.sh" "$ROOT/spawn-freebuff-agent" "$TMP/modelstale/"
-cp "$ROOT/src/"*.sh "$TMP/modelstale/src/"
-cp -R "$ROOT/scripts" "$TMP/modelstale/scripts"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/modelstale/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/modelstale/docs/"
+mkdir -p "$TMP/modelstale/src" "$TMP/modelstale/docs" "$TMP/modelstale/test/fixtures"
+copy_build_inputs "$TMP/modelstale"
 if bash "$TMP/modelstale/build.sh" --check >"$TMP/modelstale.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/modelstale.out")" 'build=ok'
@@ -222,18 +207,153 @@ if bash "$TMP/modelstale/build.sh" --check >"$TMP/modelstale.out" 2>&1; then rc=
 check test "$rc" -eq 0
 check contains "$(cat "$TMP/modelstale.out")" 'build=ok'
 
+# ---- the changelog is rendered from changelog.d/ (#534) -------------------
+# A change adds a fragment instead of a line in the one block every other pull
+# request was also editing: two PRs are two paths, so a wave merges without a
+# replay, and --check names a forgotten rebuild beside the other regions.
+check test -d "$ROOT/changelog.d"
+check test -s "$ROOT/changelog.d/README.md"
+check contains "$(cat "$ROOT/CHANGELOG.md")" '<!-- changelog:begin -->'
+if bash "$ROOT/scripts/changelog.sh" >"$TMP/changelog.render" 2>"$TMP/changelog.err"; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+# The committed region is the fragments rendered, not a second copy of them.
+check test "$(sed -n '/^<!-- changelog:begin -->$/,/^<!-- changelog:end -->$/p' \
+    "$ROOT/CHANGELOG.md")" = "$(cat "$TMP/changelog.render")"
+# An entry is one section's: the render groups by section rather than printing
+# a fragment's heading again for every file that names it.
+check contains "$(cat "$TMP/changelog.render")" '### Added'
+check contains "$(cat "$TMP/changelog.render")" '### Changed'
+
+# The acceptance is the render being a function of the set, never of the order
+# the fragments arrived in: the same pair, written in the two orders a wave's
+# merges produce, renders the same bytes. The renderer is copied beside its own
+# changelog.d/, so this costs one script and no build.
+for side in one two; do
+    mkdir -p "$TMP/render-$side/scripts" "$TMP/render-$side/changelog.d"
+    cp "$ROOT/scripts/changelog.sh" "$TMP/render-$side/scripts/"
+done
+printf '### Added\n\n- the first entry a wave adds (#528)\n' \
+    >"$TMP/render-one/changelog.d/528.md"
+printf '### Fixed\n\n- the second entry a wave adds (#901)\n' \
+    >"$TMP/render-one/changelog.d/901.md"
+printf '### Fixed\n\n- the second entry a wave adds (#901)\n' \
+    >"$TMP/render-two/changelog.d/901.md"
+printf '### Added\n\n- the first entry a wave adds (#528)\n' \
+    >"$TMP/render-two/changelog.d/528.md"
+bash "$TMP/render-one/scripts/changelog.sh" >"$TMP/render-one.out" 2>&1 || true
+bash "$TMP/render-two/scripts/changelog.sh" >"$TMP/render-two.out" 2>&1 || true
+check cmp -s "$TMP/render-one.out" "$TMP/render-two.out"
+check contains "$(cat "$TMP/render-one.out")" \
+    '- the first entry a wave adds (#528)'
+check contains "$(cat "$TMP/render-one.out")" \
+    '- the second entry a wave adds (#901)'
+# Issue numbers order as numbers, so 69 comes before 534 whatever its digits:
+# the order is the issue's, not the string's.
+mkdir -p "$TMP/render-order/scripts" "$TMP/render-order/changelog.d"
+cp "$ROOT/scripts/changelog.sh" "$TMP/render-order/scripts/"
+printf '### Added\n\n- the five-hundredth entry (#534)\n' \
+    >"$TMP/render-order/changelog.d/534.md"
+printf '### Added\n\n- the sixty-ninth entry (#69)\n' \
+    >"$TMP/render-order/changelog.d/69.md"
+check test "$(bash "$TMP/render-order/scripts/changelog.sh" 2>&1 |
+    grep '^- ' | sed 's/^- //' | tr '\n' '|')" = \
+    'the sixty-ninth entry (#69)|the five-hundredth entry (#534)|'
+
+# A fragment added without a rebuild is a stale region, reported the way a
+# stale completion fixture is, and one rebuild writes it.
+mkdir -p "$TMP/chlogstale/src" "$TMP/chlogstale/docs" \
+    "$TMP/chlogstale/test/fixtures"
+copy_build_inputs "$TMP/chlogstale"
+if bash "$TMP/chlogstale/build.sh" --check >"$TMP/chlogstale.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/chlogstale.out")" 'build=ok'
+printf '### Fixed\n\n- a second entry a wave adds (#902)\n' \
+    >"$TMP/chlogstale/changelog.d/902.md"
+if bash "$TMP/chlogstale/build.sh" --check >"$TMP/chlogstale.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/chlogstale.out")" 'stale=changelog file=CHANGELOG.md'
+check contains "$(cat "$TMP/chlogstale.out")" 'run ./build.sh'
+if bash "$TMP/chlogstale/build.sh" >"$TMP/chlogstale.build" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/chlogstale.build")" \
+    'changelog=updated file=CHANGELOG.md'
+check contains "$(cat "$TMP/chlogstale/CHANGELOG.md")" \
+    '- a second entry a wave adds (#902)'
+# The fragment is still the source file it was: the render reads it and never
+# rewrites it, which is what makes a wave's two fragments two paths.
+check contains "$(cat "$TMP/chlogstale/changelog.d/902.md")" \
+    'a second entry a wave adds (#902)'
+# The entry joined its section instead of opening a second heading for it.
+check test "$(sed -n '/^<!-- changelog:begin -->$/,/^<!-- changelog:end -->$/p' \
+    "$TMP/chlogstale/CHANGELOG.md" | grep -c '^### Fixed$')" -eq 1
+# A second build changes nothing, so the render is idempotent rather than
+# drifting by a blank line every rebuild.
+cp "$TMP/chlogstale/CHANGELOG.md" "$TMP/chlogstale.first"
+bash "$TMP/chlogstale/build.sh" >/dev/null 2>&1 || true
+check cmp -s "$TMP/chlogstale/CHANGELOG.md" "$TMP/chlogstale.first"
+if bash "$TMP/chlogstale/build.sh" --check >"$TMP/chlogstale.out" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/chlogstale.out")" 'build=ok'
+
+# A fragment a reader cannot use is named instead of skipped: a silently
+# dropped entry is a release note nobody wrote.
+printf 'An entry with no section\n\n- nothing renders this\n' \
+    >"$TMP/chlogstale/changelog.d/903.md"
+if bash "$TMP/chlogstale/scripts/changelog.sh" >/dev/null 2>"$TMP/chlogstale.err"; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/chlogstale.err")" \
+    '903.md: the first line must be the section'
+rm -f "$TMP/chlogstale/changelog.d/903.md"
+printf '### Added\n\n- an entry named without its issue\n' \
+    >"$TMP/chlogstale/changelog.d/note.md"
+if bash "$TMP/chlogstale/scripts/changelog.sh" >/dev/null 2>"$TMP/chlogstale.err"; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/chlogstale.err")" \
+    "note.md: a fragment's name starts with its issue number"
+rm -f "$TMP/chlogstale/changelog.d/note.md"
+printf '### Added\n' >"$TMP/chlogstale/changelog.d/904.md"
+if bash "$TMP/chlogstale/scripts/changelog.sh" >/dev/null 2>"$TMP/chlogstale.err"; then
+    rc=0
+else
+    rc=$?
+fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/chlogstale.err")" '904.md: add at least one'
+
 # A commit may not hand-edit the generated file (#140). `--check` only says the
 # artifact is stale, which reads as "run ./build.sh" -- the wrong fix when the
 # edit was in the artifact. The rule needs history, so it runs on a scratch
 # repo and never touches this tree.
 mkdir -p "$TMP/edited/src" "$TMP/edited/docs" "$TMP/edited/test/fixtures"
-cp "$ROOT/build.sh" "$TMP/edited/build.sh"
-cp "$ROOT/spawn-freebuff-agent" "$TMP/edited/spawn-freebuff-agent"
-cp "$ROOT/src/"*.sh "$TMP/edited/src/"
-cp -R "$ROOT/scripts" "$TMP/edited/scripts"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/edited/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/edited/docs/"
+copy_build_inputs "$TMP/edited"
 git init -q "$TMP/edited"
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/edited" -c user.name=test -c user.email=test@example.com commit -qm init
@@ -285,13 +405,7 @@ check contains "$out" 'edited=ok artifact=unchanged'
 # fail: CI checks out a fresh tree, and a local checkout may be behind on
 # purpose. Nothing here fetches either.
 mkdir -p "$TMP/behind/src" "$TMP/behind/docs" "$TMP/behind/test/fixtures"
-cp "$ROOT/build.sh" "$TMP/behind/build.sh"
-cp "$ROOT/spawn-freebuff-agent" "$TMP/behind/spawn-freebuff-agent"
-cp "$ROOT/src/"*.sh "$TMP/behind/src/"
-cp -R "$ROOT/scripts" "$TMP/behind/scripts"
-cp -R "$ROOT/test/fixtures/completion" "$TMP/behind/test/fixtures/"
-cp "$ROOT/docs/development.md" "$ROOT/docs/cli.md" "$ROOT/docs/vendor-model.md" \
-    "$TMP/behind/docs/"
+copy_build_inputs "$TMP/behind"
 git init -q "$TMP/behind"
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com add -A
 git -C "$TMP/behind" -c user.name=test -c user.email=test@example.com commit -qm init

@@ -87,6 +87,26 @@ Run both suites before you commit:
   its `src/` parts in `suite_area_src` and the docs table. See
   [`docs/development.md`](docs/development.md#how-to-add-a-check).
 
+## The changelog
+
+- A PR that changes behaviour adds a **fragment**, never a line: one file,
+  `changelog.d/<issue>.md` (or `<issue>-<slug>.md` for a second entry on the
+  same issue), opening with its section — `### Added`, `### Changed`,
+  `### Deprecated`, `### Removed`, `### Fixed`, `### Security` — and carrying
+  its bullets in the prose `CHANGELOG.md` already uses. Two PRs in a wave then
+  touch two paths instead of one block, which is what made every merge of a
+  wave a textual conflict in a file no build reads: #531 was replayed twice and
+  spent two CI rounds on a four-line entry (#534).
+- `CHANGELOG.md`'s `## [Unreleased]` body is generated: `scripts/changelog.sh`
+  renders the fragments in issue-number order within Keep a Changelog's
+  sections, `./build.sh` splices the region and commits the result, and
+  `./build.sh --check` reports a forgotten rebuild as
+  `stale=changelog file=CHANGELOG.md`. Never edit between the
+  `<!-- changelog:begin -->` and `<!-- changelog:end -->` markers.
+- The format is in [`changelog.d/README.md`](changelog.d/README.md), and the
+  release commit that folds the fragments into its version section is step 2
+  of "Making a release" in [`docs/development.md`](docs/development.md).
+
 ## Commits and pull requests
 
 - Commit style: `type: sentence (#issue)`, for example

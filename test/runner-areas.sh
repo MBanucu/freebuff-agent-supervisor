@@ -114,6 +114,19 @@ printf '# Development\n' >"$areas_repo/docs/development.md"
 check test "$(suite_changed_areas "$areas_repo" main)" = build-sync
 rm -f "$areas_repo/docs/development.md"
 
+# The changelog is a generated region too (#534): a fragment and the file it
+# renders both select build-sync. A PR that adds an entry used to rewrite the
+# one block every other PR also edited; a fragment is a path of its own, so it
+# has to run the render it can make stale instead of reading as an untouched
+# docs file and naming no area at all.
+mkdir -p "$areas_repo/changelog.d"
+printf '### Added\n\n- one entry (#528)\n' >"$areas_repo/changelog.d/528.md"
+check test "$(suite_changed_areas "$areas_repo" main)" = build-sync
+rm -f "$areas_repo/changelog.d/528.md"
+printf '# Changelog\n' >"$areas_repo/CHANGELOG.md"
+check test "$(suite_changed_areas "$areas_repo" main)" = build-sync
+rm -f "$areas_repo/CHANGELOG.md"
+
 # Shared code has no single area: 00-head.sh, the harness and the gui suite
 # all select the pair.
 mkdir -p "$areas_repo/src"

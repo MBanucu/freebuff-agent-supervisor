@@ -14,9 +14,11 @@ starts a real agent.
 | --- | --- |
 | `spawn-freebuff-agent` | The whole shipped tool, in one bash file: the help index and its sections (`usage`, `help all`), shared helpers, one function per subcommand (`start`, `status`, `sessions`, `hours`, `models`, `notify`, `gui`, `stop`, ...), and the subcommand dispatch at the bottom. It is **generated** — edit `src/` and run `./build.sh`. |
 | `src/` | The source of truth, one part per area, in the order `build.sh` concatenates them; the generated table below names every part and the areas it owns. |
-| `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale (the completion fixtures are one of those regions, #507), warns when the checkout is behind its own `origin/<branch>` (#402), `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere, and it renders `docs/cli.md` from the flag spec, failing `--check` when that reference is stale (#410). Bash only; the order of parts is the `PARTS` array. |
+| `build.sh` | Concatenates `src/` into the artifact and checks it: `--check` fails when the shipped file or a generated region is stale (the completion fixtures and `CHANGELOG.md`'s Unreleased body are two of those regions, #507, #534), warns when the checkout is behind its own `origin/<branch>` (#402), `--edited REF` fails when the artifact changed against `REF` but no part did (and names the part from the banner above the edit), `--out FILE` builds elsewhere, and it renders `docs/cli.md` from the flag spec, failing `--check` when that reference is stale (#410). Bash only; the order of parts is the `PARTS` array. |
 | `scripts/map.sh` | Derives the function map and the part table from the `src/` banners (#139); `build.sh` splices both between their markers. Not shipped. |
 | `scripts/model.sh` | Renders the model table from `src/15-model.sh` (#482); `build.sh` splices the output into `docs/vendor-model.md` and fails `--check` when the page drifts. Not shipped. |
+| `scripts/changelog.sh` | Renders the changelog body from `changelog.d/` (#534): one fragment per change, grouped into Keep a Changelog's six sections and ordered by issue number, so the same set always renders the same bytes whatever order the fragments arrived in. `build.sh` splices the region into `CHANGELOG.md` and `--check` names a stale render as `stale=changelog`. A fragment whose first line is not a section, or whose name carries no issue number, is refused by name rather than dropped. Not shipped. |
+| `changelog.d/` | The fragments `scripts/changelog.sh` renders (#534): `<issue>.md` opens with its section and carries its bullets, so two PRs in a wave add two paths and neither needs a replay. The format and the rule are in its `README.md`, restated for a contributor in `AGENTS.md`. |
 | `docs/cli.md` | The generated CLI reference (#410): one section per command, the flag spec's rows as a table. `./build.sh` writes it by running `help --markdown` on the artifact it just built, and `--check` fails when the committed file is not what `src/13-flags.sh` renders. Never edit it by hand. |
 | `docs/vendor-model.md` | The vendor's state model for a human (#482): every state with its evidence and the events that leave it, the refusal sentences by kind, and the account's answers. The rows live in `src/15-model.sh`, `scripts/model.sh` renders them, and `./build.sh` fails `--check` when the page and the table disagree. Phase 0 of the [#481](https://github.com/MBanucu/freebuff-agent-supervisor/issues/481) epic. |
 | `spawn-freebuff-agent-test.sh` | The deviceless runner. Sources `test/lib.sh`, then starts each area file in a process of its own, in order, and prints `ok N checks` plus one `area=<name> checks=N seconds=S` timing line per area on stderr (#218, #200). `--areas A,B` runs only those files and `--changed [BASE]` runs the areas a diff touches (#183). Before the first area it runs `./build.sh --check`, because every area calls the built artifact: an edit that was never built would otherwise test the old code and print `ok N checks` (#283). |
@@ -66,7 +68,7 @@ starts a real agent.
 | `.github/workflows/deviceless.yml` | CI job `deviceless`: stubs `freebuff` on `PATH`, runs `./spawn-freebuff-agent-test.sh` — narrowed to the areas a pull request's diff touches, every area on a push to `main`, a manual run and a merge-queue build (#477). |
 | `.github/workflows/gui.yml` | CI job `gui`: same stub, runs `./gui-test.sh`. |
 | `README.md` | The user-facing reference: install, usage, behaviour, threat model, contributing. |
-| `CHANGELOG.md` | The user-facing changelog, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 1.1.0 format: `## [Unreleased]` first, then one `## [x.y.z] - ISO date` per release, entries grouped by Added/Changed/Fixed. Curated for a reader, never copied from the commit log. Not shipped in the artifact. |
+| `CHANGELOG.md` | The user-facing changelog, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 1.1.0 format: `## [Unreleased]` first, then one `## [x.y.z] - ISO date` per release, entries grouped by Added/Changed/Fixed. Curated for a reader, never copied from the commit log. The `## [Unreleased]` body is **generated** from `changelog.d/` (#534): add a fragment, never a line, and run `./build.sh`. Not shipped in the artifact. |
 
 `build.sh` concatenates those parts in the order it lists them, and each part
 opens its areas with a `# ---- <area> ----` banner. The banners are the one
@@ -191,11 +193,13 @@ places:
    `src/99-dispatch.sh`, for
    example `cmdname) cmdname "$@" ;;`. Existing aliases show the pattern
    (`list|ls`, `sessions|ps`); add one only when it helps.
-4. **The tests and the README.** Add checks to the area file that owns the
-   topic — a new CLI surface belongs in `test/cli-json.sh`, a state rule in
-   `test/state-evidence.sh`. Then document the command under the matching
-   README section (`Usage`, `Inspect and control`, or the behaviour section it
-   belongs to).
+4. **The tests, the README and the changelog.** Add checks to the area file
+   that owns the topic — a new CLI surface belongs in `test/cli-json.sh`, a
+   state rule in `test/state-evidence.sh`. Then document the command under the
+   matching README section (`Usage`, `Inspect and control`, or the behaviour
+   section it belongs to), and add its entry as a fragment,
+   `changelog.d/<issue>.md` (#534), in the same PR rather than as a line in
+   `CHANGELOG.md`.
 
 Run the areas your change touches when you are done (`--changed`): that is the
 selection a pull request's CI re-runs, and a diff of a shared file expands to
@@ -293,7 +297,8 @@ source=pair` and runs both suites in order, because shared code can break
 anything. An empty diff falls back to the pair too, so `--changed` never
 reports a run that checked nothing; a docs-only diff prints `areas=none`,
 except the generated pages (`docs/development.md`, `docs/cli.md`,
-`docs/vendor-model.md`), which select `build-sync`.
+`docs/vendor-model.md`) and `CHANGELOG.md` with its fragments in
+`changelog.d/`, which select `build-sync`.
 `--areas nope` exits 2 and names the area. An area-only run takes the same
 lock and header, prints the area-only `ok N checks` line and exits 1 on a
 failed check. The pair is still the gate when CI cannot answer. CI runs only
@@ -380,7 +385,7 @@ neither names is `pair`.
 | `96-finish.sh` | `finish` |
 | `97-pool.sh` | `pool` |
 | `99-dispatch.sh` | `cli-json help` |
-| `build.sh`, `scripts/map.sh`, `docs/development.md`, the artifact | `build-sync` |
+| `build.sh`, `scripts/map.sh`, `scripts/changelog.sh`, `changelog.d/`, `CHANGELOG.md`, `docs/development.md`, the artifact | `build-sync` |
 | `test/<area>.sh` | that area |
 | `testdata/vendor/` | `vendor-model` |
 
@@ -538,13 +543,21 @@ of a guess.
 The changelog is the source of truth for what changed; a release is a move of
 that text, not a tag on the commit log.
 
-1. Everything landed since the last release is under `## [Unreleased]`, one
-   line per change, naming the issue or PR where it helps. A PR that changes
-   behaviour adds its line in the same PR.
-2. Rename the heading to `## [x.y.z] - YYYY-MM-DD` and put a fresh
-   `## [Unreleased]` above it (Keep a Changelog 1.1.0 order). Bump what SemVer
-   says: a new flag or subcommand is minor, a fix is patch, and a change that
-   breaks a documented command line or output is major (pre-1.0, minor).
+1. Everything landed since the last release is a fragment in `changelog.d/`,
+   one file per change, naming the issue or PR where it helps: a PR that
+   changes behaviour adds its fragment in the same PR (#534). `./build.sh`
+   renders them into `## [Unreleased]`, so that body is generated — never edit
+   it, and `--check` fails with `stale=changelog file=CHANGELOG.md` when a
+   fragment was added without a rebuild.
+2. Fold them into the release in one commit: copy the rendered Unreleased body
+   into a new `## [x.y.z] - YYYY-MM-DD` section **without** the
+   `<!-- changelog:begin -->` / `<!-- changelog:end -->` markers, leave a fresh
+   `## [Unreleased]` carrying those markers above it (its render is then
+   empty), and `git rm` the fragments that section folded in, keeping
+   `README.md`. Run `./build.sh` to prove the release's text and the render
+   agree. That is Keep a Changelog 1.1.0's order. Bump what SemVer says: a new
+   flag or subcommand is minor, a fix is patch, and a change that breaks a
+   documented command line or output is major (pre-1.0, minor).
 3. Point the version's link at the comparison against the previous tag, and
    move the `[Unreleased]` link to `compare/vX.Y.Z...HEAD`.
 4. Land that edit by PR like any other; then, from the merge commit,

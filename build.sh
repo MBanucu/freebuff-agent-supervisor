@@ -25,8 +25,13 @@
 # scripts/model.sh renders the state table from src/15-model.sh, so the page a
 # human reads and the table the tool classifies by cannot disagree.
 #
+# CHANGELOG.md's `## [Unreleased]` body is generated from changelog.d/ (#534):
+# a change adds a fragment instead of a line, so a wave of pull requests adds
+# separate paths and merges without replaying each other. scripts/changelog.sh
+# renders it, and --check names a stale render as stale=changelog.
+#
 #   ./build.sh              rewrite the generated regions, docs/cli.md, the
-#                           model page and the artifact
+#                           model page, the changelog and the artifact
 #   ./build.sh --check      fail when any of them is not what src/ builds
 #   ./build.sh --edited REF fail when the artifact changed but no part did
 #   ./build.sh --out FILE   write the build elsewhere (review, tests)
@@ -213,15 +218,21 @@ head_part="$here/src/00-head.sh"
 docs_file="$here/docs/development.md"
 cli_docs="$here/docs/cli.md"
 model_docs="$here/docs/vendor-model.md"
+changelog_file="$here/CHANGELOG.md"
+changelog_dir="$here/changelog.d"
 compl_dir="$here/test/fixtures/completion"
 compl_shells=(bash zsh fish)
 map_script="$here/scripts/map.sh"
 model_script="$here/scripts/model.sh"
+changelog_script="$here/scripts/changelog.sh"
 [ -f "$map_script" ] || die 'missing scripts/map.sh (the map generator)'
 [ -f "$model_script" ] || die 'missing scripts/model.sh (the model renderer)'
+[ -f "$changelog_script" ] || die 'missing scripts/changelog.sh (the changelog renderer)'
 [ -f "$head_part" ] || die 'missing src/00-head.sh'
 [ -f "$docs_file" ] || die 'missing docs/development.md'
 [ -f "$model_docs" ] || die 'missing docs/vendor-model.md'
+[ -f "$changelog_file" ] || die 'missing CHANGELOG.md'
+[ -d "$changelog_dir" ] || die 'missing changelog.d (the changelog fragments)'
 [ -d "$compl_dir" ] || die 'missing test/fixtures/completion (the completion fixtures)'
 
 tmp=$(mktemp) || die 'mktemp failed'
@@ -232,8 +243,10 @@ map_block=$(mktemp) || die 'mktemp failed'
 docs_block=$(mktemp) || die 'mktemp failed'
 model_built=$(mktemp) || die 'mktemp failed'
 model_block=$(mktemp) || die 'mktemp failed'
+changelog_built=$(mktemp) || die 'mktemp failed'
+changelog_block=$(mktemp) || die 'mktemp failed'
 compl_tmp=$(mktemp -d) || die 'mktemp failed'
-trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block" "$model_built" "$model_block"
+trap 'rm -f "$tmp" "$head_built" "$docs_built" "$cli_built" "$map_block" "$docs_block" "$model_built" "$model_block" "$changelog_built" "$changelog_block"
     rm -rf "$compl_tmp"' EXIT
 
 bash "$map_script" --block "${PARTS[@]}" >"$map_block" ||
@@ -271,6 +284,17 @@ bash "$model_script" >"$model_block" ||
     die 'scripts/model.sh could not render the model table'
 [ -s "$model_block" ] || die 'the model table came out empty'
 splice '<!-- model:begin -->' '<!-- model:end -->' "$model_block" "$model_docs" "$model_built"
+
+# CHANGELOG.md's Unreleased body is the sixth generated region (#534). A pull
+# request adds changelog.d/<issue>.md instead of a line in the one block every
+# other PR was also editing, so a wave merges without a replay; scripts/
+# changelog.sh renders the region and this splices it, which makes a forgotten
+# rebuild a stale file rather than a hand-edited region nobody owns.
+bash "$changelog_script" >"$changelog_block" ||
+    die 'scripts/changelog.sh could not render the changelog'
+[ -s "$changelog_block" ] || die 'the changelog render came out empty'
+splice '<!-- changelog:begin -->' '<!-- changelog:end -->' \
+    "$changelog_block" "$changelog_file" "$changelog_built"
 
 # The build always uses the generated head, so --check and --out judge the map
 # a build would produce even when the source file has not been rewritten yet.
@@ -321,6 +345,8 @@ if [ "$mode" = check ]; then
     cmp -s "$docs_built" "$docs_file" || stale+='stale=docs file=docs/development.md\n'
     cmp -s "$cli_built" "$cli_docs" || stale+='stale=docs file=docs/cli.md\n'
     cmp -s "$model_built" "$model_docs" || stale+='stale=docs file=docs/vendor-model.md\n'
+    cmp -s "$changelog_built" "$changelog_file" ||
+        stale+='stale=changelog file=CHANGELOG.md\n'
     for shell in "${compl_shells[@]}"; do
         cmp -s "$compl_tmp/$shell.txt" "$compl_dir/$shell.txt" ||
             stale+="stale=completion file=test/fixtures/completion/$shell.txt\n"
@@ -355,6 +381,10 @@ if [ "$mode" = build ]; then
     if ! cmp -s "$model_built" "$model_docs"; then
         cat "$model_built" >"$model_docs"
         printf 'docs=updated file=docs/vendor-model.md\n' >&2
+    fi
+    if ! cmp -s "$changelog_built" "$changelog_file"; then
+        cat "$changelog_built" >"$changelog_file"
+        printf 'changelog=updated file=CHANGELOG.md\n' >&2
     fi
     for shell in "${compl_shells[@]}"; do
         if ! cmp -s "$compl_tmp/$shell.txt" "$compl_dir/$shell.txt"; then
