@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -448,6 +450,60 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	}
 	if !sb.haveSession("fb-exp-2") {
 		t.Fatal("start exp-2 after the stop left no tmux session")
+	}
+}
+
+// TestHTTPStatusReadOnly is #580: the loopback listener serves the same status
+// document the socket answers, and nothing else.
+func TestHTTPStatusReadOnly(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	doc := sb.status()
+	if doc.HTTP == "" {
+		t.Fatal("status --json names no http address")
+	}
+	base := "http://" + doc.HTTP
+
+	resp, err := http.Get(base + "/status")
+	if err != nil {
+		t.Fatalf("GET /status: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read /status: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /status answered %d: %s", resp.StatusCode, body)
+	}
+	var viaHTTP statusDoc
+	if err := json.Unmarshal(body, &viaHTTP); err != nil {
+		t.Fatalf("the listener's body is not status JSON: %v\n%s", err, body)
+	}
+	if viaHTTP.PID != doc.PID || viaHTTP.Socket != doc.Socket ||
+		viaHTTP.Count != doc.Count || viaHTTP.Slots != doc.Slots {
+		t.Fatalf("http=%+v socket=%+v", viaHTTP, doc)
+	}
+	if viaHTTP.HTTP != doc.HTTP {
+		t.Fatalf("the listener reports %q, status reports %q", viaHTTP.HTTP, doc.HTTP)
+	}
+
+	// The read is read-only: a POST is refused, and an unknown path is 404.
+	post, err := http.Post(base+"/status", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST /status: %v", err)
+	}
+	post.Body.Close()
+	if post.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /status answered %d, want 405", post.StatusCode)
+	}
+	missing, err := http.Get(base + "/nope")
+	if err != nil {
+		t.Fatalf("GET /nope: %v", err)
+	}
+	missing.Body.Close()
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /nope answered %d, want 404", missing.StatusCode)
 	}
 }
 

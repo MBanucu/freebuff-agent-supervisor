@@ -43,6 +43,10 @@ type options struct {
 	// gap is the wave's launch spacing, in seconds: the same precaution the
 	// artifact's --launch-gap keeps. 0 disables it (#573).
 	gap int64
+	// http is the read-only listener's address (#580). The default is loopback
+	// on an ephemeral port, reported by status --json so a client can find it;
+	// "off" disables it.
+	http string
 }
 
 func main() {
@@ -86,7 +90,7 @@ func runCLI(args []string) int {
 // parseGlobals peels --root, --socket and --max-sessions, which may come
 // before the verb like the artifact's own --root.
 func parseGlobals(args []string) (options, []string, int, bool) {
-	opts := options{gap: launchGapDefault()}
+	opts := options{gap: launchGapDefault(), http: "127.0.0.1:0"}
 	i := 0
 	for i < len(args) {
 		arg := args[i]
@@ -111,6 +115,12 @@ func parseGlobals(args []string) (options, []string, int, bool) {
 				return opts, nil, fail(2, "--max-sessions must be a number"), false
 			}
 			opts.max = atoi(args[i+1])
+			i += 2
+		case "--http":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return opts, nil, fail(2, "--http needs an address (127.0.0.1:0, or off)"), false
+			}
+			opts.http = args[i+1]
 			i += 2
 		case "--launch-gap":
 			if i+1 >= len(args) {
@@ -139,7 +149,7 @@ func usage() {
 
 usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
-                                                         run the daemon
+     [--http ADDR]                                       run the daemon
   %s start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
   %s resume NAME
   %s stop NAME

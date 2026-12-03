@@ -23,6 +23,26 @@ cd go && CGO_ENABLED=0 go build -o supd ./supd
 states it. `0`, the default, means it was not stated, and then no local
 refusal is derived. The figure is not measured by this tree.
 
+`--launch-gap N` is the wave's spacing in seconds (default 600,
+`FREEBUFF_LAUNCH_GAP`, `0` disables), enforced by `start` and by a `resume`
+that brings a pane back: a launch inside it is refused with a `launch-gap`
+sentence and creates nothing.
+
+### The read-only listener
+
+`--http ADDR` starts a read-only HTTP listener, `127.0.0.1:0` by default and
+`off` to disable it. It serves one route: `GET /status` returns exactly the
+document `supd status --json` prints, so a client on the same device — the
+`freebuff-team` board — can read the machine without the socket or a shell.
+Every other path is 404 and every other method is 405; nothing on it mutates
+anything. The bound address is printed at startup and carried as `http` in
+`status --json`, which is how a client finds an ephemeral port.
+
+```bash
+./supd --root . --max-sessions 3 &
+./supd --root . status --json | sed -n 's/.*"http": "\([^"]*\)".*/\1/p'
+```
+
 ## The state it keeps, all in the root
 
 | Path | What it is |

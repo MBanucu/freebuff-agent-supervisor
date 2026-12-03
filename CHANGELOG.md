@@ -523,6 +523,12 @@ Add a fragment, never a line here.
   live count each row carries, so a consumer can read the number even when
   `--live` or `--limit` leaves no row to read it from (#570).
 
+- `supd --http ADDR` serves `GET /status` on a loopback listener (default
+  `127.0.0.1:0`), returning exactly the document `supd status --json` prints, so
+  a client on the same device can read the machine without the socket. Every
+  other path is 404 and every other method is 405; the bound address rides in
+  `status --json` as `http` (#580).
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
