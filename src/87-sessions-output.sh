@@ -1145,4 +1145,5 @@ sessions() {
     if [ "$dbg" = 1 ]; then
         sessions_debug_report "$total" "$trees" "$live"
     fi
+    return 0
 }
