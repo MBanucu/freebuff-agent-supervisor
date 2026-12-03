@@ -786,6 +786,12 @@ Add a fragment, never a line here.
   several, and says `status: no live sessions` when there are none; `--json`
   answers `{"active": N, "names": [...]}` (#559).
 
+- `start`, `resume` and `stop` refuse to mutate the machine while a live `supd`
+  daemon owns it: the pid file is read, and the refusal names the pid and both
+  ways out instead of creating a pane the daemon cannot see (#585). A machine
+  that never ran the daemon behaves exactly as before, `start --dry-run` still
+  prints its plan, and `send` is not gated.
+
 ### Fixed
 
 - the tmux staleness probe no longer reads a healthy server as stale (#530).

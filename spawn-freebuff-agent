@@ -59,17 +59,18 @@
 #     result_key, result_state, result_checks, result_check, state_is_terminal
 #     worktree_stalled, refusal_recorded, refusal_sentence, refusal_record
 #     clear_refusal, strike_count_in, strike_read, strike_record, strike_gate
-#     launch_gap_default, launch_gap_read, launch_gap_line, launch_gap_note
-#     launch_gate, launch_record, refusal_is_hours, refusal_is_slots
-#     hours_quota, hours_panel, hours_footer, hours_source
-#     hours_age_label_into, hours_age_label, account_credentials_file
-#     account_token, account_hours_div, account_price_slug, account_slug_same
-#     account_price, account_read, hours_over_budget, hours_remaining
-#     account_model_values, account_pool_body, account_price_hours
-#     account_daily_json, account_models, hours_read, hours_read_cell_into
-#     hours_read_cell, hours_note, hours_note_account, hour_iso, hour_epoch
-#     hour_record, hour_window, hour_reuse_verdict, hour_reuse_reason
-#     warm_record, warm_marked, warm_clear, refusal_notes
+#     supd_owner, supd_gate, launch_gap_default, launch_gap_read
+#     launch_gap_line, launch_gap_note, launch_gate, launch_record
+#     refusal_is_hours, refusal_is_slots, hours_quota, hours_panel
+#     hours_footer, hours_source, hours_age_label_into, hours_age_label
+#     account_credentials_file, account_token, account_hours_div
+#     account_price_slug, account_slug_same, account_price, account_read
+#     hours_over_budget, hours_remaining, account_model_values
+#     account_pool_body, account_price_hours, account_daily_json
+#     account_models, hours_read, hours_read_cell_into, hours_read_cell
+#     hours_note, hours_note_account, hour_iso, hour_epoch, hour_record
+#     hour_window, hour_reuse_verdict, hour_reuse_reason, warm_record
+#     warm_marked, warm_clear, refusal_notes
 #   escaping and JSON [src/60-json.sh]
 #     json_str_into, json_str, json_nullable_str_into, json_nullable_str
 #     json_nullable_num_into, json_nullable_num, html_escape_into, html_escape
@@ -375,6 +376,10 @@ REFUSAL_FILE='.refusal'
 # the root records it and the next launch is refused from it (#388).
 STRIKE_FILE='.supervisor-strike'
 HOURS_LEDGER='.supervisor-hours'
+# The daemon writes its pid here when it takes the machine (#552). A live one
+# means supd owns every session, so the CLI refuses to start, resume or stop
+# behind it instead of creating a pane the daemon cannot see (#585).
+SUPD_PID_FILE='.supd.pid'
 # Launching issue after issue in seconds is the shape an automated-use
 # detector reads as a script, so the time of the last *proven* launch is
 # recorded in the root beside the strike ledger and the next launch reads it
@@ -5170,6 +5175,38 @@ strike_gate() {
     [ "$force" = 0 ] || return 0
     strike_read || return 0
     die "$command: a vendor strike is in force for this account: strike=$STRIKE_COUNT today reset=${STRIKE_RESET:--} recorded=${STRIKE_AT:--}. Freebuff refused the last send as scripted or automated use, so nothing was typed and the session was left alone; the sentence that earned it is in $ROOT/$STRIKE_FILE. Wait for the reset, change what the next brief looks like, or pass --force to send anyway."
+}
+
+supd_owner() {
+    # supd_owner -> the pid of a live supd daemon for this root, empty when no
+    # daemon owns the machine. The daemon records `pid=` in `.supd.pid` and the
+    # kernel answers whether that process still exists; a missing, unreadable
+    # or stale file means no owner, so a machine that never ran supd behaves as
+    # it always did. A read, so it writes nothing and needs no socket (#585).
+    local file="$ROOT/$SUPD_PID_FILE" pid
+    [ -f "$file" ] || return 0
+    pid=$(result_key "$file" pid)
+    is_num "$pid" || return 0
+    kill -0 "$pid" 2>/dev/null || return 0
+    printf '%s' "$pid"
+}
+
+supd_gate() {
+    # supd_gate COMMAND -> refuse a machine mutation while a supd daemon owns
+    # the sessions. The daemon is the singleton owner (ADR 0004, #552): a pane
+    # the CLI creates here is invisible to it, and a session the CLI kills
+    # leaves the store saying started, so the bypass is refused before any
+    # worktree, key or kill. Routing these verbs through the daemon is #571;
+    # this is the half that stops the race (#585). send is not gated: steering
+    # a live pane is not a mutation, and the daemon does not own the keys.
+    local command=${1:-} pid what
+    pid=$(supd_owner)
+    [ -n "$pid" ] || return 0
+    case "$command" in
+        stop) what='Nothing was stopped.' ;;
+        *) what='Nothing was created.' ;;
+    esac
+    die "$command: a supd daemon owns this machine (pid=$pid); mutate through it (supd $command NAME), or stop the daemon (kill $pid) and use the CLI. $what"
 }
 
 launch_gap_default() {
@@ -10703,6 +10740,12 @@ start() {
     if [ "$nostart" = 0 ] && [ "$dry" = 0 ]; then
         launch_gate start "$launch_gap" "$force"
     fi
+    # A live supd owns every session, so a pane started behind it is invisible
+    # to the store and the next `supd stop` cannot see it (#585). The refusal
+    # names the daemon before a worktree is spent; a dry run only reads.
+    if [ "$dry" = 0 ]; then
+        supd_gate start
+    fi
 
     # A warm hold without a bound is allowed, but it is the case the budget
     # warns about: the session keeps a slot the next launch may need.
@@ -11798,6 +11841,10 @@ resume() {
     [ -n "$launch_gap" ] || launch_gap=$(launch_gap_default)
     is_num "$launch_gap" ||
         die "resume: --launch-gap must be a number of seconds (0 disables the spacing)"
+
+    # A live supd owns every session, so a pane resumed behind it is invisible
+    # to the store (#585); the refusal comes before the worktree is touched.
+    supd_gate resume
 
     # A resume types a brief, so the day's gate covers it too, before the
     # worktree, the hour and the pane are touched (#391).
@@ -21204,6 +21251,9 @@ stop() {
             *) name=$1; shift ;;
         esac
     done
+    # A live supd owns every session: a stop behind it kills a pane its store
+    # still says is started, so both forms refuse before any kill (#585).
+    supd_gate stop
     if [ "$pr_merged" = 1 ]; then
         [ -z "$name" ] || die "stop: --pr-merged takes no NAME"
         stop_pr_merged

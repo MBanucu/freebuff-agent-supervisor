@@ -386,6 +386,12 @@ start() {
     if [ "$nostart" = 0 ] && [ "$dry" = 0 ]; then
         launch_gate start "$launch_gap" "$force"
     fi
+    # A live supd owns every session, so a pane started behind it is invisible
+    # to the store and the next `supd stop` cannot see it (#585). The refusal
+    # names the daemon before a worktree is spent; a dry run only reads.
+    if [ "$dry" = 0 ]; then
+        supd_gate start
+    fi
 
     # A warm hold without a bound is allowed, but it is the case the budget
     # warns about: the session keeps a slot the next launch may need.
