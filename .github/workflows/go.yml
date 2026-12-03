@@ -47,6 +47,16 @@ jobs:
       - name: Build the static binary
         run: ./go/build.sh
 
+      # The daemon's unit tests and its scripted round trip over a temporary
+      # socket (#552). No test starts Freebuff or needs a tmux server: the
+      # fake tmux is the test binary, so the case runs where the vendor is
+      # unreachable and where the gate is the tests themselves.
+      - name: Test the Go tree
+        working-directory: go
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
       - name: Confirm it is static
         run: |
           ldd go/fbgo || true

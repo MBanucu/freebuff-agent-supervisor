@@ -108,6 +108,15 @@ The bash assumptions the port had to reproduce, in the order they bit:
    parity against a delegating binary is not evidence, which is why
    `parity-smoke.sh` compares document content and the suite runs the areas.
 
+## supd
+
+`go/supd` is not part of the spike's measurement: it is #552's daemon, the one
+process allowed to create a session, with a singleton lock, a store rebuilt
+from tmux and the worktrees after a crash, and `status --json` in one read.
+It is a command of its own — `cd go && CGO_ENABLED=0 go build -o supd ./supd`
+— and it never delegates to the artifact. [`supd/README.md`](supd/README.md)
+is its page.
+
 ## Differences the port found
 
 - **The suite's clock is a fake `date` on `PATH`.** `recordings --stale` and

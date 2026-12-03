@@ -23,3 +23,10 @@ session.cast.*
 # and they are never shipped or committed; the sources under go/ are.
 go/fbgo
 go/fbgo-*
+# supd's runtime state beside the checkout (#552): the lock, its socket, the
+# session store and the refusal ledger. The pid file and the log are already
+# covered by `*.pid` and `*.log`; none of this is project content.
+.supd.lock
+.supd.sock
+.supd.sessions
+.supd.refusal
