@@ -26,6 +26,78 @@ SESS_MARK_MS=0
 SESS_MARK_CPU=0
 SESS_CLK_TCK=''
 
+# The stalled probe's answer, kept per row beside the two things that decide it
+# (#528): the last stop line and the worktree directory's mtime, which is what
+# moves when a file of the stopped tree is created or removed. `git status` in
+# one stopped worktree measured 16 s on this tree's phone mount, and a listing
+# pays it once per row an idle stop left with no result — two such rows were
+# 32 s of the command's 45 s of git. A row whose line and directory are the
+# ones it judged is answered without git; anything else, and any host whose
+# stat cannot answer, asks exactly as before.
+declare -A STALLED_VERDICT=() STALLED_KEY=()
+
+stalled_key() {
+    # stalled_key WORKTREE STOPLINE -> the cache key for a probe: the worktree
+    # directory's mtime beside the stop line the answer belongs to. The mtime
+    # is nanoseconds where the platform can say so: at whole seconds a tree
+    # touched in the second the verdict was read for reused that verdict and a
+    # stopped row was listed `stalled` (two captures with one stop line and a
+    # different tree failed on exactly that). A platform that can only answer
+    # seconds, or cannot answer, leaves the row uncached rather than reusing an
+    # answer a change inside the same second would invalidate.
+    local wt=${1-} line=${2-} mtime
+    [ -n "$wt" ] && [ -n "$line" ] || return 1
+    mtime=$(date -r "$wt" +%s%N 2>/dev/null || true)
+    case "$mtime" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    printf '%s|%s' "$line" "$mtime"
+}
+
+stalled_cache_load() {
+    # stalled_cache_load -> STALLED_KEY/STALLED_VERDICT from the repository's
+    # cache file, one read for the whole table. A line this build did not write
+    # leaves nothing behind, so the probe is asked again instead of answered
+    # from something it cannot trust.
+    local file tag name key verdict
+    STALLED_KEY=()
+    STALLED_VERDICT=()
+    file="$ROOT/$STALLED_CACHE"
+    [ -f "$file" ] || return 0
+    while IFS=$'\x1f' read -r tag name key verdict || [ -n "$tag" ]; do
+        [ "$tag" = v1 ] || continue
+        [ -n "$name" ] && [ -n "$key" ] || continue
+        case "$verdict" in
+            0|1) ;;
+            *) continue ;;
+        esac
+        STALLED_KEY[$name]=$key
+        STALLED_VERDICT[$name]=$verdict
+    done <"$file"
+}
+
+stalled_cache_store() {
+    # stalled_cache_store -> rewrite the cache with the verdicts this listing
+    # holds: one line per row whose stop line it read one for. A row with no
+    # verdict is left out, so the next listing asks git rather than trusting a
+    # blank.
+    local file tmp name
+    file="$ROOT/$STALLED_CACHE"
+    tmp="$file.$$"
+    {
+        for name in "${!STALLED_VERDICT[@]}"; do
+            [ -n "${STALLED_KEY[$name]-}" ] || continue
+            printf 'v1\x1f%s\x1f%s\x1f%s\n' "$name" \
+                "${STALLED_KEY[$name]}" "${STALLED_VERDICT[$name]}"
+        done
+    } >"$tmp" 2>/dev/null || {
+        rm -f "$tmp" 2>/dev/null
+        return 0
+    }
+    mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    return 0
+}
+
 sessions_ms_into() {
     # sessions_ms_into VAR -> VAR is the wall clock in milliseconds.
     # EPOCHREALTIME is a builtin, so a boundary costs no fork; the locale may
@@ -131,7 +203,7 @@ sessions() {
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
-    local check_state check_job
+    local check_state check_job stalled_key_val
     local finished=no finished_count=0 slots=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row prs_loaded=0
@@ -181,6 +253,10 @@ sessions() {
     SESS_PHASE_MS=(0 0 0 0 0)
     SESS_PHASE_CPU=(0 0 0 0 0)
     SESS_PHASE_ROWS=(0 0 0 0 0)
+    # The stalled probe's answers (#528): loaded once here, consulted per row
+    # by phase 3 while the row's stop line is still the one they were read for,
+    # and written back at the end instead of being asked again next listing.
+    stalled_cache_load
     SESS_DEBUG_START=0
     SESS_DEBUG_CPU=0
     if [ "${FREEBUFF_DEBUG:-}" = 1 ]; then
@@ -593,7 +669,25 @@ sessions() {
                 [ -z "${SESS_RESULT[$name]-}" ]; then
                 case "$stop_row" in
                     *reason=idle*)
-                        if [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]; then
+                        # The one git call a stopped row can still cost
+                        # (#528): `git status` in a worktree on this mount
+                        # measured 16 s, and the row it describes is the one a
+                        # listing already answered unless that row moved. The
+                        # stop line and the directory's mtime are that
+                        # answer's key; anything else asks git again.
+                        stalled_key_val=$(stalled_key "$wt" "$stop_row" || true)
+                        if [ -n "$stalled_key_val" ] &&
+                            [ "${STALLED_KEY[$name]-}" = "$stalled_key_val" ]; then
+                            :
+                        else
+                            if [ -n "$(git -C "$wt" status --short 2>/dev/null || true)" ]; then
+                                STALLED_VERDICT[$name]=1
+                            else
+                                STALLED_VERDICT[$name]=0
+                            fi
+                            STALLED_KEY[$name]=$stalled_key_val
+                        fi
+                        if [ "${STALLED_VERDICT[$name]-}" = 1 ]; then
                             state=stalled
                             state_locked=1
                             if [ "$json_lines" = 1 ]; then
@@ -983,6 +1077,11 @@ sessions() {
             fi
         fi
     done
+
+    # The cache is written once, after the rows: each verdict belongs to the
+    # stop line it was read for, so the write keeps that line beside it (#528).
+    # A listing that reached no stalled row writes what it read, unchanged.
+    stalled_cache_store
 
     if [ "$json" = 1 ]; then
         printf '\n]\n'

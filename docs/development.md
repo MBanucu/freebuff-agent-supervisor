@@ -568,6 +568,17 @@ that text, not a tag on the commit log.
 6. If a release is pulled, add `[YANKED]` to its heading rather than deleting
    it, so the comparison link stays meaningful.
 
+`.supervisor-stalled` is the listing's stalled-probe cache (#528), excluded
+from git like the ledgers. Phase 3 asks `git status` in a stopped worktree to
+tell an idle stop that left work (`stalled`) from one that left nothing
+(`stopped`), and one such call measured 16 s on the phone mount this tree
+lives on. A stopped run's tree cannot move again without appending to its log
+— a `resume=yes`, or the next stop line — so `sessions` keeps the verdict
+beside the stop line it was read for and reuses it while that line is still
+the last one; any other row asks git exactly as before. It is run evidence,
+not a source: deleting it costs the next listing the probes it would have
+asked anyway.
+
 `.supervisor-hours` is the hours ledger, also excluded from git. A pane that
 draws the account's usage (`hours_quota`) is appended as
 `ts=<epoch> hours=N/M source=panel|footer session=fb-X`, and `status` and
