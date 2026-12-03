@@ -281,34 +281,7 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 		}
 		jsonOut = true
 	}
-	d.mu.Lock()
-	rows := d.rows(true)
-	live := d.liveNames()
-	refusal := d.refusal
-	storePath := d.store.path
-	d.mu.Unlock()
-
-	doc := statusDoc{
-		PID:      d.pid,
-		Uptime:   now() - d.started.Unix(),
-		Socket:   d.opts.socket,
-		Store:    storePath,
-		Count:    len(rows),
-		Sessions: rows,
-	}
-	doc.Slots.Used = len(live)
-	doc.Slots.Max = d.opts.max
-	if d.opts.max > 0 {
-		free := d.opts.max - doc.Slots.Used
-		if free < 0 {
-			free = 0
-		}
-		doc.Slots.Free = &free
-	}
-	if refusal != nil {
-		doc.Refusal = &refusalJSON{Session: refusal.Session, Sentence: refusal.Sentence, At: refusal.At}
-	}
-	doc.NextLaunch = nextLaunch(d.opts.root, d.opts.gap)
+	doc := d.statusDoc()
 	if jsonOut {
 		body, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
@@ -317,11 +290,11 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 		return strings.Split(string(body), "\n"), nil, 0
 	}
 	lines := []string{
-		fmt.Sprintf("daemon=up pid=%d uptime=%ds socket=%s store=%s",
-			doc.PID, doc.Uptime, doc.Socket, doc.Store),
+		fmt.Sprintf("daemon=up pid=%d uptime=%ds socket=%s http=%s store=%s",
+			doc.PID, doc.Uptime, doc.Socket, doc.HTTP, doc.Store),
 		slotsLine(doc.Slots),
 	}
-	for _, row := range rows {
+	for _, row := range doc.Sessions {
 		lines = append(lines, row.line())
 	}
 	if doc.Refusal != nil {
@@ -443,12 +416,48 @@ type statusDoc struct {
 	PID        int           `json:"pid"`
 	Uptime     int64         `json:"uptime"`
 	Socket     string        `json:"socket"`
+	HTTP       string        `json:"http,omitempty"`
 	Store      string        `json:"store"`
 	Count      int           `json:"count"`
 	Slots      slotsJSON     `json:"slots"`
 	Sessions   []sessionJSON `json:"sessions"`
 	Refusal    *refusalJSON  `json:"refusal"`
 	NextLaunch *launchJSON   `json:"next_launch"`
+}
+
+// statusDoc is the one document both `status --json` and the HTTP listener
+// serve (#580), so the two cannot drift.
+func (d *daemon) statusDoc() statusDoc {
+	d.mu.Lock()
+	rows := d.rows(true)
+	live := d.liveNames()
+	refusal := d.refusal
+	storePath := d.store.path
+	d.mu.Unlock()
+
+	doc := statusDoc{
+		PID:      d.pid,
+		Uptime:   now() - d.started.Unix(),
+		Socket:   d.opts.socket,
+		HTTP:     d.httpAddr,
+		Store:    storePath,
+		Count:    len(rows),
+		Sessions: rows,
+	}
+	doc.Slots.Used = len(live)
+	doc.Slots.Max = d.opts.max
+	if d.opts.max > 0 {
+		free := d.opts.max - doc.Slots.Used
+		if free < 0 {
+			free = 0
+		}
+		doc.Slots.Free = &free
+	}
+	if refusal != nil {
+		doc.Refusal = &refusalJSON{Session: refusal.Session, Sentence: refusal.Sentence, At: refusal.At}
+	}
+	doc.NextLaunch = nextLaunch(d.opts.root, d.opts.gap)
+	return doc
 }
 
 func slotsLine(s slotsJSON) string {

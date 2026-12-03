@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,6 +28,10 @@ type daemon struct {
 	logFile *os.File
 	pid     int
 	started time.Time
+	// httpAddr is the read-only listener's address as bound, for status to
+	// report; httpSrv is what a clean stop closes (#580).
+	httpAddr string
+	httpSrv  *http.Server
 }
 
 // refusal is the last refusal the daemon recorded. The sentence is the
@@ -102,14 +108,33 @@ func runDaemon(opts options) int {
 		return fail(1, "cannot listen on "+opts.socket+": "+err.Error())
 	}
 	os.Chmod(opts.socket, 0o600)
-	d.log("supd: started pid=%d socket=%s root=%s", d.pid, opts.socket, opts.root)
-	fmt.Fprintf(os.Stdout, "%s: listening socket=%s pid=%d\n", prog, opts.socket, d.pid)
+	// The read-only HTTP listener is started before the socket loop, so a
+	// daemon that cannot bind its port fails the start instead of answering
+	// half of what it promises (#580). It is loopback by default and status
+	// names the address it actually got.
+	if opts.http != "off" && opts.http != "none" {
+		httpListener, err := net.Listen("tcp", opts.http)
+		if err != nil {
+			listener.Close()
+			os.Remove(opts.socket)
+			os.Remove(pidPath)
+			return fail(1, "cannot listen on http "+opts.http+": "+err.Error())
+		}
+		d.httpAddr = httpListener.Addr().String()
+		d.httpSrv = &http.Server{Handler: http.HandlerFunc(d.handleHTTP)}
+		go d.httpSrv.Serve(httpListener)
+	}
+	d.log("supd: started pid=%d socket=%s http=%s root=%s", d.pid, opts.socket, d.httpAddr, opts.root)
+	fmt.Fprintf(os.Stdout, "%s: listening socket=%s http=%s pid=%d\n", prog, opts.socket, d.httpAddr, d.pid)
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		<-signals
 		listener.Close()
+		if d.httpSrv != nil {
+			d.httpSrv.Close()
+		}
 	}()
 	for {
 		conn, err := listener.Accept()
@@ -127,6 +152,28 @@ func runDaemon(opts options) int {
 	}
 	d.log("supd: stopped pid=%d", d.pid)
 	return 0
+}
+
+// handleHTTP is the whole read-only surface: GET /status is the same document
+// `supd status --json` prints, and nothing else is routed or accepted (#580).
+func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/status" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := json.MarshalIndent(d.statusDoc(), "", "  ")
+	if err != nil {
+		http.Error(w, "cannot render status: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(body)
+	w.Write([]byte("\n"))
 }
 
 func (d *daemon) openLog() error {
