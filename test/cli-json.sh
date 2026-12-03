@@ -36,10 +36,10 @@ if out=$("$TOOL" --root "$REPO" start --issue 11 12 --dry-run 2>&1); then rc=0; 
 check test "$rc" -eq 1
 check contains "$out" 'start: --issue 11 conflicts with the positional 12'
 
-# A by-name read with no name says where the names are (#454).
+# A by-name read with no name answers with the live set (#454, #559).
 if out=$("$TOOL" --root "$REPO" status 2>&1); then rc=0; else rc=$?; fi
-check test "$rc" -eq 1
-check contains "$out" 'status: NAME is required (try: spawn-freebuff-agent sessions)'
+check test "$rc" -eq 0
+check contains "$out" 'status: no live sessions'
 
 out=$("$TOOL" --root "$REPO" start --issue 997 --name test-dry \
     --branch test/dry --title 'Dry issue' --url 'https://example.test/997' \

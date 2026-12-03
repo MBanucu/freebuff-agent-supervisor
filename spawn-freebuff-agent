@@ -14052,7 +14052,7 @@ sessions() {
     # `running` is the pane's answer, per row, and the summary's `slots=` is
     # the slot limit's: the rows doing work, not every live pane (#493).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1 p4=1
-    local live_only=0 limit='' active=0 shown=0
+    local live_only=0 limit='' active=0 shown=0 active_row=''
     local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
@@ -14143,6 +14143,12 @@ sessions() {
     tmux=''
     if [ "$p2" = 1 ] || [ "$p4" = 1 ]; then
         tmux=$(tmux_bin 2>/dev/null || true)
+    fi
+
+    # A phase-1 read never asks tmux, so it cannot know the live count: the
+    # row carries null there, exactly as it does for root (#559).
+    if [ "$p2" = 0 ] && [ "$p4" = 0 ]; then
+        active_row=null
     fi
 
     # A session with no worktree is only visible through tmux, so the name
@@ -14247,11 +14253,11 @@ sessions() {
     elif [ "$json" = 1 ]; then
         printf '[\n'
     elif [ -n "$prs" ]; then
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH PR MODEL WAKE WARM HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %-4s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH PR MODEL WAKE WARM LIVE HOURS
     else
-        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %s\n' \
-            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH MODEL WAKE WARM HOURS
+        printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %-4s %s\n' \
+            NAME STATE IDLE WATCHER WORKTREE RESULT CHECK BRANCH MODEL WAKE WARM LIVE HOURS
     fi
 
     # The setup is phase 0: the inventory, the names and the one table pass
@@ -15030,21 +15036,21 @@ sessions() {
             printf '    "reset_at": %s\n' "$j_reset_at"
             printf '  }'
         elif [ "$json_lines" = 0 ]; then
-            # A live row wears a `*` so the top of a long table is readable
-            # without counting (#559); the JSON name never carries it.
-            local name_cell=$name
-            [ "$running" = yes ] && name_cell="*$name"
+            # A live row wears a `*` in its own column so the four that
+            # matter are visible in a long table (#559); JSON never carries it.
+            local live_cell=-
+            [ "$running" = yes ] && live_cell='*'
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
                 [ -n "$pr" ] || pr=-
-                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %s\n' \
-                    "$name_cell" "$state" "$idle" "$watcher" "$worktree" "$result" \
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-24s %-40s %-32s %s %-30s %-4s %s\n' \
+                    "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
                     "${check_val:--}" "$branch" "$pr" "$model_show" \
-                    "${wake_lock:--}" "$warm_show" "$hours"
+                    "${wake_lock:--}" "$warm_show" "$live_cell" "$hours"
             else
-                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %s\n' \
-                    "$name_cell" "$state" "$idle" "$watcher" "$worktree" "$result" \
+                printf '%-22s %-9s %-8s %-9s %-9s %-9s %-20s %-40s %-32s %s %-30s %-4s %s\n' \
+                    "$name" "$state" "$idle" "$watcher" "$worktree" "$result" \
                     "${check_val:--}" "$branch" "$model_show" \
-                    "${wake_lock:--}" "$warm_show" "$hours"
+                    "${wake_lock:--}" "$warm_show" "$live_cell" "$hours"
             fi
         fi
     done
