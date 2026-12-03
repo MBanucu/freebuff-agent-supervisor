@@ -306,7 +306,7 @@ check contains "$json" '"count": 3'
 check contains "$json" '"interval": null, "name": "first"'
 check contains "$json" '"interval": 1800, "name": "second"'
 check contains "$json" '"refusal": "Refused: strike 2 today"'
-check test "$(printf '%s\n' "$json" | grep -c '"at":')" = 3
+check test "$(printf '%s\n' "$json" | grep -o '"at":' | wc -l)" = 3
 
 # A machine with no record answers a count, not an error.
 empty="$TMP/evidence-empty"

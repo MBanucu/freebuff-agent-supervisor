@@ -370,6 +370,7 @@ parser_command() {
     case $1 in
         list_agents) printf 'list' ;;
         export_chat) printf 'export' ;;
+        launch_gap) printf 'launch-gap' ;;
         tail_session) printf 'tail' ;;
         wait_for) printf 'wait' ;;
         pool_add) printf 'pool add' ;;
