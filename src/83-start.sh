@@ -1203,9 +1203,20 @@ start() {
     fi
     if [ "$submit_rc" -eq 2 ]; then
         refusal_record "$wt" "$refusal"
-        # Reuse the #48 ledger: this exact text was refused, so it must never
-        # be typed again, even after it would have aged out of the window.
-        brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        # The ledger honours the anti-automation refusal, not a full queue:
+        # a slot refusal is retryable, so it must not poison the brief hash
+        # (issue #556). Only a scripted/automated refusal is remembered.
+        if ! refusal_is_slots "$refusal"; then
+            # Reuse the #48 ledger: this exact text was refused, so it must
+            # never be typed again, even after it would have aged out of the
+            # window.
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
+        # A slot refusal leaves nothing to inspect: stop the session so the
+        # vendor slot is freed (issue #556).
+        if refusal_is_slots "$refusal"; then
+            "$tmux" kill-session -t "$session" 2>/dev/null || true
+        fi
         note "session=$session"
         refusal_notes "$refusal" "$pane" "$tmux" "$session"
         note "refusal=$refusal"
@@ -1230,6 +1241,30 @@ start() {
         note 'resent=no'
         launch_show '--- pane lines the check read ---' "$pane"
         die "start: the brief did not prove submission in $session after ${SUBMIT_ELAPSED}s (--submit-timeout $submit_timeout, --ready-poll $ready_poll): the turn never began and the chat title did not change. No keys were retyped, stopped it, worktree kept ($wt)."
+    fi
+
+    # A turn that began can still draw a refusal as its reply: the vendor's
+    # anti-automation (or slot) box is painted in the same pane after the
+    # keystroke, and proof=turn-began reads that change as a turn. Catch it
+    # here, before the launch is recorded as proven: record the strike, leave
+    # submit unproven, stop the session and fail (issue #563).
+    pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
+    refusal=$(refusal_sentence "$pane")
+    if [ -n "$refusal" ]; then
+        refusal_record "$wt" "$refusal"
+        if ! refusal_is_slots "$refusal"; then
+            brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
+        fi
+        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        ready_note "$wt" "submit=no reason=refused elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s session=$session"
+        note "session=$session"
+        note "refusal=$refusal"
+        note 'resent=no'
+        if strike_read; then
+            die "start: Freebuff refused the brief after submit: $refusal (refused=scripted strikes=$STRIKE_COUNT reset=${STRIKE_RESET:--}; not resent; worktree kept at $wt)"
+        else
+            die "start: Freebuff refused the brief after submit: $refusal (refused=scripted; not resent; worktree kept at $wt)"
+        fi
     fi
 
     # Recorded only once the send is proven, so a launch that was swallowed

@@ -1067,6 +1067,8 @@ Add a fragment, never a line here.
   delegated call consults `PATH` itself. `go/*.go` contains no `exec.LookPath`,
   and the `go-port` job fails if one is added back.
 
+- A slot refusal no longer poisons the brief ledger: the concurrency overlay is classified as retryable, so the same brief can be dispatched again once a slot frees, and the session is stopped to release it (issue #556).
+
 - `start --auto-stop` launches its watcher through the interpreter that is
   running the file (`"${BASH:-bash}" spawn-freebuff-agent …`) instead of through
   the artifact's `#!/usr/bin/env bash` line. On Termux, where `/usr/bin/env` does
