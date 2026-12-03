@@ -31,12 +31,27 @@ sentence and creates nothing.
 ### The read-only listener
 
 `--http ADDR` starts a read-only HTTP listener, `127.0.0.1:0` by default and
-`off` to disable it. It serves one route: `GET /status` returns exactly the
-document `supd status --json` prints, so a client on the same device — the
-`freebuff-team` board — can read the machine without the socket or a shell.
-Every other path is 404 and every other method is 405; nothing on it mutates
-anything. The bound address is printed at startup and carried as `http` in
-`status --json`, which is how a client finds an ephemeral port.
+`off` to disable it. It serves two routes: `GET /status` returns exactly the
+document `supd status --json` prints, and `GET /events?since=CURSOR` returns
+the journal entries after that cursor, so a client on the same device — the
+`freebuff-team` board — can read the machine, and what changed, without the
+socket or a shell. Every other path is 404 and every other method is 405;
+nothing on it mutates anything. The bound address is printed at startup and
+carried as `http` in `status --json`, which is how a client finds an ephemeral
+port.
+
+The journal is `.supd-events.jsonl`: one JSON line per transition, appended by
+`start`, `resume`, `stop` and a refused mutation. Each line is
+`{"cursor": 7, "at": "2026-12-03T21:00:00Z", "session": "i42", "from":
+"started", "to": "stopped"}` — `from` is absent for a session that did not
+exist, and `reason` carries the refusal's sentence when there is one. The
+cursor comes from the file's last line, not from memory, so a restarted daemon
+continues it and an old reader is never handed an entry twice. The file is
+capped at 1 MiB: a rotation keeps the newest half and the cursor, and a
+corrupt line is skipped instead of failing the read. `GET /events` answers
+`{"cursor": N, "events": [...]}`; `since` is a non-negative cursor and
+anything else is 400, and a cursor ahead of the file (a rotation) gets no
+events and its own cursor back.
 
 ```bash
 ./supd --root . --max-sessions 3 &
@@ -53,6 +68,7 @@ anything. The bound address is printed at startup and carried as `http` in
 | `.supd.sessions` | The store: one `session=` block per name, with the worktree, tmux session, the brief hash `start --brief` was given, the model, the last transition and its time. Written atomically after the worktree and the session exist. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
+| `.supd-events.jsonl` | The transition journal behind `GET /events?since=`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
 
 A session's own worktree still carries the artifact's `.refusal` and
 `.supervisor.log`, and a refusal recorded against a session is written there

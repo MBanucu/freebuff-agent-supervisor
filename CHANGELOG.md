@@ -535,6 +535,13 @@ Add a fragment, never a line here.
   other path is 404 and every other method is 405; the bound address rides in
   `status --json` as `http` (#580).
 
+- `supd` records every transition in `.supd-events.jsonl` and serves
+  `GET /events?since=CURSOR`: one JSON line per `start`, `resume`, `stop` and
+  refused mutation with a cursor that only grows. The cursor is the file's
+  last line, so a restarted daemon continues it and an old reader never sees
+  an entry twice; the file is capped at 1 MiB with the cursor preserved, and a
+  corrupt line is skipped rather than failing the read (#581).
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
