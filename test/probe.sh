@@ -222,6 +222,93 @@ check contains "$out" '"issues": ['
 check contains "$out" '"file_issue":"would-file"'
 check test -z "$(cat "$GH_LOG")"
 
+# ---- the schedule is registered, not only written (#544) --------------------
+#
+# #481's acceptance is a red scheduled run and a filed issue within a day. The
+# workflow had a daily cron and produced one manual run, and nothing said so,
+# because no check asserted the trigger was there. These read the shipped file,
+# so a refactor that drops a trigger fails here instead of in a month.
+
+WF="$TEST_DIR/../.github/workflows/vendor-probe.yml"
+check test -f "$WF"
+wf_text=$(cat "$WF")
+check contains "$wf_text" 'schedule:'
+check contains "$wf_text" "cron: '23 4 * * *'"
+# The fallback that does not depend on the schedule firing: a green deviceless
+# build on main asks for the same probe.
+check contains "$wf_text" 'workflow_run:'
+check contains "$wf_text" 'workflows: [deviceless]'
+check contains "$wf_text" 'types: [completed]'
+check contains "$wf_text" 'branches: [main]'
+# ... at most once a day, which is the step that reads the newest run and the
+# threshold it compares with.
+check contains "$wf_text" 'id: daily'
+check contains "$wf_text" 'skip=yes'
+check contains "$wf_text" '86400'
+# Filing is still asked for, never automatic: a schedule run has no inputs.
+check contains "$wf_text" 'if: ${{ inputs.file_issues }}'
+
+# ---- the schedule's own health in status and sessions (#544) ---------------
+#
+# A detector that never runs looks exactly like one that runs and finds
+# nothing, so the newest run's age is printed where the hours are. The fake gh
+# answers the run list from $FAKE_GH_RUN, one `createdAt<TAB>conclusion` line
+# in the `--jq` shape the tool asks for.
+
+mkdir -p "$WT"
+probe_iso_ago() {
+    # probe_iso_ago SECONDS -> that long ago, in the stamp gh's JSON answers
+    # with.
+    date -u -d "@$(( $(date +%s) - $1 ))" '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+printf '%s\tsuccess\n' "$(probe_iso_ago 3600)" >"$FAKE_GH_RUN"
+# --no-gh is the same read without the network, so it prints no line at all.
+out=$("$TOOL" --root "$REPO" status --no-gh test-999 2>/dev/null)
+check test -z "$(printf '%s\n' "$out" | grep '^probe=' || true)"
+out=$("$TOOL" --root "$REPO" status test-999 2>/dev/null)
+check contains "$out" 'probe=fresh age=1h'
+check contains "$(cat "$GH_LOG")" \
+    'run list -R owner/repo --workflow vendor-probe.yml --limit 1'
+
+# A day without a run is the failure the line exists for: stale, with the age
+# that says how long the detector has been quiet.
+printf '%s\tsuccess\n' "$(probe_iso_ago $((27 * 3600)))" >"$FAKE_GH_RUN"
+out=$("$TOOL" --root "$REPO" status test-999 2>/dev/null)
+check contains "$out" 'probe=stale age=27h'
+out=$("$TOOL" --root "$REPO" status --json test-999 2>/dev/null)
+check json_ok "$out"
+check contains "$out" '"probe": {"state": "stale", "age_seconds": '
+check contains "$out" '"conclusion": "success"'
+
+# Never run is named, not read as fresh and not a crash: there is no run to
+# age, so the JSON age is null.
+: >"$FAKE_GH_RUN"
+out=$("$TOOL" --root "$REPO" status test-999 2>/dev/null)
+check contains "$out" 'probe=never age=-'
+out=$("$TOOL" --root "$REPO" status --json test-999 2>/dev/null)
+check json_ok "$out"
+check contains "$out" '"probe": {"state": "never", "age_seconds": null'
+
+# The table says the same beside its counts, and its stream's done object
+# carries the same answer; --json carries it on every row, as it does root.
+out=$("$TOOL" --root "$REPO" sessions 2>/dev/null)
+check contains "$out" 'probe=never age=-'
+out=$("$TOOL" --root "$REPO" sessions --json 2>/dev/null)
+check json_ok "$out"
+check contains "$out" '"probe": {"state": "never"'
+out=$("$TOOL" --root "$REPO" sessions --json-lines 2>/dev/null)
+check contains "$out" '"probe": {"state": "never"'
+
+# A gh that cannot answer prints no line and does not fail the read: the
+# probe's health enriches the row, it is not required for one.
+printf '%s\tsuccess\n' "$(probe_iso_ago 3600)" >"$FAKE_GH_RUN"
+touch "$FAKE_GH_FAIL"
+if out=$("$TOOL" --root "$REPO" status test-999 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check test -z "$(printf '%s\n' "$out" | grep '^probe=' || true)"
+rm -f "$FAKE_GH_FAIL"
+
 # ---- argument handling ----
 
 check contains "$("$TOOL" --help 2>&1)" 'probe'

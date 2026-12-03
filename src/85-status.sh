@@ -269,6 +269,13 @@ status() {
             fi
         fi
     fi
+    # The probe schedule's own health (#544) is read from the same account
+    # answer: one `gh run list` for the newest vendor-probe run, so a detector
+    # that stopped firing is visible where the hours are. A repo with no gh
+    # prints no line instead of guessing fresh, and --no-gh spends nothing.
+    if [ "$no_gh" = 0 ]; then
+        probe_run_read "$slug"
+    fi
     if [ -z "$pr_state" ] && ! state_is_terminal "$state" &&
         pr_merged_local "$wt" "$(finish_base_name "$wt")"; then
         pr_state=merged
@@ -568,6 +575,9 @@ status() {
                 *) printf 'reuse=unknown reason=no-record\n' ;;
             esac
         fi
+        # The day's detector is named beside the hours it does not spend
+        # (#544): a schedule that stopped firing is silent otherwise.
+        probe_run_note
     fi
 
     last_commit=$(git -C "$wt" log -1 --oneline 2>/dev/null || true)
@@ -683,6 +693,7 @@ status() {
     else
         printf '  "reuse": %s,\n' "$(hour_reuse_json)"
     fi
+    printf '  "probe": %s,\n' "$(probe_run_json)"
     printf '  "commit": %s,\n' "$(json_nullable_str "$last_commit")"
     printf '  "dirty": %s,\n' "$([ "$dirty" = yes ] && printf true || printf false)"
     printf '  "pr": %s,\n' "$pr_json"

@@ -49,6 +49,15 @@ case " ${1:-} ${2:-} " in
         # Mutations answer nothing. A test asserts the argv it logged, not the
         # output it invented.
         ;;
+    ' run list ')
+        # The newest run of a workflow (#544): the probe schedule's health read
+        # asks for the `--jq` shape, one `createdAt<TAB>conclusion` line.
+        # $FAKE_GH_RUN holds it; empty is a workflow that has never run.
+        if [ -f "${FAKE_GH_FAIL:-/nonexistent}" ]; then
+            exit 1
+        fi
+        cat "${FAKE_GH_RUN:-/dev/null}" 2>/dev/null || true
+        ;;
     ' pr view ')
         # What `land` reads before a merge (#341): the draft flag, the merge
         # state and the title, in the `--jq` shape land asks for. $FAKE_GH_PR_VIEW
@@ -146,6 +155,10 @@ export PATH="$TMP/gh-bin:$PATH"
 : >"$TMP/gh-list"
 export FAKE_GH_LIST="$TMP/gh-list"
 export FAKE_GH_FAIL="$TMP/gh-fail"
+# The newest run `gh run list` answers (#544), and the open PR answer for
+# `pr list`.
+: >"$TMP/gh-run"
+export FAKE_GH_RUN="$TMP/gh-run"
 # The open PR answer for `pr list`, and the URL `pr create` prints.
 : >"$TMP/gh-pr-list"
 export FAKE_GH_PR_LIST="$TMP/gh-pr-list"

@@ -203,7 +203,7 @@ sessions() {
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
     local pane hours model_name model_hours model_show rule block tr_phrase tr_json stop_row
-    local check_state check_job stalled_key_val
+    local check_state check_job stalled_key_val probe_loaded=0 j_probe='null'
     local finished=no finished_count=0 slots=0 source=pane acct=0 acct_done=0
     local warm=no warm_show=no warm_count=0
     local slot_row task_row task_p1 gen_row prs_loaded=0
@@ -727,6 +727,14 @@ sessions() {
                         --json headRefName,number,url,state,title,mergeable,mergeStateStatus \
                         --jq '.[] | "\(.headRefName)\t\(.number)\t\(.url)\t\(.state)\t\(.title)\t\(.mergeable)\t\(.mergeStateStatus)"' \
                         2>/dev/null || true)
+                    # The probe schedule's health (#544) rides on the same
+                    # network phase: one run-list read for the table, not one
+                    # per row, and none at all under --no-gh.
+                    if [ "$probe_loaded" = 0 ]; then
+                        probe_loaded=1
+                        probe_run_read "$slug"
+                        probe_run_json_into j_probe
+                    fi
                 fi
             fi
             if [ -n "$prs" ] && [ "$branch" != '-' ]; then
@@ -1006,6 +1014,10 @@ sessions() {
             json_nullable_str_into j_since "$TRANSITION_SINCE"
             json_nullable_num_into j_attempts "$TRANSITION_ATTEMPTS"
             json_nullable_str_into j_phrase "$tr_phrase"
+            if [ "$probe_loaded" = 0 ]; then
+                probe_loaded=1
+                probe_run_json_into j_probe
+            fi
             printf '  {\n'
             printf '    "name": %s,\n' "$j_name"
             printf '    "state": %s,\n' "$j_state"
@@ -1039,6 +1051,10 @@ sessions() {
             # reads it from the same object shape (#402).
             printf '    "root": %s,\n' "$j_root"
             printf '    "root_behind": %s,\n' "$j_root_behind"
+            # The probe schedule is table-wide like the root, and an array has
+            # no hint line: the value is read once and carried by every row
+            # (#544), null when gh was not asked.
+            printf '    "probe": %s,\n' "$j_probe"
             printf '    "result": %s,\n' "$j_result"
             printf '    "checks": %s,\n' "$j_checks"
             printf '    "checks_job": %s,\n' "$j_job"
@@ -1090,8 +1106,12 @@ sessions() {
         # `done` is the one line in the stream that is not a row. `slots` is
         # the count the same read prints as `slots=` (#493); both are added
         # last, so a reader keyed on the fields before them still parses.
-        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s}\n' \
-            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots"
+        if [ "$no_gh" = 0 ]; then
+            probe_run_lazy
+            probe_run_json_into j_probe
+        fi
+        printf '{"type": "done", "sessions": %s, "seconds": %s, "root": %s, "root_behind": %s, "slots": %s, "probe": %s}\n' \
+            "$total" "$(($(date +%s) - started))" "$j_root" "$j_root_behind" "$slots" "$j_probe"
     else
         printf 'sessions=%s running=%s worktrees=%s orphans=%s finished=%s warm=%s slots=%s\n' \
             "$total" "$live" "$trees" "$((total - trees))" \
@@ -1140,6 +1160,12 @@ sessions() {
         # The wave's spacing is why the next launch would wait, so the hint
         # sits beside the table an operator reads before starting one (#401).
         launch_gap_note || true
+        # The day's detector, read once for the table (#544): a schedule that
+        # stopped firing is silent otherwise. --no-gh prints no line.
+        if [ "$no_gh" = 0 ]; then
+            probe_run_lazy
+            probe_run_note
+        fi
     fi
 
     if [ "$dbg" = 1 ]; then
