@@ -696,3 +696,129 @@ func TestSessionsOver262WorktreesBoundsTheRowRead(t *testing.T) {
 		t.Fatalf("sessions over 262 worktrees took %s, want under 100ms", elapsed)
 	}
 }
+
+// TestEventsJournal is #581: the daemon records every transition with a
+// cursor that only grows, `GET /events?since=` returns exactly the entries a
+// caller has not seen, the cursor survives a restart, and a torn line is
+// skipped instead of killing the read.
+func TestEventsJournal(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(1)
+	doc := sb.status()
+	if doc.HTTP == "" {
+		t.Fatal("status --json names no http address")
+	}
+	base := "http://" + doc.HTTP
+
+	getEvents := func(since string) (eventsDoc, int) {
+		t.Helper()
+		url := base + "/events"
+		if since != "" {
+			url += "?since=" + since
+		}
+		resp, err := http.Get(url)
+		if err != nil {
+			t.Fatalf("GET %s: %v", url, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", url, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return eventsDoc{}, resp.StatusCode
+		}
+		var out eventsDoc
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("%s is not events JSON: %v\n%s", url, err, body)
+		}
+		return out, resp.StatusCode
+	}
+
+	// A daemon that recorded nothing answers a cursor of zero.
+	if empty, _ := getEvents(""); empty.Cursor != 0 || len(empty.Events) != 0 {
+		t.Fatalf("empty journal: %+v", empty)
+	}
+	if code := func() int {
+		_, code := getEvents("nope")
+		return code
+	}(); code != http.StatusBadRequest {
+		t.Fatalf("since=nope answered %d, want 400", code)
+	}
+
+	if _, errOut, code := sb.run("start", "ev-1"); code != 0 {
+		t.Fatalf("start ev-1: code=%d stderr=%s", code, errOut)
+	}
+	first, _ := getEvents("")
+	if len(first.Events) != 1 || first.Events[0].Session != "ev-1" ||
+		first.Events[0].To != "started" || first.Events[0].Cursor != 1 {
+		t.Fatalf("after start: %+v", first)
+	}
+	if first.Cursor != 1 {
+		t.Fatalf("after start the cursor is %d, want 1", first.Cursor)
+	}
+
+	// A second read with that cursor has nothing to return and the same
+	// cursor: no entry is delivered twice.
+	if again, _ := getEvents(strconv.FormatInt(first.Cursor, 10)); len(again.Events) != 0 ||
+		again.Cursor != first.Cursor {
+		t.Fatalf("re-read with the cursor: %+v", again)
+	}
+
+	// A refused mutation is a transition too: the slot limit's sentence is
+	// the event's reason.
+	if _, _, code := sb.run("start", "ev-2"); code == 0 {
+		t.Fatal("start ev-2 was admitted over the slot limit")
+	}
+	refused, _ := getEvents(strconv.FormatInt(first.Cursor, 10))
+	if len(refused.Events) != 1 || refused.Events[0].Session != "ev-2" ||
+		refused.Events[0].To != "refused" ||
+		!strings.Contains(refused.Events[0].Reason, "concurrent-session limit") {
+		t.Fatalf("after a refusal: %+v", refused)
+	}
+
+	if _, errOut, code := sb.run("stop", "ev-1"); code != 0 {
+		t.Fatalf("stop ev-1: code=%d stderr=%s", code, errOut)
+	}
+	stopped, _ := getEvents(strconv.FormatInt(refused.Cursor, 10))
+	if len(stopped.Events) != 1 || stopped.Events[0].To != "stopped" ||
+		stopped.Events[0].From != "started" {
+		t.Fatalf("after stop: %+v", stopped)
+	}
+
+	// A torn line is what a killed writer leaves: it is skipped and the read
+	// carries on to the entries after it.
+	file, err := os.OpenFile(filepath.Join(sb.root, eventsName), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.WriteString("{\"cursor\": 99, torn\n")
+	file.Close()
+	if _, errOut, code := sb.run("start", "ev-3"); code != 0 {
+		t.Fatalf("start ev-3: code=%d stderr=%s", code, errOut)
+	}
+	after, _ := getEvents(strconv.FormatInt(stopped.Cursor, 10))
+	if len(after.Events) != 1 || after.Events[0].Session != "ev-3" {
+		t.Fatalf("after a corrupt line: %+v", after)
+	}
+
+	// The cursor is the file's, not the process's: a restart keeps counting
+	// from the last line and an old cursor still returns only new entries.
+	sb.stopDaemon(proc)
+	proc = sb.startDaemon(1)
+	// A restarted daemon binds an ephemeral port of its own, so the address
+	// the earlier reads used is gone with it.
+	doc = sb.status()
+	base = "http://" + doc.HTTP
+	if _, errOut, code := sb.run("stop", "ev-3"); code != 0 {
+		t.Fatalf("stop ev-3 after restart: code=%d stderr=%s", code, errOut)
+	}
+	restarted, _ := getEvents(strconv.FormatInt(after.Cursor, 10))
+	if len(restarted.Events) != 1 || restarted.Events[0].To != "stopped" ||
+		restarted.Events[0].Session != "ev-3" {
+		t.Fatalf("after a restart: %+v", restarted)
+	}
+	if restarted.Cursor <= after.Cursor {
+		t.Fatalf("the cursor went from %d to %d", after.Cursor, restarted.Cursor)
+	}
+}

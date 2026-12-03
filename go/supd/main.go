@@ -28,6 +28,8 @@ const (
 	storeName   = ".supd.sessions"
 	logName     = ".supd.log"
 	refusalName = ".supd.refusal"
+	// eventsName is the append-only transition journal behind /events (#581).
+	eventsName  = ".supd-events.jsonl"
 	worktrees   = ".worktrees"
 	refusalFile = ".refusal"
 	resultFile  = ".agent-result"

@@ -23,6 +23,7 @@ type daemon struct {
 	opts    options
 	tmux    string
 	store   *store
+	journal *journal
 	refusal *refusal
 	mu      sync.Mutex
 	logFile *os.File
@@ -71,6 +72,7 @@ func runDaemon(opts options) int {
 		opts:    opts,
 		tmux:    tmuxBin(),
 		store:   loadStore(filepath.Join(opts.root, storeName)),
+		journal: openJournal(filepath.Join(opts.root, eventsName)),
 		refusal: loadRefusal(filepath.Join(opts.root, refusalName)),
 		pid:     os.Getpid(),
 		started: time.Now(),
@@ -155,9 +157,12 @@ func runDaemon(opts options) int {
 }
 
 // handleHTTP is the whole read-only surface: GET /status is the same document
-// `supd status --json` prints, and nothing else is routed or accepted (#580).
+// `supd status --json` prints, and GET /events?since=CURSOR reads the journal
+// from that cursor (#580, #581). Nothing else is routed or accepted.
 func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/status" {
+	switch r.URL.Path {
+	case "/status", "/events":
+	default:
 		http.NotFound(w, r)
 		return
 	}
@@ -166,9 +171,23 @@ func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := json.MarshalIndent(d.statusDoc(), "", "  ")
+	var doc any = d.statusDoc()
+	if r.URL.Path == "/events" {
+		since := int64(0)
+		if raw := r.URL.Query().Get("since"); raw != "" {
+			parsed, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || parsed < 0 {
+				http.Error(w, "since must be a non-negative cursor", http.StatusBadRequest)
+				return
+			}
+			since = parsed
+		}
+		events, cursor := readJournal(d.journal.path, since)
+		doc = eventsDoc{Cursor: cursor, Events: events}
+	}
+	body, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		http.Error(w, "cannot render status: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "cannot render "+r.URL.Path+": "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -427,6 +446,11 @@ func (d *daemon) recordRefusal(name, sentence string) {
 		d.appendWorktreeLog(wt, fmt.Sprintf("refused at=%s kind=%s sentence=%s",
 			stamp, refusalKind(sentence), sentence))
 	}
+	from := "unknown"
+	if sess, ok := d.store.get(name); ok && sess.State != "" {
+		from = sess.State
+	}
+	d.journal.append(name, from, "refused", sentence)
 	d.log("supd: refused session=%s sentence=%s", name, sentence)
 }
 
