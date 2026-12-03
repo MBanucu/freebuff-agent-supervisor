@@ -90,7 +90,11 @@ anything — verified on this repository's own host on 2026-12-03 (`uname -a` =
 `Linux localhost 6.1.99-android14-… aarch64 Android`, `go version` =
 `go1.27.4 android/arm64`). Resolve names with `os.Stat` instead, check the
 execute bit on the mode, and hand `exec.Command` an absolute path so it never
-consults `PATH` itself. `go/lookpath.go` is the only resolver in `go/`.
+consults `PATH` itself. `go/lookpath.go` is the only resolver in `go/`. `go/supd/lookpath.go` is the
+same resolver for the daemon, which must resolve `git`, `date` and `tmux`
+before it runs them (#572); `go/supd/exec_test.go` fails the build if a
+production file in that package hands a bare name to `exec.Command` or calls
+`exec.LookPath` itself.
 
 ## What changes for a user
 

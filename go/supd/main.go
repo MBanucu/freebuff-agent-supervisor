@@ -163,8 +163,13 @@ func fail(code int, msg string) int {
 }
 
 // gitTopLevel is the root the artifact resolves: the enclosing repository.
+// git is resolved through lookPath, never by name (#572).
 func gitTopLevel() string {
-	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	git, err := lookPath("git")
+	if err != nil {
+		return ""
+	}
+	out, err := exec.Command(git, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return ""
 	}
@@ -174,7 +179,11 @@ func gitTopLevel() string {
 // now is `date +%s`. The suite's clock is a stub `date` on PATH, so a reader
 // must not read the wall clock directly (#354's first finding).
 func now() int64 {
-	out, err := exec.Command("date", "+%s").Output()
+	date, err := lookPath("date")
+	if err != nil {
+		return time.Now().Unix()
+	}
+	out, err := exec.Command(date, "+%s").Output()
 	if err != nil {
 		return time.Now().Unix()
 	}
