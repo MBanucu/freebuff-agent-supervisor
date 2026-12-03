@@ -194,7 +194,7 @@ status() {
     local result_pr="" result_commit="" result_tests="" prs="" pr_json=null
     local pr_state="" pr_asked=0 slug="" pr_mergeable=""
     local check_val="" check_reason=""
-    local record_name="" record_duration="" record_bytes=""
+    local record_name="" record_duration="" record_bytes="" record_parts=""
     local evidence="" ev_rule="" ev_reason="" ev_matched="" ev_lines="" ev_sha="" ev_scans="" ev_source=""
     local ev_loser="" ev_loser_state=""
     local turn_evidence="" tstate="" tout="" turn_log=""
@@ -352,14 +352,18 @@ status() {
     record_name=$RECORD_NAME
     record_duration=$RECORD_DURATION
     record_bytes=$RECORD_BYTES
+    # A cast a long session rotated is several files; the count is printed
+    # only when it is more than one, so the usual line is unchanged (#538).
+    record_parts=$RECORD_PARTS
     # The project-wide disk report (#182) is not this row's: walking every
     # worktree's cast was 4.7 s of one `status` on a hundred of them, so this
     # read never pays it (#450). `recordings` is the one read that reports the
     # total, in one pass. The key stays for the shape and says null, which is
     # already the "not read" value these objects use.
     if [ "$json" = 0 ] && [ -n "$record_name" ]; then
-        printf 'record=%s duration=%s bytes=%s\n' \
-            "$record_name" "${record_duration:--}" "${record_bytes:--}"
+        printf 'record=%s duration=%s bytes=%s%s\n' \
+            "$record_name" "${record_duration:--}" "${record_bytes:--}" \
+            "$( [ -z "$record_parts" ] || printf ' parts=%s' "$record_parts")"
     fi
 
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
@@ -648,6 +652,7 @@ status() {
     printf '  "record": %s,\n' "$(json_nullable_str "$record_name")"
     printf '  "duration": %s,\n' "$(json_nullable_num "$record_duration")"
     printf '  "bytes": %s,\n' "$(json_nullable_num "$record_bytes")"
+    printf '  "parts": %s,\n' "$(json_nullable_num "$record_parts")"
     printf '  "cast_total_bytes": null,\n'
     printf '  "running": %s,\n' "$([ "$running" = 1 ] && printf true || printf false)"
     printf '  "input": %s,\n' "$(json_str "$mode")"

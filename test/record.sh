@@ -226,33 +226,66 @@ check test "$rc" -eq 0
 check test -f "$WT_KILL/$RECORD_FILE.gz" -o -f "$WT_KILL/$RECORD_FILE"
 check contains "$(cat "$TMP/kill-stop.out")" 'stopped=no (fb-test-kill not running)'
 
-# ---- the byte cap truncates at a chunk boundary and the TUI keeps running ---- #
+# ---- the byte cap rotates into another part and the TUI keeps running ---- #
 
 if launch_brief test-max 2103 --no-gh --record=builtin --record-max-bytes 4096 \
     >"$TMP/max-start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 WT_MAX="$REPO/.worktrees/test-max"
+CAST_MAX="$WT_MAX/$RECORD_FILE"
 big=$(printf '%6000s' '' | tr ' ' x)
 fake_pipe_write "$big"$'\n'
-check contains "$(cat "$WT_MAX/$RECORD_FILE")" 'truncated at 4096 bytes'
-check cast_lines_ok "$WT_MAX/$RECORD_FILE"
-check test "$(wc -c <"$WT_MAX/$RECORD_FILE" | tr -d ' ')" -lt 4500
+# The part that filled up says where the turn continues, and the chunk that
+# did not fit opens the next part whole: a cut inside an escape sequence
+# would leave a line no reader can parse (#207, #538).
+check contains "$(cat "$CAST_MAX")" 'continued in session.cast.2'
+check cast_lines_ok "$CAST_MAX"
+check test -f "$WT_MAX/$RECORD_FILE.2"
+check json_ok "$(head -n 1 "$WT_MAX/$RECORD_FILE.2")"
+check contains "$(cat "$WT_MAX/$RECORD_FILE.2")" "$big"
+check test "$(wc -c <"$CAST_MAX" | tr -d ' ')" -lt 4500
+check contains "$(cat "$WT_MAX/.supervisor.log")" 'record=rotated part=2'
 check test "$("$FREEBUFF_TMUX" has-session -t fb-test-max >/dev/null 2>&1; echo $?)" = 0
-check contains "$(cat "$WT_MAX/.supervisor.log")" 'record=stopped reason=max-bytes'
-if "$TOOL" --root "$REPO" stop test-max >/dev/null 2>&1; then rc=0; else rc=$?; fi
+# A rotated cast is read whole: the index says how many parts the turn took
+# and a replay returns the bytes the first part could not hold.
+out=$("$TOOL" --root "$REPO" recordings test-max)
+check contains "$out" 'parts=2'
+out=$("$TOOL" --root "$REPO" recordings test-max --json)
+check json_ok "$out"
+check contains "$out" '"parts": 2'
+out=$("$TOOL" --root "$REPO" replay test-max --text --unredacted 2>/dev/null)
+check contains "$out" "$big"
+printf 'state=done\npr=https://example.test/pr/11\n' >"$WT_MAX/.agent-result"
+if "$TOOL" --root "$REPO" stop test-max >"$TMP/max-stop.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
+check contains "$(cat "$TMP/max-stop.out")" 'parts=2'
+if command -v gzip >/dev/null 2>&1; then
+    check test -f "$WT_MAX/session.cast.gz"
+    check test -f "$WT_MAX/session.cast.2.gz"
+    check test ! -e "$WT_MAX/session.cast"
+    check test ! -e "$WT_MAX/session.cast.2"
+fi
+check contains "$(cat "$WT_MAX/.agent-result")" 'parts=2'
+check contains "$(cat "$WT_MAX/.supervisor-record")" 'parts=2'
+out=$("$TOOL" --root "$REPO" status test-max --no-gh)
+check contains "$out" 'parts=2'
+out=$("$TOOL" --root "$REPO" status test-max --no-gh --json)
+check json_ok "$out"
+check contains "$out" '"parts": 2'
 
 # A chunk boundary is not an event boundary, so the cap can fall inside an
-# escape sequence a TUI wrote. The chunk that would cross the cap becomes the
-# marker whole, which leaves every line of the cast parseable (#207).
+# escape sequence a TUI wrote. The chunk that would cross the cap opens the
+# next part whole, which leaves every line of both parts parseable (#207).
 if launch_brief test-max2 2113 --no-gh --record=builtin --record-max-bytes 4096 \
     >"$TMP/max2-start.out" 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 WT_MAX2="$REPO/.worktrees/test-max2"
 fake_pipe_write "$(printf '\033%.0s' {1..3000})"
-check contains "$(cat "$WT_MAX2/$RECORD_FILE")" 'truncated at 4096 bytes'
+check contains "$(cat "$WT_MAX2/$RECORD_FILE")" 'continued in session.cast.2'
 check cast_lines_ok "$WT_MAX2/$RECORD_FILE"
+check cast_lines_ok "$WT_MAX2/$RECORD_FILE.2"
 check test "$(wc -c <"$WT_MAX2/$RECORD_FILE" | tr -d ' ')" -lt 4500
+check test -z "$(grep -F 'truncated at' "$WT_MAX2/$RECORD_FILE" || true)"
 if "$TOOL" --root "$REPO" stop test-max2 >/dev/null 2>&1; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
 
@@ -514,11 +547,13 @@ check contains "$(cat "$TMP/from-record.txt")" 'all done'
 check test "$(stat -c %a "$TMP/from-record.txt" 2>/dev/null ||
     stat -f %Lp "$TMP/from-record.txt" 2>/dev/null)" = 600
 
-# A cap the writer hit is readable through the same read, marker included.
-if "$TOOL" --root "$REPO" export test-max2 --from-record \
+# A cast the writer rotated is read as one turn: every part, in order, with
+# the marker that says where the next one starts.
+if "$TOOL" --root "$REPO" export test-max --from-record \
     >"$TMP/from-max.out" 2>/dev/null; then rc=0; else rc=$?; fi
 check test "$rc" -eq 0
-check contains "$(cat "$TMP/from-max.out")" 'truncated at 4096 bytes'
+check contains "$(cat "$TMP/from-max.out")" "$big"
+check contains "$(cat "$TMP/from-max.out")" '# continued in session.cast.2'
 
 # A worktree with no cast is exit 3, and --strip alone is refused rather than
 # silently ignored.
@@ -545,6 +580,8 @@ mkdir -p "$PRUNE_REPO/.worktrees/test-old" "$PRUNE_REPO/.worktrees/test-older" \
 for rec in test-old test-older test-new test-live; do
     head -c 120 /dev/zero | tr '\0' x >"$PRUNE_REPO/.worktrees/$rec/$RECORD_FILE"
 done
+# A rotated cast is more than one file, and pruning takes all of them (#538).
+head -c 120 /dev/zero | tr '\0' x >"$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE.2"
 touch -d '8 days ago' "$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE"
 touch -d '30 days ago' "$PRUNE_REPO/.worktrees/test-older/$RECORD_FILE"
 touch -d '1 day ago' "$PRUNE_REPO/.worktrees/test-new/$RECORD_FILE"
@@ -554,6 +591,7 @@ out=$("$TOOL" --root "$PRUNE_REPO" recordings --prune --older-than 7)
 check contains "$out" 'pruned=2 bytes='
 check contains "$out" 'kept=2'
 check test ! -e "$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE"
+check test ! -e "$PRUNE_REPO/.worktrees/test-old/$RECORD_FILE.2"
 check test ! -e "$PRUNE_REPO/.worktrees/test-older/$RECORD_FILE"
 check test -f "$PRUNE_REPO/.worktrees/test-new/$RECORD_FILE"
 check test -f "$PRUNE_REPO/.worktrees/test-live/$RECORD_FILE"

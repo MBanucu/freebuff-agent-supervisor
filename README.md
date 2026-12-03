@@ -243,19 +243,27 @@ rather than wrapped around the client. The builtin writer is part of the one
 shipped file, so recording adds no dependency. `FREEBUFF_ASCIINEMA` points the
 lookup at another recorder.
 
-`--record-max-bytes N` (default 8 MiB) closes the pipe at a chunk boundary with
-a final `[<time>, "m", "truncated at N bytes"]` marker; a chunk that would
-cross the cap is replaced by that marker whole, so cutting inside an escape
-sequence still leaves every line of the cast parseable, and the session keeps
-running. A writer that cannot write, or a tmux without `pipe-pane`, logs
+`--record-max-bytes N` (default 8 MiB) rotates the cast instead of ending it: a
+part that reaches the cap closes with a `[<time>, "m", "continued in
+session.cast.2"]` marker and the turn goes on into `session.cast.2`,
+`session.cast.3` and so on, each opened with the same header so every part
+replays on its own and the whole turn is on disk (#538). A chunk that would
+cross the cap opens the next part whole, so cutting inside an escape sequence
+never leaves a line the readers cannot parse. The cap is per part and the
+gzipped size is roughly 40× smaller than it, so a long turn costs kilobytes
+where it used to cost its audit trail; a part-count bound only puts the old
+`[<time>, "m", "truncated at N bytes"]` marker back for a writer that would
+fill the mount. A writer that cannot write, or a tmux without `pipe-pane`, logs
 `record=stopped reason=...` in `.supervisor.log` and the launch goes on:
 recording never fails a session. `stop`, `--graceful`, the autostop watcher and
-`gc` close the pipe so the last chunk is flushed before the kill, then gzip the
-file to `session.cast.gz` when `gzip` is installed. `reuse` (and `send --new`)
-appends a `reuse generation=N` marker to the same file instead of starting a
-second one. `.agent-result` gains `record=session.cast.gz duration=<seconds>
-bytes=<size>`, and `status` prints the same line and carries the three fields
-in `--json`. Both files are run evidence and are excluded from git.
+`gc` close the pipe so the last chunk is flushed before the kill, then gzip
+every part (`session.cast.gz`, `session.cast.2.gz`, ...) when `gzip` is
+installed. `reuse` (and `send --new`) appends a `reuse generation=N` marker to
+the part the writer is on instead of starting a second cast. `.agent-result`
+gains `record=session.cast.gz duration=<seconds> bytes=<size>` for the whole
+cast, plus `parts=<n>` when the turn needed more than one part, and `status`
+prints the same line and carries the same fields in `--json`. Both files are
+run evidence and are excluded from git.
 
 Read a cast back with `replay NAME [--at EVENT] [--from T] [--to T] [--speed
 N] [--text]`. A cast is a complete terminal recording, so the read is redacted
@@ -272,11 +280,13 @@ output line, and is the only way to reach the raw player, since a redacted
 player would have to rewrite the cast. No flag combination implies it.
 
 `recordings` lists every cast newest first as `name= branch= issue= start=
-duration= bytes= events= result=`, then `casts=<n> total_bytes=<n>`: the disk
-the casts occupy, so a phone filling up is visible before a launch fails.
-`--stale` keeps only casts started more than `--older-than` days ago (default
-14). `--json` carries the same fields plus `cast`, `record`, `age_seconds`,
-`live` and a short redacted excerpt per cast, with the same total. Retention is
+duration= bytes= events= result= parts=`, then `casts=<n> total_bytes=<n>`: the
+disk the casts occupy, so a phone filling up is visible before a launch fails.
+`bytes` and `events` are the whole cast, every rotated part together, and
+`parts` says how many files it took (1 for the usual turn) (#538). `--stale`
+keeps only casts started more than `--older-than` days ago (default 14).
+`--json` carries the same fields plus `cast`, `record`, `age_seconds`, `live`
+and a short redacted excerpt per cast, with the same total. Retention is
 explicit:
 
 ```bash
@@ -1221,8 +1231,10 @@ with ANSI escapes removed, and `--strip` collapses TUI redraws: a carriage
 return replaces the line it overwrote and a repeated frame prints once, so a
 spinner settles on its last frame; without it every frame keeps its own line.
 The raw cast on disk is never rewritten and the read needs no python3. A cast
-the `--record-max-bytes` cap ended carries its `# truncated at N bytes`
-marker in the transcript. `--strip` without `--from-record` is refused, as is
+the `--record-max-bytes` cap rotated is read as every part in order, with a
+`# continued in session.cast.2` marker where one ends and the next begins; the
+`# truncated at N bytes` marker remains only for a writer that exhausted its
+parts. `--strip` without `--from-record` is refused, as is
 `--from-record` with the store selectors, and exit `3` also covers a worktree
 with no recording.
 
@@ -1543,7 +1555,8 @@ policy](docs/vendor-policy.md).
   set), `.supervisor-transitions.jsonl` (one append-only line per transition
   with its evidence and attempt, rotated to `.supervisor-transitions.jsonl.1`),
   `.supervisor-record`, `session.cast`,
-  `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
+  `session.cast.gz`, `session.cast.*` (the parts a long turn rotates into),
+  `.state-monitor.jsonl`, `.state-monitor-issues`,
   `.state-monitor-ignore`, `.supervisor-queued` and `.supervisor-queued.text`
   (a queued steer's record and the text `resume --resend` types again),
   `.concord/` (the work-state export a Concord

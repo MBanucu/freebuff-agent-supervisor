@@ -60,6 +60,11 @@ RECORD_STATE='.supervisor-record'
 # process tmux was handed. The `.pid` suffix is already ignored by the
 # repository's .gitignore, and start excludes it in the worktree below.
 RECORD_WRITER_PID='.supervisor-record.pid'
+# A cast that reaches the cap rotates into another part instead of stopping
+# (#538), so the cap is per part. This bounds the part count: a writer that
+# kept going would fill the mount a phone has, and past it a part gets the
+# truncation marker again.
+RECORD_MAX_PARTS=64
 RECORD_MAX_BYTES=8388608
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
