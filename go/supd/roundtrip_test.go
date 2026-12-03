@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -197,49 +198,87 @@ func (sb *sandbox) runWithin(timeout time.Duration, args ...string) (string, str
 	return out.String(), errOut.String(), code
 }
 
-func (sb *sandbox) startDaemon(max int) *exec.Cmd {
+// daemonProc is a daemon that was started but not waited for, so two of them
+// can race for the lock before either one answers. `done` closes once, so a
+// process that was killed and then stopped again is waited for without
+// blocking on a second result no one will send.
+type daemonProc struct {
+	cmd     *exec.Cmd
+	out     strings.Builder
+	errOut  strings.Builder
+	done    chan struct{}
+	once    sync.Once
+	waitErr error
+}
+
+func (p *daemonProc) wait() error {
+	p.once.Do(func() {
+		p.waitErr = p.cmd.Wait()
+		close(p.done)
+	})
+	return p.waitErr
+}
+
+// spawnDaemon starts a daemon and leaves it running: whoever waits on `done`
+// learns how it ended. Nothing here waits for the socket, so a caller can have
+// two of them started before either has answered.
+func (sb *sandbox) spawnDaemon(max int) *daemonProc {
 	sb.t.Helper()
 	argv := []string{"-test.run=TestNoTestRuns", "--", "--root", sb.root, "--socket", sb.sock}
 	if max > 0 {
 		argv = append(argv, "--max-sessions", strconv.Itoa(max))
 	}
-	cmd := exec.Command(os.Args[0], argv...)
-	cmd.Dir = sb.root
-	cmd.Env = append(os.Environ(), "SUPD_EXEC=1")
-	var out, errOut strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Start(); err != nil {
+	proc := &daemonProc{cmd: exec.Command(os.Args[0], argv...), done: make(chan struct{})}
+	proc.cmd.Dir = sb.root
+	proc.cmd.Env = append(os.Environ(), "SUPD_EXEC=1")
+	proc.cmd.Stdout, proc.cmd.Stderr = &proc.out, &proc.errOut
+	if err := proc.cmd.Start(); err != nil {
 		sb.t.Fatalf("start the daemon: %v", err)
 	}
+	go proc.wait()
+	return proc
+}
+
+// waitServing waits until a daemon answers on the socket: a process that lost
+// the lock exits before the winner has finished listening, so the winner's own
+// readiness is what a read after the race has to wait for.
+func (sb *sandbox) waitServing(proc *daemonProc) {
+	sb.t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		if _, _, code := sb.run("status", "--json"); code == 0 {
-			sb.t.Cleanup(func() { sb.stopDaemon(cmd) })
-			return cmd
+			return
 		}
 		if time.Now().After(deadline) {
-			cmd.Process.Kill()
-			cmd.Wait()
-			sb.t.Fatalf("the daemon did not answer: stdout=%s stderr=%s", out.String(), errOut.String())
+			sb.killDaemon(proc)
+			sb.t.Fatalf("the daemon did not answer: stdout=%s stderr=%s", proc.out.String(), proc.errOut.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-func (sb *sandbox) stopDaemon(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	cmd.Process.Signal(syscall.SIGTERM)
-	cmd.Wait()
+func (sb *sandbox) startDaemon(max int) *daemonProc {
+	sb.t.Helper()
+	proc := sb.spawnDaemon(max)
+	sb.waitServing(proc)
+	sb.t.Cleanup(func() { sb.stopDaemon(proc) })
+	return proc
 }
 
-func (sb *sandbox) killDaemon(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
+func (sb *sandbox) stopDaemon(proc *daemonProc) {
+	if proc == nil || proc.cmd.Process == nil {
 		return
 	}
-	cmd.Process.Kill()
-	cmd.Wait()
+	proc.cmd.Process.Signal(syscall.SIGTERM)
+	<-proc.done
+}
+
+func (sb *sandbox) killDaemon(proc *daemonProc) {
+	if proc == nil || proc.cmd.Process == nil {
+		return
+	}
+	proc.cmd.Process.Kill()
+	<-proc.done
 }
 
 func (sb *sandbox) haveSession(name string) bool {
@@ -282,14 +321,57 @@ func TestTwoDaemonsGiveOneDaemon(t *testing.T) {
 	if !strings.Contains(out, "already running") {
 		t.Fatalf("the second daemon did not name the first: %q", out)
 	}
-	if !strings.Contains(out, fmt.Sprintf("pid=%d", first.Process.Pid)) {
-		t.Fatalf("the second daemon did not name pid %d: %q", first.Process.Pid, out)
+	if !strings.Contains(out, fmt.Sprintf("pid=%d", first.cmd.Process.Pid)) {
+		t.Fatalf("the second daemon did not name pid %d: %q", first.cmd.Process.Pid, out)
 	}
 	if !strings.Contains(out, sb.sock) {
 		t.Fatalf("the second daemon did not name the socket %s: %q", sb.sock, out)
 	}
-	if doc := sb.status(); doc.PID != first.Process.Pid {
-		t.Fatalf("status answered pid=%d, want %d", doc.PID, first.Process.Pid)
+	if doc := sb.status(); doc.PID != first.cmd.Process.Pid {
+		t.Fatalf("status answered pid=%d, want %d", doc.PID, first.cmd.Process.Pid)
+	}
+}
+
+// TestSimultaneousDaemonsGiveOneDaemon is the acceptance's "started at once",
+// the case the sequential test cannot reach: both daemons are started before
+// either has answered, so the loser may read the lock before the winner has
+// written its pid file. It still has to exit 0 naming the daemon that serves.
+func TestSimultaneousDaemonsGiveOneDaemon(t *testing.T) {
+	sb := newSandbox(t)
+	one := sb.spawnDaemon(0)
+	two := sb.spawnDaemon(0)
+
+	// The loser is the one that exits; the winner is the one still serving.
+	var loser, winner *daemonProc
+	select {
+	case <-one.done:
+		loser, winner = one, two
+	case <-two.done:
+		loser, winner = two, one
+	case <-time.After(20 * time.Second):
+		sb.killDaemon(one)
+		sb.killDaemon(two)
+		t.Fatal("neither daemon exited: two daemons hold the lock")
+	}
+	t.Cleanup(func() { sb.stopDaemon(winner) })
+	if err := loser.wait(); err != nil {
+		t.Fatalf("the loser exited non-zero: %v (stderr=%s)", err, loser.errOut.String())
+	}
+	// The winner may still be finishing its startup while the loser exits.
+	sb.waitServing(winner)
+
+	out := loser.out.String()
+	if !strings.Contains(out, "already running") {
+		t.Fatalf("the loser did not name the winner: %q", out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("pid=%d", winner.cmd.Process.Pid)) {
+		t.Fatalf("the loser did not name pid %d: %q", winner.cmd.Process.Pid, out)
+	}
+	if !strings.Contains(out, sb.sock) {
+		t.Fatalf("the loser did not name the socket %s: %q", sb.sock, out)
+	}
+	if doc := sb.status(); doc.PID != winner.cmd.Process.Pid {
+		t.Fatalf("status answered pid=%d, want %d", doc.PID, winner.cmd.Process.Pid)
 	}
 }
 
@@ -297,7 +379,7 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	sb := newSandbox(t)
 	sb.startDaemon(1)
 
-	out, errOut, code := sb.run("start", "exp-1")
+	out, errOut, code := sb.run("start", "exp-1", "--brief", "abc123")
 	if code != 0 {
 		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
 	}
@@ -318,7 +400,7 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 		t.Fatalf("start exp-2: code=%d, want 1 (stderr=%s)", code, errOut)
 	}
 	if !strings.Contains(errOut, "concurrent-session limit") {
-		t.Fatalf("the refusal did not name the vendor's sentence: %s", errOut)
+		t.Fatalf("the refusal did not carry the limit's sentence: %s", errOut)
 	}
 	if sb.haveSession("fb-exp-2") {
 		t.Fatal("a refused start left a tmux pane behind")
@@ -339,6 +421,11 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	if doc.Count != 1 || len(doc.Sessions) != 1 ||
 		doc.Sessions[0].Name != "exp-1" || !doc.Sessions[0].Live {
 		t.Fatalf("sessions read %+v", doc.Sessions)
+	}
+	// The brief hash the start was given is in the store and readable, not a
+	// field the store claims and nothing writes.
+	if doc.Sessions[0].Brief != "abc123" {
+		t.Fatalf("the brief hash reads %q, want abc123", doc.Sessions[0].Brief)
 	}
 
 	// stop frees the slot and takes the derived refusal back; the next start
@@ -392,11 +479,13 @@ func TestRecoveryAfterKill(t *testing.T) {
 	}
 }
 
-// TestSessionsReadOver262Worktrees is the acceptance's read bound. The rows
-// are the daemon's own list, so the checkout is 262 worktree directories
-// rather than 262 `git worktree add`s; the timing is the warm read, which is
-// what the acceptance names, not the spawn of a process around it.
-func TestSessionsReadOver262Worktrees(t *testing.T) {
+// TestSessionsOver262WorktreesBoundsTheRowRead is the acceptance's read bound.
+// The checkout is 262 worktree directories rather than 262 `git worktree
+// add`s, and the timed part is the daemon's own read — the store plus one
+// `tmux list-sessions` — called in process, so the 100 ms bounds the row read
+// and not the spawn of a CLI around it. The socket read above it checks that
+// the same list comes back over the protocol.
+func TestSessionsOver262WorktreesBoundsTheRowRead(t *testing.T) {
 	sb := newSandbox(t)
 	for i := 0; i < 262; i++ {
 		if err := os.MkdirAll(filepath.Join(sb.root, worktrees, fmt.Sprintf("exp-%03d", i)), 0o700); err != nil {

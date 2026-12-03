@@ -491,19 +491,23 @@ Add a fragment, never a line here.
   is gone or whose boot id differs is taken over, with a line in
   `.supd.log`. `start`, `resume` and `stop` reach it over a temporary
   socket, and the store it writes atomically holds each session's worktree,
-  tmux session, brief hash, model and last transition.
+  tmux session, the brief hash `start --brief` was given, the model and last
+  transition.
 
 - `supd start` counts the live sessions before it spends a worktree
   (#552): at `--max-sessions N` it records `concurrent-session limit`
   against the session that hit it, prints that sentence and creates
-  nothing, so no tmux pane is parked behind a slot nobody can see. The
-  last refusal appears in `supd status --json`, which answers in one object
+  nothing, so no tmux pane is parked behind a slot nobody can see. That
+  sentence is the daemon's own, not one the vendor gave: the vendor never
+  saw the start. Only a sentence a worktree's `.refusal` already carries,
+  which a later `start` or `resume` reads back, is the vendor's. The last
+  refusal appears in `supd status --json`, which answers in one object
   — the daemon's pid and uptime, one row per session with `state`, `age`
   and `reason`, slots used and free, the refusal and the wave's next
   allowed launch — and `supd sessions` stays one read of the store plus one
   `tmux list-sessions`, so 262 worktrees is milliseconds rather than
   seconds. After a `kill -9` the next start rebuilds the same list from the
-  worktrees and tmux and logs `recovered=N sessions=M`.
+  worktrees and tmux and logs `recovered=N`.
 
 - the lock, the store and the scripted start/refuse/stop round trip are
   tested by `go test ./...` in the `go` job (#552): over a temporary

@@ -127,7 +127,7 @@ func usage() {
 
 usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N]     run the daemon
-  %s start NAME [--model NAME] [--branch BRANCH] [--base REF]
+  %s start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
   %s resume NAME
   %s stop NAME
   %s sessions [--json]

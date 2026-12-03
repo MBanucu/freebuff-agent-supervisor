@@ -27,11 +27,11 @@ refusal is derived. The figure is not measured by this tree.
 
 | Path | What it is |
 | --- | --- |
-| `.supd.lock` | The `flock` that keeps the daemon one per machine. The kernel drops it when the process dies, so a `kill -9` leaves nothing to clean up by hand. |
+| `.supd.lock` | The `flock` that keeps the daemon one per machine. The kernel drops it when the process dies, so a `kill -9` leaves nothing to clean up by hand. It also carries the holder's pid and socket, so a second daemon started at the same instant names the first even before the pid file exists. |
 | `.supd.pid` | `pid=`, `boot=`, `start=` and `socket=`. A second `supd` reads it, prints `already running pid=… socket=…` and exits 0. A lock whose pid is gone or whose boot id differs is taken over, with a line in `.supd.log` saying so. |
 | `.supd.sock` | The Unix socket every command goes through (`--socket PATH` moves it). |
-| `.supd.sessions` | The store: one `session=` block per name, with the worktree, tmux session, brief hash, model, last transition and its time. Written atomically after the worktree and the session exist. |
-| `.supd.log` | The daemon's own log: started, the takeover, `recovered=N sessions=M`, refusals and the stop. |
+| `.supd.sessions` | The store: one `session=` block per name, with the worktree, tmux session, the brief hash `start --brief` was given, the model, the last transition and its time. Written atomically after the worktree and the session exist. |
+| `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
 
 A session's own worktree still carries the artifact's `.refusal` and
@@ -42,7 +42,7 @@ already read.
 ## The verbs
 
 ```bash
-supd start NAME [--model NAME] [--branch BRANCH] [--base REF]
+supd start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
@@ -52,10 +52,15 @@ supd status [--json]
 - **`start`** counts the live `fb-*` sessions before it spends anything. At
   `--max-sessions N` it records `concurrent-session limit` against the
   session that hit it, prints the sentence and creates nothing — no worktree,
-  no tmux pane — so the invisible pane the issue names is never parked. Below
-  the limit it cuts the worktree, starts `tmux new-session -d -s fb-NAME -c
-  WORKTREE`, then writes the store; a failure after the worktree or the
-  session exists takes both back.
+  no tmux pane — so the invisible pane the issue names is never parked. That
+  sentence is the daemon's own, not one the vendor gave: the vendor never saw
+  the start. Only a sentence already in a worktree's `.refusal`, which a
+  later `start` or `resume` reads back, is the vendor's. Below the limit it
+  cuts the worktree, starts `tmux new-session -d -s fb-NAME -c WORKTREE`,
+  then writes the store; a failure after the worktree or the session exists
+  takes both back. `--brief HASH` records the brief hash the caller
+  submitted, so the store holds it and `sessions --json` and `status --json`
+  return it beside the worktree and the model.
 - **`resume`** refuses while the worktree's `.refusal` stands (`stop` is what
   clears a refusal), and relaunches the pane in the worktree the session
   left.
@@ -86,7 +91,9 @@ R <exit code>   the verb's answer; the connection ends after it
 The socket is the only way in, so a command that skipped it could not be a
 second process creating a session. `status --json` does not shell out per
 session: a read of 262 worktrees is the store plus one tmux call, and
-`TestSessionsReadOver262Worktrees` bounds it at 100 ms warm.
+`TestSessionsOver262WorktreesBoundsTheRowRead` bounds that row read — in
+process, so the number is the daemon's own and not the spawn of a CLI around
+it — at 100 ms warm.
 
 ## Tests
 
@@ -96,7 +103,10 @@ cd go && go test ./...
 
 The lock's live, stale and foreign-boot cases, the store's round trip and
 hand-written read, and a scripted start/refuse/stop round trip over a
-temporary socket, plus the `kill -9` recovery and the 262-worktree read. The
-tests start no Freebuff and need no tmux server: the fake tmux is the test
-binary itself, resolved through `FREEBUFF_TMUX`, so the vendor is never
-reachable from a test.
+temporary socket, plus the `kill -9` recovery and the 262-worktree read. Two
+daemons are also started at the same instant, before either has answered: one
+serves and the other exits 0 naming it, which is the acceptance's "started at
+once" rather than the second daemon run after the first replied. The tests
+start no Freebuff and need no tmux server: the fake tmux is the test binary
+itself, resolved through `FREEBUFF_TMUX`, so the vendor is never reachable
+from a test.

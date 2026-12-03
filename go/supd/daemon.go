@@ -28,9 +28,11 @@ type daemon struct {
 	started time.Time
 }
 
-// refusal is the last answer the vendor gave, kept in the root ledger: the
-// pane it came from scrolls away while the account stays penalised, so the
-// sentence is what `status --json` reports instead of a lost pane (#552).
+// refusal is the last refusal the daemon recorded. The sentence is the
+// vendor's when a pane showed one, and the daemon's own when its budget
+// stopped a start; either way it lives in the root ledger, because the pane it
+// came from scrolls away while the account stays penalised, so the sentence is
+// what `status --json` reports instead of a lost pane (#552).
 type refusal struct {
 	Session  string
 	Sentence string
@@ -39,13 +41,19 @@ type refusal struct {
 
 func runDaemon(opts options) int {
 	pidPath := filepath.Join(opts.root, pidName)
-	lock, err := acquireFileLock(filepath.Join(opts.root, lockName))
+	lockPath := filepath.Join(opts.root, lockName)
+	lock, err := acquireFileLock(lockPath)
 	if err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			// One daemon per machine: the second names the live one and
-			// exits 0, so a caller that starts twice is not an error.
-			info := waitForLock(pidPath)
-			fmt.Fprintf(os.Stdout, "%s: already running pid=%d socket=%s\n", prog, info.PID, info.Socket)
+			// exits 0, so a caller that starts twice is not an error. The
+			// winner records itself in the lock file, so a daemon started at
+			// the same instant still names a pid rather than `pid=0`.
+			if info := waitForLock(pidPath, lockPath); info.PID > 0 {
+				fmt.Fprintf(os.Stdout, "%s: already running pid=%d socket=%s\n", prog, info.PID, info.Socket)
+			} else {
+				fmt.Fprintf(os.Stdout, "%s: already running (the lock is held; its pid file is not written yet)\n", prog)
+			}
 			return 0
 		}
 		return fail(1, "cannot take the lock: "+err.Error())
@@ -70,11 +78,17 @@ func runDaemon(opts options) int {
 		prev, _ := readLockInfo(pidPath)
 		d.log("supd: taking over the lock pid=%d reason=%s", prev.PID, kind)
 	}
-	if err := writeLockInfo(pidPath, lockInfo{PID: d.pid, Boot: bootID(), Start: now(), Socket: opts.socket}); err != nil {
+	info := lockInfo{PID: d.pid, Boot: bootID(), Start: now(), Socket: opts.socket}
+	// The lock file is recorded first, so a daemon that lost the race can
+	// name this one from the moment it lost it.
+	if err := lock.record(info); err != nil {
+		d.log("supd: cannot record the lock holder: %v", err)
+	}
+	if err := writeLockInfo(pidPath, info); err != nil {
 		return fail(1, "cannot write the pid file: "+err.Error())
 	}
-	found, total := d.rebuild()
-	d.log("supd: recovered=%d sessions=%d", found, total)
+	recovered := d.rebuild()
+	d.log("supd: recovered=%d", recovered)
 	if err := d.store.save(); err != nil {
 		d.log("supd: cannot write the store: %v", err)
 	}
@@ -136,8 +150,10 @@ func (d *daemon) log(format string, args ...any) {
 
 // rebuild reads the list back from the worktrees and tmux, so a daemon that
 // was killed -9 answers for the same sessions again instead of for the store
-// it last wrote. The store only supplies what a directory cannot say.
-func (d *daemon) rebuild() (int, int) {
+// it last wrote. The store only supplies what a directory cannot say. It
+// answers how many sessions it recovered, which is the size of the list it
+// rebuilt.
+func (d *daemon) rebuild() int {
 	live := d.liveNames()
 	fresh := make(map[string]*session)
 	found := 0
@@ -171,7 +187,7 @@ func (d *daemon) rebuild() (int, int) {
 		found++
 	}
 	d.store.sessions = fresh
-	return found, len(fresh)
+	return found
 }
 
 func (d *daemon) worktreeNames() []string {
@@ -344,7 +360,9 @@ func loadRefusal(path string) *refusal {
 
 // recordRefusal keeps the sentence in the root ledger and, when the session
 // has a worktree, in its `.refusal` and its `.supervisor.log` — the two places
-// the artifact already reads a refusal from.
+// the artifact already reads a refusal from. A sentence the budget wrote is
+// the daemon's own, so `refusalKind` reads it as the concurrent limit it is
+// rather than as something the vendor said.
 func (d *daemon) recordRefusal(name, sentence string) {
 	sentence = oneLine(sentence)
 	stamp := isoUTC(now())

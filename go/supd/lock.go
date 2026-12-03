@@ -95,18 +95,29 @@ func pidAlive(pid int) bool {
 	return err == nil || err == syscall.EPERM
 }
 
+// lockBody is the record both files carry: the pid file and the copy in the
+// lock file, so a reader of either parses the same four lines.
+func lockBody(info lockInfo) []byte {
+	return []byte(fmt.Sprintf("pid=%d\nboot=%s\nstart=%d\nsocket=%s\n",
+		info.PID, info.Boot, info.Start, info.Socket))
+}
+
 func writeLockInfo(path string, info lockInfo) error {
-	body := fmt.Sprintf("pid=%d\nboot=%s\nstart=%d\nsocket=%s\n",
-		info.PID, info.Boot, info.Start, info.Socket)
-	return writeAtomic(path, []byte(body), 0o600)
+	return writeAtomic(path, lockBody(info), 0o600)
 }
 
 // waitForLock waits for the winner of a race to write its pid file, so the
-// loser names the daemon instead of `pid=0`.
-func waitForLock(path string) lockInfo {
+// loser names the daemon instead of `pid=0`. A winner that has taken the lock
+// but not yet published its pid file is already recorded in the lock file —
+// the file the loser just failed to take — so that record is the fallback
+// rather than an empty answer.
+func waitForLock(pidPath, lockPath string) lockInfo {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if info, ok := readLockInfo(path); ok && info.PID > 0 {
+		if info, ok := readLockInfo(pidPath); ok && info.PID > 0 {
+			return info
+		}
+		if info, ok := readLockInfo(lockPath); ok && info.PID > 0 && pidAlive(info.PID) {
 			return info
 		}
 		if time.Now().After(deadline) {
@@ -135,10 +146,34 @@ func acquireFileLock(path string) (*fileLock, error) {
 	return &fileLock{file: file}, nil
 }
 
+// record writes the holder's pid record into the lock file itself. The pid
+// file is the record a caller reads; this copy is what a daemon that lost the
+// race reads when it got here before the winner wrote the pid file.
+func (l *fileLock) record(info lockInfo) error {
+	if l == nil || l.file == nil {
+		return nil
+	}
+	if err := l.file.Truncate(0); err != nil {
+		return err
+	}
+	_, err := l.file.WriteAt(lockBody(info), 0)
+	return err
+}
+
+// clear drops the record before the flock is released, so the next daemon does
+// not read a holder that is on its way out.
+func (l *fileLock) clear() {
+	if l == nil || l.file == nil {
+		return
+	}
+	l.file.Truncate(0)
+}
+
 func (l *fileLock) release() {
 	if l == nil || l.file == nil {
 		return
 	}
+	l.clear()
 	syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
 	l.file.Close()
 	l.file = nil

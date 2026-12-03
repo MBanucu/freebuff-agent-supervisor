@@ -20,6 +20,7 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 		name   string
 		model  string
 		branch string
+		brief  string
 		base   = "HEAD"
 	)
 	for i := 0; i < len(args); i++ {
@@ -42,6 +43,12 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 			}
 			base = args[i+1]
 			i++
+		case "--brief":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"start: --brief needs a hash"}, 2
+			}
+			brief = args[i+1]
+			i++
 		default:
 			if strings.HasPrefix(args[i], "-") {
 				return nil, []string{"start: unknown option: " + args[i]}, 2
@@ -60,10 +67,10 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.startLocked(name, model, branch, base)
+	return d.startLocked(name, model, branch, base, brief)
 }
 
-func (d *daemon) startLocked(name, model, branch, base string) ([]string, []string, int) {
+func (d *daemon) startLocked(name, model, branch, base, brief string) ([]string, []string, int) {
 	if _, ok := d.store.get(name); ok {
 		return nil, []string{fmt.Sprintf(
 			"start: session %s already exists in the store; resume or stop it", name)}, 1
@@ -110,8 +117,10 @@ func (d *daemon) startLocked(name, model, branch, base string) ([]string, []stri
 		d.undo(tmuxName, wt, branch)
 		return nil, []string{"start: tmux did not keep " + tmuxName}, 1
 	}
+	// The brief hash is the caller's: it is what `start` submitted, and the
+	// store keeps it so a later read can tell which brief a session ran.
 	d.store.put(&session{Name: name, Worktree: wt, Tmux: tmuxName,
-		Model: model, State: "started", At: now()})
+		Brief: brief, Model: model, State: "started", At: now()})
 	if err := d.store.save(); err != nil {
 		// The store is written after the worktree and the session exist, so a
 		// failure here takes both back rather than leaving a session that
@@ -338,6 +347,7 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 			Name:     name,
 			Worktree: sess.Worktree,
 			Tmux:     sess.Tmux,
+			Brief:    sess.Brief,
 			Live:     live[name],
 			State:    state,
 			Age:      age,
@@ -351,6 +361,7 @@ type sessionJSON struct {
 	Name     string `json:"name"`
 	Worktree string `json:"worktree"`
 	Tmux     string `json:"tmux"`
+	Brief    string `json:"brief"`
 	Live     bool   `json:"live"`
 	State    string `json:"state"`
 	Age      *int64 `json:"age"`

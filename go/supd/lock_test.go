@@ -62,6 +62,23 @@ func TestLockInfoRoundTrip(t *testing.T) {
 	}
 }
 
+// TestWaitForLockNamesTheHolderFromTheLockFile is the simultaneous start: the
+// winner has taken the lock but has not written its pid file yet, so the loser
+// names it from the record in the lock file rather than printing `pid=0`.
+func TestWaitForLockNamesTheHolderFromTheLockFile(t *testing.T) {
+	dir := t.TempDir()
+	pidPath := filepath.Join(dir, pidName)
+	lockPath := filepath.Join(dir, lockName)
+	want := lockInfo{PID: os.Getpid(), Boot: bootID(), Start: 1, Socket: "/root/.supd.sock"}
+	if err := os.WriteFile(lockPath, lockBody(want), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := waitForLock(pidPath, lockPath)
+	if info != want {
+		t.Fatalf("waitForLock read %+v, want the lock file's holder %+v", info, want)
+	}
+}
+
 func TestAcquireFileLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), lockName)
 	first, err := acquireFileLock(path)
