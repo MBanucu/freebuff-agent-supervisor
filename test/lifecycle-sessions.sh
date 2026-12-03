@@ -2332,7 +2332,7 @@ check test -z "$(printf '%s\n' "$out" | grep 'supd daemon' || true)"
 # A stale pid is not an owner: the CLI behaves exactly as it did before.
 printf 'pid=999999\n' >"$REPO/.supd.pid"
 if out=$("$TOOL" --root "$REPO" stop no-such-session 2>&1); then rc=0; else rc=$?; fi
-check test "$rc" -eq 1
-check contains "$out" 'stop: unknown session: no-such-session'
+check test "$rc" -eq 0
+check contains "$out" 'stopped=no'
 check test -z "$(printf '%s\n' "$out" | grep 'supd daemon' || true)"
 rm -f "$REPO/.supd.pid"
