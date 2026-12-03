@@ -111,7 +111,7 @@ shebang, the map and the constants and has no banner of its own).
 | `90-export.sh` | export |
 | `91-watch.sh` | watch, autostop, notify, reap and gc |
 | `92-gui.sh` | the GUI |
-| `93-send.sh` | attach, tail, send and stop |
+| `93-send.sh` | attach, tail, send and stop; the queued steer (#537) |
 | `94-lifecycle.sh` | the lifecycle actor (#258) |
 | `95-replay.sh` | replay: the cast index and its seek |
 | `96-finish.sh` | finish; merge queue (ADR 0003, #478); rebase; land |

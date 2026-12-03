@@ -1007,14 +1007,28 @@ submitted with exactly one Enter. The Enter is not proof: send waits for the
 composer to clear and for the turn to begin (or the chat title to change) and
 prints `send=fb-NAME sent=yes proof=turn-began|chat-title elapsed=...s`. A
 pane that is already mid-turn queues the text rather than starting a turn,
-which is reported as `proof=queued queued=yes` and is not a failure. A
+which is reported as `proof=queued queued=yes delivered=no` and is not a
+failure. `proof=queued` is the transport's acceptance, not the agent's: the
+text waits behind the running turn, and a turn that outlives the session's
+hour takes it with it. So the queued send records the steer in
+`.worktrees/<name>/.supervisor-queued` (its hash, its first words and the text
+itself beside it), `status` prints `queued=pending` for it and `sessions` names
+it beside the table, and a session that ends with it still queued is logged as
+`queued=lost name=... text=...` with the row reading the same — so "did my
+steer land?" is answerable without a pane capture. A pane that later draws the
+text as a submitted turn is the one proof of delivery: the record is cleared
+and the log says `queued=delivered`. `resume NAME` names a lost steer, and
+`resume NAME --resend` types its text again as the resume's first message,
+because the reason it was written did not go away with the session (see
+`send --resume` below). A
 swallowed Enter is `sent=no reason=no-turn` with the pane it read: nothing is
 retyped and the session is left alone, exactly like a launch's unproven
 brief. A queued text then gets the queue policy above: `--queue-wait` bounds
 the wait, the text is re-sent on the next model, and an exhausted budget exits
 2 with the verdict and the text still parked. `--submit-timeout` and `--poll`
-bound the submission wait, and `--json` emits
-`name`, `sent`, `proof`, `queued`, `reason` and `chars`. It refuses to type
+bound the submission wait, and `--json` emits `name`, `sent`, `proof`, `queued`,
+`delivered`, `reason` and `chars`: `queued=yes delivered=no` is a steer the
+agent has not seen yet, which is the one case a script has to look at. It refuses to type
 into a pane showing the concurrent-session, hours or released chooser overlay,
 or the model picker, where Enter takes over another session, opens the model
 picker or only recovers a model instead of submitting the text, and says which
@@ -1526,7 +1540,9 @@ policy](docs/vendor-policy.md).
   with its evidence and attempt, rotated to `.supervisor-transitions.jsonl.1`),
   `.supervisor-record`, `session.cast`,
   `session.cast.gz`, `.state-monitor.jsonl`, `.state-monitor-issues`,
-  `.state-monitor-ignore`, `.concord/` (the work-state export a Concord
+  `.state-monitor-ignore`, `.supervisor-queued` and `.supervisor-queued.text`
+  (a queued steer's record and the text `resume --resend` types again),
+  `.concord/` (the work-state export a Concord
   workspace writes) and `local.properties`. With `--file-issues` the redacted
   chrome window is sent to `gh`. `--claims` and `claims` run `concord check`,
   the only other process this tool starts that talks to the network; see

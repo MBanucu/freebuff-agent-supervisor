@@ -81,6 +81,7 @@ flag|start|--restart-tmux
 flag|start|--json
 flag|start|--dry-run
 flag|resume|--prompt:default
+flag|resume|--resend
 flag|resume|--new-hour
 flag|resume|--assume-hour
 flag|resume|--max-sessions:num

@@ -282,6 +282,9 @@ status() {
     state=$(model_state_word "$state")
     watcher=$(watcher_state "$wt")
     wake_lock=$(wake_lock_state "$wt")
+    # What became of a steer that was queued here (#537): this read settles it,
+    # so `queued=pending` is the one state that still needs a look elsewhere.
+    queued_settle "$name" || true
     # The model is what start recorded at launch, the same evidence the wake
     # lock is: a run that chose none has no line and prints no field (#136).
     model=$(model_state "$wt")
@@ -304,6 +307,8 @@ status() {
         [ "$root" = clean ] || printf 'root=%s\n' "$root"
         printf 'watcher=%s\n' "$watcher"
         [ -z "$wake_lock" ] || printf 'wake_lock=%s\n' "$wake_lock"
+        [ -z "$QUEUED_VERDICT" ] ||
+            printf 'queued=%s text=%s\n' "$QUEUED_VERDICT" "$QUEUED_TEXT"
         [ -z "$model_name" ] ||
             printf 'model=%s hours=%s\n' "$model_name" "$model_hours"
     fi
@@ -655,6 +660,8 @@ status() {
     printf '  "idle_seconds": %s,\n' "$(json_nullable_num "$idle")"
     printf '  "watcher": %s,\n' "$(json_nullable_str "$watcher")"
     printf '  "wake_lock": %s,\n' "$(json_nullable_str "$wake_lock")"
+    printf '  "queued": %s,\n' "$(json_nullable_str "$QUEUED_VERDICT")"
+    printf '  "queued_text": %s,\n' "$(json_nullable_str "$QUEUED_TEXT")"
     printf '  "model": {\n'
     printf '    "name": %s,\n' "$(json_nullable_str "$model_name")"
     printf '    "hours": %s\n' "$(json_nullable_str "$model_hours")"

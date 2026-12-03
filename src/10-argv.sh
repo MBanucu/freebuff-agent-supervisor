@@ -208,6 +208,28 @@ HOURS_FRESH=0
 HOUR_FILE='.supervisor-hour'
 HOUR_SECONDS=3600
 HOUR_SKEW=60
+# A steer typed into a turn already in flight is accepted by the transport and
+# not by the agent (#537): `send` answers proof=queued, and a turn that outlives
+# the session's hour takes the text with it. The record a queued send leaves
+# beside the worktree is run evidence, so stop, watch and resume can say what
+# became of the steer, and `resume --resend` has the text to type again:
+#   session=fb-X hash=... chars=N ts=<epoch> state=pending|lost text=<first words>
+# The text itself is QUEUED_TEXT_FILE beside it, verbatim: a key=value record
+# cannot carry a multi-line instruction unchanged, and a re-send has to be the
+# same bytes. QUEUED_WORDS is how much of its first line the record keeps as
+# the line a person reads and the pane is searched for.
+QUEUED_FILE='.supervisor-queued'
+QUEUED_TEXT_FILE='.supervisor-queued.text'
+QUEUED_WORDS=40
+# Set by queued_read and queued_settle: the record's fields and what became of
+# the steer (pending, delivered or lost; empty when there is no record).
+QUEUED_VERDICT=''
+QUEUED_STATE=''
+QUEUED_TEXT=''
+QUEUED_MARKER=''
+QUEUED_SESSION=''
+QUEUED_TS=''
+QUEUED_CHARS=''
 # Set by hour_window: the window in use, the local record beside it, the
 # remaining seconds, the state (active|expired|unknown), the source
 # (account|local|empty) and whether the two sources disagreed.

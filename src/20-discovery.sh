@@ -167,6 +167,7 @@ ensure_excludes() {
         "$RESULT_FILE.*" '.supervisor.log' "$CLIENT_ERR_FILE" \
         "$REFUSAL_FILE" "$GH_STATE_FILE" \
         "$BRIEF_LEDGER" "$HOURS_LEDGER" "$HOUR_FILE" "$WARM_FILE" '.concord/' \
+        "$QUEUED_FILE" "$QUEUED_TEXT_FILE" \
         "$STRIKE_FILE" "$LAUNCH_FILE" \
         "$STATE_LEDGER" "$MODEL_MEMORY" "$STATE_TRANSITIONS" \
         "$RECORD_FILE" "$RECORD_FILE.gz" "$RECORD_STATE" \

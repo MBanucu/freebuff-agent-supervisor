@@ -82,6 +82,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l json
     complete -c $cmd -n '__fish_seen_subcommand_from start' -l dry-run
     complete -c $cmd -n '__fish_seen_subcommand_from resume' -l prompt -r
+    complete -c $cmd -n '__fish_seen_subcommand_from resume' -l resend
     complete -c $cmd -n '__fish_seen_subcommand_from resume' -l new-hour
     complete -c $cmd -n '__fish_seen_subcommand_from resume' -l assume-hour
     complete -c $cmd -n '__fish_seen_subcommand_from resume' -l max-sessions -r

@@ -980,6 +980,19 @@ Add a fragment, never a line here.
   else asks exactly as before. The rows, the `key=value` summary and `--json`
   are unchanged. The per-worktree file reads (58 s of the same listing) are
   the next slice.
+
+- a steer queued behind a running turn is no longer reported as delivered when
+  the turn outlives the session's hour (#537). `send`'s `proof=queued` is the
+  transport's acceptance and not the agent's: the text waits behind the turn,
+  and a turn that outlives the hour takes it with it without a word. The queued
+  send now records the steer in `.worktrees/<name>/.supervisor-queued` — its
+  hash, its first words and the text itself in `.supervisor-queued.text` —
+  `status` and `sessions` mark the row `queued=pending`, `stop` and `watch` log
+  `queued=lost name=... text=...` when the session ends with it still queued,
+  and a pane that later draws the text as a submitted turn clears the record as
+  `queued=delivered`. `resume` names a lost steer and `resume --resend` types
+  that text again and clears the record, and `send --json` carries `queued` and
+  `delivered` separately, so `queued=yes delivered=no` is visible to a script.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

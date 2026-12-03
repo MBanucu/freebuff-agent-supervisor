@@ -34,6 +34,7 @@ resume() {
     local ready_timeout="$READY_TIMEOUT" ready_poll="$READY_POLL"
     local submit_timeout="$SUBMIT_TIMEOUT" max_sessions=0
     local no_local_suite=0 force=0 restart_tmux=0 launch_gap=''
+    local resend=0 queued_resend=0 resend_word=no
     local wt session branch tmux fb cmd sent brief_hash_value
     local ready_rc=0 submit_rc=0 pane refusal="" title_before trust_dir
     local reason='' hint='' probe_rc=0
@@ -41,6 +42,7 @@ resume() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --prompt) prompt_text=${2:-}; shift 2 ;;
+            --resend) resend=1; shift ;;
             --new-hour) new_hour=1; shift ;;
             --assume-hour) assume_hour=1; shift ;;
             --max-sessions) max_sessions=${2:-}; shift 2 ;;
@@ -83,6 +85,26 @@ resume() {
     wt="$ROOT/.worktrees/$name"
     session="fb-$name"
     [ -d "$wt" ] || die "resume: no worktree at $wt (start the issue first)"
+    # A steer that queued behind a turn which never finished is still the reason
+    # it was written (#537): name it here, and --resend types that text again
+    # instead of the resume brief. A record with no text beside it is not a
+    # message this tool can re-send, so it says so rather than typing a guess.
+    if queued_read "$name"; then
+        [ "$resend" = 0 ] || resend_word=yes
+        note "queued=$QUEUED_STATE name=$name text=$QUEUED_TEXT resend=$resend_word"
+        if [ "$resend" = 1 ]; then
+            if [ -z "$prompt_text" ]; then
+                prompt_text=$(cat "$wt/$QUEUED_TEXT_FILE" 2>/dev/null || true)
+                [ -n "$prompt_text" ] ||
+                    die "resume: the queued record for $name has no text beside it ($wt/$QUEUED_TEXT_FILE); nothing was sent"
+            fi
+            queued_resend=1
+        else
+            note 'queued: resume --resend types that text again instead of the resume brief'
+        fi
+    elif [ "$resend" = 1 ]; then
+        die "resume: --resend needs a queued steer recorded for $name (none at $wt/$QUEUED_FILE); nothing was sent"
+    fi
     tmux=$(tmux_bin 2>/dev/null || true)
     if [ -n "$tmux" ] && "$tmux" has-session -t "$session" 2>/dev/null; then
         die "resume: $session is running; use send"
@@ -276,6 +298,15 @@ resume() {
     printf '%s resume=yes name=%s branch=%s proof=%s elapsed=%s\n' \
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$branch" \
         "$SUBMIT_PROOF" "$SUBMIT_ELAPSED" >>"$wt/.supervisor.log"
+    if [ "$queued_resend" = 1 ]; then
+        # The steer is typed and proven: the record it came from is done with,
+        # and the log keeps both halves — it was lost, and it was re-sent.
+        printf '%s queued=resent name=%s session=%s chars=%s text=%s\n' \
+            "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$session" \
+            "${#prompt_text}" "$(queued_first_words "$prompt_text")" \
+            >>"$wt/.supervisor.log"
+        queued_forget "$name"
+    fi
     ready_note "$wt" "submit=yes proof=${SUBMIT_PROOF} elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
     # The accepted first message opened a new paid hour: the relaunch is a new
     # admission, so the old record (which the guard above just read) is the

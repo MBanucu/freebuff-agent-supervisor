@@ -1374,6 +1374,104 @@ check contains "$out" '"reason": null'
 check contains "$out" '"chars": 13'
 check test "$(grep -c 'C-m' "$FAKE_DIR/sent")" = 1
 
+# ---- a queued steer is recorded, delivered or lost (#537) ----
+
+# proof=queued is the transport's acceptance and not the agent's, so the send
+# left a record: the text, its hash, the session it waits on and its first
+# words. Those words are what the row, the log and a `--resend` read.
+check test -f "$WT/.supervisor-queued"
+check contains "$(cat "$WT/.supervisor-queued")" 'state=pending'
+check contains "$(cat "$WT/.supervisor-queued")" 'session=fb-test-999'
+check contains "$(cat "$WT/.supervisor-queued")" 'marker=a queued note'
+check contains "$(cat "$WT/.supervisor-queued")" 'chars=13'
+check test "$(cat "$WT/.supervisor-queued.text")" = 'a queued note'
+
+# The row is marked from the record, not guessed at: a mid-turn pane does not
+# draw the vendor's queue, so absence proves nothing.
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'queued=pending text=a queued note'
+out=$("$TOOL" --root "$REPO" sessions --no-gh)
+check contains "$out" 'queued=pending name=test-999 text=a queued note'
+
+# A pane that draws the text as a submitted turn — in the pane, outside the
+# composer — is the one positive proof that a later turn consumed it: the
+# record is cleared and the log says delivered.
+printf '%s\n%s\n' "$BUSY_PANE" 'a queued note' >"$FAKE_DIR/pane"
+out=$("$TOOL" --root "$REPO" status --no-gh test-999)
+check contains "$out" 'queued=delivered'
+check test ! -e "$WT/.supervisor-queued"
+check test ! -e "$WT/.supervisor-queued.text"
+check contains "$(cat "$WT/.supervisor.log")" 'queued=delivered name=test-999 session=fb-test-999'
+
+# A turn that outlives the session's hour loses the steer: stop settles the
+# record as lost before the pane goes, names it in the log with its first
+# words, and keeps the text for --resend.
+QWT="$REPO/.worktrees/test-queued"
+"$TOOL" --root "$REPO" start --issue 1201 --name test-queued \
+    --branch test/queued --title T --url U --no-start >/dev/null
+printf 'unfinished work\n' >"$QWT/wip.txt"
+fake_session test-queued "$BUSY_PANE"
+out=$("$TOOL" --root "$REPO" send test-queued 'wrap up now: the hour ends' --json)
+check contains "$out" '"queued": true'
+check contains "$out" '"delivered": false'
+check test -f "$QWT/.supervisor-queued"
+"$TOOL" --root "$REPO" stop test-queued >/dev/null
+check contains "$(cat "$QWT/.supervisor.log")" \
+    'queued=lost name=test-queued session=fb-test-queued'
+check contains "$(cat "$QWT/.supervisor.log")" 'text=wrap up now: the hour ends'
+check contains "$(cat "$QWT/.supervisor-queued")" 'state=lost'
+check test "$(cat "$QWT/.supervisor-queued.text")" = 'wrap up now: the hour ends'
+out=$("$TOOL" --root "$REPO" status --no-gh test-queued)
+check contains "$out" 'queued=lost text=wrap up now: the hour ends'
+
+# A resume names the steer it finds and says which flag types it again, before
+# it refuses the live session: a lost steer is not silently re-buried.
+fake_session test-queued "$BUSY_PANE"
+if "$TOOL" --root "$REPO" resume test-queued --assume-hour \
+    >"$TMP/queued-resume.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/queued-resume.out")" \
+    'queued=lost name=test-queued text=wrap up now: the hour ends resend=no'
+check contains "$(cat "$TMP/queued-resume.out")" 'resume --resend'
+check contains "$(cat "$TMP/queued-resume.out")" 'is running; use send'
+
+# --resend types that text again and clears the record: the reason the
+# operator queued it did not go away when the session did.
+fake_clear
+: >"$FAKE_DIR/ready"
+printf '%s\n' "$IDLE_PANE" >"$FAKE_DIR/pane"
+if "$TOOL" --root "$REPO" resume test-queued --assume-hour --resend \
+    --ready-timeout 30 --ready-poll 0.5 --submit-timeout 5 \
+    >"$TMP/queued-resend.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+check contains "$(cat "$TMP/queued-resend.out")" \
+    'queued=lost name=test-queued text=wrap up now: the hour ends resend=yes'
+check contains "$(cat "$TMP/queued-resend.out")" 'resumed=yes name=test-queued'
+check contains "$(cat "$FAKE_DIR/sent")" 'wrap up now: the hour ends'
+check test ! -e "$QWT/.supervisor-queued"
+check test ! -e "$QWT/.supervisor-queued.text"
+check contains "$(cat "$QWT/.supervisor.log")" \
+    'queued=resent name=test-queued session=fb-test-queued'
+
+# --resend with nothing recorded is refused by name, not typed as a guess.
+RWT="$REPO/.worktrees/test-resend-none"
+"$TOOL" --root "$REPO" start --issue 1202 --name test-resend-none \
+    --branch test/resend-none --title T --url U --no-start >/dev/null
+printf 'wip\n' >"$RWT/wip.txt"
+fake_clear
+if "$TOOL" --root "$REPO" resume test-resend-none --assume-hour --resend \
+    >"$TMP/resend-none.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$(cat "$TMP/resend-none.out")" '--resend needs a queued steer recorded for test-resend-none'
+check test -z "$(cat "$FAKE_DIR/launch")"
+
+# A send that starts its own turn is delivered by definition, and the JSON
+# carries both halves rather than only the happy one.
+fake_session test-999 "$IDLE_PANE"
+out=$("$TOOL" --root "$REPO" send test-999 'plain follow-up' --json)
+check contains "$out" '"queued": false'
+check contains "$out" '"delivered": true'
+
 # --stdin with three lines is one message, typed literally, and one Enter.
 fake_session test-999 "$IDLE_PANE"
 rm -f "$FAKE_DIR/pane_after_send"
