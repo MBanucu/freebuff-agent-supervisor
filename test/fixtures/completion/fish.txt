@@ -111,6 +111,7 @@ for cmd in spawn-freebuff-agent
     complete -c $cmd -n '__fish_seen_subcommand_from sessions' -l source -x -a 'pane log concord auto'
     complete -c $cmd -n '__fish_seen_subcommand_from sessions' -l live
     complete -c $cmd -n '__fish_seen_subcommand_from sessions' -l limit -r
+    complete -c $cmd -n '__fish_seen_subcommand_from sessions' -l count
     complete -c $cmd -n '__fish_seen_subcommand_from hours' -l source -x -a 'pane account'
     complete -c $cmd -n '__fish_seen_subcommand_from hours' -l json
     complete -c $cmd -f -n '__fish_seen_subcommand_from hours' -a '(__spawn_freebuff_agent_worktrees)'

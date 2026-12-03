@@ -132,6 +132,7 @@ drifts from the spec. `help COMMAND` prints the same rows as prose.
 | `--source SOURCE` | - | the live STATE column's source, as status reads it |
 | `--live` | off | print only sessions that are not stopped (the live set) |
 | `--limit N` | - | print at most N rows after the live-first sort |
+| `--count` | off | print `active=N`, the table-wide live count, instead of rows |
 | `--help` | off | this text |
 
 ## hours

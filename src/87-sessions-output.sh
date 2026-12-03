@@ -184,14 +184,16 @@ sessions_debug_report() {
 
 sessions() {
     # sessions [--json | --json-lines] [--phases 1,2,3,4] [--no-gh] [--source S]
-    #          [--live] [--limit N]
+    #          [--live] [--limit N] [--count]
     # -> one table over every fb-* session and every worktree, so a session
     # with no worktree is visible before gc reaps it. Rows sort live-first,
     # then newest first, and a live row is marked with `*` so a table of fifty
     # stopped sessions still shows the four that matter (#559). --live keeps
-    # only the live set and --limit caps the rows after the sort. --json is a
-    # serialization of the same rows: one array of objects, `[]` when empty,
-    # each carrying the table-wide `active` count. --json-lines is the same
+    # only the live set and --limit caps the rows after the sort. --count is
+    # the one-line answer to "how many": `active=N`, the same table-wide figure
+    # the rows carry, so an empty filter still exposes the count (#570). --json
+    # is a serialization of the same rows: one array of objects, `[]` when
+    # empty, each carrying the table-wide `active` count. --json-lines is the same
     # read as a stream, one JSON object per line: a
     # `row` per session from the file-only fields, then a `patch` per slow
     # field as it is read, then a `done` summary. printf flushes, so a reader
@@ -204,7 +206,7 @@ sessions() {
     # `running` is the pane's answer, per row, and the summary's `slots=` is
     # the slot limit's: the rows doing work, not every live pane (#493).
     local no_gh=0 json=0 json_lines=0 want_phases=0 phases='' p1=1 p2=1 p3=1 p4=1
-    local live_only=0 limit='' active=0 shown=0 active_row=''
+    local live_only=0 limit='' active=0 shown=0 active_row='' count_only=0
     local name wt tree worktree running state idle activity now idle_secs pid
     local watcher wake_lock result branch pr pr_state pr_mergeable mergeable merge_state
     local prs="" slug="" tmux total=0 live=0 trees=0
@@ -238,6 +240,7 @@ sessions() {
             --no-gh) no_gh=1; shift ;;
             --source) source=${2:-}; shift 2 ;;
             --live) live_only=1; shift ;;
+            --count) count_only=1; shift ;;
             --limit)
                 limit=${2:-}
                 is_num "$limit" || die 'sessions: --limit must be a number'
@@ -252,6 +255,9 @@ sessions() {
     fi
     if [ "$want_phases" = 1 ] && [ "$json_lines" = 0 ]; then
         die 'sessions: --phases needs --json-lines'
+    fi
+    if [ "$count_only" = 1 ] && { [ "$json" = 1 ] || [ "$json_lines" = 1 ]; }; then
+        die 'sessions: --count is exclusive with --json and --json-lines'
     fi
     if [ "$want_phases" = 1 ]; then
         case "$phases" in *1*) ;; *) p1=0 ;; esac
@@ -330,6 +336,10 @@ sessions() {
     for x in ${names[@]+"${names[@]}"}; do
         [ -n "${live_set[$x]-}" ] && active=$((active + 1))
     done
+    if [ "$count_only" = 1 ]; then
+        printf 'active=%s\n' "$active"
+        return 0
+    fi
     if [ "$live_only" = 1 ]; then
         local kept=()
         for x in ${names[@]+"${names[@]}"}; do

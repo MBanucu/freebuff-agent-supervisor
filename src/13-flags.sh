@@ -295,6 +295,7 @@ flag|sessions|--phases:phases|-|-|which phases the streamed read runs
 flag|sessions|--source:source|-|-|the live STATE column's source, as status reads it
 flag|sessions|--live|off|-|print only sessions that are not stopped (the live set)
 flag|sessions|--limit:num|-|-|print at most N rows after the live-first sort
+flag|sessions|--count|off|-|print `active=N`, the table-wide live count, instead of rows
 
 flag|hours|--source:source|pane|-|ask the account API instead: one GET with the client's
   default.authToken from ~/.config/manicode/credentials.json,

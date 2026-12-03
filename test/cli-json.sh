@@ -209,6 +209,13 @@ mkdir -p "$TMP/empty-json"
 out=$("$TOOL" --root "$TMP/empty-json" sessions --json --no-gh)
 check test "$out" = '[]'
 check json_ok "$out"
+# --count answers the number an empty filter drops (#570), and cannot be
+# mixed with a shape that has no room for it.
+out=$("$TOOL" --root "$TMP/empty-json" sessions --count --no-gh)
+check test "$out" = 'active=0'
+if out=$("$TOOL" --root "$TMP/empty-json" sessions --count --json --no-gh 2>&1); then rc=0; else rc=$?; fi
+check test "$rc" -eq 1
+check contains "$out" 'sessions: --count is exclusive with --json and --json-lines'
 
 # two rows: a live session with a worktree, and an orphan with none
 fake_session test-999 "$IDLE_PANE"
@@ -222,6 +229,8 @@ check contains "$out" '"name": "ghost"'
 check test "$(printf '%s\n' "$out" | grep -c '^  {')" = 2
 check contains "$out" '"worktree": "yes"'
 check contains "$out" '"worktree": "missing"'
+# the count follows the same live set the rows carry
+check test "$("$TOOL" --root "$REPO" sessions --count --no-gh)" = 'active=2'
 # the result file outranks the pane for test-999: blocked is not done
 check contains "$out" '"state": "blocked"'
 check contains "$out" '"state": "idle"'
