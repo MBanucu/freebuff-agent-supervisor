@@ -14125,7 +14125,7 @@ sessions() {
         elif [ "$json_lines" = 1 ]; then
             if [ "$strikes" -gt 0 ] 2>/dev/null; then j_strikes=$strikes; else j_strikes=null; fi
             if [ -n "$reset_at" ] && [ "$reset_at" != - ]; then json_str_into j_reset_at "$reset_at"; else j_reset_at=null; fi
-            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0, "strikes": %s, "reset_at": %s}\n' \
+            printf '{"type": "done", "sessions": 0, "seconds": %s, "root": null, "root_behind": null, "slots": 0, "probe": null, "strikes": %s, "reset_at": %s}\n' \
                 "$(($(date +%s) - started))" "$j_strikes" "$j_reset_at"
         else
             note 'no sessions'
