@@ -4494,7 +4494,13 @@ tmux_server_probe() {
     # on every path, and the sleep in it keeps the pane readable until then.
     local tmux=$1 wt=$2 probe="probe-fb-$$" out i=0
     "$tmux" list-sessions >/dev/null 2>&1 || return 2
-    "$tmux" new-session -d -s "$probe" -c "$wt" 'pwd; sleep 3' 2>/dev/null ||
+    # The pane has to be wider than the path it prints (#530). A detached
+    # session defaults to 80 columns, and this repository's worktree paths are
+    # already longer than that, so the cwd wrapped onto a second line and the
+    # `grep -F` below could never match it: a healthy server read as stale, and
+    # the `--restart-tmux` it named would have killed the sessions that were
+    # still working on it.
+    "$tmux" new-session -d -s "$probe" -x 300 -y 24 -c "$wt" 'pwd; sleep 3' 2>/dev/null ||
         return 1
     while [ "$i" -lt "$TMUX_PROBE_TRIES" ]; do
         out=$("$tmux" capture-pane -p -t "$probe" 2>/dev/null || true)

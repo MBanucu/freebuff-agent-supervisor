@@ -580,10 +580,12 @@ case "${1:-}" in
         prev=''
         probe_name=''
         probe_cwd=''
+        probe_width=80
         for arg in "$@"; do
             case "$prev" in
                 -s) probe_name=$arg ;;
                 -c) probe_cwd=$arg ;;
+                -x) probe_width=$arg ;;
             esac
             prev=$arg
         done
@@ -593,7 +595,13 @@ case "${1:-}" in
                 if [ -f "$d/probe_stale" ]; then
                     printf '%s\n' 'shell-init: error retrieving current directory: getcwd: cannot access parent directories: Transport endpoint is not connected' >"$d/probe_pane"
                 else
-                    printf '%s\n' "$probe_cwd" >"$d/probe_pane"
+                    # A real pane wraps its line at its width (#530): this
+                    # repository's worktree paths are longer than the 80-column
+                    # default, so a probe that does not ask for a wide session
+                    # loses the path to the wrap and reads a healthy server as
+                    # stale. `fold` is how the fake wraps, so the check that
+                    # catches it is the launch the wrap would have refused.
+                    printf '%s\n' "$probe_cwd" | fold -w "$probe_width" >"$d/probe_pane"
                 fi
                 exit 0
                 ;;
