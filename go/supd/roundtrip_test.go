@@ -451,6 +451,120 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	}
 }
 
+// seedLaunch writes the wave's launch clock the artifact keeps, so a test can
+// put a proven launch `age` seconds ago without starting a real one (#573).
+func (sb *sandbox) seedLaunch(age int64) {
+	sb.t.Helper()
+	sec := now() - age
+	body := fmt.Sprintf("at=%s\nepoch=%d\nname=seeded\n", isoUTC(sec), sec)
+	if err := os.WriteFile(filepath.Join(sb.root, launchName), []byte(body), 0o600); err != nil {
+		sb.t.Fatal(err)
+	}
+}
+
+// TestResumeEnforcesSlotsAndLaunchGap is #573: a resume that brings a pane back
+// consumes a slot and a launch, so it is counted and spaced like start.
+func TestResumeEnforcesSlotsAndLaunchGap(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(1)
+
+	if _, errOut, code := sb.run("start", "exp-1"); code != 0 {
+		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("stop", "exp-1"); code != 0 {
+		t.Fatalf("stop exp-1: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("start", "exp-2"); code != 0 {
+		t.Fatalf("start exp-2: code=%d stderr=%s", code, errOut)
+	}
+
+	// One pane is live and the limit is one: resuming the stopped session would
+	// be the second, so it is refused and leaves no pane.
+	_, errOut, code := sb.run("resume", "exp-1")
+	if code != 1 {
+		t.Fatalf("resume exp-1 over the limit: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "concurrent-session limit") {
+		t.Fatalf("the resume refusal did not carry the limit's sentence: %s", errOut)
+	}
+	if sb.haveSession("fb-exp-1") {
+		t.Fatal("a refused resume left a tmux pane behind")
+	}
+	if doc := sb.status(); doc.Refusal == nil || doc.Refusal.Session != "exp-1" {
+		t.Fatalf("the resume refusal is not recorded: %+v", doc.Refusal)
+	}
+
+	// The slot is free again, but a proven launch inside the gap holds the next
+	// one: the same precaution the artifact's --launch-gap keeps. The stop
+	// clears the refusal the refused resume recorded, as it does for the CLI.
+	if _, errOut, code := sb.run("stop", "exp-1"); code != 0 {
+		t.Fatalf("stop exp-1: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("stop", "exp-2"); code != 0 {
+		t.Fatalf("stop exp-2: code=%d stderr=%s", code, errOut)
+	}
+	sb.seedLaunch(10)
+	_, errOut, code = sb.run("resume", "exp-1")
+	if code != 1 {
+		t.Fatalf("resume exp-1 inside the gap: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "launch-gap") {
+		t.Fatalf("the gap refusal did not name launch-gap: %s", errOut)
+	}
+	if sb.haveSession("fb-exp-1") {
+		t.Fatal("a gap-refused resume left a tmux pane behind")
+	}
+	if doc := sb.status(); doc.NextLaunch == nil {
+		t.Fatal("status --json promises no window while the gate refuses")
+	}
+
+	// The gate and status read the same clock: past the gap, the resume lands.
+	os.Remove(filepath.Join(sb.root, launchName))
+	if _, errOut, code := sb.run("stop", "exp-1"); code != 0 {
+		t.Fatalf("stop exp-1 after the gap refusal: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("resume", "exp-1"); code != 0 {
+		t.Fatalf("resume exp-1 after the gap: code=%d stderr=%s", code, errOut)
+	}
+	if !sb.haveSession("fb-exp-1") {
+		t.Fatal("the resume that passed left no tmux session")
+	}
+
+	// start is gated the same way, and a gap refusal creates no worktree.
+	if _, errOut, code := sb.run("stop", "exp-1"); code != 0 {
+		t.Fatalf("stop exp-1: code=%d stderr=%s", code, errOut)
+	}
+	sb.seedLaunch(5)
+	_, errOut, code = sb.run("start", "exp-3")
+	if code != 1 {
+		t.Fatalf("start exp-3 inside the gap: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "launch-gap") {
+		t.Fatalf("the start refusal did not name launch-gap: %s", errOut)
+	}
+	if isDir(filepath.Join(sb.root, worktrees, "exp-3")) {
+		t.Fatal("a gap-refused start left a worktree behind")
+	}
+	if sb.haveSession("fb-exp-3") {
+		t.Fatal("a gap-refused start left a tmux pane behind")
+	}
+}
+
+// TestLaunchGapGlobals pins the flag that turns the spacing off, which a test
+// cannot prove through a running daemon without restarting it (#573).
+func TestLaunchGapGlobals(t *testing.T) {
+	opts, rest, code, ok := parseGlobals([]string{"--launch-gap", "0", "status"})
+	if !ok || code != 0 {
+		t.Fatalf("parseGlobals: code=%d ok=%t", code, ok)
+	}
+	if opts.gap != 0 || len(rest) != 1 || rest[0] != "status" {
+		t.Fatalf("parseGlobals read gap=%d rest=%v", opts.gap, rest)
+	}
+	if opts, _, _, _ := parseGlobals([]string{"status"}); opts.gap != launchGapDefault() {
+		t.Fatalf("the default gap reads %d", opts.gap)
+	}
+}
+
 // TestRecoveryAfterKill is the acceptance's -9: the pid file and the socket
 // stay behind, and the next daemon takes the lock over, reads the list back
 // from the worktrees and tmux, and says what it recovered.

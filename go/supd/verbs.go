@@ -95,6 +95,11 @@ func (d *daemon) startLocked(name, model, branch, base, brief string) ([]string,
 			return nil, []string{"start: " + sentence}, 1
 		}
 	}
+	// The wave's spacing, asked before a worktree is spent for the same reason
+	// the slot limit is: a refusal must leave nothing behind (#573).
+	if out, errLines, code := d.launchGate("start", name); code != 0 {
+		return out, errLines, code
+	}
 	if d.tmux == "" {
 		return nil, []string{"start: no tmux found (set FREEBUFF_TMUX)"}, 2
 	}
@@ -155,7 +160,24 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 		return nil, []string{"resume: no tmux found (set FREEBUFF_TMUX)"}, 2
 	}
 	tmuxName := "fb-" + name
-	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
+	live := execOK(d.tmux, "has-session", "-t", tmuxName)
+	// A resume that brings a pane back consumes a slot exactly as start does,
+	// so it is counted and spaced the same way (#573).
+	if !live && d.opts.max > 0 {
+		if slots := len(d.liveNames()); slots >= d.opts.max {
+			sentence := fmt.Sprintf(
+				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
+				slots, d.opts.max)
+			d.recordRefusal(name, sentence)
+			return nil, []string{"resume: " + sentence}, 1
+		}
+	}
+	if !live {
+		if out, errLines, code := d.launchGate("resume", name); code != 0 {
+			return out, errLines, code
+		}
+	}
+	if !live {
 		if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName, "-c", wt).Run(); err != nil {
 			return nil, []string{"resume: tmux new-session failed: " + err.Error()}, 1
 		}
@@ -282,7 +304,7 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 	if refusal != nil {
 		doc.Refusal = &refusalJSON{Session: refusal.Session, Sentence: refusal.Sentence, At: refusal.At}
 	}
-	doc.NextLaunch = nextLaunch(d.opts.root)
+	doc.NextLaunch = nextLaunch(d.opts.root, d.opts.gap)
 	if jsonOut {
 		body, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
@@ -437,7 +459,7 @@ func slotsLine(s slotsJSON) string {
 // resume and send all move. It is the .supervisor-launch record the artifact
 // already writes; a disabled gap, a record from another day and an age past
 // the gap are all no wait.
-func nextLaunch(root string) *launchJSON {
+func nextLaunch(root string, gap int64) *launchJSON {
 	raw, err := os.ReadFile(filepath.Join(root, launchName))
 	if err != nil {
 		return nil
@@ -458,7 +480,6 @@ func nextLaunch(root string) *launchJSON {
 			at = value
 		}
 	}
-	gap := launchGapDefault()
 	if epoch <= 0 || gap <= 0 {
 		return nil
 	}
@@ -471,6 +492,22 @@ func nextLaunch(root string) *launchJSON {
 		return nil
 	}
 	return &launchJSON{At: isoUTC(epoch + gap), Seconds: gap - age}
+}
+
+// launchGate refuses a launch (or a resume that brings a pane back) inside the
+// wave's spacing. It reads the same record nextLaunch reads, so status can
+// never promise a window the gate would not keep, and it records the refusal
+// exactly as a slot refusal is recorded (#573).
+func (d *daemon) launchGate(verb, name string) ([]string, []string, int) {
+	next := nextLaunch(d.opts.root, d.opts.gap)
+	if next == nil {
+		return nil, nil, 0
+	}
+	sentence := fmt.Sprintf(
+		"launch-gap: the last proven launch was inside the %ds spacing launches are held to (--launch-gap), a precaution against a wave reading as one script -- no threshold was measured (#533); wait %ds until %s. Nothing was created.",
+		d.opts.gap, next.Seconds, next.At)
+	d.recordRefusal(name, sentence)
+	return nil, []string{verb + ": " + sentence}, 1
 }
 
 func launchGapDefault() int64 {
