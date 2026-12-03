@@ -36,9 +36,14 @@ can be read by a script hours later.
    `--json` where an object is useful; the human table is a rendering of the
    same read, not a second implementation. Exit codes are the contract CI and
    the loops depend on.
-6. **Small enough to install by copying.** One bash file, `chmod +x`, plus
-   `git`, `tmux` and the client. No daemon, no database, no JSON helper, and it
-   has to be as usable on a Termux checkout as on a server.
+6. **One binary, copied in.** The tool ships as one static
+   `spawn-freebuff-agent` binary plus `git`, `tmux` and the client — no
+   download step, no package manager, no database, no JSON helper, and it has to
+   be as usable on a Termux checkout as on a server. The singleton that owns the
+   machine's sessions is a verb of that same binary (`supd`), not a second
+   program: starting a session goes through it, so two loops on one phone queue
+   instead of racing for the vendor's slots. [ADR 0004](docs/adr/0004-one-binary-daemon.md)
+   records why this replaced the one-bash-file contract.
 7. **It never decides for the person.** The tool does not merge, push to a
    shared branch, delete a worktree or approve a review. Those are the caller's
    or the agent's actions, taken deliberately.
@@ -64,7 +69,8 @@ needs it.
 - Report a session as finished when it cannot show why.
 - Stop, kill or delete something the calling person did not ask it to.
 - Type into a session that is on a refusal, or retry a refusal it just read.
-- Add a runtime dependency, a second shipped file or a JSON helper.
+- Add a runtime dependency, a second shipped file or a JSON helper. The
+  daemon is a verb of the one binary, not a second thing to install.
 - Hide a failure in a log line no reader prints.
 
 ## How the vision changes
