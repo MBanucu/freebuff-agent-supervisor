@@ -87,6 +87,8 @@ func runCLI(args []string) int {
 		return runTail(opts, rest[1:])
 	case "wait":
 		return runWait(opts, rest[1:])
+	case "subscribe":
+		return runSubscribe(opts, rest[1:])
 	case "attach":
 		return runAttach(opts, rest[1:])
 	case "dashboard":
@@ -164,6 +166,7 @@ usage:
   %s send [--json] NAME TEXT    (--json comes before NAME)
   %s tail NAME [--follow]
   %s wait NAME [--timeout 10m] [--idle 2s]
+  %s subscribe [--since N]
   %s attach NAME
   %s dashboard [--addr 127.0.0.1:8766]
   %s resume NAME
@@ -192,10 +195,15 @@ timeout after --timeout; idle means awaiting input, not finished. attach
 refuses a pane that is gone and otherwise runs tmux attach for it. None reads a
 result or keeps a turn log: the pane is the evidence (#603, #614).
 
+subscribe keeps one connection open and prints one JSON journal event per line
+as it happens: --since N replays the entries after that cursor and then the
+stream continues live. It is the same schema and order GET /events answers, and
+no daemon state is written for a reader (#620).
+
 dashboard serves a read-only page on loopback: every session with the badge
 wait says about its pane, and each live pane's text. It is a client, not a
 daemon route, and it writes nothing (#616).
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

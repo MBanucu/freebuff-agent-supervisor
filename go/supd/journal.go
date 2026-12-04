@@ -25,6 +25,11 @@ const (
 	// journalKeep is what a rotation leaves: the newest lines that fit, so a
 	// rotation is rare instead of one per append once the cap is reached.
 	journalKeep = journalCap / 2
+	// subscriberQueue bounds one live subscriber. Publishing never waits: a
+	// subscriber that has this many unread events is dropped (see the
+	// subscribe section in verbs.go), so a reader that stopped reading cannot
+	// hold the daemon or another subscriber.
+	subscriberQueue = 256
 )
 
 type journalEvent struct {
@@ -46,6 +51,67 @@ type journal struct {
 	mu   sync.Mutex
 	last int64
 	size int64
+	// subs is the live readers of a `subscribe` connection. It is process
+	// memory only: no daemon state is written for a reader, and a restart
+	// drops every subscriber (#620).
+	subs map[*subscriber]struct{}
+}
+
+// subscriber is one live reader's queue and its drop signal. closed is closed
+// exactly once, when the journal drops the reader because its queue filled or
+// when the connection's handler unsubscribes it.
+type subscriber struct {
+	ch     chan journalEvent
+	closed chan struct{}
+}
+
+// subscribe registers a reader before its replay read, so an event appended
+// while the handler catches up is delivered live rather than lost.
+func (j *journal) subscribe() *subscriber {
+	sub := &subscriber{
+		ch:     make(chan journalEvent, subscriberQueue),
+		closed: make(chan struct{}),
+	}
+	if j == nil {
+		close(sub.closed)
+		return sub
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.subs == nil {
+		j.subs = make(map[*subscriber]struct{})
+	}
+	j.subs[sub] = struct{}{}
+	return sub
+}
+
+// unsubscribe forgets a reader. It is safe to call after the journal already
+// dropped it, so a handler that returns for any reason cleans up once.
+func (j *journal) unsubscribe(sub *subscriber) {
+	if j == nil || sub == nil {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.subs[sub]; ok {
+		delete(j.subs, sub)
+		close(sub.closed)
+	}
+}
+
+// publishLocked hands one event to every reader without waiting. The caller
+// holds j.mu, so the queues see events in cursor order. A full queue is the
+// signal that its reader stopped reading: the reader is dropped here and its
+// handler ends with a final error frame.
+func (j *journal) publishLocked(ev journalEvent) {
+	for sub := range j.subs {
+		select {
+		case sub.ch <- ev:
+		default:
+			delete(j.subs, sub)
+			close(sub.closed)
+		}
+	}
 }
 
 // openJournal reads the cursor and the size the file already has. A missing
@@ -124,9 +190,14 @@ func (j *journal) append(session, from, to, reason string) {
 	}
 	written, err := file.Write(data)
 	file.Close()
-	if err == nil {
-		j.size += int64(written)
+	if err != nil {
+		return
 	}
+	j.size += int64(written)
+	// The event is published only once the journal holds it, so
+	// `GET /events` and `subscribe` answer the same events: a reader that
+	// reconnects with the cursor this event earned cannot miss it.
+	j.publishLocked(ev)
 }
 
 // rotate drops the oldest lines until the newest ones fit in journalKeep, and

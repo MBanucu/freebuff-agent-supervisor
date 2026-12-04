@@ -12,10 +12,12 @@ import (
 	"time"
 )
 
-// The protocol is one request per connection:
+// The protocol is one request per connection, except `subscribe`, whose
+// request keeps the connection open:
 //
 //	supd/2 N        N length-prefixed arguments follow
 //	<length>        the argument's byte count, then exactly that many bytes
+//	H since=N       subscribe only: the subscription is live
 //	O <line>        a line for the caller's stdout
 //	X <line>        a line for the caller's stderr
 //	R <exit code>   the verb's answer; the connection ends after it
@@ -78,6 +80,68 @@ func printLines(lines []string, w io.Writer) {
 	for _, line := range lines {
 		fmt.Fprintln(w, line)
 	}
+}
+
+// runSubscribe prints one JSON event per line from a long-lived subscription
+// and returns when it is interrupted or the daemon stops (#620). The H header
+// and any frame other than O, X or R are framing, not output; a dropped
+// subscription is the daemon's X sentence on stderr and its exit code.
+func runSubscribe(opts options, args []string) int {
+	since := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--since":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return fail(2, "subscribe: --since needs a cursor")
+			}
+			if !isNum(args[i+1]) {
+				return fail(2, "subscribe: --since must be a non-negative cursor")
+			}
+			since = args[i+1]
+			i++
+		default:
+			return fail(2, "subscribe: unknown option: "+args[i])
+		}
+	}
+	conn, err := net.DialTimeout("unix", opts.socket, 2*time.Second)
+	if err != nil {
+		return fail(1, fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
+			prog, opts.socket))
+	}
+	defer conn.Close()
+	argv := []string{"subscribe"}
+	if since != "" {
+		argv = append(argv, "--since", since)
+	}
+	fmt.Fprintf(conn, "supd/2 %d\n", len(argv))
+	for _, arg := range argv {
+		fmt.Fprintf(conn, "%d\n", len(arg))
+		io.WriteString(conn, arg)
+	}
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if len(line) < 2 || line[1] != ' ' {
+			continue
+		}
+		switch line[0] {
+		case 'O':
+			fmt.Fprintln(os.Stdout, line[2:])
+		case 'X':
+			fmt.Fprintln(os.Stderr, line[2:])
+		case 'R':
+			if value := line[2:]; isNum(value) {
+				return atoi(value)
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fail(1, "subscribe: "+err.Error())
+	}
+	// The daemon stopped (or closed the stream): the subscription ended with
+	// no error of its own.
+	return 0
 }
 
 // tailPoll is how often a follower asks the daemon for the pane again. The

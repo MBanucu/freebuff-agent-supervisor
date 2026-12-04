@@ -35,6 +35,7 @@ one's pid and exits 0.
 | `send [--json] NAME TEXT` | type the text into a live pane unchanged; `--json` answers one object |
 | `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
 | `wait NAME [--timeout 10m] [--idle 2s]` | block until the pane has worked and then stayed idle, or answer `timeout=yes` |
+| `subscribe [--since N]` | print journal events as they happen on one connection; `--since` replays first |
 | `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
 | `dashboard [--addr 127.0.0.1:8766]` | serve a read-only browser view of the sessions and their panes |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
@@ -71,6 +72,13 @@ lists every session with name, directory, model, liveness, state, age and a
 and escaped, and refreshes every two seconds. It is a client: it reads the
 same daemon `status` and `tail` requests, adds no daemon route or state, and
 writes nothing (#616).
+
+`subscribe [--since N]` keeps one connection open and prints one JSON journal
+event per line as it happens (#620). `--since` replays the entries after that
+cursor, then the stream continues live — the same schema and order as
+`GET /events?since=N`. A reader that stops reading is dropped with a final
+error frame instead of blocking the daemon or another subscriber, and the
+subscription is held in memory only.
 
 ## What is not here yet
 
