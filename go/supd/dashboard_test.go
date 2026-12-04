@@ -114,7 +114,8 @@ func TestDashboardListsEverySession(t *testing.T) {
 		filepath.Join(sb.root, "work-beta"),
 		"badge idle",
 		"Enter a coding task",
-		"age", // the header names the age column
+		"data-label=\"age\"", // the card layout labels the age
+		"data-label=\"badge\"",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("the page does not carry %q:\n%s", want, body)
@@ -122,7 +123,7 @@ func TestDashboardListsEverySession(t *testing.T) {
 	}
 	// The badge is drawn in the row and again in the pane's summary; two
 	// live panes are two rows, so two row badges.
-	if got := strings.Count(body, `<td><span class="badge idle">idle</span></td>`); got != 2 {
+	if got := strings.Count(body, `<td data-label="badge"><span class="badge idle">idle</span></td>`); got != 2 {
 		t.Fatalf("two live panes read %d idle row badge(s), want 2:\n%s", got, body)
 	}
 
@@ -133,7 +134,7 @@ func TestDashboardListsEverySession(t *testing.T) {
 	if !strings.Contains(body, "beta") {
 		t.Fatalf("the stopped session left the page:\n%s", body)
 	}
-	if got := strings.Count(body, `<td><span class="badge not-live">not-live</span></td>`); got != 1 {
+	if got := strings.Count(body, `<td data-label="badge"><span class="badge not-live">not-live</span></td>`); got != 1 {
 		t.Fatalf("one stopped session read %d not-live row badge(s), want 1:\n%s", got, body)
 	}
 	if !strings.Contains(body, "not live") {
