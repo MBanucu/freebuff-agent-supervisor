@@ -206,6 +206,32 @@ func TestStartReadyTimeoutTypesNothing(t *testing.T) {
 	}
 }
 
+// TestSendTimeoutLeavesThePane is the counterpart of a start's timeout (#642):
+// a message to a session that already exists — an adopted pane, or a client
+// slow to draw — reports the timeout without killing the pane under it.
+func TestSendTimeoutLeavesThePane(t *testing.T) {
+	sb := newSandbox(t)
+	t.Setenv("SUPD_READY_TIMEOUT_MS", "400")
+	t.Setenv("FAKE_TMUX_NEVER_READY", "1")
+	sb.startDaemon(0)
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), []byte("phone\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := sb.run("adopt", "phone"); code != 0 {
+		t.Fatalf("adopt phone: code=%d stderr=%s", code, errOut)
+	}
+	_, errOut, code := sb.run("send", "phone", "hello")
+	if code != 1 || !strings.Contains(errOut, "ready-timeout") {
+		t.Fatalf("send: code=%d stderr=%s, want ready-timeout", code, errOut)
+	}
+	if !sb.haveSession("fb-phone") {
+		t.Fatal("a timed-out send killed the pane it could not type into")
+	}
+	if typed := typedTexts(t, sb); len(typed) != 0 {
+		t.Fatalf("typed %#v, want nothing", typed)
+	}
+}
+
 func TestRefusalStopsTheSession(t *testing.T) {
 	sb := newSandbox(t)
 	t.Setenv("FAKE_TMUX_REFUSE", "concurrent-session limit: 1 live session")

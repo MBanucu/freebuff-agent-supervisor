@@ -20,6 +20,11 @@ type session struct {
 	State  string
 	At     int64
 	Reason string
+	// Adopted marks a session this daemon did not start: a tmux session that
+	// was already running and was adopted (#643). The tool cannot resume one,
+	// because it does not know how it was launched, so an adopted row whose
+	// pane is gone is dropped instead of lingering as `stopped`.
+	Adopted bool
 }
 
 // store is the one list every caller reads. It is written atomically after
@@ -70,6 +75,8 @@ func loadStore(path string) *store {
 			}
 		case "reason":
 			cur.Reason = value
+		case "adopted":
+			cur.Adopted = value == "yes"
 		}
 	}
 	flush()
@@ -116,6 +123,9 @@ func (s *store) save() error {
 		fmt.Fprintf(&b, "tmux=%s\nmodel=%s\nstate=%s\nat=%d\nreason=%s\n",
 			oneLine(sess.Tmux), oneLine(sess.Model), oneLine(sess.State),
 			sess.At, oneLine(sess.Reason))
+		if sess.Adopted {
+			b.WriteString("adopted=yes\n")
+		}
 	}
 	return writeAtomic(s.path, []byte(b.String()), 0o600)
 }

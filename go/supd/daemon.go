@@ -226,6 +226,7 @@ func (d *daemon) log(format string, args ...any) {
 // it still holds a slot (#600).
 func (d *daemon) rebuild() int {
 	live := d.liveNames()
+	dropped := false
 	fresh := make(map[string]*session)
 	for _, name := range d.store.names() {
 		old, ok := d.store.get(name)
@@ -235,6 +236,13 @@ func (d *daemon) rebuild() int {
 		row := *old
 		if row.Tmux == "" {
 			row.Tmux = "fb-" + name
+		}
+		if row.Adopted && !live[name] {
+			// An adopted session was never this daemon's to resume (#643):
+			// once its pane is gone the row goes with it rather than
+			// lingering as a stopped session nobody can bring back.
+			dropped = true
+			continue
 		}
 		if live[name] {
 			if row.State == "" || row.State == "stopped" {
@@ -252,6 +260,9 @@ func (d *daemon) rebuild() int {
 		fresh[name] = &session{Name: name, Tmux: "fb-" + name, State: "started"}
 	}
 	d.store.sessions = fresh
+	if dropped {
+		d.store.save()
+	}
 	return len(fresh)
 }
 
@@ -358,6 +369,8 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 		return d.cmdStatus(args[1:])
 	case "send":
 		return d.cmdSend(args[1:])
+	case "adopt":
+		return d.cmdAdopt(args[1:])
 	case "tail":
 		return d.cmdTail(args[1:])
 	case "attach":

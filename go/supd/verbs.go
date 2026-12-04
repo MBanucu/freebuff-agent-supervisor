@@ -317,6 +317,115 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 	return []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)}, nil, 0
 }
 
+// cmdAdopt puts a tmux session this daemon did not start under supervision
+// (#643). supd supervises tmux panes, so a Freebuff running inside tmux is a
+// session the moment its tmux name is `fb-NAME` and the store has a row: the
+// tmux session is renamed if it has another name, the working directory comes
+// from the pane itself, and the row is written. A Freebuff running outside
+// tmux cannot be adopted: there is no way to take over a process in another
+// terminal, so nothing pretends to.
+func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
+	src, name, dir, model := "", "", "", ""
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--name" || args[i] == "--dir" || args[i] == "--model":
+			if i+1 >= len(args) {
+				return nil, []string{"adopt: " + args[i] + " needs a value"}, 2
+			}
+			switch args[i] {
+			case "--name":
+				name = args[i+1]
+			case "--dir":
+				dir = args[i+1]
+			case "--model":
+				model = args[i+1]
+			}
+			i++
+		case strings.HasPrefix(args[i], "-"):
+			return nil, []string{"adopt: unknown option: " + args[i]}, 2
+		default:
+			if src != "" {
+				return nil, []string{"adopt: one tmux session at a time"}, 2
+			}
+			src = args[i]
+		}
+	}
+	if src == "" {
+		return nil, []string{"adopt: name the tmux session to adopt (adopt SESSION [--name NAME])"}, 2
+	}
+	if name == "" {
+		name = strings.TrimPrefix(src, "fb-")
+	}
+	if !validName(name) {
+		return nil, []string{"adopt: invalid name: " + name + " (use --name)"}, 2
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.tmux == "" {
+		return nil, []string{"adopt: no tmux found (set FREEBUFF_TMUX)"}, 1
+	}
+	if !execOK(d.tmux, "has-session", "-t", src) {
+		return nil, []string{"adopt: no tmux session named " + src}, 1
+	}
+	// Adopting adds a live session, so it is counted like a start (#573).
+	if d.opts.max > 0 {
+		if slots := len(d.liveNames()); slots >= d.opts.max {
+			sentence := fmt.Sprintf(
+				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was adopted.",
+				slots, d.opts.max)
+			d.recordRefusal(name, sentence)
+			return nil, []string{"adopt: " + sentence}, 1
+		}
+	}
+	target := "fb-" + name
+	renamed := false
+	if target != src {
+		if execOK(d.tmux, "has-session", "-t", target) {
+			return nil, []string{"adopt: " + target + " already exists; adopt under another --name"}, 1
+		}
+		if err := exec.Command(d.tmux, "rename-session", "-t", src, target).Run(); err != nil {
+			return nil, []string{"adopt: tmux rename-session failed: " + err.Error()}, 1
+		}
+		renamed = true
+	}
+	if dir == "" {
+		// The pane knows the directory it was started in, and that is the one
+		// a later `resume` would use.
+		if out, err := exec.Command(d.tmux, "display-message", "-p", "-t", target,
+			"#{pane_current_path}").Output(); err == nil {
+			dir = strings.TrimSpace(string(out))
+		}
+	}
+	prev := ""
+	if old, ok := d.store.get(name); ok {
+		prev = old.State
+	}
+	d.store.sessions[name] = &session{
+		Name: name, Dir: dir, Tmux: target, Model: model,
+		State: "started", At: now(), Adopted: true,
+	}
+	if err := d.store.save(); err != nil {
+		// The rename is the caller's only lasting change; say what happened
+		// rather than leaving both facts to be guessed.
+		if renamed {
+			return nil, []string{"adopt: tmux " + src + " is now " + target + ", but the store could not be written: " + err.Error()}, 1
+		}
+		return nil, []string{"adopt: cannot write the store: " + err.Error()}, 1
+	}
+	d.clearRefusal(name)
+	d.journal.append(name, prev, "started", "adopted")
+	d.log("supd: adopt name=%s tmux=%s dir=%s from=%s", name, target, dir, src)
+	where := dir
+	if where == "" {
+		where = "-"
+	}
+	from := src
+	if target == src {
+		from = "(already " + target + ")"
+	}
+	return []string{fmt.Sprintf("adopted=%s tmux=%s dir=%s model=%s from=%s", name, target, where, modelOrDash(model), from)}, nil, 0
+}
+
 func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	name, errLines, code := oneName("stop", args)
 	if code != 0 {
@@ -337,7 +446,14 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	sess, ok := d.store.get(name)
 	if ok {
 		prevState = sess.State
-		sess.State, sess.At = "stopped", now()
+		if sess.Adopted {
+			// An adopted session is not this daemon's to resume (#643):
+			// stopping it ends it, so the row goes with the pane instead of
+			// waiting for a rebuild to notice.
+			d.store.drop(name)
+		} else {
+			sess.State, sess.At = "stopped", now()
+		}
 	} else {
 		sess = &session{Name: name, Tmux: tmuxName, State: "stopped", At: now()}
 		d.store.put(sess)
