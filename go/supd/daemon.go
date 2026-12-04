@@ -311,6 +311,13 @@ func (d *daemon) handle(conn net.Conn) {
 		}
 		args[i] = strings.TrimSuffix(line, "\n")
 	}
+	// `subscribe` is the one verb whose answer outlives its request: it
+	// streams event frames on this connection instead of returning one answer
+	// for dispatch to write (#620).
+	if args[0] == "subscribe" {
+		d.cmdSubscribe(conn, reader, args[1:])
+		return
+	}
 	out, errLines, code := d.dispatch(args)
 	writer := bufio.NewWriter(conn)
 	for _, line := range out {

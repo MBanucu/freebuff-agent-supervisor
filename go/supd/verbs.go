@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The verbs the daemon owns. A session is a name, a directory and a model:
@@ -399,6 +403,125 @@ func (d *daemon) cmdTail(args []string) ([]string, []string, int) {
 		return nil, nil, 0
 	}
 	return strings.Split(text, "\n"), nil, 0
+}
+
+// subscribeWriteTimeout bounds one write to a subscriber. A peer that stopped
+// reading its socket cannot keep a handler and its queue alive: the write
+// fails, the handler returns and the daemon forgets the reader (#620).
+const subscribeWriteTimeout = 5 * time.Second
+
+// cmdSubscribe is the one verb whose answer outlives its request (#620). The
+// handler calls it instead of dispatch: it registers a reader, replays the
+// journal after --since, acknowledges with an H line and then writes each
+// lifecycle event as it happens until the client goes away or the journal
+// drops it with a final error frame. Nothing here polls the journal.
+func (d *daemon) cmdSubscribe(conn net.Conn, reader *bufio.Reader, args []string) {
+	since := int64(0)
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--since":
+			if i+1 >= len(args) || args[i+1] == "" {
+				writeSubscribeEnd(conn, 2, "subscribe: --since needs a cursor")
+				return
+			}
+			if !isNum(args[i+1]) {
+				writeSubscribeEnd(conn, 2, "subscribe: --since must be a non-negative cursor")
+				return
+			}
+			since = atoi64(args[i+1])
+			i++
+		default:
+			writeSubscribeEnd(conn, 2, "subscribe: unknown option: "+args[i])
+			return
+		}
+	}
+	if d.journal == nil {
+		writeSubscribeEnd(conn, 1, "subscribe: the journal is not open")
+		return
+	}
+	sub := d.journal.subscribe()
+	defer d.journal.unsubscribe(sub)
+
+	// The request ended at its header, so the next byte on the connection is
+	// a disconnect: this is how Ctrl-C reaches the daemon, and it costs one
+	// read rather than a poll.
+	gone := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, reader)
+		close(gone)
+	}()
+
+	// H is the header that says the subscription is live. It is not an
+	// event: the client prints only O frames, so stdout stays one JSON event
+	// per line.
+	if !writeSubscribeLine(conn, fmt.Sprintf("H since=%d", since)) {
+		return
+	}
+	// One scan from zero answers both the replay and the dedupe floor: an
+	// event at or below the file's newest cursor was replayed here or was
+	// already seen by this reader, and anything above it is live.
+	events, last := readJournal(d.journal.path, 0)
+	for _, ev := range events {
+		if ev.Cursor <= since {
+			continue
+		}
+		if !writeSubscribeEvent(conn, ev) {
+			return
+		}
+	}
+	for {
+		// A dropped reader gets its error frame before any queued event, so
+		// the client learns why the stream ended instead of draining a queue
+		// the journal already stopped feeding.
+		select {
+		case <-sub.closed:
+			writeSubscribeEnd(conn, 1, subscribeDropped(last))
+			return
+		default:
+		}
+		select {
+		case ev := <-sub.ch:
+			if ev.Cursor <= last {
+				continue
+			}
+			last = ev.Cursor
+			if !writeSubscribeEvent(conn, ev) {
+				return
+			}
+		case <-sub.closed:
+			writeSubscribeEnd(conn, 1, subscribeDropped(last))
+			return
+		case <-gone:
+			return
+		}
+	}
+}
+
+// subscribeDropped is the final frame's sentence. The cursor is what a reader
+// resumes from, so a gap in what it saw is bounded and named.
+func subscribeDropped(last int64) string {
+	return fmt.Sprintf(
+		"subscribe: dropped: the %d-event queue filled because the reader fell behind; reconnect with `supd subscribe --since %d`",
+		subscriberQueue, last)
+}
+
+func writeSubscribeLine(conn net.Conn, line string) bool {
+	conn.SetWriteDeadline(time.Now().Add(subscribeWriteTimeout))
+	_, err := fmt.Fprintf(conn, "%s\n", line)
+	return err == nil
+}
+
+func writeSubscribeEvent(conn net.Conn, ev journalEvent) bool {
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return false
+	}
+	return writeSubscribeLine(conn, "O "+string(body))
+}
+
+func writeSubscribeEnd(conn net.Conn, code int, sentence string) {
+	conn.SetWriteDeadline(time.Now().Add(subscribeWriteTimeout))
+	fmt.Fprintf(conn, "X %s\nR %d\n", oneLine(sentence), code)
 }
 
 // cmdAttach proves the pane is there and names it. The caller's own process is
