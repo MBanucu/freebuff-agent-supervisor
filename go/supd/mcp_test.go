@@ -166,6 +166,55 @@ func TestMCPServesSubscribeAndSend(t *testing.T) {
 	}
 }
 
+// TestMCPSendQueuesWhenTheTargetIsBusy is #659's MCP half: mode=queue answers
+// at once with a queue position instead of holding the request open until the
+// target's turn ends, which is what outlived the MCP client's timeout before.
+func TestMCPSendQueuesWhenTheTargetIsBusy(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "target")
+	busy := filepath.Join(sb.tmuxDir, "busy")
+	if err := os.WriteFile(busy, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{"session":"target","text":"queued from mcp","mode":"queue"}}}` + "\n"
+	start := time.Now()
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "probe")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	if waited := time.Since(start); waited > 10*time.Second {
+		t.Fatalf("a queued send held the MCP request for %s", waited)
+	}
+	frame := mcpFrames(t, out)[1]
+	if frame.Result["isError"] == true {
+		t.Fatalf("queued send = %#v", frame.Result)
+	}
+	if text := toolText(t, frame); !strings.Contains(text, "queued=yes session=target") {
+		t.Fatalf("queued send answered %q", text)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 0 {
+		t.Fatalf("a busy target was typed into: %#v", typed)
+	}
+
+	if err := os.Remove(busy); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, rec := range typedTexts(t, sb) {
+			if rec.Session == "fb-target" && rec.Text == "queued from mcp" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the queued MCP message never arrived: %#v", typedTexts(t, sb))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // TestFindSocketWalksUpToTheDaemonRoot: a config committed at the repository
 // root still finds the socket when the client starts the server in a deep
 // worktree.

@@ -110,7 +110,7 @@ directory it runs in (#600).
 ```bash
 supd start [NAME] --dir DIR [--model NAME]
 supd launch --dir DIR [--model NAME] [--name NAME]
-supd send [--json] NAME TEXT
+supd send [--json] [--queue] NAME TEXT
 supd tail NAME [--follow]
 supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
@@ -173,12 +173,16 @@ supd status [--json]
 - **`stop`** kills the pane, clears the refusal, records the transition and
   takes back a refusal this daemon derived from the limit once the stop leaves
   room.
-- **`send`** types the caller's text into a live session unchanged: it waits
-  for the composer, pastes the exact bytes and presses Enter. `--json` first
-  answers one object, `{session, sent, refused, reason}`, instead of
-  `sent=yes`; a refusal is recorded against the session and its pane is
-  stopped until `stop`, and a name whose pane is gone is `session is not
-  live`.
+- **`send`** types the caller's text into a live session unchanged: it pastes
+  the exact bytes and presses Enter. The default does not wait: a pane in a
+  turn answers `session is busy` and nothing is typed. **`send --queue`**
+  answers at once with `queued=yes session=NAME ahead=N` and the daemon types
+  the message when that pane is next at its composer, one message at a time
+  and in order, so an instruction to a working agent is not lost to its turn
+  or to an MCP client's request timeout (#659). `--json` answers
+  `{session, sent, queued, refused, reason}` instead of the line; a vendor
+  refusal is recorded against the session and its pane is stopped until
+  `stop`, and a name whose pane is gone is `session is not live`.
 - **`tail`** prints the pane's recent lines (`tmux capture-pane -p`), and
   `--follow` opens one `watch` stream and captures the pane only when tmux
   reports it changed: an `activity` or `silence` event is the wakeup, and the
@@ -316,7 +320,9 @@ out, nothing else on stdout. It is a thin client of the daemon, so the tools
 work whether or not this process was restarted by the client. The tools are
 `subscribe` (watch a session and receive its idle line in this one),
 `unsubscribe`, `subscriptions`, and `send` (type a message into another
-session). Delivery stays in the daemon; the MCP server only arms the pair.
+session; `mode: "now"` refuses a busy pane, `mode: "queue"` delivers when it
+idles). Delivery stays in the daemon; the MCP server only arms the pair or
+queues the message.
 
 `.agents/mcp.json` is read from the project root, its parent and the home
 directory by the Freebuff CLI:

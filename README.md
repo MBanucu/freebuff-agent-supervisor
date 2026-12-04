@@ -32,7 +32,7 @@ one's pid and exits 0.
 | --- | --- |
 | `start NAME --dir DIR --model M` | run the Freebuff client in `DIR` in tmux session `fb-NAME`, record the row |
 | `launch --dir DIR --model M [--name NAME]` | the same start with a name derived from the directory |
-| `send [--json] NAME TEXT` | type the text into a live pane unchanged; `--json` answers one object |
+| `send [--json] NAME TEXT` | type the text into a live pane unchanged, refusing a busy one; `--queue` delivers it when the pane idles |
 | `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
 | `wait NAME [--timeout 10m]` | block until a busy pane goes quiet at rest, or answer `timeout=yes` |
 | `subscribe [--since N]` | print journal events as they happen on one connection; `--since` replays first |
@@ -62,7 +62,11 @@ launch too soon after the last proven one.
 
 `start`/`launch --text TEXT` and `send [--json] NAME TEXT` pass the string to
 the client unchanged: one bracketed paste and Enter once its composer appears,
-and a refusal is read back from the pane (#602). `tail NAME [--follow]` reads
+and a refusal is read back from the pane (#602). `send` does not wait: a pane
+in a turn answers `session is busy` and nothing is typed. `send --queue`
+answers at once with the queue position and the daemon types the message when
+that pane is next at its composer, in order, without holding the daemon lock
+while it waits (#659). `tail NAME [--follow]` reads
 the pane when tmux reports it changed and `attach NAME` hands it to your
 terminal (#603, #622). `wait NAME [--timeout 10m]` arms on a busy alert and
 reads the pane once at the first silence after it, answering `idle=yes` only
@@ -92,8 +96,9 @@ types `2026-12-04 23:34:42.123    agent-603 is idling` into the subscriber's
 chat, through the same composer wait and paste as `send`. The pairs are state
 in the root (`.supd.subscriptions`) and are armed again after a daemon restart,
 so a supervisor's watch is not lost to a deploy. `mcp` serves `subscribe`,
-`unsubscribe`, `subscriptions` and `send` over stdio to an agent's MCP client;
-put this in `.agents/mcp.json`:
+`unsubscribe`, `subscriptions` and `send` over stdio to an agent's MCP client.
+The `send` tool takes `mode: "now"` (default) or `"queue"`; put this in
+`.agents/mcp.json`:
 
 ```json
 {"mcpServers": {"supd": {"command": "/path/to/supd", "args": ["mcp"]}}}

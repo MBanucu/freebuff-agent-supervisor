@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type typedRecord struct {
@@ -206,29 +207,74 @@ func TestStartReadyTimeoutTypesNothing(t *testing.T) {
 	}
 }
 
-// TestSendTimeoutLeavesThePane is the counterpart of a start's timeout (#642):
-// a message to a session that already exists — an adopted pane, or a client
-// slow to draw — reports the timeout without killing the pane under it.
-func TestSendTimeoutLeavesThePane(t *testing.T) {
+// TestSendNowRefusesABusyPane is the default mode (#659): a pane that is not
+// at its composer is answered immediately with the way to queue the message,
+// and the pane is left alone.
+func TestSendNowRefusesABusyPane(t *testing.T) {
 	sb := newSandbox(t)
-	t.Setenv("SUPD_READY_TIMEOUT_MS", "400")
-	t.Setenv("FAKE_TMUX_NEVER_READY", "1")
 	sb.startDaemon(0)
-	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), []byte("phone\n"), 0o600); err != nil {
+	openSession(t, sb, "phone")
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "busy"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, errOut, code := sb.run("adopt", "phone"); code != 0 {
-		t.Fatalf("adopt phone: code=%d stderr=%s", code, errOut)
-	}
 	_, errOut, code := sb.run("send", "phone", "hello")
-	if code != 1 || !strings.Contains(errOut, "ready-timeout") {
-		t.Fatalf("send: code=%d stderr=%s, want ready-timeout", code, errOut)
+	if code != 1 || !strings.Contains(errOut, "session is busy") || !strings.Contains(errOut, "--queue") {
+		t.Fatalf("send: code=%d stderr=%s, want a busy refusal naming --queue", code, errOut)
 	}
 	if !sb.haveSession("fb-phone") {
-		t.Fatal("a timed-out send killed the pane it could not type into")
+		t.Fatal("a busy send killed the pane it could not type into")
 	}
 	if typed := typedTexts(t, sb); len(typed) != 0 {
 		t.Fatalf("typed %#v, want nothing", typed)
+	}
+}
+
+// TestQueuedSendDeliversWhenTheComposerReturns is the other mode (#659): the
+// request answers at once with the queue position, the daemon keeps serving
+// other verbs while the pane is busy, and the message is pasted as soon as the
+// composer is back.
+func TestQueuedSendDeliversWhenTheComposerReturns(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "phone")
+	busy := filepath.Join(sb.tmuxDir, "busy")
+	if err := os.WriteFile(busy, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, code := sb.run("send", "--json", "--queue", "phone", "queued hello")
+	if code != 0 {
+		t.Fatalf("send --queue: code=%d stderr=%s", code, errOut)
+	}
+	var doc sendJSON
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &doc); err != nil {
+		t.Fatalf("send --json --queue answered %q: %v", out, err)
+	}
+	if doc.Sent || !doc.Queued || doc.Refused {
+		t.Fatalf("the queued object reads %+v", doc)
+	}
+	// The wait is off the request path: another verb answers while it runs.
+	if _, errOut, code := sb.run("status"); code != 0 {
+		t.Fatalf("status while a message is queued: code=%d stderr=%s", code, errOut)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 0 {
+		t.Fatalf("queued text was typed into a busy pane: %#v", typed)
+	}
+
+	if err := os.Remove(busy); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, rec := range typedTexts(t, sb) {
+			if rec.Session == "fb-phone" && rec.Text == "queued hello" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the queued text never arrived: %#v", typedTexts(t, sb))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
