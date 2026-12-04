@@ -66,6 +66,9 @@ func fakeTmux(args []string) int {
 	}
 	switch args[0] {
 	case "new-session":
+		if os.Getenv("FAKE_TMUX_FAIL_NEW") == "1" {
+			return 1
+		}
 		name := flagValue("-s")
 		if name == "" {
 			return 1
@@ -74,8 +77,16 @@ func fakeTmux(args []string) int {
 		if err != nil {
 			return 1
 		}
-		defer file.Close()
 		fmt.Fprintf(file, "%s\n", name)
+		file.Close()
+		// The cwd and the command are recorded beside the name, so a test can
+		// tell a plain launch that ran in the caller's directory from one that
+		// ran in a worktree.
+		launches, err := os.OpenFile(filepath.Join(dir, "launches"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err == nil {
+			fmt.Fprintf(launches, "%s\t%s\t%s\n", name, flagValue("-c"), args[len(args)-1])
+			launches.Close()
+		}
 		return 0
 	case "has-session":
 		name := flagValue("-t")
@@ -281,6 +292,33 @@ func (sb *sandbox) killDaemon(proc *daemonProc) {
 	}
 	proc.cmd.Process.Kill()
 	<-proc.done
+}
+
+// launchRecord is one new-session the fake tmux saw: the name, the cwd it was
+// given and the command it was asked to run.
+type launchRecord struct {
+	Name    string
+	Cwd     string
+	Command string
+}
+
+func (sb *sandbox) launches() []launchRecord {
+	raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "launches"))
+	if err != nil {
+		return nil
+	}
+	var out []launchRecord
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		out = append(out, launchRecord{Name: parts[0], Cwd: parts[1], Command: parts[2]})
+	}
+	return out
 }
 
 func (sb *sandbox) haveSession(name string) bool {
@@ -820,6 +858,291 @@ func TestEventsJournal(t *testing.T) {
 	}
 	if restarted.Cursor <= after.Cursor {
 		t.Fatalf("the cursor went from %d to %d", after.Cursor, restarted.Cursor)
+	}
+}
+
+// newPlainDir is a checkout outside the daemon's root, the shape a plain
+// session runs in: launching there must not add a branch, a worktree or a
+// dirty path to it.
+func newPlainDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.email", "test@example.invalid")
+	git("config", "user.name", "Test")
+	git("config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "README.md")
+	git("commit", "-qm", "init")
+	git("branch", "-M", "main")
+	return dir
+}
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		t.Fatalf("git -C %s %v: %v", dir, args, err)
+	}
+	return string(out)
+}
+
+// fieldValue reads one key=value word from a verb's answer line.
+func fieldValue(t *testing.T, line, key string) string {
+	t.Helper()
+	for _, word := range strings.Fields(line) {
+		if value, ok := strings.CutPrefix(word, key+"="); ok {
+			return value
+		}
+	}
+	t.Fatalf("%q does not carry %s=", line, key)
+	return ""
+}
+
+// TestLaunchPlainSessionRoundTrip is #590: a plain session runs in the caller's
+// directory with no worktree, branch, brief or task, appears in both reads
+// with its dir and model, and survives a daemon restart.
+func TestLaunchPlainSessionRoundTrip(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(0)
+	dir := newPlainDir(t)
+	model := "DeepSeek V4.1 Flash Fast"
+	beforeStatus := gitIn(t, dir, "status", "--porcelain")
+	beforeBranches := gitIn(t, dir, "branch", "--list", "--format=%(refname:short)")
+
+	out, errOut, code := sb.run("launch", "--dir", dir, "--model", model)
+	if code != 0 {
+		t.Fatalf("launch: code=%d stderr=%s", code, errOut)
+	}
+	name := fieldValue(t, out, "session")
+	if got := fieldValue(t, out, "dir"); got != dir {
+		t.Fatalf("launch answered dir=%s, want %s", got, dir)
+	}
+	// A model name may carry spaces, so it is matched as the rest of the
+	// answer rather than as one word.
+	if !strings.Contains(out, "model="+model) {
+		t.Fatalf("launch answered %q, want it to name model=%s", out, model)
+	}
+	if !sb.haveSession("fb-" + name) {
+		t.Fatalf("launch left no tmux session fb-%s", name)
+	}
+	var launch *launchRecord
+	for _, rec := range sb.launches() {
+		if rec.Name == "fb-"+name {
+			copy := rec
+			launch = &copy
+		}
+	}
+	if launch == nil {
+		t.Fatalf("tmux saw no new-session for fb-%s: %+v", name, sb.launches())
+	}
+	if launch.Cwd != dir {
+		t.Fatalf("the pane started in %q, want %q", launch.Cwd, dir)
+	}
+	if !strings.Contains(launch.Command, "--cwd") || !strings.Contains(launch.Command, dir) {
+		t.Fatalf("the command does not start the client in %s: %q", dir, launch.Command)
+	}
+	if isDir(filepath.Join(sb.root, worktrees, name)) {
+		t.Fatal("a plain launch created a worktree")
+	}
+	// The directory it ran in is untouched: same status, same branches.
+	if got := gitIn(t, dir, "status", "--porcelain"); got != beforeStatus {
+		t.Fatalf("the launch changed git status:\nbefore=%q\nafter=%q", beforeStatus, got)
+	}
+	if got := gitIn(t, dir, "branch", "--list", "--format=%(refname:short)"); got != beforeBranches {
+		t.Fatalf("the launch changed the branches: before=%q after=%q", beforeBranches, got)
+	}
+
+	// sessions --json names the plain row with dir and model and no agent
+	// metadata at all.
+	raw, errOut, code := sb.run("sessions", "--json")
+	if code != 0 {
+		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
+	}
+	for _, field := range []string{"\"brief\"", "\"worktree\"", "\"branch\"", "\"task\"", "\"pr\""} {
+		if strings.Contains(raw, field) {
+			t.Fatalf("a plain session's json carries %s:\n%s", field, raw)
+		}
+	}
+	var doc sessionsDoc
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("sessions --json: %v\n%s", err, raw)
+	}
+	if doc.Count != 1 || len(doc.Sessions) != 1 {
+		t.Fatalf("sessions read %+v", doc.Sessions)
+	}
+	row := doc.Sessions[0]
+	if row.Name != name || row.Kind != "plain" || row.Dir != dir || row.Model != model || !row.Live {
+		t.Fatalf("the plain row reads %+v", row)
+	}
+	statusDoc := sb.status()
+	if statusDoc.Count != 1 || statusDoc.Sessions[0].Dir != dir ||
+		statusDoc.Sessions[0].Model != model || statusDoc.Sessions[0].Kind != "plain" {
+		t.Fatalf("status reads %+v", statusDoc.Sessions)
+	}
+
+	// A restart finds the same session from the store and tmux, with the same
+	// dir and model.
+	sb.stopDaemon(proc)
+	proc = sb.startDaemon(0)
+	_ = proc
+	restarted := sb.status()
+	if restarted.Count != 1 || len(restarted.Sessions) != 1 {
+		t.Fatalf("after the restart status reads %+v", restarted.Sessions)
+	}
+	if got := restarted.Sessions[0]; got.Name != name || got.Dir != dir ||
+		got.Model != model || !got.Live || got.State == "unknown" {
+		t.Fatalf("the recovered plain row reads %+v", got)
+	}
+
+	// stop is the same lifecycle the agent sessions have, and the row keeps
+	// its dir.
+	out, errOut, code = sb.run("stop", name)
+	if code != 0 {
+		t.Fatalf("stop %s: code=%d stderr=%s", name, code, errOut)
+	}
+	if got := fieldValue(t, out, "dir"); got != dir {
+		t.Fatalf("stop answered dir=%s, want %s", got, dir)
+	}
+	if sb.haveSession("fb-" + name) {
+		t.Fatalf("stop left fb-%s live", name)
+	}
+}
+
+// TestLaunchPlainRecoveryStopsAGoneSession is the acceptance's recovery case:
+// a plain session whose process is gone is `stopped` after a restart, not
+// `unknown`.
+func TestLaunchPlainRecoveryStopsAGoneSession(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(0)
+	dir := newPlainDir(t)
+	out, errOut, code := sb.run("launch", "--dir", dir, "--model", "m-1")
+	if code != 0 {
+		t.Fatalf("launch: code=%d stderr=%s", code, errOut)
+	}
+	name := fieldValue(t, out, "session")
+
+	// The daemon is down while the client exits, which is what a reboot or a
+	// killed server leaves: the store still names the session, tmux no longer
+	// holds it.
+	sb.stopDaemon(proc)
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	proc = sb.startDaemon(0)
+	_ = proc
+	doc := sb.status()
+	if doc.Count != 1 || len(doc.Sessions) != 1 {
+		t.Fatalf("recovery reads %+v", doc.Sessions)
+	}
+	row := doc.Sessions[0]
+	if row.Name != name || row.Dir != dir || row.Model != "m-1" {
+		t.Fatalf("the recovered row lost its metadata: %+v", row)
+	}
+	if row.State != "stopped" || row.Live {
+		t.Fatalf("a session whose pane is gone reads state=%s live=%t", row.State, row.Live)
+	}
+	if logs := sb.logText(); !strings.Contains(logs, "recovered=1") {
+		t.Fatalf("the log does not say what it recovered:\n%s", logs)
+	}
+}
+
+// TestLaunchPlainRefusals covers the refusals the issue names: a missing
+// directory, a non-directory, a model the client would reject and a tmux that
+// will not start all leave no session behind and record why.
+func TestLaunchPlainRefusals(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(0)
+
+	missing := filepath.Join(t.TempDir(), "absent")
+	_, errOut, code := sb.run("launch", "--dir", missing, "--model", "m-1")
+	if code != 1 {
+		t.Fatalf("launch on a missing dir: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "not an existing directory") {
+		t.Fatalf("the missing-dir refusal reads %s", errOut)
+	}
+
+	fileDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(fileDir, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code = sb.run("launch", "--dir", fileDir, "--model", "m-1")
+	if code != 1 {
+		t.Fatalf("launch on a file: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+
+	_, errOut, code = sb.run("launch", "--dir", t.TempDir(), "--model", "none")
+	if code != 1 {
+		t.Fatalf("launch with a rejected model: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "rejected by the client") {
+		t.Fatalf("the model refusal reads %s", errOut)
+	}
+
+	if _, _, code := sb.run("launch"); code != 2 {
+		t.Fatalf("launch without options: code=%d, want 2", code)
+	}
+	if len(sb.launches()) != 0 {
+		t.Fatalf("a refused launch started a pane: %+v", sb.launches())
+	}
+	if doc := sb.status(); doc.Count != 0 {
+		t.Fatalf("a refused launch left a row: %+v", doc.Sessions)
+	}
+	if doc := sb.status(); doc.Refusal == nil || !strings.Contains(doc.Refusal.Sentence, "rejected by the client") {
+		t.Fatalf("the last refusal is not recorded: %+v", doc.Refusal)
+	}
+
+	// A tmux that will not start is a refusal too, and it leaves nothing
+	// behind either. The fake tmux reads this switch from the daemon's
+	// environment, so the daemon is restarted with it on.
+	sb.stopDaemon(proc)
+	t.Setenv("FAKE_TMUX_FAIL_NEW", "1")
+	proc = sb.startDaemon(0)
+	_ = proc
+	_, errOut, code = sb.run("launch", "--dir", newPlainDir(t), "--model", "m-1")
+	if code != 1 {
+		t.Fatalf("launch with a failing tmux: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "tmux new-session failed") {
+		t.Fatalf("the tmux refusal reads %s", errOut)
+	}
+	if doc := sb.status(); doc.Count != 0 {
+		t.Fatalf("the tmux refusal left a row: %+v", doc.Sessions)
+	}
+}
+
+// TestLaunchPlainRespectsTheSlotLimit is start's own guard (#590): a plain
+// session takes one of the account's slots, so a launch at --max-sessions
+// refuses before it starts a pane instead of parking one behind the limit.
+func TestLaunchPlainRespectsTheSlotLimit(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(1)
+	_, errOut, code := sb.run("launch", "--dir", newPlainDir(t), "--model", "m-1")
+	if code != 0 {
+		t.Fatalf("first launch: code=%d stderr=%s", code, errOut)
+	}
+	_, errOut, code = sb.run("launch", "--dir", newPlainDir(t), "--model", "m-1")
+	if code != 1 {
+		t.Fatalf("a launch at the limit: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "concurrent-session limit") {
+		t.Fatalf("the slot refusal reads %s", errOut)
+	}
+	if got := len(sb.launches()); got != 1 {
+		t.Fatalf("a refused launch started %d pane(s), want 1", got)
+	}
+	if doc := sb.status(); doc.Count != 1 {
+		t.Fatalf("a refused launch left a row: %+v", doc.Sessions)
 	}
 }
 

@@ -542,6 +542,17 @@ Add a fragment, never a line here.
   an entry twice; the file is capped at 1 MiB with the cursor preserved, and a
   corrupt line is skipped rather than failing the read (#581).
 
+- `supd launch --dir DIR --model NAME` gives the daemon a second session kind
+  (#590): the Freebuff client runs in an existing directory with no worktree,
+  branch, brief or task. The store carries `kind=plain`, `dir` and `model`
+  beside the state and lifecycle fields an agent row already has, and an agent
+  row keeps its old shape. `sessions --json` and `status --json` name a plain
+  row with its `dir` and `model` and no `worktree` or `brief`; a missing or
+  non-directory `dir`, a model the client would reject, a missing client and a
+  tmux that will not start each record the reason and create nothing. A daemon
+  restart rebuilds the same plain sessions from the store and tmux, and one
+  whose pane is gone reads `stopped` rather than `unknown`.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

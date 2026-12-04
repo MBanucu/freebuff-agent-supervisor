@@ -82,7 +82,7 @@ func runCLI(args []string) int {
 		return runDaemon(opts)
 	}
 	switch verb := rest[0]; verb {
-	case "start", "resume", "stop", "send", "finish", "land", "sessions", "status":
+	case "start", "launch", "resume", "stop", "send", "finish", "land", "sessions", "status":
 		return callDaemon(opts, verb, rest[1:])
 	default:
 		return fail(2, "unknown command: "+verb+" (try --help)")
@@ -153,6 +153,7 @@ usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
      [--http ADDR]                                       run the daemon
   %s start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
+  %s launch --dir DIR --model NAME
   %s resume NAME
   %s stop NAME
   %s sessions [--json]
@@ -165,8 +166,12 @@ vendor's concurrent-session limit for this machine (0, the default, means
 the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
 
+start cuts a worktree and a branch for an issue. launch starts the Freebuff
+client in a directory the caller already has, with no worktree, branch or
+brief, and records its dir and model.
+
 send, finish and land are named but not answered in this slice.
-`, prog, prog, prog, prog, prog, prog, prog)
+`, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

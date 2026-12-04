@@ -145,6 +145,196 @@ func (d *daemon) startLocked(name, model, branch, base, brief string) ([]string,
 		name, wt, branch, tmuxName)}, nil, 0
 }
 
+// cmdLaunch starts a plain, worktree-free interactive session (#590): the
+// client runs in a directory the caller already has, with no worktree, branch,
+// brief or task. It records the row before it answers and returns the name it
+// chose, so the caller never has to guess what the daemon called the session.
+func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
+	var dir, model string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--dir":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"launch: --dir needs a directory"}, 2
+			}
+			dir = args[i+1]
+			i++
+		case "--model":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"launch: --model needs a name"}, 2
+			}
+			model = args[i+1]
+			i++
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return nil, []string{"launch: unknown option: " + args[i]}, 2
+			}
+			return nil, []string{"launch: takes --dir and --model, not a NAME"}, 2
+		}
+	}
+	if dir == "" {
+		return nil, []string{"launch: --dir is required"}, 2
+	}
+	if model == "" {
+		return nil, []string{"launch: --model is required"}, 2
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// The name is chosen before a refusal can need one: a refusal is recorded
+	// against the session it would have started, like every other refusal.
+	name := d.plainName(dir)
+	if !validModel(model) {
+		sentence := fmt.Sprintf(
+			"launch: model %q rejected by the client; name a one-line model from `models`. Nothing was created.", model)
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+		sentence := fmt.Sprintf(
+			"launch: %s is not an existing directory; nothing was created.", dir)
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	if d.tmux == "" {
+		sentence := "launch: no tmux found (set FREEBUFF_TMUX); nothing was created."
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	fb, err := freebuffBin()
+	if err != nil {
+		sentence := "launch: " + err.Error() + "; nothing was created."
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	// The account's limit, counted before a pane is spent: a plain session
+	// takes one of the vendor's slots exactly like an agent session, and a
+	// launch past the limit would park a pane nobody asked for (#590).
+	if d.opts.max > 0 {
+		if live := len(d.liveNames()); live >= d.opts.max {
+			sentence := fmt.Sprintf(
+				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
+				live, d.opts.max)
+			d.recordRefusal(name, sentence)
+			return nil, []string{"launch: " + sentence}, 1
+		}
+	}
+	tmuxName := "fb-" + name
+	// The client runs in the caller's directory, not a worktree: --cwd is the
+	// only option that sets where Freebuff starts, and the command is one
+	// shell-quoted string because tmux runs it through the user's shell.
+	cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
+		shellQuote(fb), shellQuote(abs))
+	if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName,
+		"-c", abs, cmd).Run(); err != nil {
+		sentence := "launch: tmux new-session failed: " + err.Error()
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
+		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		sentence := "launch: tmux did not keep " + tmuxName + "; nothing was created."
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	// The row is written after the pane exists and before the answer, so a
+	// reader never sees a session whose process is not there yet.
+	d.store.put(&session{Name: name, Kind: "plain", Dir: abs, Tmux: tmuxName,
+		Model: model, State: "started", At: now()})
+	if err := d.store.save(); err != nil {
+		d.store.drop(name)
+		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		sentence := "launch: cannot write the store: " + err.Error()
+		d.recordRefusal(name, sentence)
+		return nil, []string{sentence}, 1
+	}
+	d.clearRefusal(name)
+	d.journal.append(name, "", "started", "")
+	d.log("supd: launch name=%s dir=%s model=%s", name, abs, model)
+	return []string{fmt.Sprintf("session=%s kind=plain dir=%s model=%s tmux=%s",
+		name, abs, model, tmuxName)}, nil, 0
+}
+
+// plainName is the session name a directory suggests: `plain-<basename>`
+// reduced to the characters a worktree name accepts, then numbered until it is
+// free. A plain session shares the fb- name space and the slot count with the
+// agent sessions, so a name is never reused behind a live one.
+func (d *daemon) plainName(dir string) string {
+	base := "plain"
+	if clean := sanitizeName(filepath.Base(filepath.Clean(dir))); clean != "" {
+		base = "plain-" + clean
+	}
+	if len(base) > 64 {
+		base = base[:64]
+	}
+	live := d.liveNames()
+	name := base
+	for i := 2; ; i++ {
+		_, taken := d.store.get(name)
+		if !taken && !live[name] && !isDir(filepath.Join(d.opts.root, worktrees, name)) {
+			return name
+		}
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+}
+
+func sanitizeName(v string) string {
+	var b strings.Builder
+	for _, c := range v {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_':
+			b.WriteRune(c)
+		case c == '-' || c == ' ' || c == '.':
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// validModel is the client's name for a model, one line and nothing the
+// picker would refuse to look up. `none` and `auto` are the artifact's words
+// for no choice at all, not a model.
+func validModel(v string) bool {
+	if v == "" {
+		return false
+	}
+	if v == "none" || v == "auto" {
+		return false
+	}
+	for _, c := range v {
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// freebuffBin resolves the client the same way the artifact does: FREEBUFF_BIN
+// first, then PATH, then the user-local install.
+func freebuffBin() (string, error) {
+	if v := os.Getenv("FREEBUFF_BIN"); v != "" {
+		return lookPath(v)
+	}
+	if path, err := lookPath("freebuff"); err == nil {
+		return path, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if path, err := lookPath(filepath.Join(home, ".local", "bin", "freebuff")); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("freebuff not found on PATH (install it or set FREEBUFF_BIN)")
+}
+
+// shellQuote makes a value one word for the shell tmux starts the command
+// with: no argument a caller supplies can become a second word or a command.
+func shellQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
 func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 	name, errLines, code := oneName("resume", args)
 	if code != 0 {
@@ -249,6 +439,9 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	if live {
 		answer = "yes"
 	}
+	if sess, ok := d.store.get(name); ok && sess.Kind == "plain" {
+		return []string{fmt.Sprintf("stop=%s live=%s dir=%s", name, answer, sess.Dir)}, nil, 0
+	}
 	return []string{fmt.Sprintf("stop=%s live=%s worktree=%s", name, answer, wt)}, nil, 0
 }
 
@@ -348,11 +541,20 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 				reason = sentence
 			}
 		}
+		// A plain session exists only while its pane does: the daemon has no
+		// worktree result file to read, so a pane that is gone is `stopped`
+		// rather than a state nobody can prove (#590).
+		if sess.Kind == "plain" && !live[name] {
+			state = "stopped"
+		}
 		rows = append(rows, sessionJSON{
 			Name:     name,
+			Kind:     sess.Kind,
+			Dir:      sess.Dir,
 			Worktree: sess.Worktree,
 			Tmux:     sess.Tmux,
 			Brief:    sess.Brief,
+			Model:    sess.Model,
 			Live:     live[name],
 			State:    state,
 			Age:      age,
@@ -362,7 +564,25 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 	return rows
 }
 
+// sessionJSON is the row both readers see. Kind and Dir are empty for an agent
+// and the old fields keep their shape; MarshalJSON gives a plain row its own
+// shape instead, so a consumer never has to read a plain session's empty
+// brief or worktree as agent metadata.
 type sessionJSON struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind,omitempty"`
+	Dir      string `json:"dir,omitempty"`
+	Worktree string `json:"worktree"`
+	Tmux     string `json:"tmux"`
+	Brief    string `json:"brief"`
+	Model    string `json:"model,omitempty"`
+	Live     bool   `json:"live"`
+	State    string `json:"state"`
+	Age      *int64 `json:"age"`
+	Reason   string `json:"reason"`
+}
+
+type agentRowJSON struct {
 	Name     string `json:"name"`
 	Worktree string `json:"worktree"`
 	Tmux     string `json:"tmux"`
@@ -371,6 +591,31 @@ type sessionJSON struct {
 	State    string `json:"state"`
 	Age      *int64 `json:"age"`
 	Reason   string `json:"reason"`
+}
+
+type plainRowJSON struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Dir    string `json:"dir"`
+	Model  string `json:"model"`
+	Tmux   string `json:"tmux"`
+	Live   bool   `json:"live"`
+	State  string `json:"state"`
+	Age    *int64 `json:"age"`
+	Reason string `json:"reason"`
+}
+
+func (r sessionJSON) MarshalJSON() ([]byte, error) {
+	if r.Kind == "plain" {
+		return json.Marshal(plainRowJSON{
+			Name: r.Name, Kind: r.Kind, Dir: r.Dir, Model: r.Model, Tmux: r.Tmux,
+			Live: r.Live, State: r.State, Age: r.Age, Reason: r.Reason,
+		})
+	}
+	return json.Marshal(agentRowJSON{
+		Name: r.Name, Worktree: r.Worktree, Tmux: r.Tmux, Brief: r.Brief,
+		Live: r.Live, State: r.State, Age: r.Age, Reason: r.Reason,
+	})
 }
 
 func (r sessionJSON) line() string {
@@ -387,6 +632,14 @@ func (r sessionJSON) line() string {
 	age := "-"
 	if r.Age != nil {
 		age = fmt.Sprintf("%ds", *r.Age)
+	}
+	if r.Kind == "plain" {
+		dir := r.Dir
+		if dir == "" {
+			dir = "-"
+		}
+		return fmt.Sprintf("session=%s kind=plain dir=%s model=%s live=%s state=%s age=%s reason=%s",
+			r.Name, dir, modelOrDash(r.Model), live, r.State, age, reason)
 	}
 	return fmt.Sprintf("session=%s live=%s state=%s age=%s worktree=%s reason=%s",
 		r.Name, live, r.State, age, worktree, reason)
