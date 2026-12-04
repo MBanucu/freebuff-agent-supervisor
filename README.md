@@ -32,6 +32,9 @@ one's pid and exits 0.
 | --- | --- |
 | `start NAME --dir DIR --model M` | run the Freebuff client in `DIR` in tmux session `fb-NAME`, record the row |
 | `launch --dir DIR --model M [--name NAME]` | the same start with a name derived from the directory |
+| `send [--json] NAME TEXT` | type the text into a live pane unchanged; `--json` answers one object |
+| `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
+| `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
 | `stop NAME` | kill the pane and record `stopped` |
 | `sessions [--json]` | the store plus one `tmux list-sessions` |
@@ -50,12 +53,14 @@ launch too soon after the last proven one.
 `--http ADDR` (default `127.0.0.1:0`) serves read-only `GET /status` and
 `GET /events?since=CURSOR`; every other path is 404 and every other method 405.
 
-## What is not here yet
+`start`/`launch --text TEXT` and `send [--json] NAME TEXT` pass the string to
+the client unchanged: one bracketed paste and Enter once its composer appears,
+and a refusal is read back from the pane (#602). `tail NAME [--follow]` reads
+the pane and `attach NAME` hands it to your terminal (#603). Nothing parses a
+result file, infers a finished turn or keeps a turn log: `state` is what the
+daemon recorded and the pane is the evidence.
 
-`start`/`launch --text TEXT` and `send NAME TEXT` pass the string to the client
-unchanged: one bracketed paste and Enter once its composer appears, and a
-refusal is read back from the pane (#602). `tail` and `attach` are the rest of
-steering (#603).
+## What is not here yet
 
 The bash CLI (`spawn-freebuff-agent`), its concatenated build, the HTML
 dashboard and the `fbgo` port it measured were deleted in #606. Git-based

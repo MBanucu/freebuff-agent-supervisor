@@ -362,6 +362,83 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	return []string{fmt.Sprintf("stop=%s live=%s dir=%s", name, answer, dir)}, nil, 0
 }
 
+// cmdTail prints the pane's recent lines and nothing the daemon did not see:
+// the capture is the evidence, so there is no result to read (#603). The
+// daemon answers one capture; --follow is the caller repeating this read,
+// which is what makes an interrupt (or a pane that is gone) end it.
+func (d *daemon) cmdTail(args []string) ([]string, []string, int) {
+	name := ""
+	for _, arg := range args {
+		if arg == "--follow" {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return nil, []string{"tail: unknown option: " + arg}, 2
+		}
+		if name != "" {
+			return nil, []string{"tail: one NAME"}, 2
+		}
+		name = arg
+	}
+	if name == "" {
+		return nil, []string{"tail: NAME is required"}, 2
+	}
+	if !validName(name) {
+		return nil, []string{"tail: invalid name"}, 2
+	}
+	tmux, tmuxName, errLines, code := d.paneOf("tail", name)
+	if code != 0 {
+		return nil, errLines, code
+	}
+	out, err := exec.Command(tmux, "capture-pane", "-p", "-t", tmuxName).Output()
+	if err != nil {
+		return nil, []string{"tail: cannot capture the pane: " + err.Error()}, 1
+	}
+	text := strings.TrimSuffix(string(out), "\n")
+	if text == "" {
+		return nil, nil, 0
+	}
+	return strings.Split(text, "\n"), nil, 0
+}
+
+// cmdAttach proves the pane is there and names it. The caller's own process is
+// what becomes `tmux attach`: the daemon keeps serving every other session
+// instead of being replaced by one terminal (#603).
+func (d *daemon) cmdAttach(args []string) ([]string, []string, int) {
+	name, errLines, code := oneName("attach", args)
+	if code != 0 {
+		return nil, errLines, code
+	}
+	_, tmuxName, errLines, code := d.paneOf("attach", name)
+	if code != 0 {
+		return nil, errLines, code
+	}
+	return []string{fmt.Sprintf("attach=yes session=%s tmux=%s", name, tmuxName)}, nil, 0
+}
+
+// paneOf resolves a live session to the tmux binary and the pane's name, with
+// the one answer every reading verb gives: a name the store does not hold is
+// unknown, and a row whose pane is gone is not live.
+func (d *daemon) paneOf(verb, name string) (tmux, tmuxName string, errLines []string, code int) {
+	d.mu.Lock()
+	sess, ok := d.store.get(name)
+	tmux = d.tmux
+	if ok {
+		tmuxName = sess.Tmux
+	}
+	d.mu.Unlock()
+	if !ok {
+		return "", "", []string{verb + ": unknown session: " + name}, 1
+	}
+	if tmuxName == "" {
+		tmuxName = "fb-" + name
+	}
+	if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
+		return "", "", []string{verb + ": session is not live: " + name}, 1
+	}
+	return tmux, tmuxName, nil, 0
+}
+
 // cmdSessions is the one read a script makes: the store in memory plus one
 // `tmux list-sessions`, never a process per session.
 func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {

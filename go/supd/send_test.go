@@ -92,6 +92,95 @@ func TestSendPassesExactBytes(t *testing.T) {
 	}
 }
 
+// TestSendJSONAnswersOneObject is #603's send object: one JSON line naming
+// the session and the outcome, not the `sent=yes` line.
+func TestSendJSONAnswersOneObject(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start: code=%d stderr=%s", code, errOut)
+	}
+	out, errOut, code := sb.run("send", "--json", "hello", "steer the turn")
+	if code != 0 {
+		t.Fatalf("send --json: code=%d stderr=%s", code, errOut)
+	}
+	var doc sendJSON
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &doc); err != nil {
+		t.Fatalf("send --json answered %q: %v", out, err)
+	}
+	if doc.Session != "hello" || !doc.Sent || doc.Refused || doc.Reason != "" {
+		t.Fatalf("send --json answered %+v", doc)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 1 || typed[0].Text != "steer the turn" {
+		t.Fatalf("typed = %#v, want the exact string", typed)
+	}
+}
+
+// TestSendRefusalIsRecorded is #603's refusal: the vendor's sentence is the
+// object's reason, the pane is stopped and status carries the sentence.
+func TestSendRefusalIsRecorded(t *testing.T) {
+	sb := newSandbox(t)
+	t.Setenv("FAKE_TMUX_REFUSE", "usage limit reached: try again later")
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start: code=%d stderr=%s", code, errOut)
+	}
+	out, _, code := sb.run("send", "--json", "hello", "steer the turn")
+	if code != 1 {
+		t.Fatalf("a refused send: code=%d, want 1 (stdout=%s)", code, out)
+	}
+	var doc sendJSON
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &doc); err != nil {
+		t.Fatalf("send --json answered %q: %v", out, err)
+	}
+	if doc.Sent || !doc.Refused || !strings.Contains(doc.Reason, "usage limit reached") {
+		t.Fatalf("the refusal object reads %+v", doc)
+	}
+	if sb.haveSession("fb-hello") {
+		t.Fatal("a refused send left its pane behind")
+	}
+	if got := sb.status(); got.Refusal == nil || got.Refusal.Session != "hello" ||
+		!strings.Contains(got.Refusal.Sentence, "usage limit reached") {
+		t.Fatalf("the refusal is not recorded: %+v", got.Refusal)
+	}
+}
+
+// TestSendRefusesAMissingPane is #603's acceptance: a name the store does not
+// hold is `unknown session`, and a stopped session is refused before typing.
+func TestSendRefusesAMissingPane(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	_, errOut, code := sb.run("send", "ghost", "hello")
+	if code != 1 || !strings.Contains(errOut, "unknown session") {
+		t.Fatalf("send ghost: code=%d stderr=%s, want unknown session", code, errOut)
+	}
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("stop", "hello"); code != 0 {
+		t.Fatalf("stop: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("send", "hello", "hello"); code != 1 ||
+		!strings.Contains(errOut, "not live") {
+		t.Fatalf("send to a stopped session: code=%d stderr=%s, want not live", code, errOut)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 0 {
+		t.Fatalf("typed %#v into a session that is not live", typed)
+	}
+}
+
 func TestStartReadyTimeoutTypesNothing(t *testing.T) {
 	sb := newSandbox(t)
 	t.Setenv("SUPD_READY_TIMEOUT_MS", "400")

@@ -175,6 +175,18 @@ func fakeTmux(args []string) int {
 		fmt.Fprintf(file, "%s\t%s\n", target, args[len(args)-1])
 		file.Close()
 		return 0
+	case "attach":
+		target := flagValue("-t")
+		if target == "" {
+			return 1
+		}
+		file, err := os.OpenFile(filepath.Join(dir, "attached"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return 1
+		}
+		fmt.Fprintf(file, "%s\n", target)
+		file.Close()
+		return 0
 	}
 	return 0
 }
