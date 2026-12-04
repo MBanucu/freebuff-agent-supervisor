@@ -96,8 +96,12 @@ func pasteExact(tmux, tmuxName, text string) error {
 // refused one keeps its row so `status` can explain it.
 func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) ([]string, []string, int) {
 	if _, err := d.waitComposer(tmuxName); err != nil {
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		// A start that never typed anything leaves no pane behind (#600).
+		// A send is a message to a session that already exists — an adopted
+		// one, or a session whose client is slow to draw — so a timeout
+		// reports itself and the pane keeps running (#642).
 		if dropOnTimeout {
+			exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
 			d.store.drop(name)
 			d.store.save()
 		}

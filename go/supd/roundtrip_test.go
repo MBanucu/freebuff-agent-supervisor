@@ -97,6 +97,24 @@ func fakeTmux(args []string) int {
 			}
 		}
 		return 1
+	case "rename-session":
+		// Adoption renames a session this daemon did not start (#643).
+		from := flagValue("-t")
+		to := args[len(args)-1]
+		var kept []string
+		for _, have := range tmuxSessions(sessions) {
+			if have == from {
+				kept = append(kept, to)
+				continue
+			}
+			kept = append(kept, have)
+		}
+		body := ""
+		if len(kept) > 0 {
+			body = strings.Join(kept, "\n") + "\n"
+		}
+		os.WriteFile(sessions, []byte(body), 0o600)
+		return 0
 	case "list-sessions":
 		for _, name := range tmuxSessions(sessions) {
 			fmt.Println(name)
@@ -150,8 +168,13 @@ func fakeTmux(args []string) int {
 			}
 		}
 	case "display-message":
-		// The terminal asks for the size the window already has (#636):
-		// width, content height, and whether a status line is drawn.
+		// Two readers ask: the terminal asks for the size the window already
+		// has (#636) — width, content height, whether a status line is drawn —
+		// and adoption asks for the pane's directory (#643).
+		if format := args[len(args)-1]; strings.Contains(format, "pane_current_path") {
+			fmt.Println("/tmp/adopted-dir")
+			return 0
+		}
 		fmt.Println("94x28xoff")
 		return 0
 	case "capture-pane":
@@ -1111,6 +1134,91 @@ func fieldValue(t *testing.T, line, key string) string {
 // TestLaunchPlainSessionRoundTrip is #590: a plain session runs in the caller's
 // directory with no worktree, branch, brief or task, appears in both reads
 // with its dir and model, and survives a daemon restart.
+// TestAdoptBringsAnOutsideSessionUnderSupervision covers #643: a tmux session
+// this daemon did not start is adopted while it runs, its directory is read
+// from the pane rather than asked for, and the row goes when the pane does
+// instead of lingering as a session nobody can resume.
+func TestAdoptBringsAnOutsideSessionUnderSupervision(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(0)
+
+	// Nothing to adopt is an error, not an empty success.
+	if _, errOut, code := sb.run("adopt", "phone"); code != 1 {
+		t.Fatalf("adopting a missing tmux session: code=%d (stderr=%s), want 1", code, errOut)
+	}
+
+	// A Freebuff started outside supd, in a tmux session under its own name.
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), []byte("phone\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := sb.run("adopt", "phone")
+	if code != 0 {
+		t.Fatalf("adopt phone: code=%d stderr=%s", code, errOut)
+	}
+	for _, want := range []string{"adopted=phone", "tmux=fb-phone", "dir=/tmp/adopted-dir"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("adopt printed %q, want %q in it", out, want)
+		}
+	}
+	if !sb.haveSession("fb-phone") {
+		t.Fatal("the adopted tmux session was not renamed to fb-phone")
+	}
+	if sb.haveSession("phone") {
+		t.Fatal("the old tmux name survived the adoption")
+	}
+	// Adopted without a restart: the daemon's own list already has it.
+	seen := false
+	for _, row := range sb.status().Sessions {
+		if row.Name == "phone" {
+			seen = true
+			if !row.Live {
+				t.Error("the adopted session reads not live")
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("the adopted session is not in the daemon's rows")
+	}
+
+	// Stopping an adopted session ends it outright: there is nothing to resume,
+	// so no stopped row is left behind.
+	if _, errOut, code := sb.run("stop", "phone"); code != 0 {
+		t.Fatalf("stop phone: code=%d stderr=%s", code, errOut)
+	}
+	if sb.haveSession("fb-phone") {
+		t.Fatal("stop left the adopted pane running")
+	}
+	for _, row := range sb.status().Sessions {
+		if row.Name == "phone" {
+			t.Fatalf("stop left a row for an adopted session: %+v", row)
+		}
+	}
+
+	// A pane that disappears on its own takes its row with it on the next
+	// rebuild, because an adopted session was never this daemon's to resume.
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), []byte("other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := sb.run("adopt", "other"); code != 0 {
+		t.Fatalf("adopt other: code=%d stderr=%s", code, errOut)
+	}
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb.stopDaemon(proc)
+	sb.startDaemon(0)
+	for _, row := range sb.status().Sessions {
+		if row.Name == "other" {
+			t.Fatalf("a gone adopted session is still a row: %+v", row)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(sb.root, ".supd.sessions")); err == nil {
+		if strings.Contains(string(raw), "session=other") {
+			t.Fatalf("the store still carries the gone adopted session:\n%s", raw)
+		}
+	}
+}
+
 func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 	sb := newSandbox(t)
 	proc := sb.startDaemon(0)

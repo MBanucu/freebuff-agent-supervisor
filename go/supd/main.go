@@ -85,7 +85,7 @@ func runCLI(args []string) int {
 		return runDaemon(opts)
 	}
 	switch verb := rest[0]; verb {
-	case "start", "launch", "resume", "stop", "send", "sessions", "status":
+	case "start", "launch", "adopt", "resume", "stop", "send", "sessions", "status":
 		return callDaemon(opts, verb, rest[1:])
 	case "tail":
 		return runTail(opts, rest[1:])
@@ -173,6 +173,7 @@ usage:
   %s subscribe [--since N]
   %s attach NAME
   %s dashboard [--addr 127.0.0.1:8766]
+  %s adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
   %s resume NAME
   %s stop NAME
   %s sessions [--json]
@@ -206,12 +207,20 @@ as it happens: --since N replays the entries after that cursor and then the
 stream continues live. It is the same schema and order GET /events answers, and
 no daemon state is written for a reader (#620).
 
-dashboard serves a read-only page on loopback: every session with the badge
-wait says about its pane, and each live pane's text. It is a client, not a
-daemon route: it serves the page at once and then streams updates over
-Server-Sent Events, capturing a pane only when the daemon says its pane
-changed. It writes nothing (#616, #622).
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+dashboard serves a page on loopback: every session with the badge wait says
+about its pane, and each live pane's text. It is a client, not a daemon route:
+it serves the page at once and then streams updates over Server-Sent Events,
+capturing a pane only when the daemon says its pane changed (#616, #622). With
+--auth USER:PASS the page asks for those credentials and every row gets a
+terminal, which attaches that session's tmux window over a pty (#593).
+
+adopt brings a tmux session this daemon did not start under supervision: the
+tmux session is renamed to fb-NAME if it is called something else, its working
+directory is read from the pane, and the row is written, so send, tail, wait,
+attach and the dashboard work on it without restarting the daemon (#643). A
+Freebuff running outside tmux cannot be adopted: supd supervises tmux panes,
+and there is no way to take over a process in another terminal.
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

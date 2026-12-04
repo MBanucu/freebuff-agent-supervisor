@@ -114,6 +114,7 @@ supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
 supd attach NAME
 supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
+supd adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
@@ -134,6 +135,16 @@ supd status [--json]
   the journal and leaves no row and no pane. The client has no `--model` flag
   and its picker is the only switch, so the daemon records the chosen model as
   the session's metadata; driving the picker is the dashboard slice (#587).
+- **`adopt`** takes a tmux session this daemon did not start under
+  supervision (#643). supd supervises tmux panes, so a Freebuff running inside
+  tmux is a session the moment its tmux name is `fb-NAME` and the store has a
+  row: `adopt` renames the tmux session if it is called something else, reads
+  the working directory from the pane, and writes the row in the running
+  daemon, so `send`, `tail`, `wait`, `attach` and the dashboard work on it
+  without a restart. The row is marked `adopted`, so `stop` drops it instead of
+  leaving a `stopped` session nothing can resume, and a rebuild drops one whose
+  pane is gone. A Freebuff running outside tmux cannot be adopted: there is no
+  way to take over a process in another terminal, and the verb says so.
 - **`resume`** refuses while the session is on a refusal (`stop` clears it) and
   brings the pane back in the stored `dir`, consuming a slot and the launch gap
   exactly as a start does.

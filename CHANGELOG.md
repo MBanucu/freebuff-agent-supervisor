@@ -633,6 +633,18 @@ Add a fragment, never a line here.
   leaves fullscreen with it rather than leaving an empty fullscreen element
   behind.
 
+- `supd adopt SESSION [--name NAME] [--dir DIR] [--model NAME]` takes a tmux
+  session this daemon did not start under supervision (#643). The tmux session
+  is renamed to `fb-NAME` if it is called something else, the working directory
+  is read from the pane itself, and the row is written at once, so `send`,
+  `tail`, `wait`, `attach`, `status` and the dashboard work on it without a
+  daemon restart; `stop` ends it and takes the row with it, because an adopted
+  session was never this daemon's to resume. The row is marked `adopted=yes` in
+  the store, and a rebuild drops one whose pane is gone instead of leaving a
+  `stopped` session nobody can bring back. A Freebuff running outside tmux
+  cannot be adopted — supd supervises tmux panes and there is no way to take
+  over a process in another terminal — and the verb says so.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
@@ -1345,6 +1357,14 @@ Add a fragment, never a line here.
   nothing is never captured, a streaming turn keeps changing and stays
   activity, `tail --follow` still prints only new lines, and no ticker, sleep
   loop or capture loop is added.
+
+- a `send` that never finds the composer no longer kills the pane it could not
+  type into (#642). The timeout path killed the tmux session for every verb,
+  which is what a `start` wants — a pane that never accepted text leaves no
+  session behind — but a `send` is a message to a session that already exists,
+  so it now reports `ready-timeout` and leaves the pane running. An adopted
+  session made this visible: one `send` to a pane without a Freebuff composer
+  took the whole session down.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
