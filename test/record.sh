@@ -102,6 +102,11 @@ check contains "$(cat "$TMP/rec-start.out")" \
     'record=started mode=builtin file=session.cast'
 check contains "$(cat "$WT_REC/.supervisor-record")" 'mode=builtin'
 check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-rec'
+# The writer is handed to tmux under the shell that is already running, so a
+# host without /usr/bin/env (or an artifact without its exec bit) still
+# records: the artifact's shebang never decides whether a cast exists (#594).
+check test "$(cut -d' ' -f1 <"$FAKE_DIR/pipe_cmd")" = "${BASH:-bash}"
+check contains "$(cat "$FAKE_DIR/pipe_cmd")" "$TOOL"
 
 header=$(head -n 1 "$CAST")
 check json_ok "$header"

@@ -155,6 +155,11 @@ REFUSE_WT="$REPO/.worktrees/test-refuse-overlay"
 check test -f "$REFUSE_WT/.refusal"
 check contains "$(cat "$REFUSE_WT/.refusal")" 'concurrent-session limit'
 check contains "$(cat "$REFUSE_WT/.supervisor.log")" 'refused at='
+# The cast opened before the overlay was read, so this launch settles it: a
+# header-only cast reads record=empty with its byte count, not a sidecar left
+# at record=started (#594).
+check contains "$(cat "$REFUSE_WT/.supervisor-record")" 'empty=1'
+check contains "$(cat "$REFUSE_WT/.supervisor.log")" 'record=empty bytes='
 check contains "$(cat "$REFUSE_WT/.supervisor.log")" 'concurrent-session limit'
 check test -z "$(grep -F 'pane:' "$REFUSE_WT/.supervisor.log" || true)"
 
