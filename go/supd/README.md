@@ -107,7 +107,7 @@ directory it runs in (#600).
 ## The verbs
 
 ```bash
-supd start NAME --dir DIR [--model NAME]
+supd start [NAME] --dir DIR [--model NAME]
 supd launch --dir DIR [--model NAME] [--name NAME]
 supd send [--json] NAME TEXT
 supd tail NAME [--follow]
@@ -122,6 +122,16 @@ supd sessions [--json] [--all]
 supd status [--json]
 ```
 
+- **A name is optional** (#653). `start` without a name takes the codename the
+  daemon is offering — `status` prints it as `suggested`, and the dashboard's
+  new-session form opens with it in the box. A codename is an adjective and an
+  animal, `noble-numbat`, `mantic-minotaur`: the words are Ubuntu's own release
+  codenames, downloaded once into `go/supd/codenames.txt` and embedded, so a
+  phone suggests names with no network. The generator pairs the database's two
+  vocabularies freshly, checks the pair against every row in the store and every
+  live pane, and numbers a pair rather than repeating a name — the pool is a few
+  thousand, so a taken suggestion is a retry. `launch` keeps naming itself after
+  the directory (`plain-<basename>`), because that name says where it runs.
 - **`start` and `launch`** are one session start (#600): the Freebuff client
   runs in a directory the caller already has, with no task metadata. The
   directory must exist, and a model that is passed must be one the client's
@@ -271,7 +281,8 @@ the two apart — `sessions` for what exists, `archived` for what is over — so
 count is a count of the machine, not of its history. The pane is its only evidence: a pane that is gone
 reads `stopped` rather than `unknown`, and after a daemon restart the row is
 rebuilt from the store and the one `tmux list-sessions`, with the same `dir`
-and `model`.
+and `model`. `status` also carries `suggested`, the codename a start that names
+nothing would take (#653), which is what a client prefills with.
 
 `send` types the text into a live session exactly as given; `tail` reads the
 pane and `attach` hands it to your terminal. Nothing here reads a result

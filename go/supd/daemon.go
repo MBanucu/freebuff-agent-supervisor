@@ -42,6 +42,10 @@ type daemon struct {
 	castsMu  sync.Mutex
 	casts    map[string]*castWriter
 	recordMu sync.Mutex
+	// suggested is the codename the daemon is offering a caller that names
+	// nothing (#653): `status` shows it as the prefill, and the next unnamed
+	// start takes it.
+	suggested string
 }
 
 // refusal is the last refusal the daemon recorded. The sentence is the

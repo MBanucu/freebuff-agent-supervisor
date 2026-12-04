@@ -23,14 +23,18 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 	if code != 0 {
 		return nil, errLines, code
 	}
-	if name == "" {
-		return nil, []string{"start: NAME is required"}, 2
-	}
-	if !validName(name) {
-		return nil, []string{"start: invalid name"}, 2
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if name == "" {
+		// A caller with nothing to say gets the codename the daemon was
+		// offering: one name, checked against the store and the panes (#653).
+		name = d.takeSuggestionLocked()
+		if name == "" {
+			return nil, []string{"start: no free name to suggest; pass one"}, 1
+		}
+	} else if !validName(name) {
+		return nil, []string{"start: invalid name"}, 2
+	}
 	if _, ok := d.store.get(name); ok {
 		return nil, []string{fmt.Sprintf(
 			"start: session %s already exists in the store; resume or stop it", name)}, 1
@@ -1037,6 +1041,9 @@ type statusDoc struct {
 	Archived      []sessionJSON `json:"archived"`
 	Refusal       *refusalJSON  `json:"refusal"`
 	NextLaunch    *launchJSON   `json:"next_launch"`
+	// Suggested is the codename a start that names nothing would take, so a
+	// client can offer it as the prefill (#653).
+	Suggested string `json:"suggested"`
 }
 
 // statusDoc is the one document both `status --json` and the HTTP listener
@@ -1047,16 +1054,18 @@ func (d *daemon) statusDoc() statusDoc {
 	live := d.liveNames()
 	refusal := d.refusal
 	storePath := d.store.path
+	suggested := d.suggestLocked()
 	d.mu.Unlock()
 
 	doc := statusDoc{
-		PID:      d.pid,
-		Uptime:   now() - d.started.Unix(),
-		Socket:   d.opts.socket,
-		HTTP:     d.httpAddr,
-		Store:    storePath,
-		Sessions: listSessions(rows, false),
-		Archived: listSessions(rows, true),
+		PID:       d.pid,
+		Uptime:    now() - d.started.Unix(),
+		Socket:    d.opts.socket,
+		HTTP:      d.httpAddr,
+		Store:     storePath,
+		Sessions:  listSessions(rows, false),
+		Archived:  listSessions(rows, true),
+		Suggested: suggested,
 	}
 	doc.Count = len(doc.Sessions)
 	doc.ArchivedCount = len(doc.Archived)

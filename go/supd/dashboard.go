@@ -47,6 +47,9 @@ type dashboardView struct {
 	// section because it is not a session anyone can attach to; the recorded
 	// ones carry a cast a reader can play back.
 	Archived []dashboardRow
+	// Suggested is the codename the new-session form opens with (#653): a
+	// start that names nothing takes exactly this one.
+	Suggested string
 }
 
 // dashboardRow is a session row plus what the page adds: the badge, the age as
@@ -113,6 +116,7 @@ func dashboardRows(opts options) (dashboardView, error) {
 	}
 	view.Count = doc.Count
 	view.ArchivedCount = doc.ArchivedCount
+	view.Suggested = doc.Suggested
 	view.SlotsLine = dashboardSlots(doc.Slots)
 	sort.Slice(doc.Sessions, func(i, j int) bool {
 		return doc.Sessions[i].Name < doc.Sessions[j].Name
@@ -480,7 +484,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
 <h2>New session</h2>
 <form id="spawn">
-<label>name <input name="name" required pattern="[A-Za-z0-9_-]+" size="10" placeholder="work"></label>
+<label>name <input name="name" pattern="[A-Za-z0-9_-]+" size="14" value="{{.Suggested}}" placeholder="leave empty for a codename"></label>
 <label>dir <input name="dir" required size="30" value="{{.Root}}"></label>
 <label>model <input name="model" size="26" placeholder="DeepSeek V4.1 Flash Fast"></label>
 <button type="submit">start</button>
@@ -577,7 +581,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       model: fields.model.value.trim()
     };
     msg.className = "note";
-    msg.textContent = "starting " + body.name + "\u2026";
+    msg.textContent = "starting " + (body.name || "a codename") + "\u2026";
     fetch("/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -591,7 +595,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     }).then(function (result) {
       if (result.answer.ok) {
         msg.textContent = "started " + body.name;
-        fields.name.value = "";
+        // The daemon hands back the next codename it is offering, so the
+        // box is ready for a second session (#653).
+        fields.name.value = result.answer.suggested || "";
         return;
       }
       msg.className = "note error";
@@ -1040,13 +1046,23 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 		})
 		return
 	}
-	args := []string{body.Name, "--dir", body.Dir}
+	// An empty box is not a name: the daemon suggests one (#653).
+	args := []string{}
+	if body.Name != "" {
+		args = append(args, body.Name)
+	}
+	args = append(args, "--dir", body.Dir)
 	if body.Model != "" {
 		args = append(args, "--model", body.Model)
 	}
 	out, errs, code := request(opts, "start", args)
 	answer := map[string]any{"ok": code == 0, "code": code, "out": out, "err": errs}
 	if code == 0 {
+		// A start that named nothing took the daemon's suggestion; the answer
+		// carries the next one, so the form refills itself (#653).
+		if doc, err := dashboardStatus(opts); err == nil {
+			answer["suggested"] = doc.Suggested
+		}
 		writeDashboardJSON(w, http.StatusOK, answer)
 		return
 	}
