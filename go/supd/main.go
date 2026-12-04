@@ -209,7 +209,7 @@ no daemon state is written for a reader (#620).
 
 dashboard serves a page on loopback: every session with the badge wait says
 about its pane, each live pane's text, a form that starts a session with the
-same `start` this CLI sends, and rows whose directory and model follow the
+same start this CLI sends, and rows whose directory and model follow the
 session as it changes (#645). It is a client, not a daemon route:
 it serves the page at once and then streams updates over Server-Sent Events,
 capturing a pane only when the daemon says its pane changed (#616, #622). With
