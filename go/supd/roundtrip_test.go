@@ -1219,6 +1219,42 @@ func TestAdoptBringsAnOutsideSessionUnderSupervision(t *testing.T) {
 	}
 }
 
+// TestStartWithoutANameGetsACodename pins that a name is optional too (#653):
+// a start that names nothing takes the codename the daemon was offering, two
+// such starts get two names, and the suggestion moves on in `status`.
+func TestStartWithoutANameGetsACodename(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+
+	suggested := sb.status().Suggested
+	if suggested == "" {
+		t.Fatal("status offers no codename to prefill with")
+	}
+	out, errOut, code := sb.run("start", "--dir", newPlainDir(t))
+	if code != 0 {
+		t.Fatalf("start with no name: code=%d stderr=%s", code, errOut)
+	}
+	name := fieldValue(t, out, "session")
+	if name != suggested {
+		t.Fatalf("start took the name %q, want the offered codename %q", name, suggested)
+	}
+	if !sb.haveSession("fb-" + name) {
+		t.Fatalf("start left no tmux session fb-%s", name)
+	}
+	if next := sb.status().Suggested; next == "" || next == name {
+		t.Fatalf("status still offers %q after it was taken", next)
+	}
+
+	// A second unnamed start gets a second name rather than a collision.
+	out, errOut, code = sb.run("start", "--dir", newPlainDir(t))
+	if code != 0 {
+		t.Fatalf("second start with no name: code=%d stderr=%s", code, errOut)
+	}
+	if second := fieldValue(t, out, "session"); second == name || second == "" {
+		t.Fatalf("the second unnamed start answered %q, want a new codename", second)
+	}
+}
+
 // TestStartWithoutAModelRunsTheDefault pins that --model is optional (#651): a
 // caller that names a directory and nothing else gets the one model a session
 // runs by default, in the answer and in the row, rather than an error or

@@ -1,0 +1,53 @@
+# Session-name suggestions (#653): one release codename per line, lowercase,
+# adjective and animal joined by a hyphen.
+#
+# Downloaded once from distro-info-data's ubuntu.csv
+# (https://debian.pages.debian.net/distro-info-data/ubuntu.csv, 2026-12-04) and
+# embedded, so a phone picks a name with no network. The generator composes new
+# pairs from this vocabulary; the file stays the record of where the words came
+# from, and a codename that is added here is one a suggestion may use.
+artful-aardvark
+bionic-beaver
+breezy-badger
+cosmic-cuttlefish
+dapper-drake
+disco-dingo
+edgy-eft
+eoan-ermine
+feisty-fawn
+focal-fossa
+groovy-gorilla
+gutsy-gibbon
+hardy-heron
+hirsute-hippo
+hoary-hedgehog
+impish-indri
+intrepid-ibex
+jammy-jellyfish
+jaunty-jackalope
+karmic-koala
+kinetic-kudu
+lucid-lynx
+lunar-lobster
+mantic-minotaur
+maverick-meerkat
+natty-narwhal
+noble-numbat
+oneiric-ocelot
+oracular-oriole
+plucky-puffin
+precise-pangolin
+quantal-quetzal
+questing-quokka
+raring-ringtail
+resolute-raccoon
+saucy-salamander
+stonking-stingray
+trusty-tahr
+utopic-unicorn
+vivid-vervet
+warty-warthog
+wily-werewolf
+xenial-xerus
+yakkety-yak
+zesty-zapus

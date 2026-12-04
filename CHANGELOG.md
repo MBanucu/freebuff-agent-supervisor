@@ -934,6 +934,20 @@ Add a fragment, never a line here.
 
 ### Added
 
+- a session had to be named by whoever started it, and the names callers reach
+  for — `work`, `test`, `agent-2` — are the ones a session list cannot tell
+  apart. A name is now optional: `start` without one takes the codename the
+  daemon is offering, an adjective and an animal in the shape every Ubuntu
+  release has (`noble-numbat`, `mantic-minotaur`), shown as `suggested` in
+  `status` and prefilled in the dashboard's new-session box, which no longer
+  requires one (#653). The words are Ubuntu's own release codenames, downloaded
+  once from distro-info-data into `go/supd/codenames.txt` and embedded, so a
+  phone suggests names with no network; the generator pairs the two vocabularies
+  freshly and checks each pair against every store row and every live pane, so a
+  suggestion never collides and the pool of a few thousand outlives a phone's
+  archive. `launch` is unchanged: it still names a session after its directory,
+  because that name says where it runs.
+
 - `land --dry-run` prints the plan and changes nothing (#542): `replay=` and
   `merge=` are the two decisions, with the check buckets the run would poll,
   and no session is stopped, no draft readied, and nothing replayed, pushed,

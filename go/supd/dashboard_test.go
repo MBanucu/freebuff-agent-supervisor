@@ -151,6 +151,28 @@ func TestDashboardListsEverySession(t *testing.T) {
 	}
 }
 
+// TestDashboardPrefillsACodename pins the new-session form's open state (#653):
+// the name box arrives holding the codename the daemon is offering, so starting
+// a session is one tap, and it is not required, so a reader may clear it and let
+// the daemon name the session anyway.
+func TestDashboardPrefillsACodename(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	base := startDashboard(t, sb)
+
+	body := dashboardBody(t, base+"/")
+	suggested := sb.status().Suggested
+	if suggested == "" {
+		t.Fatal("status offers no codename for the form to prefill")
+	}
+	if !strings.Contains(body, `name="name"`) || !strings.Contains(body, `value="`+suggested+`"`) {
+		t.Fatalf("the form does not open with the codename %q:\n%s", suggested, body)
+	}
+	if strings.Contains(body, `<input name="name" required`) {
+		t.Fatalf("the name box is still required, so an empty one is refused before the daemon can name it:\n%s", body)
+	}
+}
+
 // TestDashboardBadgeTracksThePane uses the fake tmux's busy file: the same
 // session reads working while the pane is working and idle once it rests.
 func TestDashboardBadgeTracksThePane(t *testing.T) {
