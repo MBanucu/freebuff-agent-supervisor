@@ -106,7 +106,7 @@ check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-rec'
 # host without /usr/bin/env (or an artifact without its exec bit) still
 # records: the artifact's shebang never decides whether a cast exists (#594).
 check test "$(cut -d' ' -f1 <"$FAKE_DIR/pipe_cmd")" = "${BASH:-bash}"
-check contains "$(cat "$FAKE_DIR/pipe_cmd")" "$TOOL"
+check contains "$(cat "$FAKE_DIR/pipe_cmd")" 'record-writer --file'
 
 header=$(head -n 1 "$CAST")
 check json_ok "$header"
