@@ -927,8 +927,10 @@ func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 	if got := fieldValue(t, out, "dir"); got != dir {
 		t.Fatalf("launch answered dir=%s, want %s", got, dir)
 	}
-	if got := fieldValue(t, out, "model"); got != model {
-		t.Fatalf("launch answered model=%s, want %s", got, model)
+	// A model name may carry spaces, so it is matched as the rest of the
+	// answer rather than as one word.
+	if !strings.Contains(out, "model="+model) {
+		t.Fatalf("launch answered %q, want it to name model=%s", out, model)
 	}
 	if !sb.haveSession("fb-" + name) {
 		t.Fatalf("launch left no tmux session fb-%s", name)
