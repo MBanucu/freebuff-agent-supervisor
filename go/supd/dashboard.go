@@ -427,8 +427,18 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var rows = document.getElementById("rows");
   var panes = document.getElementById("panes");
   var source = new EventSource("/events");
-  source.addEventListener("update", function (message) {
-    var next = JSON.parse(message.data);
+  // Events arrive at ~11 Hz while a turn runs (#630). Applying every one
+  // replaces the panes under the reader's finger, so taps are lost. Apply the
+  // first immediately, coalesce the rest to one per 400 ms, and pause while a
+  // pointer is down so a tap is never applied to a replaced node.
+  var pending = null;
+  var timer = null;
+  var last = 0;
+  var pausedUntil = 0;
+  panes.addEventListener("pointerdown", function () {
+    pausedUntil = Date.now() + 1500;
+  }, true);
+  function apply(next) {
     summary.innerHTML = next.summary;
     rows.innerHTML = next.rows;
     // Replacing the panes region makes the browser forget which details were
@@ -445,6 +455,27 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       var pane = document.getElementById(open[j]);
       if (pane) pane.open = true;
     }
+  }
+  function flush() {
+    timer = null;
+    if (!pending) return;
+    if (Date.now() < pausedUntil) {
+      timer = setTimeout(flush, pausedUntil - Date.now());
+      return;
+    }
+    var next = pending;
+    pending = null;
+    last = Date.now();
+    apply(next);
+  }
+  source.addEventListener("update", function (message) {
+    pending = JSON.parse(message.data);
+    var now = Date.now();
+    if (!timer && now - last >= 400) {
+      flush();
+      return;
+    }
+    if (!timer) timer = setTimeout(flush, Math.max(0, 400 - (now - last)));
   });
 })();
 </script>
