@@ -2,16 +2,24 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
 )
 
-// Waiting for a session to go idle. The daemon holds no wait state: the client
-// polls the same one-capture `tail` read it already has, and decides from the
-// pane's last lines. Idle is "awaiting input", not "finished" (#614).
-
-const waitPoll = 250 * time.Millisecond
+// Waiting for a session to go idle (#614), woken by tmux instead of a timer
+// (#622). The daemon watches the pane from tmux's own alerts (#621) and this
+// client waits on `watch --session`: an `activity` event arms the wait, the
+// first `silence` after it is the wakeup, and that one capture is where the
+// at-rest composer is read. Silence is the quiet period tmux measured; nothing
+// here decides that a pane is idle by looking at it again and again.
+//
+// A session that was already idle when `wait` started never arms, so it times
+// out: idle is a screen, not an event, and a caller that arrives after a turn
+// was already over is not told that its turn finished. The wake still reads
+// the pane once, because tmux can say the pane is quiet but not that its
+// composer is at rest.
 
 // paneTail is how many of the pane's last lines describe its input state: the
 // composer and the status line sit at the bottom, while the transcript above
@@ -20,23 +28,18 @@ const paneTail = 10
 
 func runWait(opts options, args []string) int {
 	name := ""
-	timeout, idle := 10*time.Minute, 2*time.Second
+	timeout := 10 * time.Minute
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--timeout", "--idle":
-			flag := args[i]
+		case "--timeout":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return fail(2, "wait: "+flag+" needs a duration")
+				return fail(2, "wait: --timeout needs a duration")
 			}
 			value, err := time.ParseDuration(args[i+1])
 			if err != nil || value <= 0 {
-				return fail(2, "wait: "+flag+" must be a positive duration (e.g. 10m, 2s)")
+				return fail(2, "wait: --timeout must be a positive duration (e.g. 10m, 2s)")
 			}
-			if flag == "--timeout" {
-				timeout = value
-			} else {
-				idle = value
-			}
+			timeout = value
 			i++
 		default:
 			if strings.HasPrefix(args[i], "-") {
@@ -55,50 +58,70 @@ func runWait(opts options, args []string) int {
 		return fail(2, "wait: invalid name")
 	}
 
+	stream, err := openWatchStream(opts, name)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer stream.Close()
+	return waitPane(name, timeout, stream, func() ([]string, []string, int) {
+		return waitCapture(opts, name)
+	}, os.Stdout, os.Stderr)
+}
+
+// waitPane is the whole rule: arm on a busy event, capture once on the first
+// silence after it, and call it idle only if that capture shows the at-rest
+// composer. A silence with nothing before it answers nothing; a screen that is
+// still a dialog or a redraw asks for the next one.
+func waitPane(name string, timeout time.Duration, stream paneEvents,
+	capture paneCapture, out, errOut io.Writer) int {
 	start := time.Now()
-	deadline := start.Add(timeout)
-	busySeen := false
-	var idleSince time.Time
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	armed := false
 	for {
-		lines, code := waitCapture(opts, name)
-		if code != 0 {
-			return code
-		}
-		switch {
-		case paneBusy(lines):
-			busySeen = true
-			idleSince = time.Time{}
-		case paneIdle(lines) && busySeen:
-			// The composer is back; count only after it has held for --idle.
-			if idleSince.IsZero() {
-				idleSince = time.Now()
-			}
-			if time.Since(idleSince) >= idle {
-				fmt.Printf("idle=yes session=%s waited=%s\n",
+		select {
+		case ev := <-stream.Panes():
+			switch ev.Kind {
+			case paneKindActivity:
+				armed = true
+			case paneKindSilence:
+				if !armed {
+					continue
+				}
+				lines, errs, code := capture()
+				if code != 0 {
+					printLines(errs, errOut)
+					return code
+				}
+				if !paneIdle(lines) {
+					// Quiet is not the same as at rest: the pane may be
+					// showing a prompt. Stay armed and read again on the
+					// next silence.
+					continue
+				}
+				fmt.Fprintf(out, "idle=yes session=%s waited=%s\n",
 					name, time.Since(start).Round(time.Millisecond))
 				return 0
 			}
-		default:
-			// Transitional screen (a prompt, a modal, a redraw): not idle yet.
-			idleSince = time.Time{}
-		}
-		if !time.Now().Before(deadline) {
-			fmt.Fprintf(os.Stderr, "%s: wait: timeout after %s: session %s did not go idle\n",
+		case <-stream.Done():
+			sentence, code := stream.End()
+			if line := verbSentence(sentence, "wait"); line != "" {
+				fmt.Fprintln(errOut, line)
+			}
+			return code
+		case <-deadline.C:
+			fmt.Fprintf(errOut, "%s: wait: timeout after %s: session %s did not go idle\n",
 				prog, timeout, name)
-			fmt.Printf("timeout=yes session=%s waited=%s\n",
+			fmt.Fprintf(out, "timeout=yes session=%s waited=%s\n",
 				name, time.Since(start).Round(time.Millisecond))
 			return 1
 		}
-		time.Sleep(waitPoll)
 	}
 }
 
-func waitCapture(opts options, name string) ([]string, int) {
-	out, errs, code := request(opts, "tail", []string{name})
-	for _, line := range errs {
-		fmt.Fprintln(os.Stderr, line)
-	}
-	return out, code
+func waitCapture(opts options, name string) ([]string, []string, int) {
+	return request(opts, "tail", []string{name})
 }
 
 // paneIdle recognizes the client's at-rest composer. The same markers #602

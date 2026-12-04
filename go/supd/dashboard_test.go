@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -197,6 +199,124 @@ func TestDashboardEscapesThePane(t *testing.T) {
 // TestDashboardIsReadOnlyAndNeedsADaemon pins the two refusals: the page is a
 // GET only, and a dashboard started without a daemon names that instead of
 // binding a page that could never answer.
+// openSSE connects to the page's event stream and hands back the update
+// frames as they are written, in order.
+func openSSE(t *testing.T, base string) (<-chan dashboardUpdate, func()) {
+	t.Helper()
+	resp, err := http.Get(base + "/events")
+	if err != nil {
+		t.Fatalf("GET /events: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("GET /events answered %d: %s", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		resp.Body.Close()
+		t.Fatalf("GET /events is %q, want text/event-stream", ct)
+	}
+	frames := make(chan dashboardUpdate, 8)
+	go func() {
+		defer resp.Body.Close()
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var upd dashboardUpdate
+			if err := json.Unmarshal([]byte(line[len("data: "):]), &upd); err != nil {
+				close(frames)
+				return
+			}
+			frames <- upd
+		}
+		close(frames)
+	}()
+	return frames, func() { resp.Body.Close() }
+}
+
+func nextUpdate(t *testing.T, frames <-chan dashboardUpdate) dashboardUpdate {
+	t.Helper()
+	select {
+	case upd, ok := <-frames:
+		if !ok {
+			t.Fatal("the event stream ended")
+		}
+		return upd
+	case <-time.After(20 * time.Second):
+		t.Fatal("no update frame within 20s")
+	}
+	return dashboardUpdate{}
+}
+
+// TestDashboardPageStreamsInsteadOfRefreshing is the page's half of #622: no
+// meta refresh, one EventSource, and a stream whose first frame is the table
+// as the page was served.
+func TestDashboardPageStreamsInsteadOfRefreshing(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "hello")
+	base := startDashboard(t, sb)
+
+	body := dashboardBody(t, base+"/")
+	if strings.Contains(body, "http-equiv") {
+		t.Fatalf("the page still carries a meta refresh:\n%s", body)
+	}
+	if !strings.Contains(body, `new EventSource("/events")`) {
+		t.Fatalf("the page does not subscribe to /events:\n%s", body)
+	}
+
+	frames, stop := openSSE(t, base)
+	defer stop()
+	first := nextUpdate(t, frames)
+	if !strings.Contains(first.Rows, "hello") || !strings.Contains(first.Rows, "badge idle") {
+		t.Fatalf("the first frame reads %+v, want the served table", first)
+	}
+}
+
+// TestDashboardStreamsALifecycleThenAPaneEvent is the order test: a lifecycle
+// event updates the rows without capturing a pane, then a pane event captures
+// that one pane and updates its badge. The stream is one subscription, and the
+// two frames arrive in the order the daemon had the events.
+func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "alpha")
+	base := startDashboard(t, sb)
+
+	frames, stop := openSSE(t, base)
+	defer stop()
+	if first := nextUpdate(t, frames); !strings.Contains(first.Rows, "alpha") {
+		t.Fatalf("the first frame does not carry alpha: %+v", first)
+	}
+
+	if _, errOut, code := sb.run("start", "beta", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
+		t.Fatalf("start beta: code=%d stderr=%s", code, errOut)
+	}
+	life := nextUpdate(t, frames)
+	if !strings.Contains(life.Rows, "beta") {
+		t.Fatalf("the lifecycle frame does not carry beta: %+v", life)
+	}
+	if strings.Contains(life.Rows, `<span class="badge working">working</span>`) {
+		t.Fatalf("the lifecycle frame captured a pane: %+v", life)
+	}
+
+	busyPane(t, sb)
+	activity := sb.paneChannel("fb-alpha", "alert-activity")
+	sb.awaitPaneWaiter(activity)
+	sb.signalPane(activity)
+	pane := nextUpdate(t, frames)
+	if !strings.Contains(pane.Rows, `<span class="badge working">working</span>`) {
+		t.Fatalf("the pane frame did not capture alpha's working pane: %+v", pane)
+	}
+	if !strings.Contains(pane.Panes, "Add to the current task") {
+		t.Fatalf("the pane frame does not carry the captured pane: %+v", pane)
+	}
+}
+
 func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	sb := newSandbox(t)
 	sb.startDaemon(0)
@@ -218,6 +338,14 @@ func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	missing.Body.Close()
 	if missing.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /nope answered %d, want 404", missing.StatusCode)
+	}
+	streamPost, err := http.Post(base+"/events", "text/plain", strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("POST /events: %v", err)
+	}
+	streamPost.Body.Close()
+	if streamPost.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /events answered %d, want 405", streamPost.StatusCode)
 	}
 
 	if _, _, code := sb.run("dashboard", "--nope"); code != 2 {

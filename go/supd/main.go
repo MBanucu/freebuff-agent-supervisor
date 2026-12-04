@@ -165,7 +165,7 @@ usage:
   %s launch --dir DIR --model NAME [--name NAME] [--text TEXT]
   %s send [--json] NAME TEXT    (--json comes before NAME)
   %s tail NAME [--follow]
-  %s wait NAME [--timeout 10m] [--idle 2s]
+  %s wait NAME [--timeout 10m]
   %s subscribe [--since N]
   %s attach NAME
   %s dashboard [--addr 127.0.0.1:8766]
@@ -189,11 +189,13 @@ nothing.
 --text and send pass the string to the client unchanged: one paste and Enter
 after its composer appears. Nothing is composed, prefixed or rewritten (#602).
 
-tail prints the pane's recent lines and --follow repeats that read until
-interrupted. wait blocks until the pane goes from working to idle, or answers
-timeout after --timeout; idle means awaiting input, not finished. attach
-refuses a pane that is gone and otherwise runs tmux attach for it. None reads a
-result or keeps a turn log: the pane is the evidence (#603, #614).
+tail prints the pane's recent lines; --follow reads it again only when tmux
+reports the pane changed, printing the lines it has not printed yet. wait is
+woken by tmux: an activity alert arms it, the first silence after it captures
+the pane once and checks the at-rest composer, and a session that was already
+idle times out. attach refuses a pane that is gone and otherwise runs tmux
+attach for it. None reads a result or keeps a turn log: the pane is the
+evidence (#603, #614, #622).
 
 subscribe keeps one connection open and prints one JSON journal event per line
 as it happens: --since N replays the entries after that cursor and then the
@@ -202,7 +204,9 @@ no daemon state is written for a reader (#620).
 
 dashboard serves a read-only page on loopback: every session with the badge
 wait says about its pane, and each live pane's text. It is a client, not a
-daemon route, and it writes nothing (#616).
+daemon route: it serves the page at once and then streams updates over
+Server-Sent Events, capturing a pane only when the daemon says its pane
+changed. It writes nothing (#616, #622).
 `, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 

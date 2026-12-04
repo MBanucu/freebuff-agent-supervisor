@@ -524,6 +524,142 @@ func writeSubscribeEnd(conn net.Conn, code int, sentence string) {
 	fmt.Fprintf(conn, "X %s\nR %d\n", oneLine(sentence), code)
 }
 
+// cmdWatch is the one stream that carries pane alerts (#622). It is handled by
+// the daemon's connection loop instead of dispatch, like `subscribe`, because
+// its answer is the connection. `--session NAME` narrows it to one pane;
+// without the option the stream covers every live pane and every lifecycle
+// event, which is the dashboard's one subscription. A reader that goes away
+// costs the daemon nothing: the connection's end releases its share of the
+// feed, and the watch stops when its last reader has.
+func (d *daemon) cmdWatch(conn net.Conn, reader *bufio.Reader, args []string) {
+	only := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--session":
+			if i+1 >= len(args) || args[i+1] == "" {
+				writeSubscribeEnd(conn, 2, "watch: --session needs a name")
+				return
+			}
+			if !validName(args[i+1]) {
+				writeSubscribeEnd(conn, 2, "watch: invalid name")
+				return
+			}
+			only = args[i+1]
+			i++
+		default:
+			writeSubscribeEnd(conn, 2, "watch: unknown option: "+args[i])
+			return
+		}
+	}
+	if d.journal == nil || d.panes == nil {
+		writeSubscribeEnd(conn, 1, "watch: the daemon cannot stream events")
+		return
+	}
+	tmuxName := ""
+	if only != "" {
+		var errLines []string
+		var code int
+		_, tmuxName, errLines, code = d.paneOf("watch", only)
+		if code != 0 {
+			writeSubscribeEnd(conn, code, errLines[0])
+			return
+		}
+	}
+
+	// Register before anything is served, exactly as subscribe does: an event
+	// journaled while this reader catches up is delivered live, not lost.
+	sub := d.journal.subscribe()
+	defer d.journal.unsubscribe(sub)
+	pane := d.panes.attach(only)
+	defer d.panes.detach(pane)
+
+	// The request ended at its header, so the next byte on the connection is a
+	// disconnect: that is how Ctrl-C reaches the daemon, at no polling cost.
+	gone := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, reader)
+		close(gone)
+	}()
+
+	if !writeSubscribeLine(conn, fmt.Sprintf("H panes=%s", paneLabel(only))) {
+		return
+	}
+	if only != "" {
+		d.panes.ensure(only, tmuxName)
+	} else {
+		d.panes.sync(d.liveSessions())
+	}
+
+	for {
+		// A dropped reader learns why before it drains a queue the journal
+		// already stopped feeding.
+		select {
+		case <-sub.closed:
+			writeSubscribeEnd(conn, 1, watchDropped())
+			return
+		default:
+		}
+		select {
+		case ev := <-pane.ch:
+			if !writePaneEvent(conn, ev) {
+				return
+			}
+		case ev := <-sub.ch:
+			if only == "" || ev.Session == only {
+				if !writeSubscribeEvent(conn, ev) {
+					return
+				}
+			}
+			// A lifecycle event is the only thing that changes which panes
+			// are live, so it is also the only reason to reconcile the feed.
+			if livenessEvent(ev.To) {
+				d.panes.sync(d.liveSessions())
+			}
+		case <-pane.dead:
+			writeSubscribeEnd(conn, 1, "watch: session is not live: "+only)
+			return
+		case <-gone:
+			return
+		}
+	}
+}
+
+// watchDropped is the final frame for a watch reader the journal dropped. A
+// watch reader resumes by reconnecting, and the dashboard rereads the machine
+// when it does, so there is no cursor to offer it.
+func watchDropped() string {
+	return fmt.Sprintf(
+		"watch: dropped: the %d-event queue filled because the reader fell behind; reconnect",
+		subscriberQueue)
+}
+
+// paneLabel keeps the header one word: a reader opens it to see that the watch
+// is live, not to parse it.
+func paneLabel(only string) string {
+	if only == "" {
+		return "all"
+	}
+	return only
+}
+
+// livenessEvent reports whether a journal transition can change which panes
+// are live. `sent` cannot, so a send does not cost a `tmux list-sessions`.
+func livenessEvent(to string) bool {
+	switch to {
+	case "started", "resumed", "stopped", "refused":
+		return true
+	}
+	return false
+}
+
+func writePaneEvent(conn net.Conn, ev PaneEvent) bool {
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return false
+	}
+	return writeSubscribeLine(conn, "P "+string(body))
+}
+
 // cmdAttach proves the pane is there and names it. The caller's own process is
 // what becomes `tmux attach`: the daemon keeps serving every other session
 // instead of being replaced by one terminal (#603).

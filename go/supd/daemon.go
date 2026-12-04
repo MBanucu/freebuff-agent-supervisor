@@ -33,6 +33,9 @@ type daemon struct {
 	// report; httpSrv is what a clean stop closes (#580).
 	httpAddr string
 	httpSrv  *http.Server
+	// panes is the daemon's pane feed: the one watcher per pane that
+	// `watch` readers share (#622).
+	panes *paneStream
 }
 
 // refusal is the last refusal the daemon recorded. The sentence is the
@@ -77,6 +80,7 @@ func runDaemon(opts options) int {
 		pid:     os.Getpid(),
 		started: time.Now(),
 	}
+	d.panes = newPaneStream(d)
 	// A log that cannot be written still gets a daemon: the log is the
 	// evidence, and a read-only root is not a reason to refuse to serve.
 	if err := d.openLog(); err != nil {
@@ -311,11 +315,15 @@ func (d *daemon) handle(conn net.Conn) {
 		}
 		args[i] = strings.TrimSuffix(line, "\n")
 	}
-	// `subscribe` is the one verb whose answer outlives its request: it
-	// streams event frames on this connection instead of returning one answer
-	// for dispatch to write (#620).
-	if args[0] == "subscribe" {
+	// `subscribe` and `watch` are the verbs whose answers outlive their
+	// requests: they stream event frames on this connection instead of
+	// returning one answer for dispatch to write (#620, #622).
+	switch args[0] {
+	case "subscribe":
 		d.cmdSubscribe(conn, reader, args[1:])
+		return
+	case "watch":
+		d.cmdWatch(conn, reader, args[1:])
 		return
 	}
 	out, errLines, code := d.dispatch(args)

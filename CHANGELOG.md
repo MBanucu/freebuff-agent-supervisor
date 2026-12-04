@@ -812,6 +812,23 @@ Add a fragment, never a line here.
   to date is merged as it stands; the verdict carries `replays=N` for the
   replays it made and `waited=Ns` for the checks it waited out.
 
+- `wait`, `tail --follow` and `dashboard` are woken by events instead of
+  timers (#622). The daemon shares one pane watch per session (#621) and
+  streams its `activity`/`silence` alerts beside the journal's lifecycle
+  events on the internal `watch` stream, so `tail --follow` captures the pane
+  only when tmux says it changed, `wait` arms on a busy alert and captures
+  once on the first silence after it — that one capture still checks the
+  at-rest composer, because a pane is a screen, not an event — and the
+  dashboard serves its page immediately and then updates it over
+  Server-Sent Events. A lifecycle event updates the rows without reading a
+  pane; a pane event captures exactly that pane and only then. `--timeout`,
+  the already-idle timeout rule, the exit codes and the bytes printed are
+  unchanged, no polling is left in the three readers, the page has no refresh
+  tag, and nothing new is written to disk.
+- `wait --idle` is gone: the quiet period `wait` waits for is the one tmux
+  measures (`monitor-silence`), so a second client-side idle timer would be
+  the poll this change removes. `wait --timeout` is unchanged.
+
 ### Added
 
 - `land --dry-run` prints the plan and changes nothing (#542): `replay=` and

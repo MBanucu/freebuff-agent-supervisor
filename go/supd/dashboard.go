@@ -15,21 +15,22 @@ import (
 	"time"
 )
 
-// The dashboard is a client, not a route (#616). It asks the daemon the same
-// `status` and `tail` requests every other reader asks and serves them to a
-// browser on this machine: no daemon route, no daemon state, no writes. The
-// page refreshes itself every two seconds, and what it shows is what those two
-// reads answered.
+// The dashboard is a client, not a route (#616, #622). It asks the daemon the
+// same `status` and `tail` requests every other reader asks, and it asks once
+// for one `watch` stream: the page is served immediately, then it is updated
+// over Server-Sent Events, so no view costs a `status` request per tick and
+// the page has no refresh tag at all.
+//
+// A lifecycle event updates the rows — the store's state, liveness and age —
+// without reading a pane. A pane event is what captures that one pane, because
+// a badge is a fact about a screen and only tmux can say the screen changed. A
+// browser that disconnects closes the stream, the daemon drops that reader's
+// share of the watch, and the daemon keeps serving everyone else.
 
-const (
-	dashboardListen = "127.0.0.1:8766"
-	// dashboardRefresh is the page's own meta refresh: the browser asks again
-	// at this pace, so the daemon sees one status read per viewer per tick.
-	dashboardRefresh = 2
-)
+const dashboardListen = "127.0.0.1:8766"
 
 // dashboardView is one render: the machine's slots and one row per session,
-// each with the badge its pane just earned.
+// each with the badge its pane last earned.
 type dashboardView struct {
 	Count     int
 	SlotsLine string
@@ -46,6 +47,29 @@ type dashboardRow struct {
 	AgeText string
 	Pane    string
 	Anchor  string
+}
+
+// dashboardPane is what the last capture of one pane said. It is kept between
+// events: a lifecycle event updates the row and leaves the badge and text the
+// last pane event captured, so a status change never captures a pane.
+type dashboardPane struct {
+	Text  string
+	Badge string
+}
+
+// dashboardUpdate is one Server-Sent Events frame: the summary line and the
+// two fragments the page replaces. The fragments are HTML this process
+// rendered and escaped, never markup a pane built, so the page can assign them
+// to innerHTML.
+type dashboardUpdate struct {
+	Summary string `json:"summary"`
+	Rows    string `json:"rows"`
+	Panes   string `json:"panes"`
+	Now     string `json:"now"`
+}
+
+func dashboardNow() string {
+	return time.Now().UTC().Format("15:04:05") + " UTC"
 }
 
 // dashboardStatus is exactly the daemon's answer to `status --json`, read
@@ -65,15 +89,14 @@ func dashboardStatus(opts options) (statusDoc, error) {
 	return doc, nil
 }
 
-// buildDashboard reads the machine twice: one status for every row and one tail
-// per live pane. A pane that went away between the two reads is reported as
-// unknown rather than as idle or working: the second read is what failed.
-func buildDashboard(opts options) dashboardView {
-	view := dashboardView{Now: time.Now().UTC().Format("15:04:05") + " UTC"}
+// dashboardRows is the table without a capture: one status read, the same row
+// fields the page prints, liveness and age. A live row's badge is filled in by
+// the capture a pane event brings.
+func dashboardRows(opts options) (dashboardView, error) {
+	view := dashboardView{Now: dashboardNow()}
 	doc, err := dashboardStatus(opts)
 	if err != nil {
-		view.Err = err.Error()
-		return view
+		return view, err
 	}
 	view.Count = doc.Count
 	view.SlotsLine = dashboardSlots(doc.Slots)
@@ -81,41 +104,58 @@ func buildDashboard(opts options) dashboardView {
 		return doc.Sessions[i].Name < doc.Sessions[j].Name
 	})
 	for _, sess := range doc.Sessions {
-		row := dashboardRow{
+		view.Rows = append(view.Rows, dashboardRow{
 			sessionJSON: sess,
-			Badge:       "not-live",
 			AgeText:     dashboardAge(sess.Age),
 			Anchor:      "pane-" + sess.Name,
-		}
-		if sess.Live {
-			lines, errs, code := request(opts, "tail", []string{sess.Name})
-			if code != 0 {
-				reason := "the pane could not be read"
-				if len(errs) > 0 {
-					reason = errs[len(errs)-1]
-				}
-				row.Badge = "unknown"
-				row.Pane = reason
-			} else {
-				row.Badge = paneBadge(sess, lines)
-				row.Pane = strings.Join(lines, "\n")
-			}
-		} else {
+		})
+	}
+	return view, nil
+}
+
+// buildDashboard is the page's own read: every row, and one capture per live
+// pane. A pane that went away between the two reads is reported as unknown
+// rather than as idle or working: the capture is what failed.
+func buildDashboard(opts options) dashboardView {
+	view, err := dashboardRows(opts)
+	if err != nil {
+		view.Err = err.Error()
+		return view
+	}
+	for i := range view.Rows {
+		row := &view.Rows[i]
+		if !row.Live {
+			row.Badge = "not-live"
 			row.Pane = "no pane: the session is not live"
+			continue
 		}
-		if row.Pane == "" {
-			row.Pane = "(the pane is empty)"
-		}
-		view.Rows = append(view.Rows, row)
+		row.Badge, row.Pane = dashboardCapture(opts, row.Name)
 	}
 	return view
+}
+
+// dashboardCapture reads one pane and answers its badge and text.
+func dashboardCapture(opts options, name string) (badge, text string) {
+	lines, errs, code := request(opts, "tail", []string{name})
+	if code != 0 {
+		text = "the pane could not be read"
+		if len(errs) > 0 {
+			text = errs[len(errs)-1]
+		}
+		return "unknown", text
+	}
+	text = strings.Join(lines, "\n")
+	if text == "" {
+		text = "(the pane is empty)"
+	}
+	return paneBadge(true, lines), text
 }
 
 // paneBadge is the whole badge rule and nothing else: a session whose pane is
 // gone is not live, and a live pane reuses the markers `wait` already knows,
 // in the same order — busy first, so a turn in flight is never read as idle.
-func paneBadge(sess sessionJSON, lines []string) string {
-	if !sess.Live {
+func paneBadge(live bool, lines []string) string {
+	if !live {
 		return "not-live"
 	}
 	if paneBusy(lines) {
@@ -155,15 +195,189 @@ func dashboardAge(age *int64) string {
 	}
 }
 
-// dashboardPage escapes every value it is given: html/template's contextual
-// escaping is what keeps a pane's own output — which is the client's text, not
-// this tool's — from becoming the page.
-var dashboardPage = template.Must(template.New("dashboard").Parse(`<!doctype html>
+// dashboardState is one SSE reader's memory: the rows it last read and the
+// last capture of each pane. Nothing here is written down; closing the tab
+// forgets it.
+type dashboardState struct {
+	opts  options
+	view  dashboardView
+	panes map[string]dashboardPane
+}
+
+func newDashboardState(opts options) *dashboardState {
+	return &dashboardState{opts: opts, panes: make(map[string]dashboardPane)}
+}
+
+// seed is the state at connect time: the rows and one capture per live pane,
+// the same reads the page was served from, so the first frame does not replace
+// a captured row with an uncaptured one.
+func (s *dashboardState) seed() {
+	view := buildDashboard(s.opts)
+	s.view = view
+	s.panes = make(map[string]dashboardPane, len(view.Rows))
+	for _, row := range view.Rows {
+		if row.Live {
+			s.panes[row.Name] = dashboardPane{Text: row.Pane, Badge: row.Badge}
+		}
+	}
+}
+
+// observe rereads the rows. It is what a lifecycle event buys: the store's
+// state, liveness and age, and no pane capture, because no pane said anything
+// changed on screen.
+func (s *dashboardState) observe() {
+	view, err := dashboardRows(s.opts)
+	if err != nil {
+		view = s.view
+		view.Err = err.Error()
+	}
+	s.view = view
+	s.foldPanes()
+}
+
+// foldPanes puts the last capture back into the rows observe just read, and
+// drops the captures of sessions the table no longer holds.
+func (s *dashboardState) foldPanes() {
+	kept := make(map[string]dashboardPane, len(s.panes))
+	for i := range s.view.Rows {
+		row := &s.view.Rows[i]
+		if !row.Live {
+			row.Badge = "not-live"
+			row.Pane = "no pane: the session is not live"
+			continue
+		}
+		pane, ok := s.panes[row.Name]
+		if !ok {
+			row.Badge = "unknown"
+			row.Pane = "(the pane has not been captured yet)"
+			continue
+		}
+		kept[row.Name] = pane
+		row.Badge = pane.Badge
+		row.Pane = pane.Text
+	}
+	s.panes = kept
+}
+
+// observePane captures exactly the pane an alert named and folds the capture
+// into its row. This is the only place the stream reads a pane.
+func (s *dashboardState) observePane(tmuxName string) {
+	name := strings.TrimPrefix(tmuxName, "fb-")
+	if len(s.view.Rows) == 0 {
+		s.observe()
+	}
+	badge, text := dashboardCapture(s.opts, name)
+	s.panes[name] = dashboardPane{Text: text, Badge: badge}
+	for i := range s.view.Rows {
+		row := &s.view.Rows[i]
+		if row.Name != name || !row.Live {
+			continue
+		}
+		row.Badge = badge
+		row.Pane = text
+	}
+}
+
+// render is the frame this state would send now.
+func (s *dashboardState) render() (dashboardUpdate, error) {
+	return renderDashboardUpdate(s.view)
+}
+
+func renderDashboardUpdate(view dashboardView) (dashboardUpdate, error) {
+	upd := dashboardUpdate{Now: view.Now}
+	for _, part := range []struct {
+		name   string
+		target *string
+	}{
+		{"summary", &upd.Summary},
+		{"rows", &upd.Rows},
+		{"panes", &upd.Panes},
+	} {
+		var body bytes.Buffer
+		if err := dashboardTemplates.ExecuteTemplate(&body, part.name, view); err != nil {
+			return dashboardUpdate{}, err
+		}
+		*part.target = body.String()
+	}
+	return upd, nil
+}
+
+// dashboardFeed is what one SSE connection reads: the daemon's watch stream,
+// the browser's own disconnect, and the two reads an update needs.
+type dashboardFeed struct {
+	Life    <-chan journalEvent
+	Pane    <-chan PaneEvent
+	Done    <-chan struct{}
+	End     func() (string, int)
+	Stop    <-chan struct{}
+	Refresh func()
+	Capture func(tmuxName string)
+	Emit    func(dashboardUpdate) error
+}
+
+// pumpDashboard turns events into frames. A lifecycle event refreshes the
+// rows, a pane event captures that one pane and folds it in, and nothing is
+// emitted between events; each event is its own frame, so a reader sees them
+// in the order the daemon had them.
+func pumpDashboard(state *dashboardState, feed dashboardFeed) error {
+	for {
+		select {
+		case <-feed.Life:
+			feed.Refresh()
+			upd, err := state.render()
+			if err != nil {
+				return err
+			}
+			if err := feed.Emit(upd); err != nil {
+				return err
+			}
+		case ev := <-feed.Pane:
+			feed.Capture(ev.Session)
+			upd, err := state.render()
+			if err != nil {
+				return err
+			}
+			if err := feed.Emit(upd); err != nil {
+				return err
+			}
+		case <-feed.Done:
+			sentence, _ := feed.End()
+			if sentence == "" {
+				return nil
+			}
+			return fmt.Errorf("%s", sentence)
+		case <-feed.Stop:
+			return nil
+		}
+	}
+}
+
+// dashboardTemplates is the page and the three fragments the SSE frames carry.
+// html/template's contextual escaping is what keeps a pane's own output — the
+// client's text, not this tool's — from becoming the page.
+var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define "summary"}}<p>{{.Count}} session(s) · slots {{.SlotsLine}} · updated {{.Now}}</p>
+{{if .Err}}<p class="error">{{.Err}}</p>{{end}}{{end}}
+{{define "rows"}}{{range .Rows}}<tr>
+<td data-label="name">{{.Name}}</td>
+<td class="dir" data-label="dir">{{.Dir}}</td>
+<td class="model" data-label="model">{{.Model}}</td>
+<td data-label="live">{{if .Live}}yes{{else}}no{{end}}</td>
+<td data-label="state">{{.State}}</td>
+<td data-label="age">{{.AgeText}}</td>
+<td data-label="badge"><span class="badge {{.Badge}}">{{.Badge}}</span></td>
+</tr>
+{{else}}<tr><td colspan="7">no sessions</td></tr>
+{{end}}{{end}}
+{{define "panes"}}{{range .Rows}}<details id="{{.Anchor}}">
+<summary>{{.Name}} — <span class="badge {{.Badge}}">{{.Badge}}</span></summary>
+<pre>{{.Pane}}</pre>
+</details>
+{{end}}{{end}}
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="` + fmt.Sprint(dashboardRefresh) + `">
 <title>supd sessions</title>
 <style>
 body{font:14px/1.4 system-ui,sans-serif;margin:0;padding:1.5rem;background:#f6f6f4;color:#1d1d1b}
@@ -199,59 +413,136 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 </head>
 <body>
 <h1>supd sessions</h1>
-<p>{{.Count}} session(s) · slots {{.SlotsLine}} · refreshed {{.Now}} · <a href="/">refresh now</a></p>
-<p>Read-only: this page asks the daemon for <code>status</code> and <code>tail</code> and writes nothing.</p>
-{{if .Err}}<p class="error">{{.Err}}</p>{{end}}
+<div id="summary">{{template "summary" .}}</div>
+<p>Read-only: this page reads the daemon's <code>status</code> and <code>tail</code> when its events say so and writes nothing.</p>
 <table>
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th></tr></thead>
-<tbody>
-{{range .Rows}}<tr>
-<td data-label="name">{{.Name}}</td>
-<td class="dir" data-label="dir">{{.Dir}}</td>
-<td class="model" data-label="model">{{.Model}}</td>
-<td data-label="live">{{if .Live}}yes{{else}}no{{end}}</td>
-<td data-label="state">{{.State}}</td>
-<td data-label="age">{{.AgeText}}</td>
-<td data-label="badge"><span class="badge {{.Badge}}">{{.Badge}}</span></td>
-</tr>
-{{else}}<tr><td colspan="7">no sessions</td></tr>
-{{end}}
-</tbody>
+<tbody id="rows">{{template "rows" .}}</tbody>
 </table>
 <h2>Panes</h2>
-{{range .Rows}}<details id="{{.Anchor}}">
-<summary>{{.Name}} — <span class="badge {{.Badge}}">{{.Badge}}</span></summary>
-<pre>{{.Pane}}</pre>
-</details>
-{{end}}
+<div id="panes">{{template "panes" .}}</div>
+<script>
+(function () {
+  var summary = document.getElementById("summary");
+  var rows = document.getElementById("rows");
+  var panes = document.getElementById("panes");
+  var source = new EventSource("/events");
+  source.addEventListener("update", function (message) {
+    var next = JSON.parse(message.data);
+    summary.innerHTML = next.summary;
+    rows.innerHTML = next.rows;
+    panes.innerHTML = next.panes;
+  });
+})();
+</script>
 </body>
 </html>
 `))
 
-// dashboardHandler serves exactly one route and one method: every other path is
+// dashboardHandler serves the page and its event stream: every other path is
 // 404 and every other method is 405, the same shape the daemon's read-only
 // listener keeps.
 func dashboardHandler(opts options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
+		switch r.URL.Path {
+		case "/":
+			if !allowGet(w, r) {
+				return
+			}
+			serveDashboardPage(w, opts)
+		case "/events":
+			if !allowGet(w, r) {
+				return
+			}
+			serveDashboardEvents(w, r, opts)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		var body bytes.Buffer
-		if err := dashboardPage.Execute(&body, buildDashboard(opts)); err != nil {
-			http.Error(w, "cannot render the page: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Write(body.Bytes())
 	})
+}
+
+func allowGet(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodGet)
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
+// serveDashboardPage renders the complete page from the reads the page has
+// always made, so a browser sees the sessions before any event arrives.
+func serveDashboardPage(w http.ResponseWriter, opts options) {
+	var body bytes.Buffer
+	if err := dashboardTemplates.ExecuteTemplate(&body, "dashboard", buildDashboard(opts)); err != nil {
+		http.Error(w, "cannot render the page: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(body.Bytes())
+}
+
+// serveDashboardEvents is the page's one subscription. The initial frame is
+// the state at connect time — so a reload that arrives between the page read
+// and this stream cannot miss a session — and after that a frame per event.
+func serveDashboardEvents(w http.ResponseWriter, r *http.Request, opts options) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "this server cannot stream events", http.StatusInternalServerError)
+		return
+	}
+	stream, err := openWatchStream(opts, "")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	defer stream.Close()
+
+	state := newDashboardState(opts)
+	state.seed()
+	first, err := state.render()
+	if err != nil {
+		http.Error(w, "cannot render the page: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	emit := func(upd dashboardUpdate) error {
+		body, err := json.Marshal(upd)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "event: update\ndata: %s\n\n", body); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	if err := emit(first); err != nil {
+		return
+	}
+
+	feed := dashboardFeed{
+		Life:    stream.Events(),
+		Pane:    stream.Panes(),
+		Done:    stream.Done(),
+		End:     stream.End,
+		Stop:    r.Context().Done(),
+		Refresh: state.observe,
+		Capture: state.observePane,
+		Emit:    emit,
+	}
+	if err := pumpDashboard(state, feed); err != nil && r.Context().Err() == nil {
+		body, _ := json.Marshal(err.Error())
+		fmt.Fprintf(w, "event: error\ndata: %s\n\n", body)
+		flusher.Flush()
+	}
 }
 
 // runDashboard serves the page on a loopback address until it is interrupted.
@@ -295,8 +586,8 @@ func runDashboard(opts options, args []string) int {
 		<-signals
 		srv.Close()
 	}()
-	fmt.Fprintf(os.Stdout, "%s: dashboard http://%s/ (read-only, refresh %ds, Ctrl-C stops it)\n",
-		prog, listener.Addr(), dashboardRefresh)
+	fmt.Fprintf(os.Stdout, "%s: dashboard http://%s/ (read-only, live over Server-Sent Events, Ctrl-C stops it)\n",
+		prog, listener.Addr())
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		return fail(1, "dashboard: "+err.Error())
 	}
@@ -310,6 +601,9 @@ usage:
 
 The page lists every session with its directory, model, liveness, state, age
 and a working / idle / not-live badge, and shows each live pane's text
-collapsed. It reads the daemon's status and tail requests, refreshes every
-2 seconds and writes nothing. It binds loopback unless --addr says otherwise.
+collapsed. It reads the daemon's status and tail requests, then subscribes
+once: lifecycle events update the rows and a pane event captures that one
+pane, and the page is updated over Server-Sent Events, so there is no refresh
+timer on the page or in the daemon. It binds loopback unless --addr says
+otherwise and writes nothing.
 `
