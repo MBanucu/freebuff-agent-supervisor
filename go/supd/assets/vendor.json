@@ -1,0 +1,30 @@
+{
+  "about": "Browser assets vendored for the dashboard terminal (#593). The daemon embeds these files so the dashboard works on a phone with no network. A file here must be exactly what its url serves: vendor_test.go recomputes each sha256 and fails if a byte changed, and it fails on a file this list does not name.",
+  "upgrade": "Change the version in a url below, curl it again, and put the new sha256 here.",
+  "files": [
+    {
+      "name": "xterm.js",
+      "package": "@xterm/xterm",
+      "version": "5.5.0",
+      "url": "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js",
+      "sha256": "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
+      "license": "MIT"
+    },
+    {
+      "name": "xterm.css",
+      "package": "@xterm/xterm",
+      "version": "5.5.0",
+      "url": "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css",
+      "sha256": "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
+      "license": "MIT"
+    },
+    {
+      "name": "xterm-fit.js",
+      "package": "@xterm/addon-fit",
+      "version": "0.10.0",
+      "url": "https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js",
+      "sha256": "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
+      "license": "MIT"
+    }
+  ]
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"sort"
 	"strings"
 	"syscall"
@@ -365,8 +367,9 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <td data-label="state">{{.State}}</td>
 <td data-label="age">{{.AgeText}}</td>
 <td data-label="badge"><span class="badge {{.Badge}}">{{.Badge}}</span></td>
+<td data-label="term"><button type="button" class="termbtn" data-session="{{.Name}}">terminal</button></td>
 </tr>
-{{else}}<tr><td colspan="7">no sessions</td></tr>
+{{else}}<tr><td colspan="8">no sessions</td></tr>
 {{end}}{{end}}
 {{define "panes"}}{{range .Rows}}<details id="{{.Anchor}}">
 <summary>{{.Name}} — <span class="badge {{.Badge}}">{{.Badge}}</span></summary>
@@ -379,6 +382,7 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>supd sessions</title>
+<link rel="stylesheet" href="/xterm.css">
 <style>
 body{font:14px/1.4 system-ui,sans-serif;margin:0;padding:1.5rem;background:#f6f6f4;color:#1d1d1b}
 h1{font-size:1.25rem;margin:0 0 .25rem}
@@ -409,18 +413,33 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   td[colspan]::before{content:""}
   td .badge{justify-self:start}
 }
+.termbtn{font:inherit;font-size:.8rem;padding:.1rem .45rem;border:1px solid #c8c8c2;border-radius:.25rem;background:#fff;cursor:pointer}
+.termbtn:hover{background:#efefeb}
+#term{position:fixed;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;background:#101012;z-index:10}
+#term.open{display:flex}
+#termbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif}
+#termbar .grow{flex:1}
+#termbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
+#termstate{color:#a8a8a0;font-variant-numeric:tabular-nums}
+#screen{flex:1;min-height:0;padding:.2rem}
 </style>
 </head>
 <body>
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
-<p>Read-only: this page reads the daemon's <code>status</code> and <code>tail</code> when its events say so and writes nothing.</p>
+<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so. A terminal button attaches to that session's pane and types into it, so the dashboard asks for <code>--auth USER:PASS</code> before it offers one; without it the page is read-only.</p>
 <table>
-<thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th></tr></thead>
+<thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th></tr></thead>
 <tbody id="rows">{{template "rows" .}}</tbody>
 </table>
 <h2>Panes</h2>
 <div id="panes">{{template "panes" .}}</div>
+<div id="term">
+<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><button type="button" id="termclose">close</button></div>
+<div id="screen"></div>
+</div>
+<script src="/xterm.js"></script>
+<script src="/xterm-fit.js"></script>
 <script>
 (function () {
   var summary = document.getElementById("summary");
@@ -478,6 +497,90 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     if (!timer) timer = setTimeout(flush, Math.max(0, 400 - (now - last)));
   });
 })();
+(function () {
+  // The terminal (#593): one WebSocket, one pty, one tmux attach. The panel
+  // lives outside the regions an update replaces, so a live frame never tears
+  // down a session the reader is typing into.
+  var panel = document.getElementById("term");
+  var screen = document.getElementById("screen");
+  var label = document.getElementById("termname");
+  var state = document.getElementById("termstate");
+  var closeBtn = document.getElementById("termclose");
+  var term = null;
+  var fit = null;
+  var sock = null;
+
+  function send(payload) {
+    if (!sock || sock.readyState !== 1) return;
+    sock.send(JSON.stringify(payload));
+  }
+  function size() {
+    if (!term || !sock || sock.readyState !== 1) return;
+    try { fit.fit(); } catch (e) { return; }
+    send({ type: "resize", cols: term.cols, rows: term.rows });
+  }
+  function close() {
+    var old = sock;
+    sock = null;
+    if (old) { try { old.close(); } catch (e) {} }
+    panel.classList.remove("open");
+    state.textContent = "closed";
+  }
+  function open(name) {
+    close();
+    if (!term) {
+      term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 3000,
+        fontFamily: "ui-monospace,monospace" });
+      fit = new FitAddon.FitAddon();
+      term.loadAddon(fit);
+      term.open(screen);
+      term.onData(function (data) { send({ type: "data", data: data }); });
+    }
+    label.textContent = name;
+    state.textContent = "connecting\u2026";
+    panel.classList.add("open");
+    try { fit.fit(); } catch (e) {}
+    term.focus();
+    var proto = location.protocol === "https:" ? "wss://" : "ws://";
+    var ws = new WebSocket(proto + location.host + "/term?session=" + encodeURIComponent(name));
+    ws.binaryType = "arraybuffer";
+    sock = ws;
+    ws.onopen = function () { state.textContent = "connected"; size(); term.focus(); };
+    ws.onmessage = function (ev) {
+      if (typeof ev.data === "string") {
+        var control = null;
+        try { control = JSON.parse(ev.data); } catch (e) { control = null; }
+        if (control && control.type === "size") {
+          state.textContent = control.cols + "x" + control.rows + " connected";
+          return;
+        }
+        term.write(ev.data);
+        return;
+      }
+      term.write(new Uint8Array(ev.data));
+    };
+    ws.onclose = function () {
+      if (sock !== ws) return;
+      sock = null;
+      state.textContent = "closed";
+    };
+  }
+  // The page script is also run by the test harness without a browser, so the
+  // listeners are only registered where there is something to register them on.
+  if (document && document.addEventListener) {
+    document.addEventListener("click", function (ev) {
+      var target = ev.target;
+      if (!target || !target.closest) return;
+      var button = target.closest("button.termbtn");
+      if (button) { open(button.getAttribute("data-session")); return; }
+      if (target === closeBtn) close();
+    });
+  }
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("resize", size);
+    window.addEventListener("orientationchange", function () { setTimeout(size, 200); });
+  }
+})();
 </script>
 </body>
 </html>
@@ -487,7 +590,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 // 404 and every other method is 405, the same shape the daemon's read-only
 // listener keeps.
 func dashboardHandler(opts options) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			if !allowGet(w, r) {
@@ -499,10 +602,63 @@ func dashboardHandler(opts options) http.Handler {
 				return
 			}
 			serveDashboardEvents(w, r, opts)
+		case "/term":
+			serveDashboardTerminal(w, r, opts)
+		case "/xterm.js", "/xterm.css", "/xterm-fit.js":
+			serveDashboardAsset(w, r, path.Base(r.URL.Path))
 		default:
 			http.NotFound(w, r)
 		}
 	})
+	if opts.auth == "" {
+		return inner
+	}
+	return basicAuth(opts.auth, inner)
+}
+
+// basicAuth is what makes the terminal safe to offer (#591, #593). The page is
+// read-only, but a terminal types into a live session, so the whole dashboard
+// asks for a name and a password once --auth names them. A browser reuses the
+// credentials for the WebSocket upgrade on the same origin, so the terminal is
+// covered by the same check as the page.
+func basicAuth(credentials string, next http.Handler) http.Handler {
+	user, pass, _ := strings.Cut(credentials, ":")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPass, ok := r.BasicAuth()
+		if !ok ||
+			subtle.ConstantTimeCompare([]byte(gotUser), []byte(user)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(gotPass), []byte(pass)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="supd sessions", charset="UTF-8"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// serveDashboardAsset serves one embedded browser asset. They are vendored with
+// their checksums (assets/vendor.json) so the page works on a phone with no
+// network and the build carries exactly the bytes that were reviewed.
+func serveDashboardAsset(w http.ResponseWriter, r *http.Request, name string) {
+	if !allowGet(w, r) {
+		return
+	}
+	body, err := dashboardAssets.ReadFile("assets/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch path.Ext(name) {
+	case ".css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case ".js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Header().Set("Cache-Control", "max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(body)
 }
 
 func allowGet(w http.ResponseWriter, r *http.Request) bool {
@@ -602,6 +758,16 @@ func runDashboard(opts options, args []string) int {
 			}
 			addr = args[i+1]
 			i++
+		case args[i] == "--auth":
+			if i+1 >= len(args) {
+				return fail(2, "dashboard: --auth needs USER:PASS; without it the terminal is off")
+			}
+			user, pass, ok := strings.Cut(args[i+1], ":")
+			if !ok || user == "" || pass == "" {
+				return fail(2, "dashboard: --auth wants USER:PASS, both parts non-empty")
+			}
+			opts.auth = args[i+1]
+			i++
 		case args[i] == "-h" || args[i] == "--help":
 			fmt.Fprint(os.Stdout, dashboardUsage)
 			return 0
@@ -630,24 +796,32 @@ func runDashboard(opts options, args []string) int {
 		<-signals
 		srv.Close()
 	}()
-	fmt.Fprintf(os.Stdout, "%s: dashboard http://%s/ (read-only, live over Server-Sent Events, Ctrl-C stops it)\n",
-		prog, listener.Addr())
+	terminal := "terminal off (no --auth)"
+	if opts.auth != "" {
+		terminal = "terminal on, behind USER:PASS"
+	}
+	fmt.Fprintf(os.Stdout, "%s: dashboard http://%s/ (live over Server-Sent Events, %s, Ctrl-C stops it)\n",
+		prog, listener.Addr(), terminal)
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		return fail(1, "dashboard: "+err.Error())
 	}
 	return 0
 }
 
-const dashboardUsage = `dashboard: a read-only browser view of this machine's sessions
+const dashboardUsage = `dashboard: a browser view of this machine's sessions
 
 usage:
-  supd dashboard [--addr 127.0.0.1:8766]
+  supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
 
 The page lists every session with its directory, model, liveness, state, age
 and a working / idle / not-live badge, and shows each live pane's text
 collapsed. It reads the daemon's status and tail requests, then subscribes
 once: lifecycle events update the rows and a pane event captures that one
 pane, and the page is updated over Server-Sent Events, so there is no refresh
-timer on the page or in the daemon. It binds loopback unless --addr says
-otherwise and writes nothing.
+timer on the page or in the daemon.
+
+--auth puts the whole page behind USER:PASS and turns on the terminal: each
+row gets a button that attaches to that session's tmux window through a pty
+this process owns, rendered in the browser by the xterm.js build in the
+binary. Without --auth the page is read-only and the terminal answers 403.
 `

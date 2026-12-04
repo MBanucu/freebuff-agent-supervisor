@@ -113,7 +113,7 @@ supd tail NAME [--follow]
 supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
 supd attach NAME
-supd dashboard [--addr 127.0.0.1:8766]
+supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
@@ -174,8 +174,8 @@ supd status [--json]
   answers, never a second format and never a poll. Ctrl-C closes it and the
   daemon forgets the reader; a slow reader is dropped with a final error frame
   instead of blocking anyone.
-- **`dashboard`** serves a read-only page on `127.0.0.1:8766` (`--addr`
-  moves it) in the calling process (#616, #622). It is a client, not a route:
+- **`dashboard`** serves a page on `127.0.0.1:8766` (`--addr` moves it) in the
+  calling process (#616, #622). It is a client, not a route:
   the page is served immediately from one `status` request and one `tail`
   request per live pane, then the browser holds one `EventSource` to
   `/events`, which the dashboard backs with one daemon `watch` subscription.
@@ -190,6 +190,20 @@ supd status [--json]
   and costs the daemon nothing. Every other path is 404 and every
   other method is 405. The daemon's own `/status` and `/events` routes are
   untouched.
+
+  With `--auth USER:PASS` the whole page asks for those credentials and each
+  row grows a `terminal` button (#593). The button opens a panel that attaches
+  to that session's tmux window: one WebSocket to `/term?session=NAME` in
+  front of a pty this process allocates, `tmux attach-session` as the child,
+  and the bytes copied both ways. The page draws it with the xterm.js build
+  embedded in the binary (`assets/`, with `assets/vendor.json` naming the
+  version, url and sha256 of each file for `vendor_test.go`), so the dashboard
+  needs no network. The pty takes the browser's size and the route answers with
+  the size the pty really has; closing the panel ends the client and the pty.
+  Without `--auth` the page is read-only and `/term` answers 403. Nothing here
+  adds a Go dependency: `websocket.go` is the handshake and frame codec and
+  `pty_linux.go` is the pty, so the daemon still builds on the phone with the
+  standard library alone.
 - **`attach`** refuses an unknown or stopped session and otherwise runs `tmux
   attach -t fb-NAME` in the caller's process: detaching returns to the shell
   and the daemon keeps serving every other session.

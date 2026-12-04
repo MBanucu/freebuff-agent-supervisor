@@ -590,6 +590,22 @@ Add a fragment, never a line here.
   frame, leaving the daemon and the other subscribers untouched, and no daemon
   state is written for a reader.
 
+- the dashboard opens a terminal on a session (#593). With `--auth USER:PASS`
+  the whole page sits behind basic auth and every row carries a `terminal`
+  button: the browser attaches to that session's tmux window over one
+  WebSocket, in front of a pty the dashboard process owns, and draws it with
+  the xterm.js build embedded in the binary. Keystrokes reach the pane, the pty
+  takes the browser's size, a resize is answered with the size the pty really
+  has, and closing the panel ends the client and the pty with it.
+  `assets/vendor.json` records the version, url and sha256 of each vendored
+  file and a test recomputes them, so the page works on a phone with no
+  network and the build carries exactly the bytes that were reviewed. Without
+  `--auth` the page stays read-only and the terminal route answers 403: typing
+  into a live session is not something an unauthenticated listener offers. No
+  Go dependency is added — the handshake and frame codec are in
+  `websocket.go` and the Linux pty ioctls in `pty_linux.go` — so the daemon
+  still builds on the phone with the standard library alone.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
