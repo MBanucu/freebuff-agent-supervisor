@@ -15,6 +15,13 @@ import (
 // at-rest composer is read. Silence is the quiet period tmux measured; nothing
 // here decides that a pane is idle by looking at it again and again.
 //
+// The stream is opened before the pane is read (#626): `send` can produce its
+// activity alert while it types, before `wait` has subscribed, and a stream
+// only carries what happens after it. So wait takes exactly one capture at
+// start and arms when that screen is busy; the alert is a bonus, not the only
+// way to know a turn is in flight. That is a starting read, not the poll #622
+// removed: nothing reads the pane again until an event asks for it.
+//
 // A session that was already idle when `wait` started never arms, so it times
 // out: idle is a screen, not an event, and a caller that arrives after a turn
 // was already over is not told that its turn finished. The wake still reads
@@ -69,16 +76,25 @@ func runWait(opts options, args []string) int {
 	}, os.Stdout, os.Stderr)
 }
 
-// waitPane is the whole rule: arm on a busy event, capture once on the first
-// silence after it, and call it idle only if that capture shows the at-rest
-// composer. A silence with nothing before it answers nothing; a screen that is
-// still a dialog or a redraw asks for the next one.
+// waitPane is the whole rule: the one capture at start arms the wait when it
+// shows a turn in flight (#626), a busy event also arms it, and the first
+// silence after that buys one capture, which is the answer only if it shows
+// the at-rest composer. A silence with nothing before it answers nothing; a
+// screen that is still a dialog or a redraw asks for the next one.
 func waitPane(name string, timeout time.Duration, stream paneEvents,
 	capture paneCapture, out, errOut io.Writer) int {
 	start := time.Now()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
+	// The stream is already open here, so an alert it carries is still ahead;
+	// the alert that armed the caller may be behind it. The pane is the only
+	// place that turn is still visible, and it is read exactly once. A screen
+	// that cannot be read leaves the wait unarmed: the stream or the deadline
+	// answers, as before.
 	armed := false
+	if lines, _, code := capture(); code == 0 && paneBusy(lines) {
+		armed = true
+	}
 	for {
 		select {
 		case ev := <-stream.Panes():

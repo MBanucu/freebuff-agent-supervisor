@@ -149,12 +149,15 @@ supd status [--json]
   `--timeout` (default 10m) passes. It subscribes to the pane instead of
   reading it on a timer: an `activity` alert arms the wait, the first
   `silence` after it is the wakeup, and that one capture is where the at-rest
-  composer (`Enter a coding task`) is read. Silence is the quiet period tmux
-  measures, so the capture still happens — a pane is a screen, not an event —
-  and a screen that is a dialog rather than the composer waits for the next
-  silence. A session that was already idle never arms, so it times out. It
-  answers `idle=yes session=… waited=…` or `timeout=yes …`. Idle is awaiting
-  input, not finished; no result is read.
+  composer (`Enter a coding task`) is read. The pane is also read exactly once
+  when `wait` starts — after the stream is open — so a turn whose alert fired
+  while `send` was typing still arms the wait (#626); that first read is the
+  only one before an event. Silence is the quiet period tmux measures, so the
+  capture still happens — a pane is a screen, not an event — and a screen that
+  is a dialog rather than the composer waits for the next silence. A session
+  that was already idle never arms, so it times out. It answers `idle=yes
+  session=… waited=…` or `timeout=yes …`. Idle is awaiting input, not
+  finished; no result is read.
 - **`subscribe`** streams the journal on one connection (#620): an `H since=…`
   header, the entries after `--since`, then every journaled lifecycle event —
   `started`, `resumed`, `stopped`, `refused`, `sent` — as it happens, one JSON
@@ -171,9 +174,11 @@ supd status [--json]
   a pane; a pane event captures exactly that pane and updates its badge. The
   page carries every session's name, dir, model, live, state and age, a
   `working` / `idle` / `not-live` badge from `paneBusy`/`paneIdle` in
-  `wait.go`, and each pane's text collapsed and HTML-escaped. There is no
-  refresh tag and no per-view `status`: a browser that disconnects closes the
-  stream and costs the daemon nothing. Every other path is 404 and every
+  `wait.go`, and each pane's text collapsed and HTML-escaped. A pane a reader
+  expands stays open across updates: the page remembers which `<details>` were
+  open and reopens them after it applies a frame (#627). There is no refresh
+  tag and no per-view `status`: a browser that disconnects closes the stream
+  and costs the daemon nothing. Every other path is 404 and every
   other method is 405. The daemon's own `/status` and `/events` routes are
   untouched.
 - **`attach`** refuses an unknown or stopped session and otherwise runs `tmux
@@ -250,9 +255,13 @@ activity→silence, to a timeout with no events, and keeps the already-idle rule
 only new lines, over a fake stream and again across the real socket and tmux;
 the daemon's `watch` stream carries a pane alert and a lifecycle event to its
 readers; the dashboard's page has no refresh tag, and an SSE reader sees a
-lifecycle frame update the rows and then a pane frame capture that pane, in
-order. One test fails if `tailPoll`, `waitPoll`, a sleep or a refresh tag comes
-back to the three readers. The tests
+lifecycle frame update the rows and then a pane frame change that pane's badge
+and text, in order. `wait`'s start read is driven by the same fake stream: a
+busy pane with no activity alert behind it arms the wait and the following
+silence answers. The page script itself runs under node (the test skips when
+it is absent) to prove an open pane stays open across an update. One test
+fails if `tailPoll`, `waitPoll`, a sleep or a refresh tag comes back to the
+three readers. The tests
 start no Freebuff and need no tmux server: the fake tmux is the test binary
 itself, resolved through `FREEBUFF_TMUX`, so the vendor is never reachable
 from a test.

@@ -1264,6 +1264,21 @@ Add a fragment, never a line here.
 - `dashboard` turns each session row into a labelled card under 700px instead
   of squeezing a seven-column table into a phone width (#618). The desktop
   table is unchanged; the cards read their labels from each cell's `data-label`.
+
+- `wait` reads the pane once at start and arms when that screen is busy, so a
+  live `send` followed immediately by `wait` no longer times out (#626). The
+  stream is opened first, so an alert that arrives after it is still caught;
+  the alert `send` produced while typing is not needed, because the pane shows
+  the turn that is still in flight. An already-idle pane still times out,
+  `--timeout` and the output are unchanged, and there is still no ticker or
+  repeated capture. The dashboard's `/events` stream was verified against a
+  real pane: a pane alert changes the badge and the pane text, not only the
+  lifecycle rows.
+
+- The dashboard page remembers which panes were open before it applies an SSE
+  update and reopens them after the panes region is replaced, so a lifecycle or
+  pane event no longer collapses an expanded pane; a pane the reader closed
+  stays closed (#627).
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
