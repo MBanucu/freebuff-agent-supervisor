@@ -565,6 +565,11 @@ Add a fragment, never a line here.
   finished turn or keeps a turn log: `state` is what the daemon recorded and
   the pane is the evidence.
 
+- `wait NAME [--timeout 10m] [--idle 2s]` blocks until a session goes from
+  working to idle, or answers `timeout=yes` after `--timeout` (#614). It needs
+  a busy marker first, then the at-rest composer for `--idle`; idle means
+  awaiting input, not finished.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

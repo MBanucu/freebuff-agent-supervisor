@@ -34,6 +34,7 @@ one's pid and exits 0.
 | `launch --dir DIR --model M [--name NAME]` | the same start with a name derived from the directory |
 | `send [--json] NAME TEXT` | type the text into a live pane unchanged; `--json` answers one object |
 | `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
+| `wait NAME [--timeout 10m] [--idle 2s]` | block until the pane has worked and then stayed idle, or answer `timeout=yes` |
 | `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
 | `stop NAME` | kill the pane and record `stopped` |
@@ -56,9 +57,12 @@ launch too soon after the last proven one.
 `start`/`launch --text TEXT` and `send [--json] NAME TEXT` pass the string to
 the client unchanged: one bracketed paste and Enter once its composer appears,
 and a refusal is read back from the pane (#602). `tail NAME [--follow]` reads
-the pane and `attach NAME` hands it to your terminal (#603). Nothing parses a
-result file, infers a finished turn or keeps a turn log: `state` is what the
-daemon recorded and the pane is the evidence.
+the pane and `attach NAME` hands it to your terminal (#603). `wait NAME
+[--timeout 10m] [--idle 2s]` blocks until the pane has shown work and then the
+at-rest composer for `--idle`, or answers `timeout=yes` after `--timeout`
+(#614); idle means awaiting input, not finished. Nothing parses a result file,
+infers a finished turn or keeps a turn log: `state` is what the daemon recorded
+and the pane is the evidence.
 
 ## What is not here yet
 

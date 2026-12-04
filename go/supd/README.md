@@ -80,6 +80,7 @@ supd start NAME --dir DIR --model NAME
 supd launch --dir DIR --model NAME [--name NAME]
 supd send [--json] NAME TEXT
 supd tail NAME [--follow]
+supd wait NAME [--timeout 10m] [--idle 2s]
 supd attach NAME
 supd resume NAME
 supd stop NAME
@@ -117,6 +118,11 @@ supd status [--json]
   `--follow` repeats the read every 250ms and prints only the lines it has not
   printed yet, until it is interrupted. The daemon answers one capture per
   request; following is the caller repeating it.
+- **`wait`** blocks until the session goes from working to idle, or until
+  `--timeout` (default 10m) passes. It needs a busy marker (`Add to the current
+  task` or `working...`) before idle counts, then the at-rest composer must
+  hold for `--idle` (default 2s). It answers `idle=yes session=… waited=…` or
+  `timeout=yes …`. Idle is awaiting input, not finished; no result is read.
 - **`attach`** refuses an unknown or stopped session and otherwise runs `tmux
   attach -t fb-NAME` in the caller's process: detaching returns to the shell
   and the daemon keeps serving every other session.

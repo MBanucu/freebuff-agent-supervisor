@@ -125,6 +125,12 @@ func fakeTmux(args []string) int {
 				return 0
 			}
 		}
+		if _, err := os.Stat(filepath.Join(dir, "busy")); err == nil {
+			fmt.Println("  • Thinking")
+			fmt.Println(" working...                                                      22s  ■ Esc")
+			fmt.Println("▍Add to the current task (/ for commands)")
+			return 0
+		}
 		if os.Getenv("FAKE_TMUX_NEVER_READY") == "1" {
 			fmt.Println("starting the client")
 			return 0

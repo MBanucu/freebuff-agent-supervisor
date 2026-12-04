@@ -85,6 +85,8 @@ func runCLI(args []string) int {
 		return callDaemon(opts, verb, rest[1:])
 	case "tail":
 		return runTail(opts, rest[1:])
+	case "wait":
+		return runWait(opts, rest[1:])
 	case "attach":
 		return runAttach(opts, rest[1:])
 	default:
@@ -159,6 +161,7 @@ usage:
   %s launch --dir DIR --model NAME [--name NAME] [--text TEXT]
   %s send [--json] NAME TEXT    (--json comes before NAME)
   %s tail NAME [--follow]
+  %s wait NAME [--timeout 10m] [--idle 2s]
   %s attach NAME
   %s resume NAME
   %s stop NAME
@@ -181,10 +184,11 @@ nothing.
 after its composer appears. Nothing is composed, prefixed or rewritten (#602).
 
 tail prints the pane's recent lines and --follow repeats that read until
-interrupted. attach refuses a pane that is gone and otherwise runs tmux
-attach for it. Neither reads a result or keeps a turn log: the pane is the
-evidence (#603).
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+interrupted. wait blocks until the pane goes from working to idle, or answers
+timeout after --timeout; idle means awaiting input, not finished. attach
+refuses a pane that is gone and otherwise runs tmux attach for it. None reads a
+result or keeps a turn log: the pane is the evidence (#603, #614).
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {
