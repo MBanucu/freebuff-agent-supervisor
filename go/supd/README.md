@@ -107,8 +107,8 @@ directory it runs in (#600).
 ## The verbs
 
 ```bash
-supd start NAME --dir DIR --model NAME
-supd launch --dir DIR --model NAME [--name NAME]
+supd start NAME --dir DIR [--model NAME]
+supd launch --dir DIR [--model NAME] [--name NAME]
 supd send [--json] NAME TEXT
 supd tail NAME [--follow]
 supd wait NAME [--timeout 10m]
@@ -123,8 +123,12 @@ supd status [--json]
 ```
 
 - **`start` and `launch`** are one session start (#600): the Freebuff client
-  runs in a directory the caller already has, with no task metadata. The directory must exist and the model must be one the client's
-  picker would accept. The daemon counts the live `fb-*` sessions first: at
+  runs in a directory the caller already has, with no task metadata. The
+  directory must exist, and a model that is passed must be one the client's
+  picker would accept. `--model` itself is optional: left out, the session runs
+  `DeepSeek V4.1 Flash Fast`, so a start is reproducible instead of inheriting
+  whatever the picker happened to hold. The daemon counts the live `fb-*`
+  sessions first: at
   `--max-sessions N` it records `concurrent-session limit` against the name,
   prints the sentence and creates nothing, so the invisible pane the issue
   names is never parked. It then starts `tmux new-session -d -s fb-NAME -c
@@ -134,8 +138,10 @@ supd status [--json]
   directory, a model the client would reject, no tmux or freebuff, a tmux that
   will not start, the launch gap) records the sentence in `.supd.refusal` and
   the journal and leaves no row and no pane. The client has no `--model` flag
-  and its picker is the only switch, so the daemon records the chosen model as
-  the session's metadata; driving the picker is the dashboard slice (#587).
+  and its picker is the only switch, so the daemon records the model it was
+  given — or the default when it was given none — as the session's metadata,
+  and the pane's own status line replaces it once the client shows which model
+  it really picked; driving the picker is the dashboard slice (#587).
 - **`adopt`** takes a tmux session this daemon did not start under
   supervision (#643). supd supervises tmux panes, so a Freebuff running inside
   tmux is a session the moment its tmux name is `fb-NAME` and the store has a

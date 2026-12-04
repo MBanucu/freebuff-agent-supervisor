@@ -482,7 +482,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <form id="spawn">
 <label>name <input name="name" required pattern="[A-Za-z0-9_-]+" size="10" placeholder="work"></label>
 <label>dir <input name="dir" required size="30" value="{{.Root}}"></label>
-<label>model <input name="model" size="26" placeholder="as /model lists it"></label>
+<label>model <input name="model" size="26" placeholder="DeepSeek V4.1 Flash Fast"></label>
 <button type="submit">start</button>
 </form>
 <p id="spawnmsg" class="note"></p>

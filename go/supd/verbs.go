@@ -108,13 +108,20 @@ func parseSession(verb string, args []string) (name, dir, model, text string, er
 	return name, dir, model, text, nil, 0
 }
 
+// defaultModel is the model a session runs when `--model` is left out. A
+// session needs no choice of its own: the client's picker ends up somewhere,
+// and "the one the phone had selected" is not a thing a caller can read back.
+// Naming one default makes a start reproducible and keeps `--model` for the
+// callers that care.
+const defaultModel = "DeepSeek V4.1 Flash Fast"
+
 // startSession runs one Freebuff session in an existing directory and records
-// it. The model is required and must be one the client's picker would accept;
-// the slot limit and the launch gap are asked before a pane is spent, so a
-// refusal leaves nothing behind (#573, #590).
+// it. The model is optional and, when given, must be one the client's picker
+// would accept; the slot limit and the launch gap are asked before a pane is
+// spent, so a refusal leaves nothing behind (#573, #590).
 func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []string, int) {
 	if model == "" {
-		return nil, []string{verb + ": --model is required"}, 2
+		model = defaultModel
 	}
 	refuse := func(sentence string) ([]string, []string, int) {
 		d.recordRefusal(name, sentence)

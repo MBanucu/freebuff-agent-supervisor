@@ -686,6 +686,15 @@ Add a fragment, never a line here.
 
 ### Changed
 
+- `start` and `launch` refused to run without `--model`, which made a session
+  a two-part answer even when the caller had no preference and left the model
+  to whatever the client's picker happened to hold. `--model` is now optional
+  and a session that names none runs `DeepSeek V4.1 Flash Fast`, so the answer,
+  the row and the journal all name the same model every time (#651). A model
+  that is passed is still checked the way the picker would check it, and the
+  dashboard's new-session form takes the same default: its model box is
+  optional and shows the default as its placeholder.
+
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
   the one table in `src/15-model.sh`, and the new `states [--json]` command is
   the reader a renderer outside it gets: the GUI loads its badge text, its CSS
