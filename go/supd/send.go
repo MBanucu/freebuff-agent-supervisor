@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -147,8 +148,24 @@ func refusalInPane(text string) string {
 	return ""
 }
 
-// cmdSend types the one TEXT argument into a live session, unchanged.
+// sendJSON is `send --json`'s one object: the session it typed into, whether
+// the text was sent, whether a refusal stopped it and that sentence (#603).
+type sendJSON struct {
+	Session string `json:"session"`
+	Sent    bool   `json:"sent"`
+	Refused bool   `json:"refused"`
+	Reason  string `json:"reason"`
+}
+
+// cmdSend types the one TEXT argument into a live session, unchanged. --json
+// before NAME answers one object instead of the `sent=yes` line; it goes
+// first so a TEXT can never be mistaken for it.
 func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
+	jsonOut := false
+	if len(args) > 0 && args[0] == "--json" {
+		jsonOut = true
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		return nil, []string{"send: NAME and TEXT are required"}, 2
 	}
@@ -162,18 +179,41 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	if !validName(name) {
 		return nil, []string{"send: invalid name"}, 2
 	}
+	answer := func(sent, refused bool, reason string) []string {
+		body, err := json.Marshal(sendJSON{Session: name, Sent: sent, Refused: refused, Reason: reason})
+		if err != nil {
+			return nil
+		}
+		return []string{string(body)}
+	}
+	refuse := func(code int, reason string, refused bool) ([]string, []string, int) {
+		if jsonOut {
+			return answer(false, refused, reason), nil, code
+		}
+		return nil, []string{"send: " + reason}, code
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	sess, ok := d.store.get(name)
 	if !ok {
-		return nil, []string{"send: unknown session: " + name}, 1
+		return refuse(1, "unknown session: "+name, false)
 	}
 	if !execOK(d.tmux, "has-session", "-t", sess.Tmux) {
-		return nil, []string{"send: session is not live: " + name}, 1
+		return refuse(1, "session is not live: "+name, false)
 	}
 	if _, errLines, code := d.deliver("send", name, sess.Tmux, text, false); code != 0 {
+		if jsonOut {
+			reason, refused := "", false
+			if d.refusal != nil && d.refusal.Session == name {
+				reason, refused = d.refusal.Sentence, true
+			}
+			return answer(false, refused, reason), nil, code
+		}
 		return nil, errLines, code
 	}
 	d.journal.append(name, "", "sent", "")
+	if jsonOut {
+		return answer(true, false, ""), nil, 0
+	}
 	return []string{"sent=yes session=" + name}, nil, 0
 }

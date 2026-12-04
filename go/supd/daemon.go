@@ -342,6 +342,10 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 		return d.cmdStatus(args[1:])
 	case "send":
 		return d.cmdSend(args[1:])
+	case "tail":
+		return d.cmdTail(args[1:])
+	case "attach":
+		return d.cmdAttach(args[1:])
 	}
 	return nil, []string{prog + ": unknown command: " + args[0]}, 2
 }

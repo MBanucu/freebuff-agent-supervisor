@@ -78,6 +78,9 @@ directory it runs in (#600).
 ```bash
 supd start NAME --dir DIR --model NAME
 supd launch --dir DIR --model NAME [--name NAME]
+supd send [--json] NAME TEXT
+supd tail NAME [--follow]
+supd attach NAME
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
@@ -104,6 +107,19 @@ supd status [--json]
 - **`stop`** kills the pane, clears the refusal, records the transition and
   takes back a refusal this daemon derived from the limit once the stop leaves
   room.
+- **`send`** types the caller's text into a live session unchanged: it waits
+  for the composer, pastes the exact bytes and presses Enter. `--json` first
+  answers one object, `{session, sent, refused, reason}`, instead of
+  `sent=yes`; a refusal is recorded against the session and its pane is
+  stopped until `stop`, and a name whose pane is gone is `session is not
+  live`.
+- **`tail`** prints the pane's recent lines (`tmux capture-pane -p`), and
+  `--follow` repeats the read every 250ms and prints only the lines it has not
+  printed yet, until it is interrupted. The daemon answers one capture per
+  request; following is the caller repeating it.
+- **`attach`** refuses an unknown or stopped session and otherwise runs `tmux
+  attach -t fb-NAME` in the caller's process: detaching returns to the shell
+  and the daemon keeps serving every other session.
 - **`sessions`** is one read: the store in memory plus one `tmux
   list-sessions`, never a process per row.
 - **`status`** answers in one object: the daemon's pid and uptime, one row
@@ -117,9 +133,10 @@ reads `stopped` rather than `unknown`, and after a daemon restart the row is
 rebuilt from the store and the one `tmux list-sessions`, with the same `dir`
 and `model`.
 
-`send NAME TEXT` types the text into a live session exactly as given; `finish`
-and `land` were removed with the bash tool. `tail` and `attach` are still open
-(#603).
+`send` types the text into a live session exactly as given; `tail` reads the
+pane and `attach` hands it to your terminal. Nothing here reads a result
+file, infers a finished turn or keeps a turn log: `state` is what the daemon
+recorded and the pane is the evidence (#603).
 
 While a daemon is live, the artifact's own `start`, `resume` and `stop` refuse
 rather than race it (#585): `.supd.pid` names a process `kill -0` still finds,

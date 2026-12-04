@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -20,11 +23,11 @@ import (
 // Arguments are length-prefixed so text reaches the daemon byte for byte:
 // newlines, tabs and quotes are data, not framing. supd/1 (one line per
 // argument) is still read by the daemon.
-func callDaemon(opts options, verb string, args []string) int {
+func request(opts options, verb string, args []string) (out, errs []string, code int) {
 	conn, err := net.DialTimeout("unix", opts.socket, 2*time.Second)
 	if err != nil {
-		return fail(1, fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
-			prog, opts.socket))
+		return nil, []string{fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
+			prog, opts.socket)}, 1
 	}
 	defer conn.Close()
 	fmt.Fprintf(conn, "supd/2 %d\n", len(args)+1)
@@ -36,7 +39,7 @@ func callDaemon(opts options, verb string, args []string) int {
 	for _, arg := range args {
 		writeArg(arg)
 	}
-	code := -1
+	code = -1
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -46,9 +49,9 @@ func callDaemon(opts options, verb string, args []string) int {
 		}
 		switch line[0] {
 		case 'O':
-			fmt.Fprintf(os.Stdout, "%s\n", line[2:])
+			out = append(out, line[2:])
 		case 'X':
-			fmt.Fprintf(os.Stderr, "%s\n", line[2:])
+			errs = append(errs, line[2:])
 		case 'R':
 			if value := line[2:]; isNum(value) {
 				code = atoi(value)
@@ -56,7 +59,126 @@ func callDaemon(opts options, verb string, args []string) int {
 		}
 	}
 	if code < 0 {
-		return fail(1, "the daemon closed the connection without an answer")
+		return out, append(errs, prog+": the daemon closed the connection without an answer"), 1
 	}
+	return out, errs, code
+}
+
+// callDaemon prints one round trip's answer on the caller's streams and
+// returns its exit code: what every verb with nothing to do with the answer
+// uses.
+func callDaemon(opts options, verb string, args []string) int {
+	out, errs, code := request(opts, verb, args)
+	printLines(out, os.Stdout)
+	printLines(errs, os.Stderr)
 	return code
+}
+
+func printLines(lines []string, w io.Writer) {
+	for _, line := range lines {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// tailPoll is how often a follower asks the daemon for the pane again. The
+// pane is a screen, not a stream: the daemon captures what is there, and this
+// is the reader's pace (#603).
+const tailPoll = 250 * time.Millisecond
+
+// runTail prints the pane's recent lines. --follow repeats the daemon's
+// one-capture read here and prints only the lines this process has not
+// printed, so Ctrl-C or a pane that is gone ends it and the daemon holds
+// nothing open for a follower.
+func runTail(opts options, args []string) int {
+	follow := false
+	rest := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--follow" {
+			follow = true
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	if !follow {
+		return callDaemon(opts, "tail", rest)
+	}
+	prev, errs, code := request(opts, "tail", rest)
+	if code != 0 {
+		printLines(errs, os.Stderr)
+		printLines(prev, os.Stdout)
+		return code
+	}
+	printLines(prev, os.Stdout)
+	for {
+		time.Sleep(tailPoll)
+		next, errs, code := request(opts, "tail", rest)
+		if code != 0 {
+			printLines(errs, os.Stderr)
+			return code
+		}
+		printLines(freshLines(prev, next), os.Stdout)
+		prev = next
+	}
+}
+
+// freshLines is what a poll added: the longest suffix of prev that is also the
+// head of next is the overlap, and what follows it is new. A pane that scrolled
+// its whole height between two polls shares nothing and is printed whole.
+func freshLines(prev, next []string) []string {
+	limit := len(prev)
+	if len(next) < limit {
+		limit = len(next)
+	}
+	for k := limit; k > 0; k-- {
+		if sameLines(prev[len(prev)-k:], next[:k]) {
+			return next[k:]
+		}
+	}
+	return next
+}
+
+func sameLines(a, b []string) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// runAttach asks the daemon whether the pane is there, then becomes tmux
+// attach in this process: detaching returns the caller to its shell and the
+// daemon keeps serving every other session (#603).
+func runAttach(opts options, args []string) int {
+	out, errs, code := request(opts, "attach", args)
+	if code != 0 {
+		printLines(out, os.Stdout)
+		printLines(errs, os.Stderr)
+		return code
+	}
+	tmuxName := ""
+	for _, line := range out {
+		for _, word := range strings.Fields(line) {
+			if value, ok := strings.CutPrefix(word, "tmux="); ok {
+				tmuxName = value
+			}
+		}
+	}
+	if tmuxName == "" {
+		return fail(1, "the daemon named no pane to attach")
+	}
+	tmux := tmuxBin()
+	if tmux == "" {
+		return fail(1, "no tmux found (set FREEBUFF_TMUX)")
+	}
+	cmd := exec.Command(tmux, "attach", "-t", tmuxName)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		return fail(1, "tmux attach failed: "+err.Error())
+	}
+	return 0
 }

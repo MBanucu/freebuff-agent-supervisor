@@ -83,6 +83,10 @@ func runCLI(args []string) int {
 	switch verb := rest[0]; verb {
 	case "start", "launch", "resume", "stop", "send", "sessions", "status":
 		return callDaemon(opts, verb, rest[1:])
+	case "tail":
+		return runTail(opts, rest[1:])
+	case "attach":
+		return runAttach(opts, rest[1:])
 	default:
 		return fail(2, "unknown command: "+verb+" (try --help)")
 	}
@@ -153,7 +157,9 @@ usage:
      [--http ADDR]                                       run the daemon
   %s start NAME --dir DIR --model NAME [--text TEXT]
   %s launch --dir DIR --model NAME [--name NAME] [--text TEXT]
-  %s send NAME TEXT
+  %s send [--json] NAME TEXT    (--json comes before NAME)
+  %s tail NAME [--follow]
+  %s attach NAME
   %s resume NAME
   %s stop NAME
   %s sessions [--json]
@@ -173,7 +179,12 @@ nothing.
 
 --text and send pass the string to the client unchanged: one paste and Enter
 after its composer appears. Nothing is composed, prefixed or rewritten (#602).
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+
+tail prints the pane's recent lines and --follow repeats that read until
+interrupted. attach refuses a pane that is gone and otherwise runs tmux
+attach for it. Neither reads a result or keeps a turn log: the pane is the
+evidence (#603).
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {
