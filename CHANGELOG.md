@@ -1031,6 +1031,10 @@ Add a fragment, never a line here.
 
 ### Fixed
 
+- the idle-notification pairs are runtime state beside the checkout, like the
+  store and the journal, but `.supd.subscriptions` was not ignored, so every
+  subscription showed up as an untracked change (#657).
+
 - the tmux staleness probe no longer reads a healthy server as stale (#530).
   The throwaway session it starts was created without a size, so its pane was
   80 columns wide and `pwd` wrapped while this repository's worktree paths are
