@@ -116,6 +116,20 @@ func fakeTmux(args []string) int {
 		}
 		os.WriteFile(sessions, []byte(body), 0o600)
 		return 0
+	case "set-option", "set", "set-window-option", "setw", "set-hook":
+		// The pane watcher arms options and hooks; both are recorded with their
+		// target, name and value so a test can prove the scope and the removal.
+		file := "options"
+		if args[0] == "set-hook" {
+			file = "hooks"
+		}
+		return fakeSetting(dir, file, args)
+	case "wait-for":
+		return fakeWaitFor(dir, args)
+	case "-C":
+		// `tmux -C attach`: a control client, which the pane watcher keeps
+		// attached so tmux re-arms its alert flags.
+		return fakeControlClient(dir, args[1:])
 	case "capture-pane":
 		// A pane at rest shows the composer; a test can make it stay busy or
 		// answer with a vendor refusal once something has been typed.
@@ -201,6 +215,120 @@ func fakeTmux(args []string) int {
 		return 0
 	}
 	return 0
+}
+
+// fakeSetting records one tmux option or hook change: the operation, the
+// target it was scoped to, the option or hook name and its value (the command
+// for a hook). A test reads the file back to assert where the watcher put its
+// registration and that stop took it away.
+func fakeSetting(dir, file string, args []string) int {
+	op, target := "set", ""
+	var rest []string
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "-t":
+			if i+1 < len(args) {
+				target = args[i+1]
+				i++
+			}
+		case "-u", "-U":
+			op = "unset"
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				rest = append(rest, args[i])
+			}
+		}
+	}
+	name, value := "", ""
+	if len(rest) > 0 {
+		name = rest[0]
+	}
+	if len(rest) > 1 {
+		value = strings.Join(rest[1:], " ")
+	}
+	record, err := os.OpenFile(filepath.Join(dir, file), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 1
+	}
+	defer record.Close()
+	fmt.Fprintf(record, "%s\t%s\t%s\t%s\n", op, target, name, value)
+	return 0
+}
+
+// fakeWaitFor is the watcher's `tmux wait-for`: -S leaves a signal file and a
+// plain wait blocks until it appears, the way a tmux channel wakes its waiter.
+// The polling is this fake's, not the watcher's.
+func fakeWaitFor(dir string, args []string) int {
+	signal, name := false, ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-S", "-L", "-U":
+			signal = args[i] == "-S"
+		default:
+			if !strings.HasPrefix(args[i], "-") {
+				name = args[i]
+			}
+		}
+	}
+	if name == "" {
+		return 1
+	}
+	if signal {
+		return writeOrFail(filepath.Join(dir, "signal-"+name), nil)
+	}
+	waiting := filepath.Join(dir, "waiting-"+name)
+	if err := os.WriteFile(waiting, nil, 0o600); err != nil {
+		return 1
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "signal-"+name)); err == nil {
+			os.Remove(filepath.Join(dir, "signal-"+name))
+			os.Remove(waiting)
+			return 0
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// fakeControlClient is `tmux -C attach`: it records that it attached and then
+// stays, like a control client whose input is still open, until its stdin is
+// closed (the watcher stopping) or the session is gone (the pane died).
+func fakeControlClient(dir string, args []string) int {
+	target := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-t" {
+			target = args[i+1]
+			i++
+		}
+	}
+	if target == "" {
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(dir, "control-"+target), nil, 0o600); err != nil {
+		return 1
+	}
+	defer os.WriteFile(filepath.Join(dir, "control-end-"+target), nil, 0o600)
+	closed := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, os.Stdin)
+		close(closed)
+	}()
+	for {
+		found := false
+		for _, have := range tmuxSessions(filepath.Join(dir, "sessions")) {
+			if have == target {
+				found = true
+			}
+		}
+		if !found {
+			return 0
+		}
+		select {
+		case <-closed:
+			return 0
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 func writeOrFail(path string, data []byte) int {
