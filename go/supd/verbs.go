@@ -12,7 +12,7 @@ import (
 
 // The verbs the daemon owns. A session is a name, a directory and a model:
 // `start` and `launch` run the client there, and the daemon counts slots,
-// spaces launches and records what it saw. It never runs git (#600).
+// spaces launches and records what it saw (#600).
 
 func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 	name, dir, model, errLines, code := parseSession("start", args)
@@ -143,9 +143,9 @@ func (d *daemon) startSession(verb, name, dir, model string) ([]string, []string
 		return refuse(err.Error() + "; nothing was created.")
 	}
 	tmuxName := "fb-" + name
-	// The client runs in the caller's directory, not a worktree: --cwd is the
-	// only option that sets where Freebuff starts, and the command is one
-	// shell-quoted string because tmux runs it through the user's shell.
+	// The client runs in the caller's directory: --cwd is the only option that
+	// sets where Freebuff starts, and the command is one shell-quoted string
+	// because tmux runs it through the user's shell.
 	cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
 		shellQuote(fb), shellQuote(abs))
 	if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName,
@@ -173,7 +173,7 @@ func (d *daemon) startSession(verb, name, dir, model string) ([]string, []string
 }
 
 // plainName is the session name a directory suggests: `plain-<basename>`
-// reduced to the characters a worktree name accepts, then numbered until it is
+// reduced to the characters a session name accepts, then numbered until it is
 // free. A plain session shares the fb- name space and the slot count with the
 // agent sessions, so a name is never reused behind a live one.
 func (d *daemon) plainName(dir string) string {
@@ -420,7 +420,7 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 
 // rows is one list for every reader: the store, one liveness read, and the
 // time since the last transition. A row whose pane is gone reads `stopped`;
-// there is no worktree to read a result from (#600). `withReason` adds the
+// there is no result file to read there (#600). `withReason` adds the
 // refusal sentence the daemon holds for that session, which `sessions` leaves
 // out so the fast read stays one process.
 func (d *daemon) rows(withReason bool) []sessionJSON {
@@ -465,8 +465,8 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 }
 
 // sessionJSON is the row both readers see: a name, the directory it runs in,
-// the model it was started with and the last state the daemon recorded. There
-// is no worktree, branch or brief, because a session has none (#600).
+// the model it was started with and the last state the daemon recorded. A
+// session is exactly those fields (#600).
 type sessionJSON struct {
 	Name   string `json:"name"`
 	Dir    string `json:"dir,omitempty"`
