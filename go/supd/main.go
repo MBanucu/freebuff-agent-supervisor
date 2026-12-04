@@ -30,8 +30,12 @@ const (
 	refusalName = ".supd.refusal"
 	// eventsName is the append-only transition journal behind /events (#581).
 	eventsName = ".supd-events.jsonl"
-	launchName = ".supervisor-launch"
-	launchGap  = 600
+	// subscriptionsName is the idle-notification pairs (#655). Unlike a
+	// `subscribe` reader these outlive the daemon: the file is what rearms a
+	// supervisor's watch after a restart.
+	subscriptionsName = ".supd.subscriptions"
+	launchName        = ".supervisor-launch"
+	launchGap         = 600
 )
 
 type options struct {
@@ -85,7 +89,8 @@ func runCLI(args []string) int {
 		return runDaemon(opts)
 	}
 	switch verb := rest[0]; verb {
-	case "start", "launch", "adopt", "resume", "stop", "send", "sessions", "status":
+	case "start", "launch", "adopt", "resume", "stop", "send", "sessions", "status",
+		"notify", "unnotify", "notifications":
 		return callDaemon(opts, verb, rest[1:])
 	case "tail":
 		return runTail(opts, rest[1:])
@@ -97,6 +102,8 @@ func runCLI(args []string) int {
 		return runAttach(opts, rest[1:])
 	case "dashboard":
 		return runDashboard(opts, rest[1:])
+	case "mcp":
+		return runMCP(opts, rest[1:])
 	default:
 		return fail(2, "unknown command: "+verb+" (try --help)")
 	}
@@ -171,6 +178,10 @@ usage:
   %s tail NAME [--follow]
   %s wait NAME [--timeout 10m]
   %s subscribe [--since N]
+  %s notify --as SUBSCRIBER --session SESSION
+  %s unnotify --as SUBSCRIBER --session SESSION
+  %s notifications
+  %s mcp [--as NAME]            (stdio; tools for subscribe and send)
   %s attach NAME
   %s dashboard [--addr 127.0.0.1:8766]
   %s adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
@@ -217,6 +228,13 @@ as it happens: --since N replays the entries after that cursor and then the
 stream continues live. It is the same schema and order GET /events answers, and
 no daemon state is written for a reader (#620).
 
+notify subscribes one session to another's turns: when the watched pane returns
+to its at-rest composer, the daemon types a line such as
+"2026-12-04 23:34:42.123    agent-603 is idling" into the subscriber's chat.
+The pairs are kept in .supd.subscriptions and survive a restart. mcp serves the
+same subscription and send over stdio to an agent's MCP client, so an agent can
+subscribe and message another one without a shell (#655).
+
 dashboard serves a page on loopback: every session with the badge wait says
 about its pane, each live pane's text, a form that starts a session with the
 same start this CLI sends, and rows whose directory and model follow the
@@ -232,7 +250,7 @@ directory is read from the pane, and the row is written, so send, tail, wait,
 attach and the dashboard work on it without restarting the daemon (#643). A
 Freebuff running outside tmux cannot be adopted: supd supervises tmux panes,
 and there is no way to take over a process in another terminal.
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

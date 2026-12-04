@@ -1,0 +1,210 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// runStdin runs the CLI with input on stdin, which the MCP server needs: its
+// answer is the conversation, not one request.
+func (sb *sandbox) runStdin(input string, timeout time.Duration, args ...string) (string, string, int) {
+	sb.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	argv := append([]string{"-test.run=TestNoTestRuns", "--",
+		"--root", sb.root, "--socket", sb.sock}, args...)
+	cmd := exec.CommandContext(ctx, os.Args[0], argv...)
+	cmd.Dir = sb.root
+	// The identity fallbacks are stripped: a test that runs inside tmux must
+	// still be able to ask what a config without --as does.
+	env := []string{"SUPD_EXEC=1"}
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "SUPD_SESSION=") || strings.HasPrefix(kv, "TMUX_PANE=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	cmd.Stdin = strings.NewReader(input)
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			sb.t.Fatalf("run %v: %v", args, err)
+		}
+		code = exitErr.ExitCode()
+	}
+	return out.String(), errOut.String(), code
+}
+
+type mcpFrame struct {
+	ID     int            `json:"id"`
+	Result map[string]any `json:"result"`
+	Error  map[string]any `json:"error"`
+}
+
+func mcpFrames(t *testing.T, body string) map[int]mcpFrame {
+	t.Helper()
+	frames := make(map[int]mcpFrame)
+	for _, line := range strings.Split(strings.TrimSpace(body), "\n") {
+		if line == "" {
+			continue
+		}
+		var frame mcpFrame
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("MCP line %q: %v", line, err)
+		}
+		if frame.ID != 0 {
+			frames[frame.ID] = frame
+		}
+	}
+	return frames
+}
+
+func toolText(t *testing.T, frame mcpFrame) string {
+	t.Helper()
+	content, _ := frame.Result["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("tool result = %#v", frame.Result)
+	}
+	part, _ := content[0].(map[string]any)
+	text, _ := part["text"].(string)
+	return text
+}
+
+// TestMCPServesSubscribeAndSend drives the stdio server the way an MCP client
+// does: initialize, list the tools, arm a subscription, list it, and type into
+// another session. The notification itself is the daemon's (#655), so this is
+// the protocol surface, not a second test of delivery.
+func TestMCPServesSubscribeAndSend(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "subscriber")
+	openSession(t, sb, "target")
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"subscribe","arguments":{"session":"target"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"subscriptions","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{"session":"target","text":"hello from mcp"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"gone/missing"}`,
+	}, "\n") + "\n"
+
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "subscriber")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	if len(frames) != 6 {
+		t.Fatalf("got %d answered frames, want 6:\n%s", len(frames), out)
+	}
+	if got := frames[1].Result["protocolVersion"]; got != "2025-06-18" {
+		t.Fatalf("initialize answered protocolVersion=%v", got)
+	}
+	info, _ := frames[1].Result["serverInfo"].(map[string]any)
+	if info["name"] != "supd" {
+		t.Fatalf("serverInfo = %#v", frames[1].Result["serverInfo"])
+	}
+	tools, _ := frames[2].Result["tools"].([]any)
+	var names []string
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		names = append(names, tool["name"].(string))
+	}
+	if strings.Join(names, ",") != "subscribe,unsubscribe,subscriptions,send" {
+		t.Fatalf("tools = %v", names)
+	}
+	if text := toolText(t, frames[3]); !strings.Contains(text, "notify=on subscriber=subscriber session=target") {
+		t.Fatalf("subscribe answered %q", text)
+	}
+	if text := toolText(t, frames[4]); !strings.Contains(text, "subscriber=subscriber session=target") {
+		t.Fatalf("subscriptions answered %q", text)
+	}
+	if text := toolText(t, frames[5]); !strings.Contains(text, "sent=yes") {
+		t.Fatalf("send answered %q", text)
+	}
+	if frames[6].Error == nil || frames[6].Error["code"] != float64(-32601) {
+		t.Fatalf("unknown method = %#v", frames[6])
+	}
+	found := false
+	for _, rec := range typedTexts(t, sb) {
+		if rec.Session == "fb-target" && rec.Text == "hello from mcp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("MCP send did not reach fb-target: %#v", typedTexts(t, sb))
+	}
+
+	// An unsubscribe is idempotent only in the sense that the second call was
+	// never armed: the first removes the pair, the second reports it.
+	again := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unsubscribe","arguments":{"session":"target"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unsubscribe","arguments":{"session":"target"}}}`,
+	}, "\n") + "\n"
+	out, errOut, code = sb.runStdin(again, 30*time.Second, "mcp", "--as", "subscriber")
+	if code != 0 {
+		t.Fatalf("mcp unsubscribe: code=%d stderr=%s", code, errOut)
+	}
+	frames = mcpFrames(t, out)
+	if text := toolText(t, frames[1]); !strings.Contains(text, "notify=off") {
+		t.Fatalf("unsubscribe answered %q", text)
+	}
+	if frames[2].Result["isError"] != true {
+		t.Fatalf("the second unsubscribe was not an error: %#v", frames[2])
+	}
+}
+
+// TestFindSocketWalksUpToTheDaemonRoot: a config committed at the repository
+// root still finds the socket when the client starts the server in a deep
+// worktree.
+func TestFindSocketWalksUpToTheDaemonRoot(t *testing.T) {
+	root := t.TempDir()
+	socket := filepath.Join(root, sockName)
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(root, ".worktrees", "one", "two")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := findSocket(deep); got != socket {
+		t.Fatalf("findSocket(%s) = %q, want %q", deep, got, socket)
+	}
+	if got := findSocket(t.TempDir()); got != "" {
+		t.Fatalf("findSocket outside a root = %q", got)
+	}
+}
+
+// TestMCPSubscribeWithoutASubscriberExplainsItself: a config without --as and
+// outside tmux cannot deliver a line, so the tool says what to set instead of
+// arming a subscription that goes nowhere.
+func TestMCPSubscribeWithoutASubscriberExplainsItself(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "target")
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"subscribe","arguments":{"session":"target"}}}` + "\n"
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	if frames[1].Result["isError"] != true {
+		t.Fatalf("subscribe without an identity = %#v", frames[1])
+	}
+	if text := toolText(t, frames[1]); !strings.Contains(text, "--as NAME") {
+		t.Fatalf("the refusal does not name the fix: %q", text)
+	}
+}
