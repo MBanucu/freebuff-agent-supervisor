@@ -934,6 +934,17 @@ Add a fragment, never a line here.
 
 ### Added
 
+- `send` had one speed: wait up to 90s for the target's composer. A message to
+  an agent in a long turn therefore held the daemon's lock, outlived an MCP
+  client's request timeout, and was refused without ever being typed. The
+  caller now chooses (#659): the default `now` answers `session is busy` at
+  once and types nothing, while `send --queue` (MCP `mode: "queue"`) records
+  the message and answers `queued=yes session=NAME ahead=N` immediately; a
+  daemon worker pastes it when that pane is next at its composer, in order and
+  one message at a time, without holding the lock while it waits. Queued
+  messages are dropped with a log line when the session stops or the daemon
+  restarts.
+
 - an agent had to block in `wait` or poll a pane to learn that another agent had
   finished a turn, and it had no way to reach another session from its chat. A
   session can now subscribe to another's idling: `notify --as SUBSCRIBER

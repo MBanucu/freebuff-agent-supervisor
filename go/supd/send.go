@@ -116,13 +116,38 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 	// sentence on the pane, not a guess about the agent's intent.
 	time.Sleep(200 * time.Millisecond)
 	if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
-		d.recordRefusal(name, sentence)
-		if sess, ok := d.store.get(name); ok {
-			sess.State = "refused"
-			d.store.save()
-		}
-		d.journal.append(name, "", "refused", sentence)
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		d.markRefused(name, tmuxName, sentence)
+		return nil, []string{verb + ": refused: " + sentence}, 1
+	}
+	d.clearRefusal(name)
+	return nil, nil, 0
+}
+
+// markRefused records a vendor refusal and stops the pane that showed it. The
+// caller holds d.mu.
+func (d *daemon) markRefused(name, tmuxName, sentence string) {
+	d.recordRefusal(name, sentence)
+	if sess, ok := d.store.get(name); ok {
+		sess.State = "refused"
+		d.store.save()
+	}
+	d.journal.append(name, "", "refused", sentence)
+	exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+}
+
+// deliverNow is a send that does not wait for a busy pane: the message is
+// typed only if the composer is on screen now, and a pane in a turn is
+// answered with the way to queue it instead (#659). The caller holds d.mu.
+func (d *daemon) deliverNow(verb, name, tmuxName, text string) ([]string, []string, int) {
+	if !composerReady(paneText(d.tmux, tmuxName)) {
+		return nil, []string{verb + ": session is busy; nothing was sent (pass --queue to deliver it when the session idles)"}, 1
+	}
+	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
+		return nil, []string{verb + ": " + err.Error()}, 1
+	}
+	time.Sleep(200 * time.Millisecond)
+	if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
+		d.markRefused(name, tmuxName, sentence)
 		return nil, []string{verb + ": refused: " + sentence}, 1
 	}
 	d.clearRefusal(name)
@@ -153,21 +178,34 @@ func refusalInPane(text string) string {
 }
 
 // sendJSON is `send --json`'s one object: the session it typed into, whether
-// the text was sent, whether a refusal stopped it and that sentence (#603).
+// the text was sent, whether it was queued, whether a refusal stopped it and
+// that sentence (#603, #659).
 type sendJSON struct {
 	Session string `json:"session"`
 	Sent    bool   `json:"sent"`
+	Queued  bool   `json:"queued,omitempty"`
 	Refused bool   `json:"refused"`
 	Reason  string `json:"reason"`
 }
 
 // cmdSend types the one TEXT argument into a live session, unchanged. --json
-// before NAME answers one object instead of the `sent=yes` line; it goes
-// first so a TEXT can never be mistaken for it.
+// answers one object instead of the `sent=yes` line; --queue returns at once
+// and lets the daemon type the text when the session is next at its composer,
+// while the default (--now) refuses a busy pane instead of waiting out its
+// turn. All options go before NAME so a TEXT can never be mistaken for one.
 func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
-	jsonOut := false
-	if len(args) > 0 && args[0] == "--json" {
-		jsonOut = true
+	jsonOut, queue := false, false
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "--json":
+			jsonOut = true
+		case "--queue":
+			queue = true
+		case "--now":
+			queue = false
+		default:
+			return nil, []string{"send: unknown option: " + args[0]}, 2
+		}
 		args = args[1:]
 	}
 	if len(args) == 0 {
@@ -183,8 +221,8 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	if !validName(name) {
 		return nil, []string{"send: invalid name"}, 2
 	}
-	answer := func(sent, refused bool, reason string) []string {
-		body, err := json.Marshal(sendJSON{Session: name, Sent: sent, Refused: refused, Reason: reason})
+	answer := func(sent, queued, refused bool, reason string) []string {
+		body, err := json.Marshal(sendJSON{Session: name, Sent: sent, Queued: queued, Refused: refused, Reason: reason})
 		if err != nil {
 			return nil
 		}
@@ -192,32 +230,68 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	}
 	refuse := func(code int, reason string, refused bool) ([]string, []string, int) {
 		if jsonOut {
-			return answer(false, refused, reason), nil, code
+			return answer(false, false, refused, reason), nil, code
 		}
 		return nil, []string{"send: " + reason}, code
 	}
+
+	// A queued message never holds the daemon lock while it waits: the queue
+	// answers now and a worker delivers it later from outside this request.
+	if queue {
+		d.mu.Lock()
+		sess, ok := d.store.get(name)
+		tmux := d.tmux
+		d.mu.Unlock()
+		if !ok {
+			return refuse(1, "unknown session: "+name, false)
+		}
+		tmuxName := sess.Tmux
+		if tmuxName == "" {
+			tmuxName = "fb-" + name
+		}
+		if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
+			return refuse(1, "session is not live: "+name, false)
+		}
+		ahead := d.outbox.enqueue(name, tmuxName, text)
+		if ahead < 0 {
+			return refuse(1, "the daemon is stopping; nothing was queued", false)
+		}
+		d.log("supd: send queued name=%s ahead=%d", name, ahead)
+		if jsonOut {
+			return answer(false, true, false, ""), nil, 0
+		}
+		return []string{fmt.Sprintf("queued=yes session=%s ahead=%d", name, ahead)}, nil, 0
+	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	sess, ok := d.store.get(name)
 	if !ok {
 		return refuse(1, "unknown session: "+name, false)
 	}
-	if !execOK(d.tmux, "has-session", "-t", sess.Tmux) {
+	tmuxName := sess.Tmux
+	if tmuxName == "" {
+		tmuxName = "fb-" + name
+	}
+	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
 		return refuse(1, "session is not live: "+name, false)
 	}
-	if _, errLines, code := d.deliver("send", name, sess.Tmux, text, false); code != 0 {
+	if _, errLines, code := d.deliverNow("send", name, tmuxName, text); code != 0 {
 		if jsonOut {
 			reason, refused := "", false
 			if d.refusal != nil && d.refusal.Session == name {
 				reason, refused = d.refusal.Sentence, true
 			}
-			return answer(false, refused, reason), nil, code
+			if reason == "" && len(errLines) > 0 {
+				reason = strings.TrimPrefix(errLines[0], "send: ")
+			}
+			return answer(false, false, refused, reason), nil, code
 		}
 		return nil, errLines, code
 	}
 	d.journal.append(name, "", "sent", "")
 	if jsonOut {
-		return answer(true, false, ""), nil, 0
+		return answer(true, false, false, ""), nil, 0
 	}
 	return []string{"sent=yes session=" + name}, nil, 0
 }

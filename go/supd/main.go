@@ -174,7 +174,7 @@ usage:
      [--http ADDR]                                       run the daemon
   %s start [NAME] --dir DIR [--model NAME] [--text TEXT]
   %s launch --dir DIR [--model NAME] [--name NAME] [--text TEXT]
-  %s send [--json] NAME TEXT    (--json comes before NAME)
+  %s send [--json] [--queue] NAME TEXT    (options come before NAME)
   %s tail NAME [--follow]
   %s wait NAME [--timeout 10m]
   %s subscribe [--since N]
@@ -214,6 +214,10 @@ nothing.
 
 --text and send pass the string to the client unchanged: one paste and Enter
 after its composer appears. Nothing is composed, prefixed or rewritten (#602).
+send does not wait by default: a pane that is in a turn is answered with
+"session is busy" and nothing is typed. send --queue answers at once and the
+daemon types the message when the session is next at its composer, so a
+supervisor can leave a note for an agent that is working (#659).
 
 tail prints the pane's recent lines; --follow reads it again only when tmux
 reports the pane changed, printing the lines it has not printed yet. wait is

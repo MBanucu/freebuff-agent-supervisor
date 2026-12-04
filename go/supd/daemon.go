@@ -39,6 +39,9 @@ type daemon struct {
 	// notifier owns the idle subscriptions (#655). It is a reader of panes like
 	// `watch` is, and it delivers its lines through send's composer wait.
 	notifier *notifier
+	// outbox is what `send --queue` waits in (#659): messages that answer now
+	// and are typed when their pane is next at the composer.
+	outbox *outbox
 	// casts are the recordings in progress, one per recorded session (#647).
 	// recordMu serialises opening and closing them, so a start and a stop
 	// that race cannot leave two writers on one file.
@@ -96,6 +99,7 @@ func runDaemon(opts options) int {
 	}
 	d.panes = newPaneStream(d)
 	d.notifier = newNotifier(d, filepath.Join(opts.root, subscriptionsName))
+	d.outbox = newOutbox(d)
 	// A log that cannot be written still gets a daemon: the log is the
 	// evidence, and a read-only root is not a reason to refuse to serve.
 	if err := d.openLog(); err != nil {
@@ -167,6 +171,7 @@ func runDaemon(opts options) int {
 		}
 		go d.handle(conn)
 	}
+	d.outbox.close()
 	d.notifier.close()
 	d.panes.closeAll()
 	// A clean stop removes what it made. A kill -9 leaves the pid file and

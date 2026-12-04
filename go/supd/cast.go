@@ -411,6 +411,9 @@ func (d *daemon) archive(name, reason string) {
 		if err != nil {
 			d.log("supd: archive name=%s: cannot write the store: %v", name, err)
 		}
+		if d.outbox != nil {
+			d.outbox.dropSession(name)
+		}
 		if d.notifier != nil {
 			d.notifier.dropSession(name)
 		}
@@ -428,6 +431,9 @@ func (d *daemon) archive(name, reason string) {
 		return
 	}
 	d.journal.append(name, prev, "stopped", reason)
+	if d.outbox != nil {
+		d.outbox.dropSession(name)
+	}
 	if d.notifier != nil {
 		d.notifier.dropSession(name)
 	}
