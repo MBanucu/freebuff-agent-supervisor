@@ -1,0 +1,381 @@
+package main
+
+// Recording a session (#647). A stopped session keeps no screen: tmux has no
+// pane to capture, so "replay" can only mean a recording made while the
+// session ran. The pane watcher is already handed every byte the pane draws —
+// that is how it knows the pane moved at all — so the recording is one file
+// beside the store and no second pipe. The format is the one every terminal
+// recorder writes, asciinema's v2 cast: a JSON header naming the geometry, then
+// one `[seconds, "o", text]` line per chunk, which is what the page plays back.
+//
+// A cast is opened when a session starts and closed when its pane goes away. It
+// is named after the run, not after the session, so resuming a name keeps the
+// previous run's recording instead of overwriting it; the store row names the
+// file that belongs to the run it describes.
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// castDirName is the directory under the root that holds the recordings. It is
+// runtime state beside the store, the journal and the lock, and like them it is
+// not project content.
+const castDirName = ".supd-casts"
+
+// castMax is the most a single recording grows to. A pane that streams for
+// hours would otherwise fill a phone: past this the file is left as it stands,
+// still valid up to its last whole line.
+const castMax = 32 << 20
+
+func castDir(root string) string {
+	return filepath.Join(root, castDirName)
+}
+
+// castWriter is one session's recording. write is called from the pane
+// watcher's single reader goroutine, and close from whichever goroutine ends
+// the session, so the file has a mutex rather than an assumption.
+type castWriter struct {
+	mu    sync.Mutex
+	file  *os.File
+	start time.Time
+	path  string
+	// size counts the bytes written, so the cap is enforced without asking
+	// the filesystem on every chunk.
+	size int
+	// full says the cap was reached: the file is closed for writing but
+	// still a valid cast up to its last line.
+	full bool
+	err  error
+}
+
+// openCast creates the recording for one run of a session.
+func openCast(root, name string, cols, rows int) (*castWriter, error) {
+	return openCastFor(root, name, cols, rows, "")
+}
+
+// openCastFor is openCast for a session that may already be recording: `rel`
+// is the row's cast, and a file that is still there is appended to rather than
+// replaced. A daemon that restarts says nothing about the session — the pane is
+// the same pane, mid-run — so the recording continues where it stopped instead
+// of splitting the run in two and leaving the first half unreachable.
+func openCastFor(root, name string, cols, rows int, rel string) (*castWriter, error) {
+	if rel != "" {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if within, err := filepath.Rel(castDir(root), path); err == nil &&
+			within != ".." && !strings.HasPrefix(within, ".."+string(filepath.Separator)) {
+			if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+				return appendCast(path, info.Size())
+			}
+		}
+	}
+	return createCast(root, name, cols, rows)
+}
+
+// appendCast continues a cast: the file is opened for appending, and the
+// recording's clock restarts at the last chunk's time so the player sees one
+// continuous run rather than a second header in the middle.
+func appendCast(path string, size int64) (*castWriter, error) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("cast: %v", err)
+	}
+	last := lastCastTime(path, size)
+	now := time.Now()
+	w := &castWriter{file: file, path: path, size: int(size), start: now}
+	if last > 0 {
+		w.start = now.Add(-time.Duration(last * float64(time.Second)))
+	}
+	return w, nil
+}
+
+// lastCastTime reads the tail of a cast for its last chunk's time. A file that
+// cannot be read or whose last line is not a whole one answers 0: the recording
+// then continues from now, which is where it would have continued anyway.
+func lastCastTime(path string, size int64) float64 {
+	const tail = 8 << 10
+	if size > tail {
+		size = tail
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	if _, err := file.Seek(-size, io.SeekEnd); err != nil {
+		return 0
+	}
+	raw, err := io.ReadAll(file)
+	if err != nil {
+		return 0
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i] == "" {
+			continue
+		}
+		var ev []any
+		if err := json.Unmarshal([]byte(lines[i]), &ev); err != nil || len(ev) < 3 {
+			return 0
+		}
+		at, ok := ev[0].(float64)
+		if !ok {
+			return 0
+		}
+		return at
+	}
+	return 0
+}
+
+// createCast writes a new recording and its header. The header carries
+// the geometry the pane had when the recording started, so a player that knows
+// nothing else can still draw the right screen: cols and rows are the size the
+// session ran at, not the size of whatever reads it later.
+func createCast(root, name string, cols, rows int) (*castWriter, error) {
+	dir := castDir(root)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("cast: %v", err)
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	// The run's own name; a second run in the same second adds a counter
+	// rather than replacing the first run's recording.
+	base := fmt.Sprintf("%s-%d", sanitizeName(name), time.Now().Unix())
+	var file *os.File
+	var path string
+	for n := 0; n < 100; n++ {
+		path = filepath.Join(dir, base)
+		if n > 0 {
+			path = fmt.Sprintf("%s-%d", filepath.Join(dir, base), n)
+		}
+		path += ".cast"
+		var err error
+		file, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) {
+			return nil, fmt.Errorf("cast: %v", err)
+		}
+		file = nil
+	}
+	if file == nil {
+		return nil, fmt.Errorf("cast: cannot name a file for %s", name)
+	}
+	now := time.Now()
+	header := struct {
+		Version   int    `json:"version"`
+		Width     int    `json:"width"`
+		Height    int    `json:"height"`
+		Timestamp int64  `json:"timestamp"`
+		Title     string `json:"title"`
+	}{2, cols, rows, now.Unix(), "supd session " + name}
+	line, err := json.Marshal(header)
+	if err != nil {
+		file.Close()
+		os.Remove(path)
+		return nil, fmt.Errorf("cast: %v", err)
+	}
+	line = append(line, '\n')
+	if _, err := file.Write(line); err != nil {
+		file.Close()
+		os.Remove(path)
+		return nil, fmt.Errorf("cast: %v", err)
+	}
+	return &castWriter{file: file, start: now, path: path, size: len(line)}, nil
+}
+
+// write records one chunk. The pane watcher hands over the buffer it just read
+// into, so the chunk is encoded here and not kept. An error is remembered and
+// the recording goes on: a disk that filled is not a reason to stop watching
+// the pane.
+func (w *castWriter) write(chunk []byte, at time.Time) {
+	if len(chunk) == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil || w.full || w.err != nil {
+		return
+	}
+	seconds := at.Sub(w.start).Seconds()
+	if seconds < 0 {
+		seconds = 0
+	}
+	data, err := json.Marshal([]any{seconds, "o", string(chunk)})
+	if err != nil {
+		w.err = err
+		return
+	}
+	data = append(data, '\n')
+	if w.size+len(data) > castMax {
+		// Over the cap: the recording ends here, whole lines only.
+		w.full = true
+		return
+	}
+	if _, err := w.file.Write(data); err != nil {
+		w.err = err
+		return
+	}
+	w.size += len(data)
+}
+
+// close ends the recording. It is idempotent, because a stop command and a
+// pane that died both reach it.
+func (w *castWriter) close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return
+	}
+	w.file.Close()
+	w.file = nil
+}
+
+// rel is the recording's path as the store keeps it: relative to the root, so
+// the store stays readable if the checkout moves.
+func (w *castWriter) rel(root string) string {
+	path, err := filepath.Rel(root, w.path)
+	if err != nil {
+		return w.path
+	}
+	return path
+}
+
+// beginRecording records a session that has just started. It runs beside the
+// verb that started the pane because that verb holds the daemon's lock, and the
+// recording writes the row's cast path under it: the session is already live,
+// so the few milliseconds before the pipe is opened cost the client's own
+// startup banner and nothing a reader would miss.
+func (d *daemon) beginRecording(name, tmuxName string) {
+	go d.startRecording(name, tmuxName)
+}
+
+// startRecording opens the cast for a live session and points its pane's pipe
+// at it. A session that stopped between the verb and this call has nothing to
+// record, and a pane that is gone fails the liveness check rather than leaving
+// a file behind.
+func (d *daemon) startRecording(name, tmuxName string) {
+	d.recordMu.Lock()
+	defer d.recordMu.Unlock()
+	if d.tmux == "" || tmuxName == "" || !execOK(d.tmux, "has-session", "-t", tmuxName) {
+		return
+	}
+	d.mu.Lock()
+	sess, known := d.store.get(name)
+	existing := ""
+	if known && !sess.Archived {
+		existing = sess.Cast
+	}
+	d.mu.Unlock()
+	if !known {
+		return
+	}
+	cols, rows := 80, 24
+	if c, r, ok := tmuxWindowSize(d.tmux, tmuxName); ok {
+		cols, rows = c, r
+	}
+	w, err := openCastFor(d.opts.root, name, cols, rows, existing)
+	if err != nil {
+		d.log("supd: record name=%s: %v", name, err)
+		return
+	}
+	rel := w.rel(d.opts.root)
+	d.mu.Lock()
+	if sess, ok := d.store.get(name); ok {
+		sess.Cast = rel
+		if err := d.store.save(); err != nil {
+			d.log("supd: record name=%s: cannot write the store: %v", name, err)
+		}
+	}
+	d.mu.Unlock()
+	d.castsMu.Lock()
+	d.casts[name] = w
+	d.castsMu.Unlock()
+	d.panes.record(name, tmuxName, w.write)
+	d.log("supd: record name=%s cast=%s", name, rel)
+}
+
+// closeCast ends one session's recording, if it has one. The file stays where
+// it is: it is what the archived row replays.
+func (d *daemon) closeCast(name string) {
+	d.castsMu.Lock()
+	w := d.casts[name]
+	delete(d.casts, name)
+	d.castsMu.Unlock()
+	if w != nil {
+		w.close()
+	}
+}
+
+// sessionEnded is what the end of a pane's feed means (#647): the recording is
+// closed, and when the pane is really gone the row becomes an archive instead
+// of lingering as a session the machine is running. A feed also ends when the
+// daemon exits, so liveness is what decides — the panes outlive this process.
+func (d *daemon) sessionEnded(name string) {
+	d.panes.unrecord(name)
+	d.closeCast(name)
+	d.mu.Lock()
+	sess, ok := d.store.get(name)
+	tmux := ""
+	if ok {
+		tmux = sess.Tmux
+	}
+	d.mu.Unlock()
+	if !ok {
+		return
+	}
+	if tmux == "" {
+		tmux = "fb-" + name
+	}
+	if d.tmux == "" || execOK(d.tmux, "has-session", "-t", tmux) {
+		return
+	}
+	d.archive(name, "the pane is gone")
+}
+
+// archive turns a row into a recording of a session that is over. An adopted
+// session is dropped rather than archived: it was never this daemon's to
+// resume, so a row for it would offer a future it cannot have (#643).
+func (d *daemon) archive(name, reason string) {
+	d.recordMu.Lock()
+	defer d.recordMu.Unlock()
+	d.mu.Lock()
+	sess, ok := d.store.get(name)
+	if !ok || sess.Archived {
+		d.mu.Unlock()
+		return
+	}
+	if sess.Adopted {
+		d.store.drop(name)
+		err := d.store.save()
+		d.mu.Unlock()
+		if err != nil {
+			d.log("supd: archive name=%s: cannot write the store: %v", name, err)
+		}
+		return
+	}
+	prev := sess.State
+	sess.State, sess.At, sess.Archived = "stopped", now(), true
+	if reason != "" {
+		sess.Reason = reason
+	}
+	err := d.store.save()
+	d.mu.Unlock()
+	if err != nil {
+		d.log("supd: archive name=%s: cannot write the store: %v", name, err)
+		return
+	}
+	d.journal.append(name, prev, "stopped", reason)
+	d.log("supd: archived name=%s reason=%s", name, reason)
+}

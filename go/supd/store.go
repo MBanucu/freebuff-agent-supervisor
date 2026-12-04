@@ -25,6 +25,15 @@ type session struct {
 	// because it does not know how it was launched, so an adopted row whose
 	// pane is gone is dropped instead of lingering as `stopped`.
 	Adopted bool
+	// Archived marks a row whose session is over (#647). The row is kept —
+	// its directory, its model and its recording are what a replay and a
+	// resume need — but it is not a session the machine is running, so the
+	// lists leave it out unless they are asked for everything.
+	Archived bool
+	// Cast is the recording of the session's output, relative to the root.
+	// The pane watcher is the only writer: it is already handed every byte
+	// the pane draws, so the recording costs one file and no second pipe.
+	Cast string
 }
 
 // store is the one list every caller reads. It is written atomically after
@@ -77,6 +86,10 @@ func loadStore(path string) *store {
 			cur.Reason = value
 		case "adopted":
 			cur.Adopted = value == "yes"
+		case "archived":
+			cur.Archived = value == "yes"
+		case "cast":
+			cur.Cast = value
 		}
 	}
 	flush()
@@ -125,6 +138,12 @@ func (s *store) save() error {
 			sess.At, oneLine(sess.Reason))
 		if sess.Adopted {
 			b.WriteString("adopted=yes\n")
+		}
+		if sess.Archived {
+			b.WriteString("archived=yes\n")
+		}
+		if sess.Cast != "" {
+			fmt.Fprintf(&b, "cast=%s\n", oneLine(sess.Cast))
 		}
 	}
 	return writeAtomic(s.path, []byte(b.String()), 0o600)

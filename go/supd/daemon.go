@@ -36,6 +36,12 @@ type daemon struct {
 	// panes is the daemon's pane feed: the one watcher per pane that
 	// `watch` readers share (#622).
 	panes *paneStream
+	// casts are the recordings in progress, one per recorded session (#647).
+	// recordMu serialises opening and closing them, so a start and a stop
+	// that race cannot leave two writers on one file.
+	castsMu  sync.Mutex
+	casts    map[string]*castWriter
+	recordMu sync.Mutex
 }
 
 // refusal is the last refusal the daemon recorded. The sentence is the
@@ -79,6 +85,7 @@ func runDaemon(opts options) int {
 		refusal: loadRefusal(filepath.Join(opts.root, refusalName)),
 		pid:     os.Getpid(),
 		started: time.Now(),
+		casts:   make(map[string]*castWriter),
 	}
 	d.panes = newPaneStream(d)
 	// A log that cannot be written still gets a daemon: the log is the
@@ -227,6 +234,7 @@ func (d *daemon) log(format string, args ...any) {
 func (d *daemon) rebuild() int {
 	live := d.liveNames()
 	dropped := false
+	changed := false
 	fresh := make(map[string]*session)
 	for _, name := range d.store.names() {
 		old, ok := d.store.get(name)
@@ -249,7 +257,14 @@ func (d *daemon) rebuild() int {
 				row.State = "started"
 			}
 		} else if row.State != "refused" {
-			row.State = "stopped"
+			// The session is over (the daemon was down when it ended, or it
+			// was stopped and this is the first look since): the row becomes
+			// an archive, which is what keeps it out of the live list while
+			// keeping its directory and its recording (#647).
+			if row.State != "stopped" || !row.Archived {
+				changed = true
+			}
+			row.State, row.Archived = "stopped", true
 		}
 		fresh[name] = &row
 	}
@@ -260,8 +275,22 @@ func (d *daemon) rebuild() int {
 		fresh[name] = &session{Name: name, Tmux: "fb-" + name, State: "started"}
 	}
 	d.store.sessions = fresh
-	if dropped {
+	if dropped || changed {
 		d.store.save()
+	}
+	// Every live session is recorded, including the ones this daemon found
+	// already running: a replay is only possible if the recording exists
+	// before the pane goes away (#647).
+	for name := range live {
+		row := fresh[name]
+		if row == nil {
+			continue
+		}
+		tmux := row.Tmux
+		if tmux == "" {
+			tmux = "fb-" + name
+		}
+		d.beginRecording(name, tmux)
 	}
 	return len(fresh)
 }

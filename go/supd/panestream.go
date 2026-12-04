@@ -61,10 +61,14 @@ type paneFeedStop struct {
 // daemon's own stop, so an in-flight handler cannot open a pipe after the
 // daemon has closed the ones it had.
 type paneStream struct {
-	d       *daemon
-	mu      sync.Mutex
-	feeds   map[string]*paneFeed // store session name -> the watch
-	readers map[*paneReader]struct{}
+	d     *daemon
+	mu    sync.Mutex
+	feeds map[string]*paneFeed // store session name -> the watch
+	// recorders are the sessions being recorded (#647). A recorder keeps its
+	// pane's feed alive exactly as a reader does, because the recording needs
+	// the pipe whether or not a browser is looking at the page.
+	recorders map[string]recorderFunc
+	readers   map[*paneReader]struct{}
 	// stopping holds a feed detach has removed from feeds but whose stop is
 	// still running, so closeAll can wait for that same stop.
 	stopping map[*paneFeed]func()
@@ -73,10 +77,11 @@ type paneStream struct {
 
 func newPaneStream(d *daemon) *paneStream {
 	return &paneStream{
-		d:        d,
-		feeds:    make(map[string]*paneFeed),
-		readers:  make(map[*paneReader]struct{}),
-		stopping: make(map[*paneFeed]func()),
+		d:         d,
+		feeds:     make(map[string]*paneFeed),
+		recorders: make(map[string]recorderFunc),
+		readers:   make(map[*paneReader]struct{}),
+		stopping:  make(map[*paneFeed]func()),
 	}
 }
 
@@ -110,7 +115,7 @@ func (s *paneStream) detach(r *paneReader) {
 	delete(s.readers, r)
 	for name, feed := range s.feeds {
 		delete(feed.readers, r)
-		if len(feed.readers) == 0 {
+		if len(feed.readers) == 0 && !s.recordingLocked(name) {
 			delete(s.feeds, name)
 			s.stopping[feed] = feed.stop
 			stops = append(stops, paneFeedStop{feed: feed, stop: feed.stop})
@@ -149,7 +154,7 @@ func (s *paneStream) sync(live map[string]string) {
 	}
 	for name, feed := range s.feeds {
 		tmuxName, alive := live[name]
-		if !alive || tmuxName != feed.tmuxName || len(feed.readers) == 0 {
+		if !alive || tmuxName != feed.tmuxName || (len(feed.readers) == 0 && !s.recordingLocked(name)) {
 			delete(s.feeds, name)
 			s.stopping[feed] = feed.stop
 			stops = append(stops, paneFeedStop{feed: feed, stop: feed.stop})
@@ -186,6 +191,9 @@ func (s *paneStream) ensure(name, tmuxName string) {
 // wantsLocked reports, with the lock held, whether any reader asked for this
 // session.
 func (s *paneStream) wantsLocked(name string) bool {
+	if s.recordingLocked(name) {
+		return true
+	}
 	for r := range s.readers {
 		if r.only == "" || r.only == name {
 			return true
@@ -194,14 +202,80 @@ func (s *paneStream) wantsLocked(name string) bool {
 	return false
 }
 
+// recordingLocked reports, with the lock held, whether this session is being
+// recorded.
+func (s *paneStream) recordingLocked(name string) bool {
+	_, ok := s.recorders[name]
+	return ok
+}
+
+// record starts recording a session's pane (#647). A feed that is already
+// running was opened without a recorder — the pipe carries one command, so the
+// watch is restarted with the recorder attached rather than a second one
+// opened beside it.
+func (s *paneStream) record(name, tmuxName string, rec recorderFunc) {
+	s.mu.Lock()
+	s.recorders[name] = rec
+	_, running := s.feeds[name]
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return
+	}
+	if running && setPaneRecorder(s.d.opts.root, tmuxName, rec) {
+		// A reader already opened the pipe; the recorder joins it rather
+		// than restarting a watch someone is mid-way through.
+		return
+	}
+	if running {
+		// The feed's watch is gone under it; opening a fresh one is what
+		// puts a pipe back on the pane.
+		s.stopFeed(name)
+	}
+	s.start(name, tmuxName)
+}
+
+// unrecord stops recording a session and leaves its pane watched while a
+// reader still has it.
+func (s *paneStream) unrecord(name string) {
+	s.mu.Lock()
+	delete(s.recorders, name)
+	feed, running := s.feeds[name]
+	wanted := s.wantsLocked(name)
+	s.mu.Unlock()
+	if running {
+		// The reader, if one is left, keeps the pipe; it just stops
+		// writing the cast.
+		setPaneRecorder(s.d.opts.root, feed.tmuxName, nil)
+		if !wanted {
+			s.stopFeed(name)
+		}
+	}
+}
+
+// stopFeed stops and forgets one session's feed.
+func (s *paneStream) stopFeed(name string) {
+	s.mu.Lock()
+	feed, ok := s.feeds[name]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.feeds, name)
+	s.stopping[feed] = feed.stop
+	s.mu.Unlock()
+	s.stopFeeds([]paneFeedStop{{feed: feed, stop: feed.stop}})
+}
+
 func (s *paneStream) start(name, tmuxName string) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return
 	}
+	rec := s.recorders[name]
 	s.mu.Unlock()
-	events, stop, err := startPaneWatch(s.d.opts.root, tmuxName)
+	events, stop, err := startPaneWatchWith(s.d.opts.root, tmuxName, rec)
 	if err != nil {
 		s.d.log("supd: pane watch name=%s: %v", name, err)
 		// A reader waiting for exactly this pane has nothing left to wait
@@ -234,6 +308,9 @@ func (s *paneStream) start(name, tmuxName string) {
 			}
 			s.broadcast(name, feed, ev)
 		}
+		// The channel ends when the pipe does: the pane is gone, so the
+		// recording ends with it and the row becomes an archive (#647).
+		s.d.sessionEnded(name)
 		s.forget(name, feed)
 	}()
 }
@@ -290,6 +367,13 @@ func (s *paneStream) closeAll() {
 	for name, feed := range s.feeds {
 		delete(s.feeds, name)
 		stops = append(stops, feed.stop)
+	}
+	// The daemon is exiting, not the session: the recordings are closed so
+	// their last lines are on disk, but nothing is archived (#647) because
+	// the panes are still there for the next daemon to find.
+	for name := range s.recorders {
+		s.d.closeCast(name)
+		delete(s.recorders, name)
 	}
 	for _, stop := range s.stopping {
 		stops = append(stops, stop)

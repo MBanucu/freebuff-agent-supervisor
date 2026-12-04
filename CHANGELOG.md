@@ -659,6 +659,23 @@ Add a fragment, never a line here.
   started with. Nothing polls: a quiet pane costs nothing, and the refresh is
   driven by the events the watcher already emits.
 
+- sessions left the table as if they had never run: a stopped row sat among
+  the live ones with no screen left to look at. A session is now recorded while
+  it runs — the pane watcher is already handed every byte the pane draws, so
+  each run writes an asciinema v2 cast under `.supd-casts/`, named after the
+  run rather than the session and continued, not restarted, when the daemon
+  restarts mid-run — and a session that stops is archived rather
+  than merely stopped (#647). Archiving is automatic, from `stop`, from a
+  pane that dies, and from the rebuild after a restart; the row keeps its
+  directory, its model and the path of its recording, `sessions` and `status`
+  list only the sessions the machine has (`sessions --all` adds the archive),
+  and `resume` brings a row back and records its new run separately. The
+  dashboard gained the archive below the table: each row says when it stopped
+  and, when it has one, offers `replay`, which plays the recording back in the
+  terminal panel at the speed it was made, with pause/play and a progress bar
+  that seeks. A recording is the only way to see a stopped session again: the
+  pane, and the screen it drew, are gone.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

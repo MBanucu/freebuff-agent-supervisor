@@ -1,0 +1,298 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestCastWritesAsciinemaV2 pins the format a player has to read (#647): a
+// header naming the geometry, then one `[seconds, "o", text]` line per chunk,
+// with the seconds measured from the recording's start and never going
+// backwards.
+func TestCastWritesAsciinemaV2(t *testing.T) {
+	root := t.TempDir()
+	w, err := openCast(root, "hello", 94, 26)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := w.start
+	w.write([]byte("first "), start)
+	w.write([]byte("second\n"), start.Add(1500*time.Millisecond))
+	w.close()
+
+	raw, err := os.ReadFile(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("the cast has %d lines, want a header and two chunks:\n%s", len(lines), raw)
+	}
+	var header struct {
+		Version int `json:"version"`
+		Width   int `json:"width"`
+		Height  int `json:"height"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil {
+		t.Fatalf("the header is not JSON: %v (%s)", err, lines[0])
+	}
+	if header.Version != 2 || header.Width != 94 || header.Height != 26 {
+		t.Fatalf("the header lost the geometry: %+v", header)
+	}
+	var last float64 = -1
+	var text strings.Builder
+	for _, line := range lines[1:] {
+		var ev []any
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("an event is not JSON: %v (%s)", err, line)
+		}
+		if len(ev) != 3 || ev[1] != "o" {
+			t.Fatalf("an event is not [seconds, o, text]: %s", line)
+		}
+		at, ok := ev[0].(float64)
+		if !ok || at < last {
+			t.Fatalf("the event's time went backwards: %s", line)
+		}
+		last = at
+		chunk, _ := ev[2].(string)
+		text.WriteString(chunk)
+	}
+	if got := text.String(); got != "first second\n" {
+		t.Fatalf("the cast records %q, want the chunks in order", got)
+	}
+	if last != 1.5 {
+		t.Fatalf("the second chunk landed at %v seconds, want 1.5", last)
+	}
+	if rel := w.rel(root); rel != filepath.Join(castDirName, filepath.Base(w.path)) {
+		t.Fatalf("the cast's stored path is %q", rel)
+	}
+}
+
+// TestStoreKeepsTheArchive pins that a row's archive and its recording survive
+// the store's own format: a daemon that restarted has them to answer with.
+func TestStoreKeepsTheArchive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions")
+	st := &store{path: path, sessions: map[string]*session{"gone": {
+		Name: "gone", Dir: "/tmp", Tmux: "fb-gone", Model: "m-1", State: "stopped",
+		At: 1, Archived: true, Cast: filepath.Join(castDirName, "gone-1.cast"),
+	}}}
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	back := loadStore(path)
+	sess, ok := back.get("gone")
+	if !ok {
+		t.Fatal("the archived row did not survive the store")
+	}
+	if !sess.Archived || sess.Cast != filepath.Join(castDirName, "gone-1.cast") {
+		t.Fatalf("the archive lost its fields: %+v", sess)
+	}
+}
+
+// waitFiles waits for the recordings directory to hold one file and returns it.
+func waitCast(t *testing.T, root, name string) string {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		entries, err := os.ReadDir(castDir(root))
+		if err == nil {
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), name+"-") {
+					return filepath.Join(castDir(root), entry.Name())
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no recording appeared for %s", name)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitContains waits for a file to carry a string, which is how a test sees the
+// recording rather than the pipe that feeds it.
+func waitContains(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		raw, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(raw), want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never carried %q: %s", path, want, raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestASessionIsRecordedAndArchived is the whole path (#647): a session is
+// recorded while it runs, stopping it moves it to the archive, the live list
+// stops counting it, and the dashboard serves the recording it left.
+func TestASessionIsRecordedAndArchived(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "kept")
+
+	castPath := waitCast(t, sb.root, "kept")
+	pipe := sb.panePipe("fb-kept")
+	if _, err := pipe.Write([]byte("hello from the pane\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	pipe.Close()
+	waitContains(t, castPath, "hello from the pane")
+
+	if _, errOut, code := sb.run("stop", "kept"); code != 0 {
+		t.Fatalf("stop kept: code=%d stderr=%s", code, errOut)
+	}
+
+	// The live list is about the machine, so the session it no longer runs is
+	// not in it; the archive is what still answers for the name.
+	if out, _, code := sb.run("sessions"); code != 0 || strings.Contains(out, "session=kept") {
+		t.Fatalf("the stopped session is still a session:\n%s", out)
+	}
+	if out, _, code := sb.run("sessions", "--all"); code != 0 || !strings.Contains(out, "session=kept") {
+		t.Fatalf("sessions --all does not carry the archive:\n%s", out)
+	}
+	doc := sb.status()
+	if doc.Count != 0 || len(doc.Archived) != 1 {
+		t.Fatalf("status reads %+v / %+v", doc.Sessions, doc.Archived)
+	}
+	row := doc.Archived[0]
+	if row.Name != "kept" || row.State != "stopped" || !row.Archived || row.Cast == "" {
+		t.Fatalf("the archived row lost something: %+v", row)
+	}
+
+	// The page plays what the session drew, from the daemon itself.
+	handler := dashboardHandler(options{root: sb.root, socket: sb.sock, auth: "phone:secret"})
+	get := func(where string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", where, nil)
+		req.SetBasicAuth("phone", "secret")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	rec := get("/cast?session=kept")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the recording answered %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "hello from the pane") {
+		t.Fatalf("the recording does not carry the pane's text:\n%s", rec.Body.String())
+	}
+	if !strings.HasPrefix(rec.Body.String(), `{"version":2`) {
+		t.Fatalf("the recording does not start with the cast header:\n%.200s", rec.Body.String())
+	}
+	if rec := get("/cast?session=unknown"); rec.Code != http.StatusNotFound {
+		t.Fatalf("an unknown session's recording answered %d, want 404", rec.Code)
+	}
+
+	// A resume is the way back: the row is a session again, and its new run
+	// records into a fresh cast.
+	if _, errOut, code := sb.run("resume", "kept"); code != 0 {
+		t.Fatalf("resume kept: code=%d stderr=%s", code, errOut)
+	}
+	doc = sb.status()
+	if doc.Count != 1 || len(doc.Archived) != 0 {
+		t.Fatalf("the resumed session is still archived: %+v / %+v", doc.Sessions, doc.Archived)
+	}
+}
+
+// TestAPaneThatDiesIsArchived is the automatic case (#647): nothing asks for
+// the archive, the session simply ends — tmux loses the pane and the pipe stops
+// — and the row moves to the archive with the recording it made.
+func TestAPaneThatDiesIsArchived(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "gone")
+	castPath := waitCast(t, sb.root, "gone")
+	pipe := sb.panePipe("fb-gone")
+	if _, err := pipe.Write([]byte("last words\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitContains(t, castPath, "last words")
+
+	// The pane goes away: tmux no longer has the session, then the pipe ends
+	// as a killed pane's would.
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipe.Close()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		doc := sb.status()
+		if len(doc.Archived) == 1 {
+			row := doc.Archived[0]
+			if row.Name != "gone" || row.State != "stopped" || row.Cast == "" {
+				t.Fatalf("the dead session's archive is incomplete: %+v", row)
+			}
+			if doc.Count != 0 {
+				t.Fatalf("the dead session is still counted: %+v", doc.Sessions)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a pane that died was not archived: %+v / %+v", doc.Sessions, doc.Archived)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestACastContinuesAfterARestart pins the append path (#647): a daemon that
+// restarts while a session is live continues that run's recording instead of
+// starting a second one, so the row still points at everything the session drew
+// and no file is left unreachable.
+func TestACastContinuesAfterARestart(t *testing.T) {
+	root := t.TempDir()
+	first, err := openCastFor(root, "kept", 94, 26, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.write([]byte("before "), first.start)
+	first.write([]byte("restart\n"), first.start.Add(2*time.Second))
+	rel := first.rel(root)
+	first.close()
+
+	second, err := openCastFor(root, "kept", 94, 26, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.path != first.path {
+		t.Fatalf("the restart wrote a second file: %s and %s", first.path, second.path)
+	}
+	// A chunk read now continues the recording's clock at the last event's
+	// time rather than starting the seconds again at zero.
+	second.write([]byte("after\n"), time.Now())
+	second.close()
+
+	raw, err := os.ReadFile(second.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("one header and three chunks read %d lines:\n%s", len(lines), raw)
+	}
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil || header.Version != 2 {
+		t.Fatalf("the append lost the header: %v (%s)", err, lines[0])
+	}
+	var last []any
+	if err := json.Unmarshal([]byte(lines[3]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := last[0].(float64); !ok || at < 1.9 || at > 3 {
+		t.Fatalf("the chunk after the restart landed at %v seconds, want about 2", last[0])
+	}
+	if got, _ := last[2].(string); got != "after\n" {
+		t.Fatalf("the chunk after the restart is %q", got)
+	}
+}

@@ -97,6 +97,7 @@ dashboard's one subscription. Nothing is written for a reader.
 | `.supd.sessions` | The store: one `session=` block per name, with the directory, tmux session, model, the last transition and its time. A file from before #601 that carries `worktree=` is read as the directory. Written atomically after the pane exists. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
+| `.supd-casts/` | One recording per run, in asciinema's v2 format: a header with the pane's geometry, then one `[seconds, "o", text]` line per chunk the pane drew. Written by the pane watcher, which is already handed those bytes (#647); the store's `cast=` names the file a row belongs to, and the dashboard plays it back. |
 | `.supd-events.jsonl` | The transition journal behind `GET /events?since=` and `subscribe`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
 
 A session's refusal lives in the root ledger `.supd.refusal` and its tmux pane;
@@ -117,7 +118,7 @@ supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
 supd adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
 supd resume NAME
 supd stop NAME
-supd sessions [--json]
+supd sessions [--json] [--all]
 supd status [--json]
 ```
 
@@ -232,6 +233,15 @@ supd status [--json]
   `status` stops reporting the model the session was started with. Nothing
   polls: the refresh rides the events the pane watcher already emits.
 
+  Below the table is the archive (#647): every stopped session, with when it
+  stopped and a `replay` button. The recordings are the same ones the daemon
+  made while the session ran — a stopped pane has no screen left to read, so
+  the cast is the only copy of what it showed. `replay` draws that cast in the
+  same panel, at the speed it was recorded, with `pause`/`play` and a progress
+  bar you can click to seek; the terminal's fullscreen button works there too.
+  A row with no recording says so rather than offering a button that would show
+  nothing.
+
   Without `--auth` the page is read-only and `/term` answers 403. Nothing here
   adds a Go dependency: `websocket.go` is the handshake and frame codec and
   `pty_linux.go` is the pty, so the daemon still builds on the phone with the
@@ -240,14 +250,19 @@ supd status [--json]
   attach -t fb-NAME` in the caller's process: detaching returns to the shell
   and the daemon keeps serving every other session.
 - **`sessions`** is one read: the store in memory plus one `tmux
-  list-sessions`, never a process per row.
+  list-sessions`, never a process per row. It lists the sessions the machine
+  has, and `--all` adds the archive: rows whose session is over, kept with
+  their directory, model and recording (#647).
 - **`status`** answers in one object: the daemon's pid and uptime, one row
   per session with `state`, `age` and `reason`, `slots` used and free, the
   last `refusal` and the wave's `next_launch` from `.supervisor-launch`.
 
 Both reads answer the same row: `name`, `dir`, `model`, `tmux`, `live`,
 `state`, `age` and `reason`, and no task fields: a session is exactly those
-values (#600). The pane is its only evidence: a pane that is gone
+values (#600). A row also carries `archived` and `cast`: it is archived once
+its session stops, and `cast` is the recording it left (#647). `status` keeps
+the two apart — `sessions` for what exists, `archived` for what is over — so a
+count is a count of the machine, not of its history. The pane is its only evidence: a pane that is gone
 reads `stopped` rather than `unknown`, and after a daemon restart the row is
 rebuilt from the store and the one `tmux list-sessions`, with the same `dir`
 and `model`.

@@ -137,11 +137,17 @@ func TestDashboardListsEverySession(t *testing.T) {
 	if !strings.Contains(body, "beta") {
 		t.Fatalf("the stopped session left the page:\n%s", body)
 	}
-	if got := strings.Count(body, `<td data-label="badge"><span class="badge not-live">not-live</span></td>`); got != 1 {
-		t.Fatalf("one stopped session read %d not-live row badge(s), want 1:\n%s", got, body)
+	// A stopped session is archived (#647): the live table keeps only the
+	// sessions that exist, and the archive row says when it stopped and
+	// offers its recording instead of a terminal.
+	if got := strings.Count(body, `<td data-label="badge"><span class="badge not-live">not-live</span></td>`); got != 0 {
+		t.Fatalf("an archived session is still a live-table row (%d not-live badges):\n%s", got, body)
 	}
-	if !strings.Contains(body, "not live") {
-		t.Fatalf("the stopped session's pane section does not say it is gone:\n%s", body)
+	if !strings.Contains(body, `<td data-label="stopped">`) {
+		t.Fatalf("the stopped session is not in the archive:\n%s", body)
+	}
+	if strings.Contains(body, "no pane: the session is not live") {
+		t.Fatalf("an archived session still has a pane section:\n%s", body)
 	}
 }
 

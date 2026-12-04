@@ -176,7 +176,7 @@ usage:
   %s adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
   %s resume NAME
   %s stop NAME
-  %s sessions [--json]
+  %s sessions [--json] [--all]
   %s status [--json]
 
 Every command reaches the running daemon over --socket (default
@@ -187,7 +187,11 @@ the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
 
 A session is a name, a directory and a model: start and launch run the
-Freebuff client in that directory, record it and report it. The caller passes
+Freebuff client in that directory, record it and report it. Every session's
+pane is also recorded while it runs (.supd-casts), so a session that stops is
+archived rather than forgotten: sessions and status list the live ones, and
+sessions --all adds the archive, which keeps each stopped session's directory,
+model and recording for a resume or a replay. The caller passes
 any text the agent should receive (#602); the tool composes and manages
 nothing.
 

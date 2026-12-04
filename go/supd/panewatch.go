@@ -97,6 +97,14 @@ type paneWatch struct {
 	dir   string
 	fifo  string
 	piped bool
+	// rec, when set, is handed every chunk the pane draws, before the chunk
+	// is compared: it is how a session is recorded (#647). The slice it
+	// receives is the reader's own buffer and is only valid during the call.
+	// recMu guards it, because a recorder is attached and detached while the
+	// reader runs: the recording starts when the session does, which is not
+	// necessarily before a reader asked for the pane.
+	recMu sync.Mutex
+	rec   recorderFunc
 	// fileMu guards the open FIFO, because close and the reader run in
 	// different goroutines. file is nil until the reader has opened it, and
 	// opened is closed only after that assignment.
@@ -137,6 +145,18 @@ var paneWatches = struct {
 // session is the tmux session name (the daemon's `fb-NAME`). root keeps two
 // roots apart; it is not otherwise read.
 func startPaneWatch(root, session string) (<-chan PaneEvent, func(), error) {
+	return startPaneWatchWith(root, session, nil)
+}
+
+// recorderFunc receives the pane's output as tmux's `cat` hands it over, with
+// the time it arrived. It runs on the watcher's read goroutine, so it must not
+// block for long, and the slice it is given is only valid during the call.
+type recorderFunc func(chunk []byte, at time.Time)
+
+// startPaneWatchWith is startPaneWatch for a watch that also records. A watch
+// is shared, so a recorder joins the watch that is already running when there
+// is one: a second pipe for the same pane would not be possible.
+func startPaneWatchWith(root, session string, rec recorderFunc) (<-chan PaneEvent, func(), error) {
 	if session == "" {
 		return nil, nil, errors.New("pane watch: session is required")
 	}
@@ -149,6 +169,7 @@ func startPaneWatch(root, session string) (<-chan PaneEvent, func(), error) {
 	paneWatches.Lock()
 	if w, ok := paneWatches.byKey[key]; ok {
 		w.refs++
+		w.setRecorder(rec)
 		paneWatches.Unlock()
 		return w.events, w.stopper(), nil
 	}
@@ -162,6 +183,7 @@ func startPaneWatch(root, session string) (<-chan PaneEvent, func(), error) {
 		done:    make(chan struct{}),
 		wake:    make(chan struct{}, 1),
 		opened:  make(chan struct{}),
+		rec:     rec,
 	}
 	if err := w.start(); err != nil {
 		paneWatches.Unlock()
@@ -209,6 +231,39 @@ func (w *paneWatch) start() error {
 	return nil
 }
 
+// recorder is the recorder this watch has, if any.
+func (w *paneWatch) recorder() recorderFunc {
+	w.recMu.Lock()
+	defer w.recMu.Unlock()
+	return w.rec
+}
+
+// setRecorder attaches a recorder to the watch, or clears it with nil. It is
+// safe while the reader runs: a recording starts when its session does, which
+// can be after a reader already asked for the pane, and it stops when the
+// session does, which can be before the last reader leaves.
+func (w *paneWatch) setRecorder(rec recorderFunc) {
+	w.recMu.Lock()
+	w.rec = rec
+	w.recMu.Unlock()
+}
+
+// setPaneRecorder attaches a recorder to the watch that is already running for
+// this root and session, and reports whether there was one. It is what keeps a
+// recording from restarting a watch another reader is mid-way through: the pipe
+// is shared, so the recorder joins it rather than opening a second one.
+func setPaneRecorder(root, session string, rec recorderFunc) bool {
+	key := root + "\x00" + session
+	paneWatches.Lock()
+	w, ok := paneWatches.byKey[key]
+	paneWatches.Unlock()
+	if !ok {
+		return false
+	}
+	w.setRecorder(rec)
+	return true
+}
+
 // command is the shell command tmux runs: copy the pane's output to the FIFO
 // and nothing else. A single quote in the path is escaped for sh, although
 // MkdirTemp's paths do not contain one.
@@ -239,6 +294,11 @@ func (w *paneWatch) read() {
 	for {
 		n, err := file.Read(buf)
 		if n > 0 {
+			// The recording sees the bytes first, so a cast is the
+			// session's output and not a diff of screens (#647).
+			if rec := w.recorder(); rec != nil {
+				rec(buf[:n], time.Now())
+			}
 			// One capture per chunk: the screen it reads is compared
 			// with the capture before.
 			w.flow()
