@@ -215,6 +215,38 @@ func TestMCPSendQueuesWhenTheTargetIsBusy(t *testing.T) {
 	}
 }
 
+// TestMCPSendForceTypesIntoABusyPane is #661's MCP half: mode=force is
+// forwarded, and a target in a turn receives the text anyway.
+func TestMCPSendForceTypesIntoABusyPane(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "target")
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "busy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{"session":"target","text":"forced from mcp","mode":"force"}}}` + "\n"
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "probe")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	frame := mcpFrames(t, out)[1]
+	if frame.Result["isError"] == true {
+		t.Fatalf("forced send = %#v", frame.Result)
+	}
+	if text := toolText(t, frame); !strings.Contains(text, "sent=yes") {
+		t.Fatalf("forced send answered %q", text)
+	}
+	found := false
+	for _, rec := range typedTexts(t, sb) {
+		if rec.Session == "fb-target" && rec.Text == "forced from mcp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("forced MCP text did not reach the busy pane: %#v", typedTexts(t, sb))
+	}
+}
+
 // TestFindSocketWalksUpToTheDaemonRoot: a config committed at the repository
 // root still finds the socket when the client starts the server in a deep
 // worktree.

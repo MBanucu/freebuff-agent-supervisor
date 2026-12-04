@@ -140,8 +140,16 @@ func (d *daemon) markRefused(name, tmuxName, sentence string) {
 // answered with the way to queue it instead (#659). The caller holds d.mu.
 func (d *daemon) deliverNow(verb, name, tmuxName, text string) ([]string, []string, int) {
 	if !composerReady(paneText(d.tmux, tmuxName)) {
-		return nil, []string{verb + ": session is busy; nothing was sent (pass --queue to deliver it when the session idles)"}, 1
+		return nil, []string{verb + ": session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)"}, 1
 	}
+	return d.deliverForce(verb, name, tmuxName, text)
+}
+
+// deliverForce is the third choice (#661): paste into the pane now, whether it
+// is at its composer or in the middle of a turn. The caller owns the
+// consequence — the text lands in whatever the pane shows — and the same
+// refusal look as a normal send still applies. The caller holds d.mu.
+func (d *daemon) deliverForce(verb, name, tmuxName, text string) ([]string, []string, int) {
 	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
 		return nil, []string{verb + ": " + err.Error()}, 1
 	}
@@ -189,20 +197,24 @@ type sendJSON struct {
 }
 
 // cmdSend types the one TEXT argument into a live session, unchanged. --json
-// answers one object instead of the `sent=yes` line; --queue returns at once
-// and lets the daemon type the text when the session is next at its composer,
-// while the default (--now) refuses a busy pane instead of waiting out its
-// turn. All options go before NAME so a TEXT can never be mistaken for one.
+// answers one object instead of the `sent=yes` line. The delivery choice is
+// explicit: --now (the default) types only when the composer is on screen and
+// refuses a busy pane, --queue answers at once and types when the session is
+// next at its composer, and --force types into the pane now even mid-turn
+// (#659, #661). All options go before NAME so a TEXT can never be mistaken
+// for one.
 func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
-	jsonOut, queue := false, false
+	jsonOut, mode := false, "now"
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch args[0] {
 		case "--json":
 			jsonOut = true
 		case "--queue":
-			queue = true
+			mode = "queue"
+		case "--force":
+			mode = "force"
 		case "--now":
-			queue = false
+			mode = "now"
 		default:
 			return nil, []string{"send: unknown option: " + args[0]}, 2
 		}
@@ -237,7 +249,7 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 
 	// A queued message never holds the daemon lock while it waits: the queue
 	// answers now and a worker delivers it later from outside this request.
-	if queue {
+	if mode == "queue" {
 		d.mu.Lock()
 		sess, ok := d.store.get(name)
 		tmux := d.tmux
@@ -276,7 +288,11 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
 		return refuse(1, "session is not live: "+name, false)
 	}
-	if _, errLines, code := d.deliverNow("send", name, tmuxName, text); code != 0 {
+	deliver := d.deliverNow
+	if mode == "force" {
+		deliver = d.deliverForce
+	}
+	if _, errLines, code := deliver("send", name, tmuxName, text); code != 0 {
 		if jsonOut {
 			reason, refused := "", false
 			if d.refusal != nil && d.refusal.Session == name {

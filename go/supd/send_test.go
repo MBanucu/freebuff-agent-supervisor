@@ -229,6 +229,36 @@ func TestSendNowRefusesABusyPane(t *testing.T) {
 	}
 }
 
+// TestSendForceTypesIntoABusyPane is the third choice (#661): the caller can
+// insist on now even when the pane is in a turn, and the bytes are pasted
+// into whatever it shows.
+func TestSendForceTypesIntoABusyPane(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "phone")
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "busy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := sb.run("send", "--json", "--force", "phone", "forced hello")
+	if code != 0 {
+		t.Fatalf("send --force: code=%d stderr=%s", code, errOut)
+	}
+	var doc sendJSON
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &doc); err != nil {
+		t.Fatalf("send --json --force answered %q: %v", out, err)
+	}
+	if !doc.Sent || doc.Queued || doc.Refused {
+		t.Fatalf("the forced object reads %+v", doc)
+	}
+	typed := typedTexts(t, sb)
+	if len(typed) != 1 || typed[0].Session != "fb-phone" || typed[0].Text != "forced hello" {
+		t.Fatalf("typed = %#v, want one forced paste into fb-phone", typed)
+	}
+	if !sb.haveSession("fb-phone") {
+		t.Fatal("a forced send killed the pane")
+	}
+}
+
 // TestQueuedSendDeliversWhenTheComposerReturns is the other mode (#659): the
 // request answers at once with the queue position, the daemon keeps serving
 // other verbs while the pane is busy, and the message is pasted as soon as the

@@ -934,6 +934,13 @@ Add a fragment, never a line here.
 
 ### Added
 
+- `send` had two choices: refuse a busy pane or wait for its composer. There is
+  now a third: `send --force` pastes into the pane immediately, even mid-turn,
+  for the caller that means to interrupt; MCP `send` takes `mode: "force"`
+  (#661). The same refusal look and recording follows the paste, and the two
+  other modes are unchanged: `now` (the default) still refuses a busy pane and
+  `--queue` still delivers at the next idle composer.
+
 - `send` had one speed: wait up to 90s for the target's composer. A message to
   an agent in a long turn therefore held the daemon's lock, outlived an MCP
   client's request timeout, and was refused without ever being typed. The
