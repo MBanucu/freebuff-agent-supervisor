@@ -157,7 +157,7 @@ usage:
      [--http ADDR]                                       run the daemon
   %s start NAME --dir DIR --model NAME [--text TEXT]
   %s launch --dir DIR --model NAME [--name NAME] [--text TEXT]
-  %s send [--json] NAME TEXT
+  %s send [--json] NAME TEXT    (--json comes before NAME)
   %s tail NAME [--follow]
   %s attach NAME
   %s resume NAME

@@ -26,8 +26,8 @@ import (
 func request(opts options, verb string, args []string) (out, errs []string, code int) {
 	conn, err := net.DialTimeout("unix", opts.socket, 2*time.Second)
 	if err != nil {
-		return nil, []string{fmt.Sprintf("%s: %s is not running (no socket at %s); start it with `supd`",
-			prog, prog, opts.socket)}, 1
+		return nil, []string{fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
+			prog, opts.socket)}, 1
 	}
 	defer conn.Close()
 	fmt.Fprintf(conn, "supd/2 %d\n", len(args)+1)
