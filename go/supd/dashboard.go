@@ -413,6 +413,10 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   td[colspan]::before{content:""}
   td .badge{justify-self:start}
 }
+.prefs{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.prefs label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer;user-select:none}
+.prefs .note{color:#666}
+.prefs input{accent-color:#3b6ea5;margin:0}
 .termbtn{font:inherit;font-size:.8rem;padding:.1rem .45rem;border:1px solid #c8c8c2;border-radius:.25rem;background:#fff;cursor:pointer}
 .termbtn:hover{background:#efefeb}
 #term{position:fixed;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;background:#101012;z-index:10}
@@ -430,6 +434,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
 <p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so. A terminal button attaches to that session's pane and types into it, so the dashboard asks for <code>--auth USER:PASS</code> before it offers one; without it the page is read-only.</p>
+<p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
 <table>
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th></tr></thead>
 <tbody id="rows">{{template "rows" .}}</tbody>
@@ -507,6 +512,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var state = document.getElementById("termstate");
   var closeBtn = document.getElementById("termclose");
   var ignore = document.getElementById("termignore");
+  var ignoreTop = document.getElementById("termignoretop");
   var term = null;
   var fit = null;
   var sock = null;
@@ -525,7 +531,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       return null;
     }
   }
-  if (ignore) ignore.checked = preference("supd.termIgnoreSize", null) === "1";
+  var keepSize = preference("supd.termIgnoreSize", null) === "1";
+  if (ignore) ignore.checked = keepSize;
+  if (ignoreTop) ignoreTop.checked = keepSize;
 
   function send(payload) {
     if (!sock || sock.readyState !== 1) return;
@@ -605,11 +613,21 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     window.addEventListener("resize", size);
     window.addEventListener("orientationchange", function () { setTimeout(size, 200); });
   }
+  // The choice is offered before the terminal opens as well as inside it
+  // (#638): attaching is what resizes the window, so a reader has to be able
+  // to say no first. Both boxes are the same preference, and toggling either
+  // while a terminal is open reconnects so the change takes effect at once.
+  function setIgnore(on) {
+    if (ignore) ignore.checked = on;
+    if (ignoreTop) ignoreTop.checked = on;
+    preference("supd.termIgnoreSize", on ? "1" : "0");
+    if (current) open(current);
+  }
   if (ignore && ignore.addEventListener) {
-    ignore.addEventListener("change", function () {
-      preference("supd.termIgnoreSize", ignore.checked ? "1" : "0");
-      if (current) open(current);
-    });
+    ignore.addEventListener("change", function () { setIgnore(ignore.checked); });
+  }
+  if (ignoreTop && ignoreTop.addEventListener) {
+    ignoreTop.addEventListener("change", function () { setIgnore(ignoreTop.checked); });
   }
 })();
 </script>

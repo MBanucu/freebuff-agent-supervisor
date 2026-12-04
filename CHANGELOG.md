@@ -616,6 +616,14 @@ Add a fragment, never a line here.
   rows plus the status line it draws, so an attach no longer loses a row) and
   answers the page with it. Unticked, the browser sizes the session as before.
 
+- the `ignore size` choice is offered before the terminal opens, not only
+  inside it (#638). Attaching is what hands the browser's size to the tmux
+  window, so a checkbox in the panel could only be ticked after the resize it
+  prevents; the dashboard now carries `terminal: ignore size` on the page, and
+  the panel's box is the same preference, so either one applies to the next
+  attach and a fresh profile no longer pays one resize before the choice
+  exists. Toggling either box while a terminal is open reconnects at once.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
