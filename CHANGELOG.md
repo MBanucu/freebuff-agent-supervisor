@@ -645,6 +645,20 @@ Add a fragment, never a line here.
   cannot be adopted — supd supervises tmux panes and there is no way to take
   over a process in another terminal — and the verb says so.
 
+- the dashboard starts sessions and follows them as they change (#645). A
+  `New session` form (`name`, `dir`, `model`) sends the same `start` the CLI
+  sends, over the daemon's socket, so the page inherits the slot limit, the
+  launch gap and the refusal sentence instead of keeping a second copy of them;
+  it needs `--auth USER:PASS` like the terminal, because starting a session
+  writes to the machine. A row's directory and model also follow the session
+  itself: on the pane watcher's silence event — the moment a `cd` or a `/model`
+  has finished drawing — the daemon rereads the pane's own working directory
+  (`#{pane_current_path}`) and the model from the client's status line, writes
+  the store when either moved and journals the change, so the table updates
+  without a reload and `status` stops reporting the model the session was
+  started with. Nothing polls: a quiet pane costs nothing, and the refresh is
+  driven by the events the watcher already emits.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
