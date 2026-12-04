@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -72,6 +73,47 @@ func TestCastWritesAsciinemaV2(t *testing.T) {
 	if rel := w.rel(root); rel != filepath.Join(castDirName, filepath.Base(w.path)) {
 		t.Fatalf("the cast's stored path is %q", rel)
 	}
+}
+
+// TestACastStopsWhenTheDiskIsNearlyFull pins the only limit a recording has
+// (#649): there is no size cap, so a run far past any fixed ceiling is still
+// recorded, and writing stops when the filesystem drops below castMinFree and
+// no sooner.
+func TestACastStopsWhenTheDiskIsNearlyFull(t *testing.T) {
+	old := castDisk
+	defer func() { castDisk = old }()
+	free, total := int64(50<<30), int64(100<<30)
+	castDisk = func(string) (int64, int64, error) { return free, total, nil }
+
+	w, err := openCast(t.TempDir(), "long", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := w.start
+	chunk := bytes.Repeat([]byte("x"), 1<<20)
+	seconds := time.Duration(0)
+	for i := 0; i < 34; i++ {
+		seconds += time.Second
+		w.write(chunk, start.Add(seconds))
+	}
+	if w.filled() {
+		t.Fatal("half a disk free stopped the recording")
+	}
+	if w.size < 34<<20 {
+		t.Fatalf("the recording holds %d bytes after 34 MiB of pane output; there should be no size cap", w.size)
+	}
+
+	free = total / 20 // 5% left: the phone is nearly full
+	written := w.size
+	w.write(chunk, start.Add(seconds+time.Second))
+	w.write(chunk, start.Add(seconds+2*time.Second))
+	if !w.filled() {
+		t.Fatal("the recording went on with 5% of the disk free")
+	}
+	if w.size != written {
+		t.Fatalf("the cast grew from %d to %d bytes below the free-space floor", written, w.size)
+	}
+	w.close()
 }
 
 // TestStoreKeepsTheArchive pins that a row's archive and its recording survive

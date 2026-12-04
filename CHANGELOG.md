@@ -676,6 +676,14 @@ Add a fragment, never a line here.
   that seeks. A recording is the only way to see a stopped session again: the
   pane, and the screen it drew, are gone.
 
+- a recording stopped at 32 MiB, which a pane that redraws its whole screen
+  reaches in about an hour and a half, so the tail of a long run was lost on a
+  phone with gigabytes to spare. A cast now has no size cap: it is written for
+  as long as the pane draws, and stops only when the filesystem holding
+  `.supd-casts/` is below 10% free — the check runs once per MiB, a statfs that
+  fails is not taken for a full disk, and `.supd.log` says when a recording
+  ended early for this reason (#649).
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

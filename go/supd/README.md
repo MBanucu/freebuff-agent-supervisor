@@ -97,7 +97,7 @@ dashboard's one subscription. Nothing is written for a reader.
 | `.supd.sessions` | The store: one `session=` block per name, with the directory, tmux session, model, the last transition and its time. A file from before #601 that carries `worktree=` is read as the directory. Written atomically after the pane exists. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
-| `.supd-casts/` | One recording per run, in asciinema's v2 format: a header with the pane's geometry, then one `[seconds, "o", text]` line per chunk the pane drew. Written by the pane watcher, which is already handed those bytes (#647); the store's `cast=` names the file a row belongs to, and the dashboard plays it back. |
+| `.supd-casts/` | One recording per run, in asciinema's v2 format: a header with the pane's geometry, then one `[seconds, "o", text]` line per chunk the pane drew. Written by the pane watcher, which is already handed those bytes (#647); the store's `cast=` names the file a row belongs to, and the dashboard plays it back. A recording has no size cap: it stops growing only when the filesystem drops below 10% free, leaving a valid cast up to its last whole line (#649). |
 | `.supd-events.jsonl` | The transition journal behind `GET /events?since=` and `subscribe`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
 
 A session's refusal lives in the root ledger `.supd.refusal` and its tmux pane;
