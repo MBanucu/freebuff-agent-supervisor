@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,6 +116,72 @@ func fakeTmux(args []string) int {
 		}
 		os.WriteFile(sessions, []byte(body), 0o600)
 		return 0
+	case "capture-pane":
+		// A pane at rest shows the composer; a test can make it stay busy or
+		// answer with a vendor refusal once something has been typed.
+		if typed, err := os.ReadFile(filepath.Join(dir, "typed")); err == nil && len(typed) > 0 {
+			if refuse := os.Getenv("FAKE_TMUX_REFUSE"); refuse != "" {
+				fmt.Println(refuse)
+				return 0
+			}
+		}
+		if os.Getenv("FAKE_TMUX_NEVER_READY") == "1" {
+			fmt.Println("starting the client")
+			return 0
+		}
+		fmt.Println("Enter a coding task or / for commands")
+		return 0
+	case "load-buffer":
+		buf := flagValue("-b")
+		if buf == "" {
+			return 1
+		}
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return 1
+		}
+		return writeOrFail(filepath.Join(dir, "buf-"+buf), data)
+	case "paste-buffer":
+		buf, target := flagValue("-b"), flagValue("-t")
+		if buf == "" || target == "" {
+			return 1
+		}
+		path := filepath.Join(dir, "buf-"+buf)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 1
+		}
+		record, _ := json.Marshal(map[string]string{
+			"session": target,
+			"text":    base64.StdEncoding.EncodeToString(data),
+		})
+		file, err := os.OpenFile(filepath.Join(dir, "typed"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return 1
+		}
+		fmt.Fprintf(file, "%s\n", record)
+		file.Close()
+		os.Remove(path)
+		return 0
+	case "send-keys":
+		target := flagValue("-t")
+		if target == "" || len(args) < 2 {
+			return 1
+		}
+		file, err := os.OpenFile(filepath.Join(dir, "keys"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return 1
+		}
+		fmt.Fprintf(file, "%s\t%s\n", target, args[len(args)-1])
+		file.Close()
+		return 0
+	}
+	return 0
+}
+
+func writeOrFail(path string, data []byte) int {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return 1
 	}
 	return 0
 }

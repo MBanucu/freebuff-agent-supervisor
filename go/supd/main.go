@@ -151,8 +151,9 @@ func usage() {
 usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
      [--http ADDR]                                       run the daemon
-  %s start NAME --dir DIR --model NAME
-  %s launch --dir DIR --model NAME [--name NAME]
+  %s start NAME --dir DIR --model NAME [--text TEXT]
+  %s launch --dir DIR --model NAME [--name NAME] [--text TEXT]
+  %s send NAME TEXT
   %s resume NAME
   %s stop NAME
   %s sessions [--json]
@@ -170,8 +171,9 @@ Freebuff client in that directory, record it and report it. The caller passes
 any text the agent should receive (#602); the tool composes and manages
 nothing.
 
-send is named but not answered yet (#603).
-`, prog, prog, prog, prog, prog, prog, prog, prog)
+--text and send pass the string to the client unchanged: one paste and Enter
+after its composer appears. Nothing is composed, prefixed or rewritten (#602).
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

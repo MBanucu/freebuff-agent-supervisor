@@ -1,0 +1,140 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type typedRecord struct {
+	Session string `json:"session"`
+	Text    string `json:"text"`
+}
+
+// typedTexts reads what the fake tmux was asked to paste, decoded back to the
+// bytes the caller gave supd.
+func typedTexts(t *testing.T, sb *sandbox) []typedRecord {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "typed"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	var out []typedRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec typedRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("typed record %q: %v", line, err)
+		}
+		text, err := base64.StdEncoding.DecodeString(rec.Text)
+		if err != nil {
+			t.Fatalf("typed text: %v", err)
+		}
+		out = append(out, typedRecord{Session: rec.Session, Text: string(text)})
+	}
+	return out
+}
+
+func TestStartPassesTextUnchanged(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1",
+		"--text", "say Hello World")
+	if code != 0 {
+		t.Fatalf("start: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "sent=yes") {
+		t.Fatalf("start did not report the text as sent: %s", out)
+	}
+	typed := typedTexts(t, sb)
+	if len(typed) != 1 || typed[0].Text != "say Hello World" || typed[0].Session != "fb-hello" {
+		t.Fatalf("typed = %#v, want one paste of `say Hello World` to fb-hello", typed)
+	}
+	keys, err := os.ReadFile(filepath.Join(sb.tmuxDir, "keys"))
+	if err != nil || !strings.Contains(string(keys), "fb-hello\tEnter") {
+		t.Fatalf("no Enter after the paste: keys=%q err=%v", keys, err)
+	}
+}
+
+func TestSendPassesExactBytes(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start: code=%d stderr=%s", code, errOut)
+	}
+	text := "line 1\nline '2'\n\t--dash and \"quotes\"\n"
+	out, errOut, code := sb.run("send", "hello", text)
+	if code != 0 {
+		t.Fatalf("send: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "sent=yes") {
+		t.Fatalf("send did not report sent: %s", out)
+	}
+	typed := typedTexts(t, sb)
+	if len(typed) != 1 || typed[0].Text != text {
+		t.Fatalf("typed = %#v, want the exact string", typed)
+	}
+}
+
+func TestStartReadyTimeoutTypesNothing(t *testing.T) {
+	sb := newSandbox(t)
+	t.Setenv("SUPD_READY_TIMEOUT_MS", "400")
+	t.Setenv("FAKE_TMUX_NEVER_READY", "1")
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1",
+		"--text", "say Hello World")
+	if code != 1 {
+		t.Fatalf("start: code=%d stderr=%s, want 1", code, errOut)
+	}
+	if !strings.Contains(errOut, "ready-timeout") {
+		t.Fatalf("stderr = %q, want ready-timeout", errOut)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 0 {
+		t.Fatalf("typed %#v, want nothing", typed)
+	}
+	if _, _, code := sb.run("status", "hello"); code == 0 {
+		t.Fatal("a timed-out start left a session row")
+	}
+}
+
+func TestRefusalStopsTheSession(t *testing.T) {
+	sb := newSandbox(t)
+	t.Setenv("FAKE_TMUX_REFUSE", "concurrent-session limit: 1 live session")
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := sb.run("start", "hello", "--dir", dir, "--model", "m-1",
+		"--text", "say Hello World")
+	if code != 1 || !strings.Contains(errOut, "refused:") {
+		t.Fatalf("start: code=%d stderr=%s, want a refusal", code, errOut)
+	}
+	out, _, code := sb.run("status", "--json")
+	if code != 0 || !strings.Contains(out, `"refused"`) {
+		t.Fatalf("status = %s (code=%d), want state refused", out, code)
+	}
+	if sessions := tmuxSessions(filepath.Join(sb.tmuxDir, "sessions")); len(sessions) != 0 {
+		t.Fatalf("pane %v survived the refusal", sessions)
+	}
+}

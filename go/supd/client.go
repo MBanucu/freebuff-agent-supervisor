@@ -3,37 +3,38 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"os"
-	"strings"
 	"time"
 )
 
-// The protocol is one request per connection, one line per frame:
+// The protocol is one request per connection:
 //
-//	supd/1 N        N arguments follow, one line each
+//	supd/2 N        N length-prefixed arguments follow
+//	<length>        the argument's byte count, then exactly that many bytes
 //	O <line>        a line for the caller's stdout
 //	X <line>        a line for the caller's stderr
 //	R <exit code>   the verb's answer; the connection ends after it
 //
-// A line is the frame, so an argument carrying a newline is refused at the
-// client rather than read as two arguments by the daemon.
+// Arguments are length-prefixed so text reaches the daemon byte for byte:
+// newlines, tabs and quotes are data, not framing. supd/1 (one line per
+// argument) is still read by the daemon.
 func callDaemon(opts options, verb string, args []string) int {
-	for _, arg := range append([]string{verb}, args...) {
-		if strings.ContainsAny(arg, "\n\r") {
-			return fail(2, "argument contains a newline")
-		}
-	}
 	conn, err := net.DialTimeout("unix", opts.socket, 2*time.Second)
 	if err != nil {
 		return fail(1, fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
 			prog, opts.socket))
 	}
 	defer conn.Close()
-	fmt.Fprintf(conn, "supd/1 %d\n", len(args)+1)
-	fmt.Fprintf(conn, "%s\n", verb)
+	fmt.Fprintf(conn, "supd/2 %d\n", len(args)+1)
+	writeArg := func(arg string) {
+		fmt.Fprintf(conn, "%d\n", len(arg))
+		io.WriteString(conn, arg)
+	}
+	writeArg(verb)
 	for _, arg := range args {
-		fmt.Fprintf(conn, "%s\n", arg)
+		writeArg(arg)
 	}
 	code := -1
 	scanner := bufio.NewScanner(conn)
