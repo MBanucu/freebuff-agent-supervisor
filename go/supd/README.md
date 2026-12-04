@@ -110,7 +110,7 @@ directory it runs in (#600).
 ```bash
 supd start [NAME] --dir DIR [--model NAME]
 supd launch --dir DIR [--model NAME] [--name NAME]
-supd send [--json] [--queue] NAME TEXT
+supd send [--json] [--now|--queue|--force] NAME TEXT
 supd tail NAME [--follow]
 supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
@@ -174,12 +174,14 @@ supd status [--json]
   takes back a refusal this daemon derived from the limit once the stop leaves
   room.
 - **`send`** types the caller's text into a live session unchanged: it pastes
-  the exact bytes and presses Enter. The default does not wait: a pane in a
-  turn answers `session is busy` and nothing is typed. **`send --queue`**
+  the exact bytes and presses Enter. The default (`--now`) does not wait: a
+  pane in a turn answers `session is busy` and nothing is typed. **`--queue`**
   answers at once with `queued=yes session=NAME ahead=N` and the daemon types
   the message when that pane is next at its composer, one message at a time
   and in order, so an instruction to a working agent is not lost to its turn
-  or to an MCP client's request timeout (#659). `--json` answers
+  or to an MCP client's request timeout (#659). **`--force`** pastes into the
+  pane immediately even mid-turn: the caller chooses to interrupt, and the
+  text lands in whatever the pane shows (#661). `--json` answers
   `{session, sent, queued, refused, reason}` instead of the line; a vendor
   refusal is recorded against the session and its pane is stopped until
   `stop`, and a name whose pane is gone is `session is not live`.
@@ -320,8 +322,8 @@ out, nothing else on stdout. It is a thin client of the daemon, so the tools
 work whether or not this process was restarted by the client. The tools are
 `subscribe` (watch a session and receive its idle line in this one),
 `unsubscribe`, `subscriptions`, and `send` (type a message into another
-session; `mode: "now"` refuses a busy pane, `mode: "queue"` delivers when it
-idles). Delivery stays in the daemon; the MCP server only arms the pair or
+session; `mode: "now"` refuses a busy pane, `"queue"` delivers when it idles,
+`"force"` types into it mid-turn). Delivery stays in the daemon; the MCP server only arms the pair or
 queues the message.
 
 `.agents/mcp.json` is read from the project root, its parent and the home

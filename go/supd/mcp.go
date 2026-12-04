@@ -240,7 +240,8 @@ func mcpTools() []map[string]any {
 			"name": "send",
 			"description": "Send a message into another live session's chat through the supervisor, " +
 				"as if it were typed there and submitted. mode=now fails if the session is busy; " +
-				"mode=queue answers at once and the supervisor types it when the session idles.",
+				"mode=queue answers at once and the supervisor types it when the session idles; " +
+				"mode=force types it into the pane immediately even mid-turn.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -251,8 +252,8 @@ func mcpTools() []map[string]any {
 					},
 					"mode": map[string]any{
 						"type":        "string",
-						"enum":        []string{"now", "queue"},
-						"description": "now (default): send only if the session is at its composer; queue: return immediately and deliver when it idles.",
+						"enum":        []string{"now", "queue", "force"},
+						"description": "now (default): send only if the session is at its composer; queue: return immediately and deliver when it idles; force: type it into the pane now even if it is busy.",
 					},
 				},
 				"required": []string{"session", "text"},
@@ -315,8 +316,10 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 			return run("send", target, text)
 		case "queue":
 			return run("send", "--queue", target, text)
+		case "force":
+			return run("send", "--force", target, text)
 		}
-		return "send: mode must be \"now\" or \"queue\"", true
+		return "send: mode must be \"now\", \"queue\" or \"force\"", true
 	}
 	return "unknown tool: " + name, true
 }
