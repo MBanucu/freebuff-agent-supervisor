@@ -60,9 +60,8 @@ func runCLI(args []string) int {
 		return code
 	}
 	if opts.root == "" {
-		// The root is where the caller stands: a session is run in a
-		// directory, not in a repository, so resolving a git top level would
-		// be a git read the daemon no longer makes (#600).
+		// The root is where the caller stands: a session runs in the working
+		// directory the caller names.
 		wd, err := os.Getwd()
 		if err != nil {
 			return fail(2, "cannot read the working directory (pass --root DIR)")
@@ -167,8 +166,8 @@ the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
 
 A session is a name, a directory and a model: start and launch run the
-Freebuff client in that directory, record it, and never run git. The agent's
-brief names the branch and worktree it works in (#600).
+Freebuff client in that directory, record it and report it. The brief states
+the task and its finish line; the tool does not manage the files (#600).
 
 send is named but not answered yet (#603).
 `, prog, prog, prog, prog, prog, prog, prog, prog)

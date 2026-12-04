@@ -74,15 +74,14 @@ func TestStoreRoundTrip(t *testing.T) {
 }
 
 // TestStoreReadsAHandWrittenFile is the recovery read: a file the daemon did
-// not write still answers, and a line the store does not know is skipped
-// rather than ending the parse. A file from before #601 carries `worktree=`
-// where the directory now lives, and it reads as the directory.
+// not write still answers, an unknown line is skipped rather than ending the
+// parse, and a row with no state is kept.
 func TestStoreReadsAHandWrittenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), storeName)
 	body := "version=1\n" +
-		"session=exp-1\nworktree=/w/exp-1\ntmux=fb-exp-1\nstate=done\nat=1700000000\nfuture=kept-out\n" +
+		"session=exp-1\ndir=/w/exp-1\ntmux=fb-exp-1\nstate=done\nat=1700000000\nfuture=kept-out\n" +
 		"session=dir-row\ndir=/home/me/project\ntmux=fb-dir-row\nmodel=m-1\n" +
-		"session=broken\nworktree=/w/broken\n"
+		"session=broken\ndir=/w/broken\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +94,7 @@ func TestStoreReadsAHandWrittenFile(t *testing.T) {
 		t.Fatalf("exp-1 read back as %+v", *one)
 	}
 	if one.Dir != "/w/exp-1" {
-		t.Fatalf("a legacy worktree line read as dir %q", one.Dir)
+		t.Fatalf("the dir line read as %q", one.Dir)
 	}
 	dirRow, ok := s.get("dir-row")
 	if !ok || dirRow.Dir != "/home/me/project" || dirRow.Model != "m-1" {

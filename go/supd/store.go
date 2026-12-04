@@ -9,10 +9,9 @@ import (
 )
 
 // session is one row of the store: what the daemon needs to answer for a name
-// without shelling out for it. A session is a name, a directory and a model
-// (#600); the daemon never records a branch or a worktree. The state is the
-// last transition it recorded, not a pane read: the daemon classifies nothing
-// (#552).
+// without shelling out for it. A session is a name, a working directory and a
+// model (#600). The state is the last transition it recorded, not a pane read:
+// the daemon classifies nothing (#552).
 type session struct {
 	Name   string
 	Dir    string
@@ -59,12 +58,6 @@ func loadStore(path string) *store {
 		switch key {
 		case "dir":
 			cur.Dir = value
-		case "worktree":
-			// A file written before #601 named the worktree as the
-			// directory the session ran in; it resumes the same way.
-			if cur.Dir == "" {
-				cur.Dir = value
-			}
 		case "tmux":
 			cur.Tmux = value
 		case "model":
