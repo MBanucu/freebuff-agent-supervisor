@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -234,7 +235,7 @@ func (d *daemon) rebuild() int {
 			if row.State == "" || row.State == "stopped" {
 				row.State = "started"
 			}
-		} else {
+		} else if row.State != "refused" {
 			row.State = "stopped"
 		}
 		fresh[name] = &row
@@ -276,7 +277,7 @@ func (d *daemon) handle(conn net.Conn) {
 		return
 	}
 	fields := strings.Fields(strings.TrimSuffix(head, "\n"))
-	if len(fields) != 2 || fields[0] != "supd/1" {
+	if len(fields) != 2 || (fields[0] != "supd/1" && fields[0] != "supd/2") {
 		fmt.Fprintf(conn, "X %s: bad request\nR 2\n", prog)
 		return
 	}
@@ -287,6 +288,23 @@ func (d *daemon) handle(conn net.Conn) {
 	}
 	args := make([]string, n)
 	for i := 0; i < n; i++ {
+		if fields[0] == "supd/2" {
+			size, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			length, err := strconv.Atoi(strings.TrimSuffix(size, "\n"))
+			if err != nil || length < 0 || length > 1<<20 {
+				fmt.Fprintf(conn, "X %s: bad request\nR 2\n", prog)
+				return
+			}
+			buf := make([]byte, length)
+			if _, err := io.ReadFull(reader, buf); err != nil {
+				return
+			}
+			args[i] = string(buf)
+			continue
+		}
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			return
@@ -323,8 +341,7 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 	case "status":
 		return d.cmdStatus(args[1:])
 	case "send":
-		return nil, []string{fmt.Sprintf(
-			"%s: send is not answered yet; steering lands in #603", prog)}, 2
+		return d.cmdSend(args[1:])
 	}
 	return nil, []string{prog + ": unknown command: " + args[0]}, 2
 }

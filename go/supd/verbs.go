@@ -15,7 +15,7 @@ import (
 // spaces launches and records what it saw (#600).
 
 func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
-	name, dir, model, errLines, code := parseSession("start", args)
+	name, dir, model, text, errLines, code := parseSession("start", args)
 	if code != 0 {
 		return nil, errLines, code
 	}
@@ -31,7 +31,7 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 		return nil, []string{fmt.Sprintf(
 			"start: session %s already exists in the store; resume or stop it", name)}, 1
 	}
-	return d.startSession("start", name, dir, model)
+	return d.startSession("start", name, dir, model, text)
 }
 
 // cmdLaunch is the same session start with a name the caller may omit: the
@@ -39,7 +39,7 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 // the row before it answers and returns the name it chose, so the caller never
 // has to guess what the daemon called the session.
 func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
-	name, dir, model, errLines, code := parseSession("launch", args)
+	name, dir, model, text, errLines, code := parseSession("launch", args)
 	if code != 0 {
 		return nil, errLines, code
 	}
@@ -61,20 +61,20 @@ func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
 				"launch: session %s already exists in the store; resume or stop it", name)}, 1
 		}
 	}
-	return d.startSession("launch", name, dir, model)
+	return d.startSession("launch", name, dir, model, text)
 }
 
 // parseSession reads the argv start and launch share: --dir DIR, --model NAME,
 // --name NAME, and one positional NAME (start's spelling). Both verbs accept
 // either spelling so a caller can name a session without losing the name it
 // chose.
-func parseSession(verb string, args []string) (name, dir, model string, errLines []string, code int) {
+func parseSession(verb string, args []string) (name, dir, model, text string, errLines []string, code int) {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--dir", "--model", "--name":
+		case "--dir", "--model", "--name", "--text":
 			flag := args[i]
 			if i+1 >= len(args) || args[i+1] == "" {
-				return "", "", "", []string{verb + ": " + flag + " needs a value"}, 2
+				return "", "", "", "", []string{verb + ": " + flag + " needs a value"}, 2
 			}
 			value := args[i+1]
 			i++
@@ -85,28 +85,30 @@ func parseSession(verb string, args []string) (name, dir, model string, errLines
 				model = value
 			case "--name":
 				name = value
+			case "--text":
+				text = value
 			}
 		default:
 			if strings.HasPrefix(args[i], "-") {
-				return "", "", "", []string{verb + ": unknown option: " + args[i]}, 2
+				return "", "", "", "", []string{verb + ": unknown option: " + args[i]}, 2
 			}
 			if name != "" {
-				return "", "", "", []string{verb + ": one NAME"}, 2
+				return "", "", "", "", []string{verb + ": one NAME"}, 2
 			}
 			name = args[i]
 		}
 	}
 	if dir == "" && verb == "start" {
-		return "", "", "", []string{"start: --dir is required"}, 2
+		return "", "", "", "", []string{"start: --dir is required"}, 2
 	}
-	return name, dir, model, nil, 0
+	return name, dir, model, text, nil, 0
 }
 
 // startSession runs one Freebuff session in an existing directory and records
 // it. The model is required and must be one the client's picker would accept;
 // the slot limit and the launch gap are asked before a pane is spent, so a
 // refusal leaves nothing behind (#573, #590).
-func (d *daemon) startSession(verb, name, dir, model string) ([]string, []string, int) {
+func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []string, int) {
 	if model == "" {
 		return nil, []string{verb + ": --model is required"}, 2
 	}
@@ -158,18 +160,26 @@ func (d *daemon) startSession(verb, name, dir, model string) ([]string, []string
 	}
 	// The row is written after the pane exists and before the answer, so a
 	// reader never sees a session whose process is not there yet.
-	d.store.put(&session{Name: name, Dir: abs, Tmux: tmuxName,
-		Model: model, State: "started", At: now()})
+	sess := &session{Name: name, Dir: abs, Tmux: tmuxName,
+		Model: model, State: "started", At: now()}
+	d.store.put(sess)
 	if err := d.store.save(); err != nil {
 		d.store.drop(name)
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
 		return refuse("cannot write the store: " + err.Error())
 	}
+	sent := ""
+	if text != "" {
+		if out, errLines, code := d.deliver(verb, name, tmuxName, text, true); code != 0 {
+			return out, errLines, code
+		}
+		sent = " sent=yes"
+	}
 	d.clearRefusal(name)
 	d.journal.append(name, "", "started", "")
 	d.log("supd: %s name=%s dir=%s model=%s", verb, name, abs, model)
-	return []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s",
-		name, abs, model, tmuxName)}, nil, 0
+	return []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s%s",
+		name, abs, model, tmuxName, sent)}, nil, 0
 }
 
 // plainName is the session name a directory suggests: `plain-<basename>`
@@ -432,7 +442,11 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 		sess := d.store.sessions[name]
 		state := sess.State
 		if !live[name] {
-			state = "stopped"
+			// A refused session is not live, but it is not merely stopped:
+			// the refusal is the reason it has no pane.
+			if state != "refused" {
+				state = "stopped"
+			}
 		} else if state == "" || state == "stopped" {
 			state = "started"
 		}

@@ -117,27 +117,31 @@ reads `stopped` rather than `unknown`, and after a daemon restart the row is
 rebuilt from the store and the one `tmux list-sessions`, with the same `dir`
 and `model`.
 
-`send`, `finish` and `land` are named by the issue and refused by this slice
-with exit 2, naming the artifact's command: they type into a session and
-land a PR, and neither is answered here yet.
+`send NAME TEXT` types the text into a live session exactly as given; `finish`
+and `land` were removed with the bash tool. `tail` and `attach` are still open
+(#603).
 
 While a daemon is live, the artifact's own `start`, `resume` and `stop` refuse
 rather than race it (#585): `.supd.pid` names a process `kill -0` still finds,
 and the refusal names the pid and both ways out — mutate through `supd`, or
-stop the daemon first. `send` is not gated, because steering a live pane is not
-a machine mutation. Routing those verbs through the daemon is #571; this is
+stop the daemon first. `send` goes through the daemon like every other verb. Routing those verbs through the daemon is #571; this is
 the half that stops two owners.
 
 ## The protocol
 
-One request per connection, one line per frame:
+One request per connection. Arguments are length-prefixed, so a string with a
+newline or a quote reaches the daemon byte for byte:
 
 ```text
-supd/1 N        N arguments follow, one line each
+supd/2 N        N arguments follow
+<length>        each argument's byte count, then exactly that many bytes
 O <line>        a line for the caller's stdout
 X <line>        a line for the caller's stderr
 R <exit code>   the verb's answer; the connection ends after it
 ```
+
+The daemon still reads `supd/1` (one line per argument), where a newline was
+impossible to carry.
 
 The socket is the only way in, so a command that skipped it could not be a
 second process creating a session. `status --json` does not shell out per

@@ -52,10 +52,10 @@ launch too soon after the last proven one.
 
 ## What is not here yet
 
-A start opens the client; it does not type anything yet. Passing the caller's
-text through (#602), steering, and refusals read from the pane (#603) are the
-remaining work. Until they land, this binary starts and stops sessions, and a
-person types into tmux directly.
+`start`/`launch --text TEXT` and `send NAME TEXT` pass the string to the client
+unchanged: one bracketed paste and Enter once its composer appears, and a
+refusal is read back from the pane (#602). `tail` and `attach` are the rest of
+steering (#603).
 
 The bash CLI (`spawn-freebuff-agent`), its concatenated build, the HTML
 dashboard and the `fbgo` port it measured were deleted in #606. Git-based
