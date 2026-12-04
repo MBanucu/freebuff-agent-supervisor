@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,62 +112,21 @@ func (w *watchFrames) journalEvent() journalEvent {
 	return ev
 }
 
-// paneChannel reads back the channel a pane watch's hook signals, for one
-// session, waiting for a client that arms it after the test has started. The
-// last registration wins: a restarted watch replaces the hook.
-func (sb *sandbox) paneChannel(session, hook string) string {
+// panePipe waits for the watcher to open its pipe on the session and returns
+// the write end tmux's `cat` would hold, so a test posts the chunk the pane
+// would draw. Opening the write end blocks until the watcher's reader is there,
+// which is the handshake a real tmux performs too.
+func (sb *sandbox) panePipe(session string) *os.File {
 	sb.t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		if channel := sb.findPaneChannel(session, hook); channel != "" {
-			return channel
+		if command := recordedPipe(sb.tmuxDir, session); command != "" {
+			return openFIFO(sb.t, pipeFIFO(command))
 		}
 		if time.Now().After(deadline) {
-			sb.t.Fatalf("no %s channel was armed for %s", hook, session)
+			sb.t.Fatalf("no pipe-pane was opened for %s", session)
 		}
 		time.Sleep(2 * time.Millisecond)
-	}
-}
-
-func (sb *sandbox) findPaneChannel(session, hook string) string {
-	raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "hooks"))
-	if err != nil {
-		return ""
-	}
-	channel := ""
-	for _, line := range strings.Split(string(raw), "\n") {
-		parts := strings.SplitN(line, "\t", 4)
-		if len(parts) < 4 || parts[0] != "set" || parts[1] != session || parts[2] != hook {
-			continue
-		}
-		words := strings.Fields(parts[3])
-		if len(words) == 3 && words[0] == "wait-for" && words[1] == "-S" {
-			channel = words[2]
-		}
-	}
-	return channel
-}
-
-// awaitPaneWaiter makes sure the watcher is blocked on the channel before a
-// test posts the signal that hook would post.
-func (sb *sandbox) awaitPaneWaiter(channel string) {
-	sb.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(sb.tmuxDir, "waiting-"+channel)); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			sb.t.Fatalf("the pane watcher never waited on %s", channel)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-}
-
-func (sb *sandbox) signalPane(channel string) {
-	sb.t.Helper()
-	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "signal-"+channel), nil, 0o600); err != nil {
-		sb.t.Fatal(err)
 	}
 }
 
@@ -180,9 +138,10 @@ func TestWatchStreamsPaneAlerts(t *testing.T) {
 	openSession(t, sb, "hello")
 
 	stream := sb.watchStreams("--session", "hello")
-	activity := sb.paneChannel("fb-hello", "alert-activity")
-	sb.awaitPaneWaiter(activity)
-	sb.signalPane(activity)
+	pipe := sb.panePipe("fb-hello")
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		sb.t.Fatal(err)
+	}
 
 	ev := stream.paneEvent()
 	if ev.Session != "fb-hello" || ev.Kind != paneKindActivity {

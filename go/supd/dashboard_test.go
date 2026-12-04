@@ -310,9 +310,10 @@ func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 	}
 
 	busyPane(t, sb)
-	activity := sb.paneChannel("fb-alpha", "alert-activity")
-	sb.awaitPaneWaiter(activity)
-	sb.signalPane(activity)
+	pipe := sb.panePipe("fb-alpha")
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
 	pane := nextUpdate(t, frames)
 	if !strings.Contains(pane.Rows, `<span class="badge working">working</span>`) {
 		t.Fatalf("the pane frame did not capture alpha's working pane: %+v", pane)

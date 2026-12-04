@@ -205,12 +205,13 @@ func TestTailFollowReadsOnlyWhenTmuxSaysSo(t *testing.T) {
 		t.Fatalf("the follower's first line is %q, want the pane as it stands", got)
 	}
 
-	activity := sb.paneChannel("fb-hello", "alert-activity")
-	sb.awaitPaneWaiter(activity)
+	pipe := sb.panePipe("fb-hello")
 	if err := os.WriteFile(paneFile, []byte("line one\nline two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sb.signalPane(activity)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
 	if got := next(); got != "line two" {
 		t.Fatalf("the follower printed %q after the alert, want the new line", got)
 	}

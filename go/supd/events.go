@@ -13,11 +13,11 @@ import (
 
 // The client's half of `watch` (#622). It is the subscription protocol again:
 // one connection, an `H` header, then frames until the daemon or the caller
-// ends it. What is new is the frame kind: `P` carries one pane alert, while
+// ends it. What is new is the frame kind: `P` carries one pane event, while
 // `O` keeps the journal event #620 defined. Nothing here reads a pane; the
 // verb that opened the stream decides what a wakeup is worth.
 
-// paneEvents is what `wait` and `tail --follow` need from a stream: the alerts,
+// paneEvents is what `wait` and `tail --follow` need from a stream: the events,
 // the end of the stream, and why it ended. `watchStream` is the real one; a
 // test supplies its own channels instead of a socket and tmux.
 type paneEvents interface {

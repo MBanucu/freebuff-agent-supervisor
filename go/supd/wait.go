@@ -9,17 +9,18 @@ import (
 )
 
 // Waiting for a session to go idle (#614), woken by tmux instead of a timer
-// (#622). The daemon watches the pane from tmux's own alerts (#621) and this
-// client waits on `watch --session`: an `activity` event arms the wait, the
-// first `silence` after it is the wakeup, and that one capture is where the
-// at-rest composer is read. Silence is the quiet period tmux measured; nothing
-// here decides that a pane is idle by looking at it again and again.
+// (#622). The daemon watches the pane through tmux's pipe and a FIFO (#629)
+// and this client waits on `watch --session`: an `activity` event arms the
+// wait, the first `silence` after it is the wakeup, and that one capture is
+// where the at-rest composer is read. Silence is the quiet interval the
+// watcher's debounce measured; nothing here decides that a pane is idle by
+// looking at it again and again.
 //
-// The stream is opened before the pane is read (#626): `send` can produce its
-// activity alert while it types, before `wait` has subscribed, and a stream
-// only carries what happens after it. So wait takes exactly one capture at
-// start and arms when that screen is busy; the alert is a bonus, not the only
-// way to know a turn is in flight. That is a starting read, not the poll #622
+// The stream is opened before the pane is read (#626): `send` can produce
+// output while it types, before `wait` has subscribed, and a stream only
+// carries what happens after it. So wait takes exactly one capture at start
+// and arms when that screen is busy; the event is a bonus, not the only way
+// to know a turn is in flight. That is a starting read, not the poll #622
 // removed: nothing reads the pane again until an event asks for it.
 //
 // A session that was already idle when `wait` started never arms, so it times
@@ -86,8 +87,8 @@ func waitPane(name string, timeout time.Duration, stream paneEvents,
 	start := time.Now()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	// The stream is already open here, so an alert it carries is still ahead;
-	// the alert that armed the caller may be behind it. The pane is the only
+	// The stream is already open here, so an event it carries is still ahead;
+	// the event that armed the caller may be behind it. The pane is the only
 	// place that turn is still visible, and it is read exactly once. A screen
 	// that cannot be read leaves the wait unarmed: the stream or the deadline
 	// answers, as before.

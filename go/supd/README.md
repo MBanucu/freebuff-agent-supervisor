@@ -72,12 +72,15 @@ drops it.
 
 `watch [--session NAME]` is the internal stream behind `wait`, `tail --follow`
 and the dashboard (#622). It carries the journal's lifecycle frames and, as
-`P` frames, the `activity`/`silence` alerts of the pane watcher (#621). The
-daemon keeps one watch per pane and shares it: two readers of one session never
-arm two sets of tmux hooks, and a reader that disconnects releases its share
-instead of leaving a hook behind. `--session NAME` narrows the stream to one
-pane, and that stream ends with `session is not live` when the pane goes;
-without it every live pane and every lifecycle event is carried, which is the
+`P` frames, the `activity`/`silence` events of the pane watcher (#621,
+#629): tmux pipes each pane's output to a FIFO the daemon reads, every chunk
+is `activity`, and the watcher's debounce reports `silence`. The daemon keeps
+one watch per pane and shares it: two readers of one session never open two
+pipes, and a reader that disconnects releases its share instead of leaving a
+pipe behind. The FIFO lives in a temporary directory, not the root, and the
+last stop removes it. `--session NAME` narrows the stream to one pane, and
+that stream ends with `session is not live` when the pane goes; without it
+every live pane and every lifecycle event is carried, which is the
 dashboard's one subscription. Nothing is written for a reader.
 
 ## The state it keeps, all in the root
@@ -141,23 +144,24 @@ supd status [--json]
   live`.
 - **`tail`** prints the pane's recent lines (`tmux capture-pane -p`), and
   `--follow` opens one `watch` stream and captures the pane only when tmux
-  reports it changed: an `activity` or `silence` alert is the wakeup, and the
+  reports it changed: an `activity` or `silence` event is the wakeup, and the
   capture after it prints only the lines this process has not printed yet.
   There is no period; a quiet pane costs nothing, Ctrl-C ends it, and a pane
   that goes away ends the stream with the daemon's sentence.
 - **`wait`** blocks until the session goes from busy to idle, or until
   `--timeout` (default 10m) passes. It subscribes to the pane instead of
-  reading it on a timer: an `activity` alert arms the wait, the first
+  reading it on a timer: an `activity` event arms the wait, the first
   `silence` after it is the wakeup, and that one capture is where the at-rest
   composer (`Enter a coding task`) is read. The pane is also read exactly once
-  when `wait` starts — after the stream is open — so a turn whose alert fired
+  when `wait` starts — after the stream is open — so a turn whose output began
   while `send` was typing still arms the wait (#626); that first read is the
-  only one before an event. Silence is the quiet period tmux measures, so the
-  capture still happens — a pane is a screen, not an event — and a screen that
-  is a dialog rather than the composer waits for the next silence. A session
-  that was already idle never arms, so it times out. It answers `idle=yes
-  session=… waited=…` or `timeout=yes …`. Idle is awaiting input, not
-  finished; no result is read.
+  only one before an event. Silence is the quiet interval the watcher's
+  debounce measures, output resets that timer, so the capture still happens —
+  a pane is a screen, not an event — and a screen that is a dialog rather
+  than the composer waits for the next silence. A session that was already
+  idle never arms, so it times out. It answers `idle=yes session=…
+  waited=…` or `timeout=yes …`. Idle is awaiting input, not finished; no
+  result is read.
 - **`subscribe`** streams the journal on one connection (#620): an `H since=…`
   header, the entries after `--since`, then every journaled lifecycle event —
   `started`, `resumed`, `stopped`, `refused`, `sent` — as it happens, one JSON
@@ -225,7 +229,7 @@ R <exit code>   the verb's answer; every other verb ends after it
 ```
 
 A `subscribe` or `watch` connection stays open after `H`: the replayed and live
-events arrive as `O` frames (and, for `watch`, pane alerts as `P` frames), and
+events arrive as `O` frames (and, for `watch`, pane events as `P` frames), and
 only a drop, a pane that is gone or a daemon stop ends the stream. The daemon
 still reads `supd/1` (one line per argument), where a newline was impossible to
 carry.
@@ -251,17 +255,22 @@ daemons are also started at the same instant, before either has answered: one
 serves and the other exits 0 naming it, which is the acceptance's "started at
 once" rather than the second daemon run after the first replied. A fake event stream drives `wait` to success on
 activity→silence, to a timeout with no events, and keeps the already-idle rule
-(no capture, a timeout); `tail --follow` captures once per alert and prints
+(no capture, a timeout); `tail --follow` captures once per event and prints
 only new lines, over a fake stream and again across the real socket and tmux;
-the daemon's `watch` stream carries a pane alert and a lifecycle event to its
+the daemon's `watch` stream carries a pane event and a lifecycle event to its
 readers; the dashboard's page has no refresh tag, and an SSE reader sees a
 lifecycle frame update the rows and then a pane frame change that pane's badge
 and text, in order. `wait`'s start read is driven by the same fake stream: a
-busy pane with no activity alert behind it arms the wait and the following
-silence answers. The page script itself runs under node (the test skips when
-it is absent) to prove an open pane stays open across an update. One test
-fails if `tailPoll`, `waitPoll`, a sleep or a refresh tag comes back to the
-three readers. The tests
+busy pane with no activity event behind it arms the wait and the following
+silence answers. The pane watcher is driven through the fake tmux and its
+FIFO: each chunk a test writes is one activity event, the silence debounce
+resets and then fires once, stop closes the pipe and removes the FIFO, and a
+dead session ends the channel. One source check rejects a latched alert
+hook, an alert flag, a control client or a capture in `panewatch.go`. The
+page script
+itself runs under node (the test skips when it is absent) to prove an open
+pane stays open across an update. One test fails if `tailPoll`, `waitPoll`,
+a sleep or a refresh tag comes back to the three readers. The tests
 start no Freebuff and need no tmux server: the fake tmux is the test binary
 itself, resolved through `FREEBUFF_TMUX`, so the vendor is never reachable
 from a test.

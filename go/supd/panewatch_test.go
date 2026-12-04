@@ -13,9 +13,9 @@ import (
 )
 
 // The pane watcher is an internal API: these tests drive it against the fake
-// tmux in roundtrip_test.go, which records the options and hooks it arms, lets
-// a test post the signal a hook would post, and keeps a control client until
-// the session is gone.
+// tmux in roundtrip_test.go, which records the pipe it opens, lets a test open
+// the FIFO's write end and post a chunk, and keeps the session list a real
+// tmux would keep.
 
 type watchSandbox struct {
 	t       *testing.T
@@ -41,7 +41,8 @@ func newWatchSandbox(t *testing.T, session string) *watchSandbox {
 	return &watchSandbox{t: t, root: root, tmuxDir: dir, session: session}
 }
 
-// fakeRecord is one option or hook change the fake tmux saw.
+// fakeRecord is one option, hook or pipe change the fake tmux saw. Name is the
+// option, hook or pipe command and Value follows it.
 type fakeRecord struct {
 	Op     string
 	Target string
@@ -72,67 +73,28 @@ func (sb *watchSandbox) records(file string) []fakeRecord {
 	return out
 }
 
-func (sb *watchSandbox) named(op, name string) []fakeRecord {
-	sb.t.Helper()
-	var out []fakeRecord
-	for _, rec := range sb.records("hooks") {
-		if rec.Op == op && rec.Name == name {
-			out = append(out, rec)
-		}
-	}
-	return out
-}
-
-// channelOf reads the channel a hook command signals back out of the record.
-func (sb *watchSandbox) channelOf(hook string) string {
-	sb.t.Helper()
-	sets := sb.named("set", hook)
-	if len(sets) != 1 {
-		sb.t.Fatalf("%s registrations = %+v, want one", hook, sets)
-	}
-	words := strings.Fields(sets[0].Value)
-	if len(words) != 3 || words[0] != "wait-for" || words[1] != "-S" {
-		sb.t.Fatalf("%s runs %q, want `wait-for -S CHANNEL`", hook, sets[0].Value)
-	}
-	return words[2]
-}
-
-func (sb *watchSandbox) signal(channel string) {
-	sb.t.Helper()
-	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "signal-"+channel), nil, 0o600); err != nil {
-		sb.t.Fatal(err)
-	}
-}
-
-// awaitFile waits, without asserting an implementation detail's timing, for a
-// file the fake tmux writes; it is the test's half of a handshake.
-func (sb *watchSandbox) awaitFile(name string) {
+// awaitPipe waits for the watcher to open its pipe on the session and returns
+// the FIFO path. Without asserting a timing detail: the fake tmux writes the
+// record as soon as the pipe command lands.
+func (sb *watchSandbox) awaitPipe() string {
 	sb.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, err := os.Stat(filepath.Join(sb.tmuxDir, name)); err == nil {
-			return
+		if command := recordedPipe(sb.tmuxDir, sb.session); command != "" {
+			return pipeFIFO(command)
 		}
 		if time.Now().After(deadline) {
-			sb.t.Fatalf("timed out waiting for %s", name)
+			sb.t.Fatal("the watcher never piped the session")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 }
 
-// awaitWaiter makes sure the watcher has a `wait-for` blocked on the channel
-// before a test posts a signal, so the event is tmux's wakeup and not the
-// channel's remembered state.
-func (sb *watchSandbox) awaitWaiter(channel string) {
+// output opens the write end tmux's `cat` would hold and returns it, so a test
+// posts the chunks the pane would draw.
+func (sb *watchSandbox) output() *os.File {
 	sb.t.Helper()
-	sb.awaitFile("waiting-" + channel)
-}
-
-func (sb *watchSandbox) killSession() {
-	sb.t.Helper()
-	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), nil, 0o600); err != nil {
-		sb.t.Fatal(err)
-	}
+	return openFIFO(sb.t, sb.awaitPipe())
 }
 
 func nextEvent(t *testing.T, events <-chan PaneEvent, wait time.Duration) PaneEvent {
@@ -149,92 +111,98 @@ func nextEvent(t *testing.T, events <-chan PaneEvent, wait time.Duration) PaneEv
 	return PaneEvent{}
 }
 
-// TestPaneWatchDeliversActivityThenSilence is the source's whole contract:
-// tmux's alert wakes the watcher, and the event says which pane and which
-// kind, in the order the alerts happened.
-func TestPaneWatchDeliversActivityThenSilence(t *testing.T) {
+// TestPaneWatchChunksAreActivityAndDebounces is the source's whole contract:
+// every chunk the FIFO delivers is one activity event, and after the last chunk
+// the quiet interval passes and one silence follows. A second chunk resets the
+// quiet interval, so no silence arrives early.
+func TestPaneWatchChunksAreActivityAndDebounces(t *testing.T) {
+	quiet := paneSilence
+	paneSilence = 300 * time.Millisecond
+	t.Cleanup(func() { paneSilence = quiet })
+
 	sb := newWatchSandbox(t, "fb-watch")
 	events, stop, err := startPaneWatch(sb.root, sb.session)
 	if err != nil {
 		t.Fatalf("startPaneWatch: %v", err)
 	}
 	defer stop()
+	pipe := sb.output()
 
-	activity := sb.channelOf("alert-activity")
-	silence := sb.channelOf("alert-silence")
-	if activity == "" || silence == "" || activity == silence {
-		t.Fatalf("channels activity=%q silence=%q", activity, silence)
+	if _, err := pipe.Write([]byte("one")); err != nil {
+		t.Fatal(err)
 	}
-	sb.awaitWaiter(activity)
-	sb.awaitWaiter(silence)
-
-	sb.signal(activity)
 	first := nextEvent(t, events, 5*time.Second)
-	if first.Kind != "activity" || first.Session != "fb-watch" || first.At.IsZero() {
+	if first.Kind != paneKindActivity || first.Session != "fb-watch" || first.At.IsZero() {
 		t.Fatalf("first event = %+v", first)
 	}
 
-	sb.signal(silence)
+	if _, err := pipe.Write([]byte("two")); err != nil {
+		t.Fatal(err)
+	}
 	second := nextEvent(t, events, 5*time.Second)
-	if second.Kind != "silence" || second.Session != "fb-watch" || second.At.IsZero() {
+	if second.Kind != paneKindActivity || second.At.Before(first.At) {
 		t.Fatalf("second event = %+v", second)
 	}
-	if second.At.Before(first.At) {
-		t.Fatalf("events out of order: %v then %v", first.At, second.At)
+
+	// The quiet interval was reset by the second chunk: no silence may arrive
+	// before it has been quiet for that long.
+	select {
+	case ev := <-events:
+		t.Fatalf("event %+v before the quiet interval elapsed", ev)
+	case <-time.After(paneSilence / 2):
+	}
+
+	silence := nextEvent(t, events, 5*time.Second)
+	if silence.Kind != paneKindSilence || silence.Session != "fb-watch" || silence.At.IsZero() {
+		t.Fatalf("silence event = %+v", silence)
+	}
+	if silence.At.Before(second.At) {
+		t.Fatalf("events out of order: %v then %v", second.At, silence.At)
 	}
 }
 
-// TestPaneWatchScopesAndRemovesHooks is the registration half: every option
-// and hook lands on the session (never globally), it carries the documented
-// values, and stop unsets exactly those hooks, leaves the session alive and
-// closes the channel.
-func TestPaneWatchScopesAndRemovesHooks(t *testing.T) {
+// TestPaneWatchPipesOneSessionAndStopRemovesIt: the registration is one
+// pipe-pane on the session, never a hook or a control client, and stop closes
+// that pipe, removes the FIFO, leaves the session alive and closes the
+// channel.
+func TestPaneWatchPipesOneSessionAndStopRemovesIt(t *testing.T) {
 	sb := newWatchSandbox(t, "fb-watch")
 	events, stop, err := startPaneWatch(sb.root, sb.session)
 	if err != nil {
 		t.Fatalf("startPaneWatch: %v", err)
 	}
+	sb.output()
+	fifo := sb.awaitPipe()
 
-	for _, rec := range append(sb.records("options"), sb.records("hooks")...) {
+	for _, rec := range sb.records("pipes") {
 		if rec.Op != "set" {
 			continue
 		}
 		if rec.Target != sb.session {
-			t.Errorf("%s %s scoped to %q, want %q", rec.Name, rec.Op, rec.Target, sb.session)
+			t.Errorf("pipe-pane scoped to %q, want %q", rec.Target, sb.session)
+		}
+		if !strings.HasPrefix(rec.Name, "cat > '") {
+			t.Errorf("pipe-pane runs %q, want `cat > '<fifo>'`", rec.Name)
 		}
 	}
-	want := map[string]string{
-		"monitor-activity": "on",
-		"monitor-silence":  "2",
-		"activity-action":  "any",
-		"silence-action":   "any",
-	}
-	for name, value := range want {
-		var found string
-		for _, rec := range sb.records("options") {
-			if rec.Op == "set" && rec.Name == name {
-				found = rec.Value
-			}
-		}
-		if found != value {
-			t.Errorf("%s = %q, want %q", name, found, value)
-		}
-	}
-	if got := len(sb.named("set", "alert-activity")); got != 1 {
-		t.Fatalf("alert-activity armed %d times", got)
-	}
-	if got := len(sb.named("set", "alert-silence")); got != 1 {
-		t.Fatalf("alert-silence armed %d times", got)
+	if got := len(sb.records("pipes")); got != 1 {
+		t.Fatalf("pipe-pane ran %d times, want one registration", got)
 	}
 
 	stop()
 	stop() // stop is idempotent
 
-	for _, hook := range []string{"alert-activity", "alert-silence"} {
-		unset := sb.named("unset", hook)
-		if len(unset) != 1 || unset[0].Target != sb.session {
-			t.Fatalf("%s unset = %+v, want one on %s", hook, unset, sb.session)
+	var closed int
+	for _, rec := range sb.records("pipes") {
+		if rec.Target == sb.session && rec.Op == "unset" && rec.Name == "" {
+			closed++
 		}
+	}
+	if closed != 1 {
+		t.Fatalf("pipe-pane was closed %d times, want one", closed)
+	}
+	if _, err := os.Stat(fifo); !os.IsNotExist(err) {
+		t.Fatalf("the FIFO %s is still there (err=%v)", fifo, err)
 	}
 	if _, ok := <-events; ok {
 		t.Fatal("the channel is still open after stop")
@@ -242,11 +210,10 @@ func TestPaneWatchScopesAndRemovesHooks(t *testing.T) {
 	if sessions := tmuxSessions(filepath.Join(sb.tmuxDir, "sessions")); len(sessions) != 1 || sessions[0] != sb.session {
 		t.Fatalf("stop changed the session list: %v", sessions)
 	}
-	sb.awaitFile("control-end-" + sb.session)
 }
 
 // TestPaneWatchStartIsIdempotent: a second start for the same session shares
-// the watch instead of arming a second hook, and the watch lives until the
+// the watch instead of opening a second pipe, and the watch lives until the
 // last caller stops it.
 func TestPaneWatchStartIsIdempotent(t *testing.T) {
 	sb := newWatchSandbox(t, "fb-watch")
@@ -261,15 +228,23 @@ func TestPaneWatchStartIsIdempotent(t *testing.T) {
 	if first != second {
 		t.Fatal("a second start opened a second channel for the same session")
 	}
-	if got := len(sb.named("set", "alert-activity")); got != 1 {
-		t.Fatalf("alert-activity armed %d times, want 1", got)
+	if got := len(sb.records("pipes")); got != 1 {
+		t.Fatalf("pipe-pane ran %d times, want one registration", got)
+	}
+
+	pipe := sb.output()
+	if _, err := pipe.Write([]byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if ev := nextEvent(t, first, 5*time.Second); ev.Kind != paneKindActivity {
+		t.Fatalf("event after the first chunk = %+v", ev)
 	}
 
 	stopFirst()
-	activity := sb.channelOf("alert-activity")
-	sb.awaitWaiter(activity)
-	sb.signal(activity)
-	if ev := nextEvent(t, first, 5*time.Second); ev.Kind != "activity" {
+	if _, err := pipe.Write([]byte("two")); err != nil {
+		t.Fatal(err)
+	}
+	if ev := nextEvent(t, first, 5*time.Second); ev.Kind != paneKindActivity {
 		t.Fatalf("event after one stop = %+v", ev)
 	}
 
@@ -280,7 +255,8 @@ func TestPaneWatchStartIsIdempotent(t *testing.T) {
 }
 
 // TestPaneWatchDeadSessionClosesTheChannel: a session that disappears ends the
-// stream instead of leaving a waiter behind.
+// stream instead of leaving a reader behind. tmux's `cat` exits with the pane,
+// so the write end closing is the EOF that ends the read.
 func TestPaneWatchDeadSessionClosesTheChannel(t *testing.T) {
 	sb := newWatchSandbox(t, "fb-watch")
 	before := runtime.NumGoroutine()
@@ -289,9 +265,13 @@ func TestPaneWatchDeadSessionClosesTheChannel(t *testing.T) {
 		t.Fatalf("startPaneWatch: %v", err)
 	}
 	defer stop()
-	sb.awaitFile("control-" + sb.session)
+	pipe := sb.output()
 
-	sb.killSession()
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipe.Close()
+
 	select {
 	case ev, ok := <-events:
 		if ok {
@@ -313,10 +293,10 @@ func TestPaneWatchDeadSessionClosesTheChannel(t *testing.T) {
 	}
 }
 
-// TestPaneWatcherPollsNothing is the issue's build-failing check: the watcher
-// file contains no timer, no sleep loop and no capture, so the only thing that
-// can wake it is tmux.
-func TestPaneWatcherPollsNothing(t *testing.T) {
+// TestPaneWatcherPipesInsteadOfAlerts is the issue's check: the watcher reads
+// the pane's output through a FIFO, and no latched alert flag, alert hook,
+// control client or capture remains. The one timer is the silence debounce.
+func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "panewatch.go", nil, 0)
 	if err != nil {
@@ -324,7 +304,11 @@ func TestPaneWatcherPollsNothing(t *testing.T) {
 	}
 	banned := map[string]bool{
 		"Sleep": true, "Tick": true, "NewTicker": true,
-		"After": true, "NewTimer": true, "AfterFunc": true,
+	}
+	latched := []string{
+		"alert-activity", "alert-silence",
+		"monitor-activity", "monitor-silence",
+		"wait-for", "-C", "capture-pane",
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
@@ -335,14 +319,29 @@ func TestPaneWatcherPollsNothing(t *testing.T) {
 			}
 			pkg, ok := sel.X.(*ast.Ident)
 			if ok && pkg.Name == "time" && banned[sel.Sel.Name] {
-				t.Errorf("panewatch.go calls time.%s at %s; tmux must wake the watcher",
+				t.Errorf("panewatch.go calls time.%s at %s; output must reset the debounce",
 					sel.Sel.Name, fset.Position(node.Pos()))
 			}
 		case *ast.BasicLit:
-			if node.Kind == token.STRING && strings.Contains(node.Value, "capture-pane") {
-				t.Errorf("panewatch.go captures a pane at %s", fset.Position(node.Pos()))
+			if node.Kind != token.STRING {
+				return true
+			}
+			for _, word := range latched {
+				if strings.Contains(node.Value, word) {
+					t.Errorf("panewatch.go still names %q at %s", word, fset.Position(node.Pos()))
+				}
+			}
+			if strings.Contains(node.Value, "pipe-pane") {
+				return true
 			}
 		}
 		return true
 	})
+	raw, err := os.ReadFile("panewatch.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"pipe-pane"`) {
+		t.Error("panewatch.go does not open a pipe-pane")
+	}
 }
