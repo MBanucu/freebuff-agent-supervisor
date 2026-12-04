@@ -206,6 +206,13 @@ func TestTailFollowReadsOnlyWhenTmuxSaysSo(t *testing.T) {
 	}
 
 	pipe := sb.panePipe("fb-hello")
+	// The first chunk only arms the baseline capture: the screen has not
+	// changed, so the follower is owed nothing (#633).
+	before := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, before+1)
 	if err := os.WriteFile(paneFile, []byte("line one\nline two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

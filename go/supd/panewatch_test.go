@@ -14,14 +14,15 @@ import (
 
 // The pane watcher is an internal API: these tests drive it against the fake
 // tmux in roundtrip_test.go, which records the pipe it opens, lets a test open
-// the FIFO's write end and post a chunk, and keeps the session list a real
-// tmux would keep.
+// the FIFO's write end and post a chunk, answers capture-pane with the text a
+// test wrote, and keeps the session list a real tmux would keep.
 
 type watchSandbox struct {
 	t       *testing.T
 	root    string
 	tmuxDir string
 	session string
+	pane    string
 }
 
 func newWatchSandbox(t *testing.T, session string) *watchSandbox {
@@ -35,10 +36,35 @@ func newWatchSandbox(t *testing.T, session string) *watchSandbox {
 	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte(session+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	pane := filepath.Join(dir, "pane")
+	if err := os.WriteFile(pane, []byte(" ▍Enter a coding task or / for commands\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FREEBUFF_TMUX", os.Args[0])
 	t.Setenv("SUPD_FAKE_TMUX", "1")
 	t.Setenv("FAKE_TMUX_DIR", dir)
-	return &watchSandbox{t: t, root: root, tmuxDir: dir, session: session}
+	t.Setenv("FAKE_TMUX_PANE_FILE", pane)
+	return &watchSandbox{t: t, root: root, tmuxDir: dir, session: session, pane: pane}
+}
+
+// setPane writes the screen a capture-pane returns, so a test decides whether
+// the text changed between two captures.
+func (sb *watchSandbox) setPane(text string) {
+	sb.t.Helper()
+	if err := os.WriteFile(sb.pane, []byte(text), 0o600); err != nil {
+		sb.t.Fatal(err)
+	}
+}
+
+// captures is how many times the watcher has read the pane.
+func (sb *watchSandbox) captures() int {
+	return captureCount(sb.tmuxDir)
+}
+
+// awaitCapture waits until the watcher has captured the pane want times.
+func (sb *watchSandbox) awaitCapture(want int) {
+	sb.t.Helper()
+	awaitCaptures(sb.t, sb.tmuxDir, want)
 }
 
 // fakeRecord is one option, hook or pipe change the fake tmux saw. Name is the
@@ -111,11 +137,128 @@ func nextEvent(t *testing.T, events <-chan PaneEvent, wait time.Duration) PaneEv
 	return PaneEvent{}
 }
 
-// TestPaneWatchChunksAreActivityAndDebounces is the source's whole contract:
-// every chunk the FIFO delivers is one activity event, and after the last chunk
-// the quiet interval passes and one silence follows. A second chunk resets the
-// quiet interval, so no silence arrives early.
-func TestPaneWatchChunksAreActivityAndDebounces(t *testing.T) {
+// TestPaneWatchChangesAreActivityAndDebounces is the source's contract after
+// #633: a capture whose text changed is one activity event, a capture that
+// shows the same screen is a redraw and nothing, and once the text has stayed
+// the same for the quiet interval one silence follows.
+func TestPaneWatchChangesAreActivityAndDebounces(t *testing.T) {
+	quiet, settle := paneSilence, paneSettle
+	paneSilence = 300 * time.Millisecond
+	paneSettle = 20 * time.Millisecond
+	t.Cleanup(func() { paneSilence, paneSettle = quiet, settle })
+
+	sb := newWatchSandbox(t, "fb-watch")
+	sb.setPane("one")
+	events, stop, err := startPaneWatch(sb.root, sb.session)
+	if err != nil {
+		t.Fatalf("startPaneWatch: %v", err)
+	}
+	defer stop()
+	pipe := sb.output()
+
+	// The first capture is the screen as it stands: nothing changed yet.
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	sb.awaitCapture(1)
+
+	sb.setPane("one, two")
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	first := nextEvent(t, events, 5*time.Second)
+	if first.Kind != paneKindActivity || first.Session != "fb-watch" || first.At.IsZero() {
+		t.Fatalf("first event = %+v", first)
+	}
+
+	// The same text again is a redraw: no event, and the quiet interval is
+	// not reset by it.
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	sb.awaitCapture(3)
+	select {
+	case ev := <-events:
+		t.Fatalf("a redraw reported %+v", ev)
+	case <-time.After(paneSilence / 2):
+	}
+
+	silence := nextEvent(t, events, 5*time.Second)
+	if silence.Kind != paneKindSilence || silence.Session != "fb-watch" || silence.At.IsZero() {
+		t.Fatalf("silence event = %+v", silence)
+	}
+	if silence.At.Before(first.At) {
+		t.Fatalf("events out of order: %v then %v", first.At, silence.At)
+	}
+}
+
+// TestPaneWatchIdleRedrawsAreNotActivity is #633's measured case: the live
+// client rewrites the literal block cursor `▍` in front of its composer about
+// once a second, so the pipe carries text bytes forever while the screen's
+// text is where it was. The capture compares equal, so that redraw is not
+// activity and silence still arrives.
+func TestPaneWatchIdleRedrawsAreNotActivity(t *testing.T) {
+	quiet, settle := paneSilence, paneSettle
+	paneSilence = 400 * time.Millisecond
+	paneSettle = 20 * time.Millisecond
+	t.Cleanup(func() { paneSilence, paneSettle = quiet, settle })
+
+	sb := newWatchSandbox(t, "fb-watch")
+	events, stop, err := startPaneWatch(sb.root, sb.session)
+	if err != nil {
+		t.Fatalf("startPaneWatch: %v", err)
+	}
+	defer stop()
+	pipe := sb.output()
+
+	// The redraw of an idle client: a synchronized update around a cursor
+	// move and a colour change, with the block cursor drawn again. The
+	// glyph blinks, so the captured text toggles between it and the space
+	// it blinks to, and neither is a change.
+	redraw := []byte("\x1b[?2026h\x1b[?25l\x1b[19;4H\x1b[38;2;172;179;191m ▍" +
+		"\x1b[49m\x1b[0m\x1b[?25h\x1b[?2026l")
+	blink := []string{
+		"│  ▍Enter a coding task or / for commands │\n",
+		"│   Enter a coding task or / for commands │\n",
+	}
+	start := time.Now()
+	for i := 0; time.Since(start) < 2*paneSilence; i++ {
+		sb.setPane(blink[i%len(blink)])
+		if _, err := pipe.Write(redraw); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(paneSilence / 10)
+	}
+
+	ev := nextEvent(t, events, 5*time.Second)
+	if ev.Kind != paneKindSilence {
+		t.Fatalf("an idle redraw reported %q, want silence", ev.Kind)
+	}
+	if late := ev.At.Sub(start); late > 3*paneSilence {
+		t.Fatalf("silence came %s after the first redraw, want it within %s", late, 3*paneSilence)
+	}
+	if got := sb.captures(); got == 0 {
+		t.Fatal("the watcher never captured the pane: the redraw was counted as bytes")
+	}
+}
+
+// TestPaneScreenNormalisesTheBlinkingCursor: the block cursor blinks
+// between its glyph and a space (#633), so two captures that differ only by
+// the blink are the same screen, while a real text change still differs.
+func TestPaneScreenNormalisesTheBlinkingCursor(t *testing.T) {
+	shown := "│  ▍Enter a coding task or / for commands │\n"
+	hidden := "│   Enter a coding task or / for commands │\n"
+	if paneScreen(shown) != paneScreen(hidden) {
+		t.Fatalf("the blink reads as a change:\n%q\n%q", paneScreen(shown), paneScreen(hidden))
+	}
+	if paneScreen(hidden) == paneScreen("│   Enter a coding task or / for commands, done │\n") {
+		t.Fatal("a real text change reads as the same screen")
+	}
+}
+
+// TestPaneWatchQuietPaneDoesNoCaptures: a pane that draws nothing arms no
+// capture; silence still arrives at the interval, and the pane is never read.
+func TestPaneWatchQuietPaneDoesNoCaptures(t *testing.T) {
 	quiet := paneSilence
 	paneSilence = 300 * time.Millisecond
 	t.Cleanup(func() { paneSilence = quiet })
@@ -126,38 +269,13 @@ func TestPaneWatchChunksAreActivityAndDebounces(t *testing.T) {
 		t.Fatalf("startPaneWatch: %v", err)
 	}
 	defer stop()
-	pipe := sb.output()
+	sb.output()
 
-	if _, err := pipe.Write([]byte("one")); err != nil {
-		t.Fatal(err)
+	if ev := nextEvent(t, events, 5*time.Second); ev.Kind != paneKindSilence {
+		t.Fatalf("a quiet pane reported %q, want silence", ev.Kind)
 	}
-	first := nextEvent(t, events, 5*time.Second)
-	if first.Kind != paneKindActivity || first.Session != "fb-watch" || first.At.IsZero() {
-		t.Fatalf("first event = %+v", first)
-	}
-
-	if _, err := pipe.Write([]byte("two")); err != nil {
-		t.Fatal(err)
-	}
-	second := nextEvent(t, events, 5*time.Second)
-	if second.Kind != paneKindActivity || second.At.Before(first.At) {
-		t.Fatalf("second event = %+v", second)
-	}
-
-	// The quiet interval was reset by the second chunk: no silence may arrive
-	// before it has been quiet for that long.
-	select {
-	case ev := <-events:
-		t.Fatalf("event %+v before the quiet interval elapsed", ev)
-	case <-time.After(paneSilence / 2):
-	}
-
-	silence := nextEvent(t, events, 5*time.Second)
-	if silence.Kind != paneKindSilence || silence.Session != "fb-watch" || silence.At.IsZero() {
-		t.Fatalf("silence event = %+v", silence)
-	}
-	if silence.At.Before(second.At) {
-		t.Fatalf("events out of order: %v then %v", second.At, silence.At)
+	if got := sb.captures(); got != 0 {
+		t.Fatalf("a quiet pane was captured %d time(s), want none", got)
 	}
 }
 
@@ -236,12 +354,19 @@ func TestPaneWatchStartIsIdempotent(t *testing.T) {
 	if _, err := pipe.Write([]byte("one")); err != nil {
 		t.Fatal(err)
 	}
+	sb.awaitCapture(1) // the baseline
+
+	sb.setPane("one, two")
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
 	if ev := nextEvent(t, first, 5*time.Second); ev.Kind != paneKindActivity {
-		t.Fatalf("event after the first chunk = %+v", ev)
+		t.Fatalf("event after the first change = %+v", ev)
 	}
 
 	stopFirst()
-	if _, err := pipe.Write([]byte("two")); err != nil {
+	sb.setPane("one, two, three")
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
 		t.Fatal(err)
 	}
 	if ev := nextEvent(t, first, 5*time.Second); ev.Kind != paneKindActivity {
@@ -294,8 +419,9 @@ func TestPaneWatchDeadSessionClosesTheChannel(t *testing.T) {
 }
 
 // TestPaneWatcherPipesInsteadOfAlerts is the issue's check: the watcher reads
-// the pane's output through a FIFO, and no latched alert flag, alert hook,
-// control client or capture remains. The one timer is the silence debounce.
+// the pane's output through a FIFO and compares captures (#633), and no
+// latched alert flag, alert hook or control client remains. The only timers
+// are the capture settle and the silence debounce: no ticker and no sleep.
 func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "panewatch.go", nil, 0)
@@ -308,7 +434,7 @@ func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 	latched := []string{
 		"alert-activity", "alert-silence",
 		"monitor-activity", "monitor-silence",
-		"wait-for", "-C", "capture-pane",
+		"wait-for", "-C",
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
@@ -319,7 +445,7 @@ func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 			}
 			pkg, ok := sel.X.(*ast.Ident)
 			if ok && pkg.Name == "time" && banned[sel.Sel.Name] {
-				t.Errorf("panewatch.go calls time.%s at %s; output must reset the debounce",
+				t.Errorf("panewatch.go calls time.%s at %s; a capture must follow output",
 					sel.Sel.Name, fset.Position(node.Pos()))
 			}
 		case *ast.BasicLit:
@@ -331,9 +457,6 @@ func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 					t.Errorf("panewatch.go still names %q at %s", word, fset.Position(node.Pos()))
 				}
 			}
-			if strings.Contains(node.Value, "pipe-pane") {
-				return true
-			}
 		}
 		return true
 	})
@@ -343,5 +466,11 @@ func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"pipe-pane"`) {
 		t.Error("panewatch.go does not open a pipe-pane")
+	}
+	if !strings.Contains(string(raw), `"capture-pane"`) {
+		t.Error("panewatch.go never captures the pane to compare its text (#633)")
+	}
+	if !strings.Contains(string(raw), "var paneSettle") {
+		t.Error("panewatch.go has no capture settle; a redraw would be output (#633)")
 	}
 }

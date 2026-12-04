@@ -1,10 +1,11 @@
 package main
 
-// Watching a pane without polling (#621, #629). `wait`, `tail --follow` and the
-// dashboard learn that a pane drew something and that it went quiet from tmux
-// itself: `pipe-pane` hands the pane's output to a FIFO this file creates, and
-// the daemon reads that FIFO. Nothing captures the pane to find out whether it
-// changed.
+// Watching a pane without polling (#621, #629), with silence measured on the
+// screen (#633). `wait`, `tail --follow` and the dashboard learn that a pane
+// changed and that it went quiet from tmux itself: `pipe-pane` hands the pane's
+// output to a FIFO this file creates, and the daemon reads that FIFO. The
+// capture that decides whether anything changed is taken only when output
+// flows, never on a timer.
 //
 // The mechanism:
 //
@@ -20,11 +21,16 @@ package main
 //     client and no `alert-activity`/`alert-silence` hook: tmux latches those
 //     per window until a client views the window, so a detached pane alerted
 //     once (#629) and a live `wait` after `send` never woke.
-//   - Each chunk read is one `activity` event. Silence is a debounce: one
-//     timer starts quiet, every chunk resets it, and it reports `silence` when
-//     the pane has drawn nothing for paneSilence. That is a timer the pane
-//     resets, not a ticker, and the FIFO is read once — no capture, no sleep
-//     loop.
+//   - Output is compared on the screen, not in the bytes (#633). A chunk arms
+//     one capture; when it comes, the watcher reads the pane's text and
+//     compares it with the text of the capture before. A different screen is
+//     one `activity` event; the same screen is a redraw — the Freebuff client
+//     rewrites its block cursor `▍` at rest, so text bytes never stop — and is
+//     nothing. A pane that draws nothing arms no capture.
+//   - Silence is a debounce: one timer starts quiet, every change resets it,
+//     and it reports `silence` once the pane's text has stayed the same for
+//     paneSilence. That is a timer the screen resets, not a ticker, and a
+//     capture is taken only while output flows — no polling.
 //   - Stop closes the pipe (`pipe-pane -t SESSION` with no command), which
 //     ends `cat`, then closes the FIFO and removes the temporary directory.
 //     The tmux session itself is left alone.
@@ -50,8 +56,8 @@ import (
 // `watch` stream's `P` frame (#622): the session is the tmux name, `fb-NAME`.
 type PaneEvent struct {
 	Session string `json:"session"`
-	// Kind is "activity" when the pane produced output and "silence" when it
-	// has been quiet for the watched interval.
+	// Kind is "activity" when the pane drew new text and "silence" when its
+	// text has not changed for the watched interval.
 	Kind string    `json:"kind"`
 	At   time.Time `json:"at"`
 }
@@ -61,11 +67,18 @@ const (
 	paneKindSilence  = "silence"
 )
 
-// paneSilence is the quiet interval. The debounce starts with it, every chunk
-// of output resets it, and a watch reports `silence` when it elapses with no
-// output. Two seconds was the quiet period #621 handed to tmux's
-// monitor-silence.
+// paneSilence is the quiet interval. The debounce starts with it, every
+// change resets it, and a watch reports `silence` when the pane's text has
+// stayed the same for it. Two seconds was the quiet period #621 handed to
+// tmux's monitor-silence.
 var paneSilence = 2 * time.Second
+
+// paneSettle is how long after output the next capture compares the screen.
+// A chunk arms one; while output keeps flowing a new capture is armed after
+// each, so a streaming pane is read at most four times a second and an idle
+// one about once per redraw. A chunk that arrives while a capture is already
+// pending gives up its own: one capture per settle is enough.
+var paneSettle = 250 * time.Millisecond
 
 // paneWatch is one running watch. A watch is shared: a second start for the
 // same root and session returns the same channel instead of opening a second
@@ -115,10 +128,11 @@ var paneWatches = struct {
 }{byKey: make(map[string]*paneWatch)}
 
 // startPaneWatch registers a pipe on the session and returns events until stop
-// is called. It does not poll: tmux runs `cat` on the pane's output, each read
-// chunk is an activity event, and one debounce timer reports silence. Stop is
-// idempotent, closes the pipe and removes the FIFO, and leaves the tmux
-// session itself alone. A session that disappears closes the channel.
+// is called. It does not poll: tmux runs `cat` on the pane's output, a chunk
+// arms one capture that compares the screen's text, and the debounce timer
+// reports silence. Stop is idempotent, closes the pipe and removes the FIFO,
+// and leaves the tmux session itself alone. A session that disappears closes
+// the channel.
 //
 // session is the tmux session name (the daemon's `fb-NAME`). root keeps two
 // roots apart; it is not otherwise read.
@@ -202,9 +216,10 @@ func (w *paneWatch) command() string {
 	return "cat > " + shellQuote(w.fifo)
 }
 
-// read opens the FIFO and turns each chunk into an activity event. The open
-// blocks until tmux's `cat` opens the write end, so it runs after the pipe is
-// set. EOF means the pipe is gone: the session died, or stop closed the file.
+// read opens the FIFO and arms one capture per chunk; comparing that capture
+// is the debounce's job (#633). The open blocks until tmux's `cat` opens the
+// write end, so it runs after the pipe is set. EOF means the pipe is gone:
+// the session died, or stop closed the file.
 func (w *paneWatch) read() {
 	defer w.readWG.Done()
 	file, err := os.OpenFile(w.fifo, os.O_RDONLY, 0)
@@ -223,8 +238,10 @@ func (w *paneWatch) read() {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := file.Read(buf)
-		if n > 0 && !w.output() {
-			break
+		if n > 0 {
+			// One capture per chunk: the screen it reads is compared
+			// with the capture before.
+			w.flow()
 		}
 		if err != nil {
 			break
@@ -239,45 +256,106 @@ func (w *paneWatch) read() {
 	}
 }
 
-// output reports one chunk as activity and resets the debounce. A watch that
-// is already closing drops the chunk.
-func (w *paneWatch) output() bool {
-	if !w.emit(PaneEvent{Session: w.session, Kind: paneKindActivity, At: time.Now()}) {
-		return false
-	}
+// flow arms one capture, or leaves the capture that is already queued. A
+// chunk that arrives while one is pending asks for nothing new: one capture
+// per settle is enough, and the screen it compares includes what this chunk
+// drew too.
+func (w *paneWatch) flow() {
 	select {
 	case w.wake <- struct{}{}:
 	default:
-		// A reset is already pending; one reset per quiet stretch is enough.
+		// A capture is already queued for this burst.
 	}
-	return true
 }
 
-// debounce is the silence side: one timer starts quiet, a chunk resets it and
-// it reports silence once the pane has drawn nothing for paneSilence. It stops
-// with the watch.
+// paneCursor is how the client draws its block cursor on screen. It blinks
+// between that glyph and a space, so a capture has to replace it with the
+// space it blinks to: the toggle is the only change an idle screen has, and
+// reading it as text would make every blink a redraw that changed.
+const paneCursor = "▍"
+
+// paneScreen is the pane's text with the blinking cursor normalised, so two
+// captures that differ only by the blink compare equal (#633).
+func paneScreen(text string) string {
+	return strings.ReplaceAll(text, paneCursor, " ")
+}
+
+// capture reads the pane's text, which is what a redraw leaves where it was.
+// A capture that fails is not a change: the screen is read again after the
+// next chunk.
+func (w *paneWatch) capture() (string, bool) {
+	out, err := exec.Command(w.tmux, "capture-pane", "-p", "-t", w.session).Output()
+	if err != nil {
+		return "", false
+	}
+	return paneScreen(string(out)), true
+}
+
+// debounce is the compare side: a chunk arms one capture, the capture's text
+// is compared with the capture before, and the quiet timer starts over only
+// when the screen changed. It reports `activity` for a change and `silence`
+// once the text has stayed the same for paneSilence. It stops with the watch.
 func (w *paneWatch) debounce() {
 	defer w.debounceWG.Done()
-	timer := time.NewTimer(paneSilence)
-	defer timer.Stop()
+	quiet := time.NewTimer(paneSilence)
+	defer quiet.Stop()
+	var settle *time.Timer
+	var armed <-chan time.Time
+	var last string
+	var have bool
 	for {
 		select {
 		case <-w.done:
 			return
 		case <-w.wake:
-			if !timer.Stop() {
+			if armed != nil {
+				// A capture is already queued for this burst; it reads
+				// the screen this chunk drew too.
+				continue
+			}
+			if settle == nil {
+				settle = time.NewTimer(paneSettle)
+			} else {
+				settle.Reset(paneSettle)
+			}
+			armed = settle.C
+		case <-armed:
+			armed = nil
+			text, ok := w.capture()
+			if !ok {
+				// A pane that could not be read is not a change; the
+				// next chunk tries again.
+				continue
+			}
+			if !have {
+				// The first capture is the screen as it stands:
+				// nothing has changed yet, and a pane that is already
+				// at rest goes silent without an activity event.
+				last, have = text, true
+				continue
+			}
+			if text == last {
+				// A redraw writes the same text: the screen is where
+				// it was, and the quiet timer is not reset.
+				continue
+			}
+			last = text
+			if !w.emit(PaneEvent{Session: w.session, Kind: paneKindActivity, At: time.Now()}) {
+				return
+			}
+			if !quiet.Stop() {
 				select {
-				case <-timer.C:
+				case <-quiet.C:
 				default:
 				}
 			}
-			timer.Reset(paneSilence)
-		case <-timer.C:
+			quiet.Reset(paneSilence)
+		case <-quiet.C:
 			if !w.emit(PaneEvent{Session: w.session, Kind: paneKindSilence, At: time.Now()}) {
 				return
 			}
-			// The timer stays out until output asks for another quiet
-			// stretch; silence is not a tick.
+			// Silence is not a tick: it comes back only after the text
+			// changes again.
 		}
 	}
 }

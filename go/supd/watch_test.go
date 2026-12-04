@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -134,11 +135,26 @@ func (sb *sandbox) panePipe(session string) *os.File {
 // hands the alert to the reader as a `P` frame naming the tmux session.
 func TestWatchStreamsPaneAlerts(t *testing.T) {
 	sb := newSandbox(t)
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
 	sb.startDaemon(0)
 	openSession(t, sb, "hello")
 
 	stream := sb.watchStreams("--session", "hello")
 	pipe := sb.panePipe("fb-hello")
+	// The first capture is the baseline; the changed screen after it is
+	// the activity the reader is owed (#633).
+	before := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		sb.t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, before+1)
+	if err := os.WriteFile(paneFile, []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pipe.Write([]byte("chunk")); err != nil {
 		sb.t.Fatal(err)
 	}
