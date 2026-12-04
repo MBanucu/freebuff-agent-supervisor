@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -29,11 +30,40 @@ import (
 // not project content.
 const castDirName = ".supd-casts"
 
-// castMax is the most a single recording grows to. A pane that streams for
-// hours would otherwise fill a phone: past this the file is left as it stands,
-// still valid up to its last whole line.
-const castMax = 32 << 20
+// castMinFree is the percentage of the filesystem a recording must leave free.
+// There is no size cap: a pane that streams for hours is recorded for as long
+// as the phone has room, and the file stops growing only when the disk itself
+// is nearly full — at which point it is left as it stands, still valid up to
+// its last whole line.
+const castMinFree = 10
 
+// castCheckEvery is how many bytes are written between two looks at the disk.
+// A statfs per chunk would cost more than the write it guards.
+const castCheckEvery = 1 << 20
+
+// castDisk reports the free and total bytes of the filesystem holding path.
+// It is a variable so a test can put the phone near full without filling one.
+var castDisk = diskFree
+
+// diskFree is statfs: Bavail rather than Bfree, since the blocks only root may
+// use are not room a recording can count on.
+func diskFree(path string) (free, total int64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	return int64(st.Bavail) * int64(st.Bsize), int64(st.Blocks) * int64(st.Bsize), nil
+}
+
+// lowDisk says the filesystem is below castMinFree. A statfs that fails is not
+// a full disk: the recording goes on rather than stopping on a guess.
+func lowDisk(dir string) bool {
+	free, total, err := castDisk(dir)
+	if err != nil || total <= 0 {
+		return false
+	}
+	return free*100 < total*castMinFree
+}
 func castDir(root string) string {
 	return filepath.Join(root, castDirName)
 }
@@ -46,11 +76,13 @@ type castWriter struct {
 	file  *os.File
 	start time.Time
 	path  string
-	// size counts the bytes written, so the cap is enforced without asking
-	// the filesystem on every chunk.
-	size int
-	// full says the cap was reached: the file is closed for writing but
-	// still a valid cast up to its last line.
+	// size counts the bytes written and checked is where the last look at
+	// the disk was taken, so the free-space test runs once per MiB rather
+	// than once per chunk.
+	size    int
+	checked int
+	// full says the disk fell below castMinFree: the file is left as it
+	// stands, still a valid cast up to its last line.
 	full bool
 	err  error
 }
@@ -218,16 +250,28 @@ func (w *castWriter) write(chunk []byte, at time.Time) {
 		return
 	}
 	data = append(data, '\n')
-	if w.size+len(data) > castMax {
-		// Over the cap: the recording ends here, whole lines only.
-		w.full = true
-		return
+	if w.size-w.checked >= castCheckEvery {
+		w.checked = w.size
+		if lowDisk(filepath.Dir(w.path)) {
+			// The disk is nearly full: the recording ends here, whole
+			// lines only, and the pane keeps being watched.
+			w.full = true
+			return
+		}
 	}
 	if _, err := w.file.Write(data); err != nil {
 		w.err = err
 		return
 	}
 	w.size += len(data)
+}
+
+// filled says the recording stopped because the disk filled, so the daemon can
+// say why the tail of a run has no replay.
+func (w *castWriter) filled() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.full
 }
 
 // close ends the recording. It is idempotent, because a stop command and a
@@ -314,7 +358,11 @@ func (d *daemon) closeCast(name string) {
 	delete(d.casts, name)
 	d.castsMu.Unlock()
 	if w != nil {
+		filled := w.filled()
 		w.close()
+		if filled {
+			d.log("supd: record name=%s stopped: less than %d%% of the disk is free", name, castMinFree)
+		}
 	}
 }
 
