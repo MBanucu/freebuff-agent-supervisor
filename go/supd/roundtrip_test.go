@@ -157,23 +157,9 @@ func newSandbox(t *testing.T) *sandbox {
 	}
 	t.Cleanup(func() { os.RemoveAll(tmuxDir) })
 
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("init", "-q")
-	git("config", "user.email", "test@example.invalid")
-	git("config", "user.name", "Test")
-	git("config", "commit.gpgsign", "false")
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "README.md")
-	git("commit", "-qm", "init")
-	git("branch", "-M", "main")
 
 	// The fake tmux is this test binary: FREEBUFF_TMUX is the same override
 	// the artifact honours, so the daemon resolves it without a server.
@@ -816,33 +802,10 @@ func TestEventsJournal(t *testing.T) {
 func newPlainDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("init", "-q")
-	git("config", "user.email", "test@example.invalid")
-	git("config", "user.name", "Test")
-	git("config", "commit.gpgsign", "false")
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "README.md")
-	git("commit", "-qm", "init")
-	git("branch", "-M", "main")
 	return dir
-}
-
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
-	if err != nil {
-		t.Fatalf("git -C %s %v: %v", dir, args, err)
-	}
-	return string(out)
 }
 
 // fieldValue reads one key=value word from a verb's answer line.
@@ -865,8 +828,6 @@ func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 	proc := sb.startDaemon(0)
 	dir := newPlainDir(t)
 	model := "DeepSeek V4.1 Flash Fast"
-	beforeStatus := gitIn(t, dir, "status", "--porcelain")
-	beforeBranches := gitIn(t, dir, "branch", "--list", "--format=%(refname:short)")
 
 	out, errOut, code := sb.run("launch", "--dir", dir, "--model", model)
 	if code != 0 {
@@ -900,12 +861,9 @@ func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 	if !strings.Contains(launch.Command, "--cwd") || !strings.Contains(launch.Command, dir) {
 		t.Fatalf("the command does not start the client in %s: %q", dir, launch.Command)
 	}
-	// The directory it ran in is untouched: same status, same branches.
-	if got := gitIn(t, dir, "status", "--porcelain"); got != beforeStatus {
-		t.Fatalf("the launch changed git status:\nbefore=%q\nafter=%q", beforeStatus, got)
-	}
-	if got := gitIn(t, dir, "branch", "--list", "--format=%(refname:short)"); got != beforeBranches {
-		t.Fatalf("the launch changed the branches: before=%q after=%q", beforeBranches, got)
+	// The directory it ran in is untouched.
+	if got, err := os.ReadFile(filepath.Join(dir, "README.md")); err != nil || string(got) != "hello\n" {
+		t.Fatalf("the launch changed the directory: %q, %v", got, err)
 	}
 
 	// sessions --json names the plain row with dir and model and no agent

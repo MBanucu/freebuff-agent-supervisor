@@ -1,7 +1,0 @@
-# expect: state=refused strike=0 kind=driven-by-agent
-# source=Freebuff 0.2.38 refusal sentence, redacted: testdata/vendor/README.md
-Freebuff did not send this message to the model. It breaks the usage policy (Driven by another agent): it reads as a job handed over by another agent or an unattended script, and Freebuff is not a worker for other agents. It was not counted as a strike.
-╭──────────────────╮
-│  ▍Enter a coding task or / for commands
-╰──────────────────╯
- DeepSeek V4.1 Flash • high · /tmp/x/proj · /model to change · Chat: Execute Freebuff Task Instructions

@@ -1,3 +1,0 @@
-# expect: state=missing
-# source=no pane at all: the tmux inventory is the evidence, so this capture
-# has no body

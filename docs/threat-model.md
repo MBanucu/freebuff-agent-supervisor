@@ -1,3 +1,7 @@
+> **Historical.** This page describes the bash tool that was deleted in
+> #606. The current implementation is `go/supd`; see its README for the
+> live surface. The constraints and lessons here still apply to a session.
+
 # Threat model and deployment
 
 The server is one shared secret in front of an inventory and three actions on

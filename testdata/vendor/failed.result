@@ -1,5 +1,0 @@
-# expect: state=failed
-# source=.agent-result as an agent writes it, redacted
-state=failed
-pr=none
-reason=area

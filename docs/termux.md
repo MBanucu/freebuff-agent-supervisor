@@ -1,3 +1,7 @@
+> **Historical.** This page describes the bash tool that was deleted in
+> #606. The current implementation is `go/supd`; see its README for the
+> live surface. The constraints and lessons here still apply to a session.
+
 # Subagent mode on Termux/Android
 
 What blocks running `spawn-freebuff-agent` with real agents from a phone

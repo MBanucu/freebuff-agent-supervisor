@@ -1,4 +1,0 @@
-# expect: state=stalled dirty=yes
-# source=.supervisor.log as the watcher writes it, redacted
-=== 2026-12-01T12:00:00Z stop name=test-999 reason=idle session=fb-test-999 ===
-dirty=yes

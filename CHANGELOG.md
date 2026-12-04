@@ -819,6 +819,30 @@ Add a fragment, never a line here.
   of the enclosing repository, and the daemon's `.supd.*` files are left for
   the operator to ignore — the tool no longer writes `.git/info/exclude`.
 
+### Removed
+
+- the bash CLI is gone (#606). `spawn-freebuff-agent`, `src/` (36 parts),
+  `build.sh` and its generated artifact, the deviceless shell suite and its
+  fixtures, the HTML dashboard (`gui/`, `gui-test.sh`) and the `fbgo` spike
+  (`go/main.go`, `export.go`, `recordings.go`) are deleted. The repository has
+  one implementation: `go/supd`.
+- with the bash tool went the git surface: `start`'s worktree and branch,
+  `finish`, `land`, `rebase`, `reuse`, `gc`, `pool`, and every read of
+  `.worktrees`, a branch or a pull request. No code in the repository invokes
+  `git`; a test in `go/supd` fails if a production file names it.
+- the commands that only the bash tool answered are gone: `watch`, `autostop`,
+  `hours`, `probe`, `models`, `styles`, `list`, `states`, `wait`, `notify`,
+  `claims`, `recordings`, `replay`, `export`, `record`, `completion`, `gui`.
+  Each belonged to a surface this tool no longer owns; ask for one back as its
+  own issue.
+
+### Changed
+
+- the `deviceless` CI job runs `go test ./...`; the required `gui` job name now
+  runs `gofmt` and `go vet`. Both answer merge-queue builds.
+- the changelog is spliced by hand from `scripts/changelog.sh`; there is no
+  build to render it.
+
 ### Fixed
 
 - the tmux staleness probe no longer reads a healthy server as stale (#530).

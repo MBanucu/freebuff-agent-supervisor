@@ -1,8 +1,8 @@
 name: deviceless
 
-# The deviceless suite is the only check this repository can run without a
-# Freebuff account: a fake tmux serves fixture panes, so no session, slot,
-# network or gh is needed. The ruleset on main requires this job by name.
+# The Go test suite is the check this repository can run without a Freebuff
+# account: the fake tmux serves fixture panes, so no session, slot, network or
+# gh is needed. The ruleset on main requires this job by name.
 on:
   push:
     branches: [main]
@@ -22,11 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Full history: the artifact rule below diffs against the base branch's
-      # merge base, which a depth-1 clone does not have.
       - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
         with:
-          fetch-depth: 0
+          go-version-file: go/go.mod
+          cache: false
 
       # The suite never launches Freebuff, but `start` resolves the binary
       # before it reaches the launch gate, so a stub keeps that path honest
@@ -38,87 +39,6 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/freebuff"
           printf '%s\n' "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
 
-      # The completion area checks the emitted zsh and fish scripts with the
-      # real shells (#372). Without them it prints `skip` lines and still
-      # passes, so a broken emitter would merge green.
-      - name: Install zsh and fish
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends zsh fish
-          zsh --version
-          fish --version
-
-      # The suite's own harness puts a recording gh stub first on PATH and
-      # points GH_BIN at it (#45). This stub is the backstop: a call that
-      # escapes the harness fails the run instead of reaching GitHub, so the
-      # deviceless job never needs the network or an authenticated gh.
-      - name: Stub gh on PATH
-        run: |
-          printf '#!/usr/bin/env bash\nprintf "unexpected gh call: %%s\\n" "$*" >&2\nexit 64\n' >"$RUNNER_TEMP/bin/gh"
-          chmod +x "$RUNNER_TEMP/bin/gh"
-
-      # The shipped file is generated from src/ (#139). A stale artifact would
-      # ship code the suite never built, so the build is checked before it runs.
-      - name: Check the artifact is what src/ builds
-        run: ./build.sh --check
-
-      # A stale artifact reads as "run ./build.sh", which is the wrong fix when
-      # the edit was made in the artifact itself. This says which part the edit
-      # belongs in (#140).
-      - name: Artifact edits come with a src/ part
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --no-tags origin \
-            "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF"
-          ./build.sh --edited "origin/$GITHUB_BASE_REF"
-
-      - name: Run the deviceless suite
-        # --no-wait: the runner's shared lock is for parallel worktrees on one
-        # machine; this job has the machine to itself.
-        # --jobs 4: the areas are independent, one process each, and the job
-        # was using a quarter of this four-core runner for five minutes (#222).
-        # On a pull request only the areas the diff touches run (#220). A push
-        # to main and a manual run still check every area, because an
-        # area-only run does not prove the areas it did not run: a red main is
-        # the signal that an area-only pull request missed something. A
-        # docs-only diff prints `areas=none` and the job is green having run
-        # nothing, which is intended and visible in the log.
-        # tee keeps the log for the check below; pipefail keeps the suite's
-        # exit status, which the pipe would otherwise hide.
-        run: |
-          set -o pipefail
-          # The narrowing is for a pull request only. A `merge_group` build is
-          # the queue's own tip and has no GITHUB_BASE_REF, so it runs every
-          # area: leaving the test on GITHUB_BASE_REF alone would make that
-          # look accidental and invite a "fix" that turned the queue's run into
-          # nothing. Same for a push to main and a manual run (ADR 0003).
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
-              [ -n "${GITHUB_BASE_REF:-}" ]; then
-            ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 \
-              --changed "origin/$GITHUB_BASE_REF" 2>&1 |
-              tee "$RUNNER_TEMP/suite.log"
-          else
-            ./spawn-freebuff-agent-test.sh --no-wait --jobs 4 2>&1 |
-              tee "$RUNNER_TEMP/suite.log"
-          fi
-
-      # The export area reads an undocumented vendor format (#38): the fixture
-      # under testdata/chat/ is what says a Freebuff upgrade moved a file, and
-      # `export --doctor`'s three exit codes (0 store fine, 5 store or layout
-      # missing, 7 layout changed) are what says which. It runs here on every
-      # change, not only when the diff names test/export.sh or src/90-export.sh,
-      # because a renamed vendor file breaks export without touching either.
-      # --no-wait: this job owns its runner, as the suite step does.
-      - name: Check export against the committed chat store
-        run: ./spawn-freebuff-agent-test.sh --no-wait --areas export
-
-      # A missing shell is a skipped check, and a skipped check is not a pass:
-      # the two lines this refuses are the only ones that mean the completion
-      # area never ran its zsh or fish assertions (#372). An area-only run that
-      # did not select the completion area has no such line and passes.
-      - name: The completion checks must not skip
-        run: |
-          if grep -E '^skip (zsh|fish)' "$RUNNER_TEMP/suite.log"; then
-            printf 'the completion area skipped its shell checks\n' >&2
-            exit 1
-          fi
+      - name: Test
+        working-directory: go
+        run: go test ./...

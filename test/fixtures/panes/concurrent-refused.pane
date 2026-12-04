@@ -1,6 +1,0 @@
-# state=concurrent-refused
-# marker=Your concurrent-session limit across CLI and Desktop is reached.
-# cleared=Enter takes over a live session; Esc returns to the draft
-# source=0.2.38 capture, 180x55
-Your concurrent-session limit across CLI and Desktop is reached.
-Enter: take over  Esc: back to draft

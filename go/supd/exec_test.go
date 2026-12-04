@@ -36,3 +36,26 @@ func TestNoBareExternalCommands(t *testing.T) {
 		}
 	}
 }
+
+// TestNoGitInvocation is #600's guard: git is not a feature of this project,
+// so no production file may name it as a program. Comments may say the tool
+// does not run git; a quoted "git" argument or a lookPath("git") is a call.
+func TestNoGitInvocation(t *testing.T) {
+	gitProgram := regexp.MustCompile(`"(git)"|lookPath\(\s*"git"\s*\)|output\(\s*"git"`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match := gitProgram.FindString(string(raw)); match != "" {
+			t.Errorf("%s invokes git (%s); git is the brief's, not the tool's (#600)", name, match)
+		}
+	}
+}

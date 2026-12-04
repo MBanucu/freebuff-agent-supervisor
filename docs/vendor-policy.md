@@ -1,3 +1,7 @@
+> **Historical.** This page describes the bash tool that was deleted in
+> #606. The current implementation is `go/supd`; see its README for the
+> live surface. The constraints and lessons here still apply to a session.
+
 # Vendor policy: scripted use
 
 The vocabulary this page argues about is the model's table, not this prose:

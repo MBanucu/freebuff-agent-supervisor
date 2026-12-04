@@ -522,7 +522,7 @@ type launchJSON struct {
 // statusDoc is one object for the whole machine: the daemon, one row per
 // session, the slots the vendor counts, the last refusal and the wave's next
 // allowed launch. A read that had to shell out per session would not answer
-// this in one object at 262 worktrees.
+// this in one object at any number of sessions.
 type statusDoc struct {
 	PID        int           `json:"pid"`
 	Uptime     int64         `json:"uptime"`
