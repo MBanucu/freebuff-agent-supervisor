@@ -1,11 +1,47 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+)
+
+// fakePaneEvents is a stream a test drives by hand: no socket, no tmux and no
+// timer, which is the point — wait and `tail --follow` must be woken by an
+// event or by their own deadline, never by asking the pane again.
+type fakePaneEvents struct {
+	panes chan PaneEvent
+	done  chan struct{}
+	once  sync.Once
+	end   string
+	code  int
+}
+
+func newFakePaneEvents() *fakePaneEvents {
+	return &fakePaneEvents{panes: make(chan PaneEvent, 16), done: make(chan struct{})}
+}
+
+func (f *fakePaneEvents) Panes() <-chan PaneEvent { return f.panes }
+func (f *fakePaneEvents) Done() <-chan struct{}   { return f.done }
+func (f *fakePaneEvents) End() (string, int)      { return f.end, f.code }
+
+// finish ends the fake stream the way the daemon ends a real one.
+func (f *fakePaneEvents) finish(sentence string, code int) {
+	f.once.Do(func() {
+		f.end, f.code = sentence, code
+		close(f.done)
+	})
+}
+
+// idlePane is the client at rest; busyLines is a turn in flight. Both use the
+// markers wait.go and the dashboard already recognize.
+var (
+	idlePane  = []string{"Enter a coding task or / for commands"}
+	busyLines = []string{"  • Thinking", " working...   22s  • Esc", "▍Add to the current task (/ for commands)"}
 )
 
 // busyPane makes the fake tmux answer as a working client until the file is
@@ -19,51 +55,144 @@ func busyPane(t *testing.T, sb *sandbox) string {
 	return path
 }
 
-func TestWaitReturnsAfterBusyToIdle(t *testing.T) {
-	sb := newSandbox(t)
-	sb.startDaemon(0)
-	openSession(t, sb, "hello")
-	busy := busyPane(t, sb)
-	go func() {
-		time.Sleep(600 * time.Millisecond)
-		os.Remove(busy)
-	}()
-
-	out, errOut, code := sb.run("wait", "hello", "--timeout", "5s", "--idle", "300ms")
-	if code != 0 {
-		t.Fatalf("wait: code=%d stderr=%s", code, errOut)
+// TestWaitWakesOnActivityThenSilence is the issue's first case: a busy event
+// arms the wait, the silence after it buys exactly one capture, and the
+// at-rest composer in that capture is the answer.
+func TestWaitWakesOnActivityThenSilence(t *testing.T) {
+	stream := newFakePaneEvents()
+	captures := 0
+	capture := func() ([]string, []string, int) {
+		captures++
+		return idlePane, nil, 0
 	}
-	if !strings.Contains(out, "idle=yes session=hello") {
-		t.Fatalf("wait answered %q, want idle=yes", out)
+	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
+	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+
+	var out, errOut bytes.Buffer
+	if code := waitPane("hello", 5*time.Second, stream, capture, &out, &errOut); code != 0 {
+		t.Fatalf("wait: code=%d stderr=%s", code, errOut.String())
+	}
+	if captures != 1 {
+		t.Fatalf("wait captured the pane %d time(s), want one per silence", captures)
+	}
+	if !strings.Contains(out.String(), "idle=yes session=hello") {
+		t.Fatalf("wait answered %q, want idle=yes", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("wait wrote %q to stderr", errOut.String())
 	}
 }
 
-func TestWaitTimesOutWhileBusy(t *testing.T) {
-	sb := newSandbox(t)
-	sb.startDaemon(0)
-	openSession(t, sb, "hello")
-	busyPane(t, sb)
+// TestWaitTimesOutWithNoEvents is the second case: a pane that says nothing
+// leaves the deadline to answer, and the pane is never read.
+func TestWaitTimesOutWithNoEvents(t *testing.T) {
+	stream := newFakePaneEvents()
+	captures := 0
+	capture := func() ([]string, []string, int) {
+		captures++
+		return idlePane, nil, 0
+	}
 
-	out, errOut, code := sb.run("wait", "hello", "--timeout", "500ms", "--idle", "100ms")
+	var out, errOut bytes.Buffer
+	code := waitPane("hello", 80*time.Millisecond, stream, capture, &out, &errOut)
 	if code != 1 {
-		t.Fatalf("wait: code=%d stderr=%s, want 1", code, errOut)
+		t.Fatalf("wait: code=%d, want 1", code)
 	}
-	if !strings.Contains(errOut, "timeout after 500ms") {
-		t.Fatalf("stderr = %q, want the timeout", errOut)
+	if captures != 0 {
+		t.Fatalf("wait captured the pane %d time(s) before any event", captures)
 	}
-	if !strings.Contains(out, "timeout=yes session=hello") {
-		t.Fatalf("stdout = %q, want timeout=yes", out)
+	if !strings.Contains(errOut.String(), "timeout after 80ms") {
+		t.Fatalf("stderr = %q, want the timeout", errOut.String())
+	}
+	if !strings.Contains(out.String(), "timeout=yes session=hello") {
+		t.Fatalf("stdout = %q, want timeout=yes", out.String())
 	}
 }
 
-func TestWaitDoesNotAnswerAnAlreadyIdleSession(t *testing.T) {
-	sb := newSandbox(t)
-	sb.startDaemon(0)
-	openSession(t, sb, "hello")
+// TestWaitKeepsTheAlreadyIdleRule: idle is a screen, not an event. A pane that
+// is already at rest never arms the wait, so the caller is told it timed out
+// instead of being told its turn finished, and no capture is spent learning
+// what was already on screen when wait started.
+func TestWaitKeepsTheAlreadyIdleRule(t *testing.T) {
+	stream := newFakePaneEvents()
+	captures := 0
+	capture := func() ([]string, []string, int) {
+		captures++
+		return idlePane, nil, 0
+	}
 
-	_, errOut, code := sb.run("wait", "hello", "--timeout", "400ms")
-	if code != 1 || !strings.Contains(errOut, "timeout") {
-		t.Fatalf("wait on an already-idle pane: code=%d stderr=%s, want a timeout", code, errOut)
+	var out, errOut bytes.Buffer
+	if code := waitPane("hello", 60*time.Millisecond, stream, capture, &out, &errOut); code != 1 {
+		t.Fatalf("wait on an already-idle pane: code=%d, want 1", code)
+	}
+	if captures != 0 {
+		t.Fatalf("an already-idle pane was captured %d time(s)", captures)
+	}
+	if !strings.Contains(errOut.String(), "timeout") {
+		t.Fatalf("stderr = %q, want a timeout", errOut.String())
+	}
+}
+
+// TestWaitIgnoresSilenceBeforeActivity: the silence must follow the busy
+// event; quiet before anything happened is not the wakeup.
+func TestWaitIgnoresSilenceBeforeActivity(t *testing.T) {
+	stream := newFakePaneEvents()
+	captures := 0
+	capture := func() ([]string, []string, int) {
+		captures++
+		return idlePane, nil, 0
+	}
+	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+
+	var out, errOut bytes.Buffer
+	if code := waitPane("hello", 60*time.Millisecond, stream, capture, &out, &errOut); code != 1 {
+		t.Fatalf("wait: code=%d, want 1", code)
+	}
+	if captures != 0 {
+		t.Fatalf("a silence with nothing before it captured the pane %d time(s)", captures)
+	}
+}
+
+// TestWaitReadsAgainWhenTheScreenIsNotAtRest: quiet is not the same as at rest.
+// A dialog or a redraw at the first silence asks for the next one, still armed.
+func TestWaitReadsAgainWhenTheScreenIsNotAtRest(t *testing.T) {
+	stream := newFakePaneEvents()
+	pages := [][]string{busyLines, idlePane}
+	captures := 0
+	capture := func() ([]string, []string, int) {
+		page := pages[captures]
+		captures++
+		return page, nil, 0
+	}
+	for i := 0; i < 2; i++ {
+		stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
+		stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+	}
+
+	var out, errOut bytes.Buffer
+	if code := waitPane("hello", 5*time.Second, stream, capture, &out, &errOut); code != 0 {
+		t.Fatalf("wait: code=%d stderr=%s", code, errOut.String())
+	}
+	if captures != 2 {
+		t.Fatalf("wait captured %d time(s), want the second silence after a busy screen", captures)
+	}
+}
+
+// TestWaitEndsWhenThePaneGoes: the stream's terminal sentence is the answer,
+// and it is said in wait's own name rather than the daemon verb's.
+func TestWaitEndsWhenThePaneGoes(t *testing.T) {
+	stream := newFakePaneEvents()
+	stream.finish("watch: session is not live: hello", 1)
+
+	var out, errOut bytes.Buffer
+	if code := waitPane("hello", 5*time.Second, stream, func() ([]string, []string, int) {
+		t.Fatal("a dead pane was captured")
+		return nil, nil, 0
+	}, &out, &errOut); code != 1 {
+		t.Fatalf("wait: code=%d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "wait: session is not live: hello") {
+		t.Fatalf("stderr = %q, want wait's own sentence", errOut.String())
 	}
 }
 

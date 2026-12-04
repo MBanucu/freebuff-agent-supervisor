@@ -145,6 +145,14 @@ func fakeTmux(args []string) int {
 			fmt.Println("▍Add to the current task (/ for commands)")
 			return 0
 		}
+		// FAKE_TMUX_PANE_FILE is a pane a test rewrites between captures, so
+		// a reader woken by an alert can be shown new lines.
+		if file := os.Getenv("FAKE_TMUX_PANE_FILE"); file != "" {
+			if raw, err := os.ReadFile(file); err == nil {
+				fmt.Print(string(raw))
+				return 0
+			}
+		}
 		// FAKE_TMUX_PANE is a pane a test wrote, so a reader that escapes
 		// the client's own text can be read back from the page.
 		if pane, ok := os.LookupEnv("FAKE_TMUX_PANE"); ok && pane != "" {

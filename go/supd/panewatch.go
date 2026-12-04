@@ -50,13 +50,14 @@ import (
 	"time"
 )
 
-// PaneEvent is one transition tmux reported for a pane.
+// PaneEvent is one transition tmux reported for a pane. The JSON tags are the
+// `watch` stream's `P` frame (#622): the session is the tmux name, `fb-NAME`.
 type PaneEvent struct {
-	Session string
+	Session string `json:"session"`
 	// Kind is "activity" when the pane produced output and "silence" when it
 	// has been quiet for the watched interval.
-	Kind string
-	At   time.Time
+	Kind string    `json:"kind"`
+	At   time.Time `json:"at"`
 }
 
 const (

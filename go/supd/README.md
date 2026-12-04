@@ -70,6 +70,16 @@ drops it.
 ./supd --root . subscribe --since 7
 ```
 
+`watch [--session NAME]` is the internal stream behind `wait`, `tail --follow`
+and the dashboard (#622). It carries the journal's lifecycle frames and, as
+`P` frames, the `activity`/`silence` alerts of the pane watcher (#621). The
+daemon keeps one watch per pane and shares it: two readers of one session never
+arm two sets of tmux hooks, and a reader that disconnects releases its share
+instead of leaving a hook behind. `--session NAME` narrows the stream to one
+pane, and that stream ends with `session is not live` when the pane goes;
+without it every live pane and every lifecycle event is carried, which is the
+dashboard's one subscription. Nothing is written for a reader.
+
 ## The state it keeps, all in the root
 
 | Path | What it is |
@@ -93,7 +103,7 @@ supd start NAME --dir DIR --model NAME
 supd launch --dir DIR --model NAME [--name NAME]
 supd send [--json] NAME TEXT
 supd tail NAME [--follow]
-supd wait NAME [--timeout 10m] [--idle 2s]
+supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
 supd attach NAME
 supd dashboard [--addr 127.0.0.1:8766]
@@ -130,14 +140,21 @@ supd status [--json]
   stopped until `stop`, and a name whose pane is gone is `session is not
   live`.
 - **`tail`** prints the pane's recent lines (`tmux capture-pane -p`), and
-  `--follow` repeats the read every 250ms and prints only the lines it has not
-  printed yet, until it is interrupted. The daemon answers one capture per
-  request; following is the caller repeating it.
-- **`wait`** blocks until the session goes from working to idle, or until
-  `--timeout` (default 10m) passes. It needs a busy marker (`Add to the current
-  task` or `working...`) before idle counts, then the at-rest composer must
-  hold for `--idle` (default 2s). It answers `idle=yes session=… waited=…` or
-  `timeout=yes …`. Idle is awaiting input, not finished; no result is read.
+  `--follow` opens one `watch` stream and captures the pane only when tmux
+  reports it changed: an `activity` or `silence` alert is the wakeup, and the
+  capture after it prints only the lines this process has not printed yet.
+  There is no period; a quiet pane costs nothing, Ctrl-C ends it, and a pane
+  that goes away ends the stream with the daemon's sentence.
+- **`wait`** blocks until the session goes from busy to idle, or until
+  `--timeout` (default 10m) passes. It subscribes to the pane instead of
+  reading it on a timer: an `activity` alert arms the wait, the first
+  `silence` after it is the wakeup, and that one capture is where the at-rest
+  composer (`Enter a coding task`) is read. Silence is the quiet period tmux
+  measures, so the capture still happens — a pane is a screen, not an event —
+  and a screen that is a dialog rather than the composer waits for the next
+  silence. A session that was already idle never arms, so it times out. It
+  answers `idle=yes session=… waited=…` or `timeout=yes …`. Idle is awaiting
+  input, not finished; no result is read.
 - **`subscribe`** streams the journal on one connection (#620): an `H since=…`
   header, the entries after `--since`, then every journaled lifecycle event —
   `started`, `resumed`, `stopped`, `refused`, `sent` — as it happens, one JSON
@@ -146,14 +163,19 @@ supd status [--json]
   daemon forgets the reader; a slow reader is dropped with a final error frame
   instead of blocking anyone.
 - **`dashboard`** serves a read-only page on `127.0.0.1:8766` (`--addr`
-  moves it) in the calling process (#616). It is a client, not a route: the
-  list is one `status` request and each live pane one `tail` request, so no
-  daemon state is added and nothing is written. The page carries every
-  session's name, dir, model, live, state and age, a `working` / `idle` /
-  `not-live` badge from `paneBusy`/`paneIdle` in `wait.go`, and each pane's
-  text collapsed and HTML-escaped. It refreshes every two seconds; every
-  other path is 404 and every other method is 405. The daemon's own
-  `/status` and `/events` routes are untouched.
+  moves it) in the calling process (#616, #622). It is a client, not a route:
+  the page is served immediately from one `status` request and one `tail`
+  request per live pane, then the browser holds one `EventSource` to
+  `/events`, which the dashboard backs with one daemon `watch` subscription.
+  A lifecycle event updates the rows — state, liveness, age — without reading
+  a pane; a pane event captures exactly that pane and updates its badge. The
+  page carries every session's name, dir, model, live, state and age, a
+  `working` / `idle` / `not-live` badge from `paneBusy`/`paneIdle` in
+  `wait.go`, and each pane's text collapsed and HTML-escaped. There is no
+  refresh tag and no per-view `status`: a browser that disconnects closes the
+  stream and costs the daemon nothing. Every other path is 404 and every
+  other method is 405. The daemon's own `/status` and `/events` routes are
+  untouched.
 - **`attach`** refuses an unknown or stopped session and otherwise runs `tmux
   attach -t fb-NAME` in the caller's process: detaching returns to the shell
   and the daemon keeps serving every other session.
@@ -183,23 +205,25 @@ the half that stops two owners.
 
 ## The protocol
 
-One request per connection, except `subscribe`, whose answer is the
-connection. Arguments are length-prefixed, so a string with a newline or a
+One request per connection, except `subscribe` and `watch`, whose answers are
+the connection. Arguments are length-prefixed, so a string with a newline or a
 quote reaches the daemon byte for byte:
 
 ```text
 supd/2 N        N arguments follow
 <length>        each argument's byte count, then exactly that many bytes
-H since=N       subscribe only: the reader is registered and the replay begins
-O <line>        a line for the caller's stdout; for subscribe, one JSON event
+H ...           subscribe/watch only: the reader is registered
+O <line>        a line for the caller's stdout; for subscribe/watch, one JSON journal event
+P <json>        watch only: one pane event, {"session", "kind", "at"}
 X <line>        a line for the caller's stderr
 R <exit code>   the verb's answer; every other verb ends after it
 ```
 
-A `subscribe` connection stays open after `H`: the replayed and live events
-arrive as `O` frames, and only a drop or a daemon stop ends the stream. The
-daemon still reads `supd/1` (one line per argument), where a newline was
-impossible to carry.
+A `subscribe` or `watch` connection stays open after `H`: the replayed and live
+events arrive as `O` frames (and, for `watch`, pane alerts as `P` frames), and
+only a drop, a pane that is gone or a daemon stop ends the stream. The daemon
+still reads `supd/1` (one line per argument), where a newline was impossible to
+carry.
 
 The socket is the only way in, so a command that skipped it could not be a
 second process creating a session. `status --json` does not shell out per
@@ -220,7 +244,15 @@ continues live, a killed `subscribe` client does not affect the next reader,
 and a filled subscriber queue is dropped without stalling the journal. Two
 daemons are also started at the same instant, before either has answered: one
 serves and the other exits 0 naming it, which is the acceptance's "started at
-once" rather than the second daemon run after the first replied. The tests
+once" rather than the second daemon run after the first replied. A fake event stream drives `wait` to success on
+activity→silence, to a timeout with no events, and keeps the already-idle rule
+(no capture, a timeout); `tail --follow` captures once per alert and prints
+only new lines, over a fake stream and again across the real socket and tmux;
+the daemon's `watch` stream carries a pane alert and a lifecycle event to its
+readers; the dashboard's page has no refresh tag, and an SSE reader sees a
+lifecycle frame update the rows and then a pane frame capture that pane, in
+order. One test fails if `tailPoll`, `waitPoll`, a sleep or a refresh tag comes
+back to the three readers. The tests
 start no Freebuff and need no tmux server: the fake tmux is the test binary
 itself, resolved through `FREEBUFF_TMUX`, so the vendor is never reachable
 from a test.

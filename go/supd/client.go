@@ -144,15 +144,11 @@ func runSubscribe(opts options, args []string) int {
 	return 0
 }
 
-// tailPoll is how often a follower asks the daemon for the pane again. The
-// pane is a screen, not a stream: the daemon captures what is there, and this
-// is the reader's pace (#603).
-const tailPoll = 250 * time.Millisecond
-
-// runTail prints the pane's recent lines. --follow repeats the daemon's
-// one-capture read here and prints only the lines this process has not
-// printed, so Ctrl-C or a pane that is gone ends it and the daemon holds
-// nothing open for a follower.
+// runTail prints the pane's recent lines. --follow opens one `watch` stream
+// and reads the pane only when that stream says the pane changed: an activity
+// or silence alert is the wakeup, and the capture after it prints the lines
+// this process has not printed yet. Ctrl-C ends it, and a pane that is gone
+// ends the stream in the daemon's own words (#603, #622).
 func runTail(opts options, args []string) int {
 	follow := false
 	rest := make([]string, 0, len(args))
@@ -166,6 +162,9 @@ func runTail(opts options, args []string) int {
 	if !follow {
 		return callDaemon(opts, "tail", rest)
 	}
+	// The first read is the baseline every later capture is compared with, and
+	// it is the read that refuses a missing NAME or an unknown or gone pane in
+	// tail's own words before a stream is opened.
 	prev, errs, code := request(opts, "tail", rest)
 	if code != 0 {
 		printLines(errs, os.Stderr)
@@ -173,21 +172,50 @@ func runTail(opts options, args []string) int {
 		return code
 	}
 	printLines(prev, os.Stdout)
+	if len(rest) != 1 {
+		// The read above answers anything but exactly one name; a successful
+		// one therefore has exactly one.
+		return 0
+	}
+	stream, err := openWatchStream(opts, rest[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer stream.Close()
+	return followTail(stream, func() ([]string, []string, int) {
+		return request(opts, "tail", rest)
+	}, prev, os.Stdout, os.Stderr)
+}
+
+// followTail prints what each wakeup brought. The capture happens on the
+// event, never between events, so a quiet pane costs nothing.
+func followTail(stream paneEvents, capture paneCapture, prev []string,
+	out, errOut io.Writer) int {
 	for {
-		time.Sleep(tailPoll)
-		next, errs, code := request(opts, "tail", rest)
-		if code != 0 {
-			printLines(errs, os.Stderr)
+		select {
+		case <-stream.Panes():
+			next, errs, code := capture()
+			if code != 0 {
+				printLines(errs, errOut)
+				return code
+			}
+			printLines(freshLines(prev, next), out)
+			prev = next
+		case <-stream.Done():
+			sentence, code := stream.End()
+			if line := verbSentence(sentence, "tail"); line != "" {
+				fmt.Fprintln(errOut, line)
+			}
 			return code
 		}
-		printLines(freshLines(prev, next), os.Stdout)
-		prev = next
 	}
 }
 
-// freshLines is what a poll added: the longest suffix of prev that is also the
-// head of next is the overlap, and what follows it is new. A pane that scrolled
-// its whole height between two polls shares nothing and is printed whole.
+// freshLines is what a wakeup added: the longest suffix of prev that is also
+// the head of next is the overlap, and what follows it is new. A pane that
+// scrolled its whole height between two captures shares nothing and is printed
+// whole.
 func freshLines(prev, next []string) []string {
 	limit := len(prev)
 	if len(next) < limit {
