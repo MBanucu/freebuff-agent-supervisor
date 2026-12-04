@@ -210,6 +210,18 @@ func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
 		d.recordRefusal(name, sentence)
 		return nil, []string{sentence}, 1
 	}
+	// The account's limit, counted before a pane is spent: a plain session
+	// takes one of the vendor's slots exactly like an agent session, and a
+	// launch past the limit would park a pane nobody asked for (#590).
+	if d.opts.max > 0 {
+		if live := len(d.liveNames()); live >= d.opts.max {
+			sentence := fmt.Sprintf(
+				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
+				live, d.opts.max)
+			d.recordRefusal(name, sentence)
+			return nil, []string{"launch: " + sentence}, 1
+		}
+	}
 	tmuxName := "fb-" + name
 	// The client runs in the caller's directory, not a worktree: --cwd is the
 	// only option that sets where Freebuff starts, and the command is one

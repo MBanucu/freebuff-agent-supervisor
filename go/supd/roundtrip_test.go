@@ -1121,6 +1121,31 @@ func TestLaunchPlainRefusals(t *testing.T) {
 	}
 }
 
+// TestLaunchPlainRespectsTheSlotLimit is start's own guard (#590): a plain
+// session takes one of the account's slots, so a launch at --max-sessions
+// refuses before it starts a pane instead of parking one behind the limit.
+func TestLaunchPlainRespectsTheSlotLimit(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(1)
+	_, errOut, code := sb.run("launch", "--dir", newPlainDir(t), "--model", "m-1")
+	if code != 0 {
+		t.Fatalf("first launch: code=%d stderr=%s", code, errOut)
+	}
+	_, errOut, code = sb.run("launch", "--dir", newPlainDir(t), "--model", "m-1")
+	if code != 1 {
+		t.Fatalf("a launch at the limit: code=%d, want 1 (stderr=%s)", code, errOut)
+	}
+	if !strings.Contains(errOut, "concurrent-session limit") {
+		t.Fatalf("the slot refusal reads %s", errOut)
+	}
+	if got := len(sb.launches()); got != 1 {
+		t.Fatalf("a refused launch started %d pane(s), want 1", got)
+	}
+	if doc := sb.status(); doc.Count != 1 {
+		t.Fatalf("a refused launch left a row: %+v", doc.Sessions)
+	}
+}
+
 // TestDaemonStateIsExcluded is #588: the daemon's runtime files are the
 // machine's, not the project's, so a start in a checkout leaves its status
 // clean and a second start does not duplicate an exclude line.
