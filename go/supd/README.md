@@ -207,7 +207,9 @@ supd status [--json]
   as well as in the panel (#638), because attaching is what resizes the
   window: a fresh profile has to be able to say no before the first terminal
   opens. Both boxes are one preference, and toggling either while a terminal
-  is open reconnects.
+  is open reconnects. `fullscreen` asks the Fullscreen API for the panel, so
+  the terminal is alone on the display and re-fits when the viewport changes
+  (#640); Escape or the button leaves it, and closing the panel leaves it too.
   Without `--auth` the page is read-only and `/term` answers 403. Nothing here
   adds a Go dependency: `websocket.go` is the handshake and frame codec and
   `pty_linux.go` is the pty, so the daemon still builds on the phone with the

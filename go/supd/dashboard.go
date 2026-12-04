@@ -423,6 +423,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #term.open{display:flex}
 #termbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif}
 #termbar .grow{flex:1}
+#termbar button:disabled{opacity:.45;cursor:default}
 #termbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
 #termstate{color:#a8a8a0;font-variant-numeric:tabular-nums}
 #termbar label.opt{display:flex;align-items:center;gap:.3rem;color:#c8c8c0;cursor:pointer;user-select:none;white-space:nowrap}
@@ -442,7 +443,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <h2>Panes</h2>
 <div id="panes">{{template "panes" .}}</div>
 <div id="term">
-<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><button type="button" id="termclose">close</button></div>
+<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
 <div id="screen"></div>
 </div>
 <script>
@@ -513,6 +514,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var closeBtn = document.getElementById("termclose");
   var ignore = document.getElementById("termignore");
   var ignoreTop = document.getElementById("termignoretop");
+  var fullBtn = document.getElementById("termfull");
   var term = null;
   var fit = null;
   var sock = null;
@@ -547,6 +549,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     send({ type: "resize", cols: term.cols, rows: term.rows });
   }
   function close() {
+    if (typeof document !== "undefined" && document && fullscreenElement && fullscreenElement() === panel) {
+      leaveFullscreen();
+    }
     var old = sock;
     sock = null;
     if (old) { try { old.close(); } catch (e) {} }
@@ -622,6 +627,44 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     if (ignoreTop) ignoreTop.checked = on;
     preference("supd.termIgnoreSize", on ? "1" : "0");
     if (current) open(current);
+  }
+  // Fullscreen puts the terminal alone on the display (#640). A phone's
+  // address and navigation bars are a large share of a small screen, and the
+  // panel can only cover the page, not the browser around it.
+  function fullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+  function enterFullscreen() {
+    if (panel.requestFullscreen) {
+      var done = panel.requestFullscreen();
+      if (done && done.catch) done.catch(function () {});
+      return;
+    }
+    if (panel.webkitRequestFullscreen) panel.webkitRequestFullscreen();
+  }
+  function leaveFullscreen() {
+    if (document.exitFullscreen) {
+      var done = document.exitFullscreen();
+      if (done && done.catch) done.catch(function () {});
+      return;
+    }
+    if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+  }
+  function fullscreenChanged() {
+    var on = fullscreenElement() === panel;
+    if (fullBtn) fullBtn.textContent = on ? "exit full screen" : "fullscreen";
+    // The viewport changed, so the terminal's geometry did too.
+    setTimeout(size, 150);
+  }
+  if (fullBtn && fullBtn.addEventListener) {
+    fullBtn.addEventListener("click", function () {
+      if (fullscreenElement() === panel) leaveFullscreen();
+      else enterFullscreen();
+    });
+  }
+  if (document.addEventListener) {
+    document.addEventListener("fullscreenchange", fullscreenChanged);
+    document.addEventListener("webkitfullscreenchange", fullscreenChanged);
   }
   if (ignore && ignore.addEventListener) {
     ignore.addEventListener("change", function () { setIgnore(ignore.checked); });

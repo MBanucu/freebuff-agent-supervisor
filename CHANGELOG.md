@@ -624,6 +624,15 @@ Add a fragment, never a line here.
   attach and a fresh profile no longer pays one resize before the choice
   exists. Toggling either box while a terminal is open reconnects at once.
 
+- the dashboard terminal has a `fullscreen` button (#640). It asks the
+  Fullscreen API for the panel, so the terminal is alone on the display with
+  the browser's address and navigation bars gone, and the button reads `exit
+  full screen` until it is pressed again or Escape leaves it. The viewport
+  changes on both edges of that transition, so the terminal re-fits and the pty
+  is told the new size (unless `ignore size` is on), and closing the panel
+  leaves fullscreen with it rather than leaving an empty fullscreen element
+  behind.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
