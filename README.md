@@ -36,6 +36,7 @@ one's pid and exits 0.
 | `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
 | `wait NAME [--timeout 10m] [--idle 2s]` | block until the pane has worked and then stayed idle, or answer `timeout=yes` |
 | `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
+| `dashboard [--addr 127.0.0.1:8766]` | serve a read-only browser view of the sessions and their panes |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
 | `stop NAME` | kill the pane and record `stopped` |
 | `sessions [--json]` | the store plus one `tmux list-sessions` |
@@ -64,11 +65,20 @@ at-rest composer for `--idle`, or answers `timeout=yes` after `--timeout`
 infers a finished turn or keeps a turn log: `state` is what the daemon recorded
 and the pane is the evidence.
 
+`dashboard [--addr 127.0.0.1:8766]` serves a read-only page on loopback. It
+lists every session with name, directory, model, liveness, state, age and a
+`working` / `idle` / `not-live` badge, shows each live pane's text collapsed
+and escaped, and refreshes every two seconds. It is a client: it reads the
+same daemon `status` and `tail` requests, adds no daemon route or state, and
+writes nothing (#616).
+
 ## What is not here yet
 
-The bash CLI (`spawn-freebuff-agent`), its concatenated build, the HTML
-dashboard and the `fbgo` port it measured were deleted in #606. Git-based
-commands (`finish`, `land`, `rebase`, `reuse`, `gc`, `pool`) went with them.
+The bash CLI (`spawn-freebuff-agent`), its concatenated build, the dashboard
+it served and the `fbgo` port it measured were deleted in #606; the current
+`dashboard` verb is a read-only view of `supd` sessions, not that board.
+Git-based commands (`finish`, `land`, `rebase`, `reuse`, `gc`, `pool`) went
+with them.
 
 ## Layout
 

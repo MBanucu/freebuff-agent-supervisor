@@ -89,6 +89,8 @@ func runCLI(args []string) int {
 		return runWait(opts, rest[1:])
 	case "attach":
 		return runAttach(opts, rest[1:])
+	case "dashboard":
+		return runDashboard(opts, rest[1:])
 	default:
 		return fail(2, "unknown command: "+verb+" (try --help)")
 	}
@@ -163,6 +165,7 @@ usage:
   %s tail NAME [--follow]
   %s wait NAME [--timeout 10m] [--idle 2s]
   %s attach NAME
+  %s dashboard [--addr 127.0.0.1:8766]
   %s resume NAME
   %s stop NAME
   %s sessions [--json]
@@ -188,7 +191,11 @@ interrupted. wait blocks until the pane goes from working to idle, or answers
 timeout after --timeout; idle means awaiting input, not finished. attach
 refuses a pane that is gone and otherwise runs tmux attach for it. None reads a
 result or keeps a turn log: the pane is the evidence (#603, #614).
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+
+dashboard serves a read-only page on loopback: every session with the badge
+wait says about its pane, and each live pane's text. It is a client, not a
+daemon route, and it writes nothing (#616).
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

@@ -82,6 +82,7 @@ supd send [--json] NAME TEXT
 supd tail NAME [--follow]
 supd wait NAME [--timeout 10m] [--idle 2s]
 supd attach NAME
+supd dashboard [--addr 127.0.0.1:8766]
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
@@ -123,6 +124,15 @@ supd status [--json]
   task` or `working...`) before idle counts, then the at-rest composer must
   hold for `--idle` (default 2s). It answers `idle=yes session=… waited=…` or
   `timeout=yes …`. Idle is awaiting input, not finished; no result is read.
+- **`dashboard`** serves a read-only page on `127.0.0.1:8766` (`--addr`
+  moves it) in the calling process (#616). It is a client, not a route: the
+  list is one `status` request and each live pane one `tail` request, so no
+  daemon state is added and nothing is written. The page carries every
+  session's name, dir, model, live, state and age, a `working` / `idle` /
+  `not-live` badge from `paneBusy`/`paneIdle` in `wait.go`, and each pane's
+  text collapsed and HTML-escaped. It refreshes every two seconds; every
+  other path is 404 and every other method is 405. The daemon's own
+  `/status` and `/events` routes are untouched.
 - **`attach`** refuses an unknown or stopped session and otherwise runs `tmux
   attach -t fb-NAME` in the caller's process: detaching returns to the shell
   and the daemon keeps serving every other session.
