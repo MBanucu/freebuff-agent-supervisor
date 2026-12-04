@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,11 +30,13 @@ type termMessage struct {
 
 // termFrame is what the page receives besides the pane's own bytes: the size
 // the pty really took, so a browser whose fit was clamped still draws what the
-// session draws.
+// session draws. Fixed marks the size the tmux window already has, which is the
+// one a client that ignores its own size draws at (#636).
 type termFrame struct {
-	Type string `json:"type"`
-	Cols int    `json:"cols"`
-	Rows int    `json:"rows"`
+	Type  string `json:"type"`
+	Cols  int    `json:"cols"`
+	Rows  int    `json:"rows"`
+	Fixed bool   `json:"fixed,omitempty"`
 }
 
 // serveDashboardTerminal upgrades one connection and attaches the session's
@@ -58,6 +61,11 @@ func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options
 		http.Error(w, "terminal: no session named "+name, http.StatusNotFound)
 		return
 	}
+	// keepSize is the reader's choice (#636): tmux takes an attaching client's
+	// size as the window's, which re-wraps the session under everyone else.
+	// `-f ignore-size` leaves the window alone, and the page then draws at the
+	// size the session already has instead of fitting its own.
+	keepSize := r.URL.Query().Get("size") == "keep"
 	ws := upgradeWebSocket(w, r)
 	if ws == nil {
 		return
@@ -72,10 +80,22 @@ func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options
 	defer master.Close()
 	// A size has to exist before the attach: tmux reads the terminal's size
 	// as soon as it starts, and the page sends its own within a frame.
-	if err := resizePTY(master, 80, 24); err == nil {
-		ws.write(wsText, mustJSON(termFrame{Type: "size", Cols: 80, Rows: 24}))
+	cols, rows := 80, 24
+	fixed := false
+	if keepSize {
+		if haveCols, haveRows, ok := tmuxWindowSize(tmux, tmuxName); ok {
+			cols, rows, fixed = haveCols, haveRows, true
+		}
 	}
-	cmd := exec.Command(tmux, "attach-session", "-t", tmuxName)
+	if err := resizePTY(master, cols, rows); err == nil {
+		ws.write(wsText, mustJSON(termFrame{Type: "size", Cols: cols, Rows: rows, Fixed: fixed}))
+	}
+	args := []string{"attach-session"}
+	if keepSize {
+		args = append(args, "-f", "ignore-size")
+	}
+	args = append(args, "-t", tmuxName)
+	cmd := exec.Command(tmux, args...)
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
@@ -147,12 +167,44 @@ func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options
 				return
 			}
 		case "resize":
+			if keepSize {
+				// The window's size is not the browser's to set here (#636).
+				continue
+			}
 			if err := resizePTY(master, msg.Cols, msg.Rows); err != nil {
 				continue
 			}
 			ws.write(wsText, mustJSON(termFrame{Type: "size", Cols: msg.Cols, Rows: msg.Rows}))
 		}
 	}
+}
+
+// tmuxWindowSize reads the size the window already has, which is what a client
+// that ignores its own size draws at (#636). A session mid-resize or a tmux
+// without the format answers nothing, and the terminal falls back to its own.
+func tmuxWindowSize(tmux, tmuxName string) (cols, rows int, ok bool) {
+	out, err := exec.Command(tmux, "display-message", "-p", "-t", tmuxName,
+		"#{window_width}x#{window_height}x#{status}").Output()
+	if err != nil {
+		return 0, 0, false
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), "x")
+	if len(parts) != 3 {
+		return 0, 0, false
+	}
+	cols, errCols := strconv.Atoi(parts[0])
+	height, errRows := strconv.Atoi(parts[1])
+	if errCols != nil || errRows != nil || cols <= 0 || height <= 0 {
+		return 0, 0, false
+	}
+	// window_height is the content rows; a terminal's rows are those plus the
+	// status line it draws. Handing the content height back as the terminal's
+	// own loses a row on every attach (#636).
+	rows = height
+	if parts[2] == "on" {
+		rows++
+	}
+	return cols, rows, true
 }
 
 // errNoPTY is what a build without a pty implementation answers. The dashboard

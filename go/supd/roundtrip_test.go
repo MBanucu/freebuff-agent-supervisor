@@ -132,7 +132,12 @@ func fakeTmux(args []string) int {
 	case "attach-session":
 		// The dashboard's terminal attaches a session to a pty (#593). A test
 		// needs a child that reads and writes like one, so the fake says it
-		// attached and then echoes what it is given.
+		// attached and then echoes what it is given. The argv is recorded so a
+		// test can prove `-f ignore-size` was asked for (#636).
+		if record, err := os.OpenFile(filepath.Join(dir, "attaches"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			fmt.Fprintf(record, "%s\n", strings.Join(args, " "))
+			record.Close()
+		}
 		fmt.Println("attached")
 		buf := make([]byte, 1024)
 		for {
@@ -144,6 +149,11 @@ func fakeTmux(args []string) int {
 				return 0
 			}
 		}
+	case "display-message":
+		// The terminal asks for the size the window already has (#636):
+		// width, content height, and whether a status line is drawn.
+		fmt.Println("94x28xoff")
+		return 0
 	case "capture-pane":
 		// The pane watcher compares captures (#633). The read is recorded
 		// so a test can prove a redraw was captured and compared, and that
