@@ -1219,6 +1219,44 @@ func TestAdoptBringsAnOutsideSessionUnderSupervision(t *testing.T) {
 	}
 }
 
+// TestStartWithoutAModelRunsTheDefault pins that --model is optional (#651): a
+// caller that names a directory and nothing else gets the one model a session
+// runs by default, in the answer and in the row, rather than an error or
+// whatever the client's picker happened to hold.
+func TestStartWithoutAModelRunsTheDefault(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := newPlainDir(t)
+
+	out, errOut, code := sb.run("start", "def-1", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("start without --model: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "model="+defaultModel) {
+		t.Fatalf("start answered %q, want model=%s", out, defaultModel)
+	}
+	raw, errOut, code := sb.run("sessions", "--json")
+	if code != 0 {
+		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
+	}
+	var doc sessionsDoc
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("sessions --json: %v\n%s", err, raw)
+	}
+	if len(doc.Sessions) != 1 || doc.Sessions[0].Model != defaultModel {
+		t.Fatalf("the row does not carry the default model: %+v", doc.Sessions)
+	}
+
+	// launch shares the start path, so it takes the same default.
+	out, errOut, code = sb.run("launch", "--dir", newPlainDir(t))
+	if code != 0 {
+		t.Fatalf("launch without --model: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "model="+defaultModel) {
+		t.Fatalf("launch answered %q, want model=%s", out, defaultModel)
+	}
+}
+
 func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 	sb := newSandbox(t)
 	proc := sb.startDaemon(0)

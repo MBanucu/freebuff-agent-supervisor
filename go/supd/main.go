@@ -165,8 +165,8 @@ func usage() {
 usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
      [--http ADDR]                                       run the daemon
-  %s start NAME --dir DIR --model NAME [--text TEXT]
-  %s launch --dir DIR --model NAME [--name NAME] [--text TEXT]
+  %s start NAME --dir DIR [--model NAME] [--text TEXT]
+  %s launch --dir DIR [--model NAME] [--name NAME] [--text TEXT]
   %s send [--json] NAME TEXT    (--json comes before NAME)
   %s tail NAME [--follow]
   %s wait NAME [--timeout 10m]
@@ -187,7 +187,9 @@ the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
 
 A session is a name, a directory and a model: start and launch run the
-Freebuff client in that directory, record it and report it. Every session's
+Freebuff client in that directory, record it and report it. --model is
+optional and defaults to "DeepSeek V4.1 Flash Fast"; a model that is given
+must be one the client's picker would accept. Every session's
 pane is also recorded while it runs (.supd-casts), so a session that stops is
 archived rather than forgotten: sessions and status list the live ones, and
 sessions --all adds the archive, which keeps each stopped session's directory,
