@@ -45,6 +45,10 @@ type options struct {
 	// on an ephemeral port, reported by status --json so a client can find it;
 	// "off" disables it.
 	http string
+	// auth is the dashboard's USER:PASS (#593). Without it the dashboard stays
+	// read-only and refuses to open a terminal, because a terminal types into a
+	// live session.
+	auth string
 }
 
 func main() {

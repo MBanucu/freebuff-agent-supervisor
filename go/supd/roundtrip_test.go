@@ -129,6 +129,21 @@ func fakeTmux(args []string) int {
 		// recorded so a test can open the write end and post a chunk; no
 		// command at all is the watcher closing the pipe.
 		return fakePipes(dir, args)
+	case "attach-session":
+		// The dashboard's terminal attaches a session to a pty (#593). A test
+		// needs a child that reads and writes like one, so the fake says it
+		// attached and then echoes what it is given.
+		fmt.Println("attached")
+		buf := make([]byte, 1024)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				os.Stdout.WriteString("echo:" + string(buf[:n]) + "\r\n")
+			}
+			if err != nil {
+				return 0
+			}
+		}
 	case "capture-pane":
 		// The pane watcher compares captures (#633). The read is recorded
 		// so a test can prove a redraw was captured and compared, and that
