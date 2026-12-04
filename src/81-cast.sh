@@ -629,43 +629,52 @@ record_writer() {
         if [ "$rc" -eq 0 ]; then
             chunk+=$'\n'
         fi
-        now_ns=$(record_ns_now)
-        diff=$((now_ns - start_ns))
-        [ "$diff" -ge 0 ] || diff=0
-        t=$(record_time "$diff")
-        # One event per line, so a redraw split by the 200 ms flush across two
-        # events still replays in order. The whole line is written or none of
-        # it is: a line that does not fit in the part opens the next one whole,
-        # which keeps every line of every part parseable.
-        line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$chunk")")
-        if [ $((total + ${#line} + 1)) -gt "$max" ]; then
-            next=$(record_part_name "$file" $((part + 1)))
-            if [ "$part" -lt "$RECORD_MAX_PARTS" ] &&
-                record_part_open "$file" "$next"; then
-                # The part that filled up says where the turn continues, and
-                # the event that did not fit opens the new part whole: a cut
-                # inside an escape sequence would leave a line no reader can
-                # parse (#207).
-                printf '[%s, "m", %s]\n' "$t" \
-                    "$(json_str "continued in ${next##*/}")" \
-                    >>"$file" 2>/dev/null || true
-                file=$next
-                part=$((part + 1))
-                total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
-                is_num "$total" || total=0
-                record_log "$wt" "rotated part=$part file=${file##*/} max_bytes=$max"
-            else
-                record_log "$wt" "stopped reason=max-bytes bytes=$total part=$part"
-                line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
-                printf '%s\n' "$line" >>"$file" 2>/dev/null || true
-                break
+        # json_str's chained substitutions are quadratic in the chunk's
+        # length, and one TUI repaint arrives as one newline-free chunk: 348 KiB
+        # cost 110 s of a core (#596). Bounded pieces keep the escape at
+        # milliseconds; they are byte ranges of the same stream, so a replay
+        # concatenates them back unchanged and no escape is altered.
+        while [ -n "$chunk" ]; do
+            piece=${chunk:0:$RECORD_EVENT_MAX}
+            chunk=${chunk:$RECORD_EVENT_MAX}
+            now_ns=$(record_ns_now)
+            diff=$((now_ns - start_ns))
+            [ "$diff" -ge 0 ] || diff=0
+            t=$(record_time "$diff")
+            # One event per line, so a redraw split by the 200 ms flush across
+            # two events still replays in order. The whole line is written or
+            # none of it is: a line that does not fit in the part opens the next
+            # one whole, which keeps every line of every part parseable.
+            line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$piece")")
+            if [ $((total + ${#line} + 1)) -gt "$max" ]; then
+                next=$(record_part_name "$file" $((part + 1)))
+                if [ "$part" -lt "$RECORD_MAX_PARTS" ] &&
+                    record_part_open "$file" "$next"; then
+                    # The part that filled up says where the turn continues, and
+                    # the event that did not fit opens the new part whole: a cut
+                    # inside an escape sequence would leave a line no reader can
+                    # parse (#207).
+                    printf '[%s, "m", %s]\n' "$t" \
+                        "$(json_str "continued in ${next##*/}")" \
+                        >>"$file" 2>/dev/null || true
+                    file=$next
+                    part=$((part + 1))
+                    total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+                    is_num "$total" || total=0
+                    record_log "$wt" "rotated part=$part file=${file##*/} max_bytes=$max"
+                else
+                    record_log "$wt" "stopped reason=max-bytes bytes=$total part=$part"
+                    line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
+                    printf '%s\n' "$line" >>"$file" 2>/dev/null || true
+                    break 2
+                fi
             fi
-        fi
-        if ! printf '%s\n' "$line" >>"$file" 2>/dev/null; then
-            record_log "$wt" "stopped reason=write bytes=$total"
-            break
-        fi
-        total=$((total + ${#line} + 1))
+            if ! printf '%s\n' "$line" >>"$file" 2>/dev/null; then
+                record_log "$wt" "stopped reason=write bytes=$total"
+                break 2
+            fi
+            total=$((total + ${#line} + 1))
+        done
     done
     record_writer_pid_clear "$wt" "$$"
     return 0
