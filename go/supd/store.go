@@ -9,29 +9,22 @@ import (
 )
 
 // session is one row of the store: what the daemon needs to answer for a name
-// without shelling out for it. The state is the last transition it recorded,
-// not a pane read: the daemon classifies nothing (#552).
+// without shelling out for it. A session is a name, a directory and a model
+// (#600); the daemon never records a branch or a worktree. The state is the
+// last transition it recorded, not a pane read: the daemon classifies nothing
+// (#552).
 type session struct {
-	Name string
-	// Kind is empty for the issue agent the daemon has always started, and
-	// `plain` for a worktree-free interactive session (#590). An agent row
-	// keeps its old shape: no kind line is written for it.
-	Kind string
-	// Dir is a plain session's working directory. It is empty for an agent,
-	// whose Worktree is the directory it runs in.
-	Dir      string
-	Worktree string
-	Tmux     string
-	Brief    string
-	Model    string
-	State    string
-	At       int64
-	Reason   string
+	Name   string
+	Dir    string
+	Tmux   string
+	Model  string
+	State  string
+	At     int64
+	Reason string
 }
 
 // store is the one list every caller reads. It is written atomically after
-// the worktree and the tmux session exist, so a reader never sees a session
-// with no worktree behind it.
+// the pane exists, so a reader never sees a session with no process behind it.
 type store struct {
 	path     string
 	sessions map[string]*session
@@ -64,16 +57,16 @@ func loadStore(path string) *store {
 			continue
 		}
 		switch key {
-		case "kind":
-			cur.Kind = value
 		case "dir":
 			cur.Dir = value
 		case "worktree":
-			cur.Worktree = value
+			// A file written before #601 named the worktree as the
+			// directory the session ran in; it resumes the same way.
+			if cur.Dir == "" {
+				cur.Dir = value
+			}
 		case "tmux":
 			cur.Tmux = value
-		case "brief":
-			cur.Brief = value
 		case "model":
 			cur.Model = value
 		case "state":
@@ -124,17 +117,12 @@ func (s *store) save() error {
 	for _, name := range s.names() {
 		sess := s.sessions[name]
 		fmt.Fprintf(&b, "session=%s\n", sess.Name)
-		// A plain session's two fields are written only when set, so an agent
-		// row keeps the file shape it had before the second kind existed.
-		if sess.Kind != "" {
-			fmt.Fprintf(&b, "kind=%s\n", oneLine(sess.Kind))
-		}
 		if sess.Dir != "" {
 			fmt.Fprintf(&b, "dir=%s\n", oneLine(sess.Dir))
 		}
-		fmt.Fprintf(&b, "worktree=%s\ntmux=%s\nbrief=%s\nmodel=%s\nstate=%s\nat=%d\nreason=%s\n",
-			oneLine(sess.Worktree), oneLine(sess.Tmux), oneLine(sess.Brief),
-			oneLine(sess.Model), oneLine(sess.State), sess.At, oneLine(sess.Reason))
+		fmt.Fprintf(&b, "tmux=%s\nmodel=%s\nstate=%s\nat=%d\nreason=%s\n",
+			oneLine(sess.Tmux), oneLine(sess.Model), oneLine(sess.State),
+			sess.At, oneLine(sess.Reason))
 	}
 	return writeAtomic(s.path, []byte(b.String()), 0o600)
 }

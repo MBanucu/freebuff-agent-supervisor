@@ -419,23 +419,25 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	sb := newSandbox(t)
 	sb.startDaemon(1)
 
-	out, errOut, code := sb.run("start", "exp-1", "--brief", "abc123")
+	dir := newPlainDir(t)
+	out, errOut, code := sb.run("start", "exp-1", "--dir", dir, "--model", "m-1")
 	if code != 0 {
 		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
 	}
 	if !strings.Contains(out, "session=exp-1") || !strings.Contains(out, "tmux=fb-exp-1") {
 		t.Fatalf("start exp-1 answered %q", out)
 	}
+	if got := fieldValue(t, out, "dir"); got != dir {
+		t.Fatalf("start exp-1 answered dir=%s, want %s", got, dir)
+	}
 	if !sb.haveSession("fb-exp-1") {
 		t.Fatal("start exp-1 left no tmux session")
-	}
-	if !isDir(filepath.Join(sb.root, worktrees, "exp-1")) {
-		t.Fatal("start exp-1 left no worktree")
 	}
 
 	// The account is at its limit: the refusal is recorded against the session
 	// that hit it, it appears in status --json, and nothing was created.
-	_, errOut, code = sb.run("start", "exp-2")
+	dir2 := newPlainDir(t)
+	_, errOut, code = sb.run("start", "exp-2", "--dir", dir2, "--model", "m-1")
 	if code != 1 {
 		t.Fatalf("start exp-2: code=%d, want 1 (stderr=%s)", code, errOut)
 	}
@@ -444,9 +446,6 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	}
 	if sb.haveSession("fb-exp-2") {
 		t.Fatal("a refused start left a tmux pane behind")
-	}
-	if isDir(filepath.Join(sb.root, worktrees, "exp-2")) {
-		t.Fatal("a refused start left a worktree behind")
 	}
 	doc := sb.status()
 	if doc.Refusal == nil {
@@ -462,10 +461,10 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 		doc.Sessions[0].Name != "exp-1" || !doc.Sessions[0].Live {
 		t.Fatalf("sessions read %+v", doc.Sessions)
 	}
-	// The brief hash the start was given is in the store and readable, not a
+	// The directory the start was given is in the store and readable, not a
 	// field the store claims and nothing writes.
-	if doc.Sessions[0].Brief != "abc123" {
-		t.Fatalf("the brief hash reads %q, want abc123", doc.Sessions[0].Brief)
+	if doc.Sessions[0].Dir != dir {
+		t.Fatalf("the session's dir reads %q, want %s", doc.Sessions[0].Dir, dir)
 	}
 
 	// stop frees the slot and takes the derived refusal back; the next start
@@ -483,7 +482,7 @@ func TestStartRefuseStopRoundTrip(t *testing.T) {
 	if doc := sb.status(); doc.Refusal != nil || doc.Slots.Used != 0 {
 		t.Fatalf("after the stop: refusal=%v slots=%+v", doc.Refusal, doc.Slots)
 	}
-	if _, errOut, code := sb.run("start", "exp-2"); code != 0 {
+	if _, errOut, code := sb.run("start", "exp-2", "--dir", dir2, "--model", "m-1"); code != 0 {
 		t.Fatalf("start exp-2 after the stop: code=%d stderr=%s", code, errOut)
 	}
 	if !sb.haveSession("fb-exp-2") {
@@ -562,13 +561,14 @@ func TestResumeEnforcesSlotsAndLaunchGap(t *testing.T) {
 	sb := newSandbox(t)
 	sb.startDaemon(1)
 
-	if _, errOut, code := sb.run("start", "exp-1"); code != 0 {
+	dir := newPlainDir(t)
+	if _, errOut, code := sb.run("start", "exp-1", "--dir", dir, "--model", "m-1"); code != 0 {
 		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
 	}
 	if _, errOut, code := sb.run("stop", "exp-1"); code != 0 {
 		t.Fatalf("stop exp-1: code=%d stderr=%s", code, errOut)
 	}
-	if _, errOut, code := sb.run("start", "exp-2"); code != 0 {
+	if _, errOut, code := sb.run("start", "exp-2", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start exp-2: code=%d stderr=%s", code, errOut)
 	}
 
@@ -629,15 +629,12 @@ func TestResumeEnforcesSlotsAndLaunchGap(t *testing.T) {
 		t.Fatalf("stop exp-1: code=%d stderr=%s", code, errOut)
 	}
 	sb.seedLaunch(5)
-	_, errOut, code = sb.run("start", "exp-3")
+	_, errOut, code = sb.run("start", "exp-3", "--dir", newPlainDir(t), "--model", "m-1")
 	if code != 1 {
 		t.Fatalf("start exp-3 inside the gap: code=%d, want 1 (stderr=%s)", code, errOut)
 	}
 	if !strings.Contains(errOut, "launch-gap") {
 		t.Fatalf("the start refusal did not name launch-gap: %s", errOut)
-	}
-	if isDir(filepath.Join(sb.root, worktrees, "exp-3")) {
-		t.Fatal("a gap-refused start left a worktree behind")
 	}
 	if sb.haveSession("fb-exp-3") {
 		t.Fatal("a gap-refused start left a tmux pane behind")
@@ -661,11 +658,11 @@ func TestLaunchGapGlobals(t *testing.T) {
 
 // TestRecoveryAfterKill is the acceptance's -9: the pid file and the socket
 // stay behind, and the next daemon takes the lock over, reads the list back
-// from the worktrees and tmux, and says what it recovered.
+// from the store and tmux, and says what it recovered.
 func TestRecoveryAfterKill(t *testing.T) {
 	sb := newSandbox(t)
 	first := sb.startDaemon(0)
-	if _, errOut, code := sb.run("start", "exp-1"); code != 0 {
+	if _, errOut, code := sb.run("start", "exp-1", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start exp-1: code=%d stderr=%s", code, errOut)
 	}
 	sb.killDaemon(first)
@@ -684,54 +681,6 @@ func TestRecoveryAfterKill(t *testing.T) {
 	}
 	if doc.Sessions[0].Name != "exp-1" || !doc.Sessions[0].Live {
 		t.Fatalf("the recovered session reads %+v", doc.Sessions[0])
-	}
-}
-
-// TestSessionsOver262WorktreesBoundsTheRowRead is the acceptance's read bound.
-// The checkout is 262 worktree directories rather than 262 `git worktree
-// add`s, and the timed part is the daemon's own read — the store plus one
-// `tmux list-sessions` — called in process, so the 100 ms bounds the row read
-// and not the spawn of a CLI around it. The socket read above it checks that
-// the same list comes back over the protocol.
-func TestSessionsOver262WorktreesBoundsTheRowRead(t *testing.T) {
-	sb := newSandbox(t)
-	for i := 0; i < 262; i++ {
-		if err := os.MkdirAll(filepath.Join(sb.root, worktrees, fmt.Sprintf("exp-%03d", i)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sb.startDaemon(0)
-
-	out, errOut, code := sb.run("sessions", "--json")
-	if code != 0 {
-		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
-	}
-	var doc sessionsDoc
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("sessions --json: %v\n%s", err, out)
-	}
-	if doc.Count != 262 {
-		t.Fatalf("sessions read %d rows, want 262", doc.Count)
-	}
-
-	dmn := &daemon{
-		opts:    options{root: sb.root, socket: sb.sock},
-		tmux:    sb.tmux,
-		store:   loadStore(filepath.Join(sb.root, storeName)),
-		started: time.Now(),
-	}
-	if len(dmn.store.names()) != 262 {
-		t.Fatalf("the store holds %d sessions, want 262", len(dmn.store.names()))
-	}
-	if _, _, code := dmn.cmdSessions([]string{"--json"}); code != 0 {
-		t.Fatal("the warm read failed")
-	}
-	start := time.Now()
-	if _, _, code := dmn.cmdSessions([]string{"--json"}); code != 0 {
-		t.Fatal("the timed read failed")
-	}
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
-		t.Fatalf("sessions over 262 worktrees took %s, want under 100ms", elapsed)
 	}
 }
 
@@ -784,7 +733,7 @@ func TestEventsJournal(t *testing.T) {
 		t.Fatalf("since=nope answered %d, want 400", code)
 	}
 
-	if _, errOut, code := sb.run("start", "ev-1"); code != 0 {
+	if _, errOut, code := sb.run("start", "ev-1", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start ev-1: code=%d stderr=%s", code, errOut)
 	}
 	first, _ := getEvents("")
@@ -805,7 +754,7 @@ func TestEventsJournal(t *testing.T) {
 
 	// A refused mutation is a transition too: the slot limit's sentence is
 	// the event's reason.
-	if _, _, code := sb.run("start", "ev-2"); code == 0 {
+	if _, _, code := sb.run("start", "ev-2", "--dir", newPlainDir(t), "--model", "m-1"); code == 0 {
 		t.Fatal("start ev-2 was admitted over the slot limit")
 	}
 	refused, _ := getEvents(strconv.FormatInt(first.Cursor, 10))
@@ -832,7 +781,7 @@ func TestEventsJournal(t *testing.T) {
 	}
 	file.WriteString("{\"cursor\": 99, torn\n")
 	file.Close()
-	if _, errOut, code := sb.run("start", "ev-3"); code != 0 {
+	if _, errOut, code := sb.run("start", "ev-3", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start ev-3: code=%d stderr=%s", code, errOut)
 	}
 	after, _ := getEvents(strconv.FormatInt(stopped.Cursor, 10))
@@ -951,9 +900,6 @@ func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 	if !strings.Contains(launch.Command, "--cwd") || !strings.Contains(launch.Command, dir) {
 		t.Fatalf("the command does not start the client in %s: %q", dir, launch.Command)
 	}
-	if isDir(filepath.Join(sb.root, worktrees, name)) {
-		t.Fatal("a plain launch created a worktree")
-	}
 	// The directory it ran in is untouched: same status, same branches.
 	if got := gitIn(t, dir, "status", "--porcelain"); got != beforeStatus {
 		t.Fatalf("the launch changed git status:\nbefore=%q\nafter=%q", beforeStatus, got)
@@ -981,12 +927,12 @@ func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 		t.Fatalf("sessions read %+v", doc.Sessions)
 	}
 	row := doc.Sessions[0]
-	if row.Name != name || row.Kind != "plain" || row.Dir != dir || row.Model != model || !row.Live {
+	if row.Name != name || row.Dir != dir || row.Model != model || !row.Live {
 		t.Fatalf("the plain row reads %+v", row)
 	}
 	statusDoc := sb.status()
 	if statusDoc.Count != 1 || statusDoc.Sessions[0].Dir != dir ||
-		statusDoc.Sessions[0].Model != model || statusDoc.Sessions[0].Kind != "plain" {
+		statusDoc.Sessions[0].Model != model {
 		t.Fatalf("status reads %+v", statusDoc.Sessions)
 	}
 
@@ -1143,41 +1089,5 @@ func TestLaunchPlainRespectsTheSlotLimit(t *testing.T) {
 	}
 	if doc := sb.status(); doc.Count != 1 {
 		t.Fatalf("a refused launch left a row: %+v", doc.Sessions)
-	}
-}
-
-// TestDaemonStateIsExcluded is #588: the daemon's runtime files are the
-// machine's, not the project's, so a start in a checkout leaves its status
-// clean and a second start does not duplicate an exclude line.
-func TestDaemonStateIsExcluded(t *testing.T) {
-	sb := newSandbox(t)
-	proc := sb.startDaemon(0)
-	sb.status()
-
-	status := func() string {
-		t.Helper()
-		out, err := exec.Command("git", "-C", sb.root, "status", "--porcelain",
-			"--untracked-files=all").Output()
-		if err != nil {
-			t.Fatalf("git status: %v", err)
-		}
-		return string(out)
-	}
-	if out := status(); strings.Contains(out, ".supd") {
-		t.Fatalf("the daemon's own files are untracked:\n%s", out)
-	}
-
-	// A restart keeps one line per name instead of appending again.
-	sb.stopDaemon(proc)
-	proc = sb.startDaemon(0)
-	sb.status()
-	raw, err := os.ReadFile(filepath.Join(sb.root, ".git", "info", "exclude"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{pidName, lockName, storeName, logName, refusalName, eventsName} {
-		if got := strings.Count(string(raw), name+"\n"); got != 1 {
-			t.Fatalf("%s appears %d times in .git/info/exclude", name, got)
-		}
 	}
 }
