@@ -244,6 +244,32 @@ func (d *daemon) rebuild() int {
 		fresh[name] = sess
 		found++
 	}
+	// A plain session has no worktree to find on disk, so the store is what
+	// names it and tmux is what proves it still runs (#590). One whose pane is
+	// gone is `stopped`, not the `unknown` a directory-less row would
+	// otherwise fall back to.
+	for _, name := range d.store.names() {
+		old, ok := d.store.get(name)
+		if !ok || old.Kind != "plain" {
+			continue
+		}
+		if _, ok := fresh[name]; ok {
+			continue
+		}
+		copy := *old
+		if live[name] {
+			if copy.State == "" {
+				copy.State = "started"
+			}
+		} else {
+			copy.State = "stopped"
+		}
+		if copy.Tmux == "" {
+			copy.Tmux = "fb-" + name
+		}
+		fresh[name] = &copy
+		found++
+	}
 	// A live pane whose worktree is gone still holds a slot, so the list
 	// keeps it instead of answering for the directories alone.
 	for name := range live {
@@ -371,6 +397,8 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 	switch args[0] {
 	case "start":
 		return d.cmdStart(args[1:])
+	case "launch":
+		return d.cmdLaunch(args[1:])
 	case "resume":
 		return d.cmdResume(args[1:])
 	case "stop":

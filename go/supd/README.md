@@ -65,7 +65,7 @@ events and its own cursor back.
 | `.supd.lock` | The `flock` that keeps the daemon one per machine. The kernel drops it when the process dies, so a `kill -9` leaves nothing to clean up by hand. It also carries the holder's pid and socket, so a second daemon started at the same instant names the first even before the pid file exists. |
 | `.supd.pid` | `pid=`, `boot=`, `start=` and `socket=`. A second `supd` reads it, prints `already running pid=… socket=…` and exits 0. A lock whose pid is gone or whose boot id differs is taken over, with a line in `.supd.log` saying so. |
 | `.supd.sock` | The Unix socket every command goes through (`--socket PATH` moves it). |
-| `.supd.sessions` | The store: one `session=` block per name, with the worktree, tmux session, the brief hash `start --brief` was given, the model, the last transition and its time. Written atomically after the worktree and the session exist. |
+| `.supd.sessions` | The store: one `session=` block per name, with the worktree, tmux session, the brief hash `start --brief` was given, the model, the last transition and its time. A plain session adds `kind=plain` and `dir=` and leaves the worktree and brief empty. Written atomically after the worktree and the session exist. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
 | `.supd-events.jsonl` | The transition journal behind `GET /events?since=`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
@@ -79,6 +79,7 @@ already read.
 
 ```bash
 supd start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
+supd launch --dir DIR --model NAME
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
@@ -97,6 +98,19 @@ supd status [--json]
   takes both back. `--brief HASH` records the brief hash the caller
   submitted, so the store holds it and `sessions --json` and `status --json`
   return it beside the worktree and the model.
+- **`launch`** is the other kind of session (#590): the Freebuff client runs in
+  a directory the caller already has, with no worktree, branch, brief, task or
+  PR. It validates that `--dir` names an existing directory and that `--model`
+  is a model name the client can take, starts `tmux new-session -d -s
+  fb-plain-<basename> -c DIR` running `freebuff --cwd DIR`, writes `kind=plain`,
+  `dir=` and `model=` to the store, and answers `session=NAME`. The name is
+  derived from the directory and numbered until free, because the pane and its
+  slot share the `fb-` space with the agent sessions. A refused launch (bad
+  directory, a model the client would reject, no tmux or freebuff, a tmux that
+  will not start) records the sentence in `.supd.refusal` and the journal and
+  creates no row and no pane. The client has no `--model` flag and its picker is
+  the only switch, so the daemon records the chosen model as the session's
+  metadata; driving the picker is the dashboard slice (#587).
 - **`resume`** refuses while the worktree's `.refusal` stands (`stop` is what
   clears a refusal), and relaunches the pane in the worktree the session
   left.
@@ -108,6 +122,14 @@ supd status [--json]
 - **`status`** answers in one object: the daemon's pid and uptime, one row
   per session with `state`, `age` and `reason`, `slots` used and free, the
   last `refusal` and the wave's `next_launch` from `.supervisor-launch`.
+
+A plain row is not an agent row, and the reads say so. `sessions --json` and
+`status --json` give it `name`, `kind`, `dir`, `model`, `tmux`, `live`,
+`state`, `age` and `reason` — and no `worktree` or `brief` — while an agent row
+keeps exactly the shape it had. A plain session has no worktree and no result
+file, so the pane is its only evidence: a pane that is gone reads `stopped`
+rather than `unknown`, and after a daemon restart the row is rebuilt from the
+store and the one `tmux list-sessions`, with the same `dir` and `model`.
 
 `send`, `finish` and `land` are named by the issue and refused by this slice
 with exit 2, naming the artifact's command: they type into a session and

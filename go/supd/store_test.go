@@ -17,6 +17,8 @@ func TestStoreRoundTrip(t *testing.T) {
 		Model: "m2", State: "done", At: 1700000000})
 	s.put(&session{Name: "a", Worktree: "/w/a", Tmux: "fb-a", State: "started",
 		At: 1700000001, Reason: "a reason\nwith a newline"})
+	s.put(&session{Name: "c", Kind: "plain", Dir: "/home/me/project", Tmux: "fb-c",
+		Model: "m-3", State: "stopped", At: 1700000002})
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +31,8 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 
 	back := loadStore(path)
-	if got := back.names(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("names %v, want [a b]", got)
+	if got := back.names(); len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "c" {
+		t.Fatalf("names %v, want [a b c]", got)
 	}
 	b, ok := back.get("b")
 	if !ok {
@@ -43,6 +45,20 @@ func TestStoreRoundTrip(t *testing.T) {
 	a, _ := back.get("a")
 	if strings.Contains(a.Reason, "\n") {
 		t.Fatalf("a reason kept the newline that would become a key: %q", a.Reason)
+	}
+	if a.Kind != "" || a.Dir != "" {
+		t.Fatalf("an agent row grew a plain field: %+v", *a)
+	}
+	c, ok := back.get("c")
+	if !ok {
+		t.Fatal("c is missing")
+	}
+	if c.Kind != "plain" || c.Dir != "/home/me/project" || c.Model != "m-3" ||
+		c.Tmux != "fb-c" || c.State != "stopped" || c.At != 1700000002 {
+		t.Fatalf("c read back as %+v", *c)
+	}
+	if c.Worktree != "" || c.Brief != "" {
+		t.Fatalf("a plain row kept agent metadata: %+v", *c)
 	}
 	if !back.drop("a") || back.drop("a") {
 		t.Fatal("drop did not answer once for a session it removed")
