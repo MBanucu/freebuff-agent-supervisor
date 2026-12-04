@@ -85,8 +85,7 @@ supd status [--json]
 ```
 
 - **`start` and `launch`** are one session start (#600): the Freebuff client
-  runs in a directory the caller already has, with no worktree, branch, brief,
-  task or PR. The directory must exist and the model must be one the client's
+  runs in a directory the caller already has, with no task metadata. The directory must exist and the model must be one the client's
   picker would accept. The daemon counts the live `fb-*` sessions first: at
   `--max-sessions N` it records `concurrent-session limit` against the name,
   prints the sentence and creates nothing, so the invisible pane the issue
@@ -112,8 +111,8 @@ supd status [--json]
   last `refusal` and the wave's `next_launch` from `.supervisor-launch`.
 
 Both reads answer the same row: `name`, `dir`, `model`, `tmux`, `live`,
-`state`, `age` and `reason` — no `worktree`, `branch` or `brief`, because a
-session has none (#600). The pane is its only evidence: a pane that is gone
+`state`, `age` and `reason`, and no task fields: a session is exactly those
+values (#600). The pane is its only evidence: a pane that is gone
 reads `stopped` rather than `unknown`, and after a daemon restart the row is
 rebuilt from the store and the one `tmux list-sessions`, with the same `dir`
 and `model`.

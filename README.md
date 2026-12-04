@@ -4,9 +4,8 @@ Run and inspect Freebuff sessions from one daemon. One process per machine owns
 every session, counts the account's slots, spaces launches and answers for what
 is running.
 
-The tool does not own git. Branches, worktrees, commits and pull requests are
-the agent's work: the brief names them, and the agent runs them with the
-repository's own tooling. No code here invokes `git`.
+The tool does not own git. What the agent does with the code is the agent's
+work; the supervisor does not run `git`.
 
 ## Build
 
@@ -39,8 +38,8 @@ one's pid and exits 0.
 | `status [--json]` | the machine in one object: pid, rows, slots, last refusal, next launch |
 
 A session is a name, a directory and a model. A row carries `name`, `dir`,
-`model`, `tmux`, `live`, `state`, `age` and `reason`; there is no worktree,
-branch or brief. A pane that is gone reads `stopped`.
+`model`, `tmux`, `live`, `state`, `age` and `reason`, and no task metadata. A
+pane that is gone reads `stopped`.
 
 `--max-sessions N` is the account's concurrent-session limit as the operator
 states it (`0`, the default, means it was not stated). At the limit a start is
@@ -53,10 +52,10 @@ launch too soon after the last proven one.
 
 ## What is not here yet
 
-A start opens the client; it does not type a brief. The brief, readiness and
-submission proof, refusals read from the pane, and `send`/`tail`/`attach` are
-the next slices (#602, #603). Until they land, this binary starts and steers
-sessions through tmux directly.
+A start opens the client; it does not type anything yet. Passing the caller's
+text through (#602), steering, and refusals read from the pane (#603) are the
+remaining work. Until they land, this binary starts and stops sessions, and a
+person types into tmux directly.
 
 The bash CLI (`spawn-freebuff-agent`), its concatenated build, the HTML
 dashboard and the `fbgo` port it measured were deleted in #606. Git-based

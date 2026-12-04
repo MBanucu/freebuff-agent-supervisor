@@ -11,8 +11,8 @@ add a second implementation, a shell wrapper or a generated artifact.
 ## Git is not a feature
 
 No code in this repository may invoke `git`. Branches, worktrees, commits,
-rebases and pull requests belong to the agent's brief or to a person. A change
-that needs git belongs in the brief text, not in the tool.
+rebases and pull requests belong to the agent or to a person. A change that
+needs git is not a change to this tool.
 
 ## Checks
 

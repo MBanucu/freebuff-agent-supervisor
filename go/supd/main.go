@@ -166,8 +166,9 @@ the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
 
 A session is a name, a directory and a model: start and launch run the
-Freebuff client in that directory, record it and report it. The brief states
-the task and its finish line; the tool does not manage the files (#600).
+Freebuff client in that directory, record it and report it. The caller passes
+any text the agent should receive (#602); the tool composes and manages
+nothing.
 
 send is named but not answered yet (#603).
 `, prog, prog, prog, prog, prog, prog, prog, prog)

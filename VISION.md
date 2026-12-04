@@ -17,13 +17,12 @@ the files it edits is the agent's own work.
 
 ## What the supervisor is trying to be
 
-1. **Isolation is absolute.** One task, one session, one working directory named
-   by the caller. A launch does not modify that directory, and a session that
-   dies leaves its evidence behind rather than cleaning up after itself.
-2. **Evidence beats inference.** A session's state is read from what the run
-   wrote (`.agent-result`), then from the pane or the turn log, and `unknown` is
-   a real answer when no rule matches. "Probably finished" is never reported as
-   `done`, and a `done` that CI disagrees with is a look, not a finish.
+1. **Isolation is absolute.** One session, one working directory named by the
+   caller. A launch does not modify that directory, and a session that dies
+   leaves its evidence behind rather than cleaning up after itself.
+2. **Evidence beats inference.** A session's state is what the daemon recorded,
+   and the pane is the evidence behind it. `unknown` is a real answer when no
+   rule matches; "probably running" is never reported as fact.
 3. **The vendor's limits are facts.** Hours, strikes, the concurrent-session
    cap and the client's refusals are the account's, not the tool's. The tool
    backs off, names the sentence it read, and never retries into a window the
@@ -44,9 +43,9 @@ the files it edits is the agent's own work.
    one phone queue instead of racing for the vendor's slots.
    [ADR 0004](docs/adr/0004-one-binary-daemon.md) records the one-binary
    decision.
-7. **It never decides for the person.** The supervisor does not publish work,
-   review it or alter the caller's files on their behalf. Those are the agent's
-   or the caller's deliberate actions.
+7. **It never decides for the person.** The supervisor does not alter the
+   caller's files, send anything the caller did not ask for, or choose what the
+   agent should work on.
 
 ## How improvement is judged
 
@@ -86,5 +85,5 @@ restart when this file changes: the next agent reads it from the current tree.
   their state is files beside the working directory.
 - A GUI-first product. `GET /status` serves an existing read; it is not the
   interface.
-- Deciding what work is worth doing. Choosing the next task is the caller's job;
-  the supervisor only runs what it was given, well and honestly.
+- Deciding what work is worth doing. Choosing what to work on is the caller's
+  job; the supervisor runs the session it was given, well and honestly.
