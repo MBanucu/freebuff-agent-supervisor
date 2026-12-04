@@ -66,6 +66,11 @@ RECORD_WRITER_PID='.supervisor-record.pid'
 # truncation marker again.
 RECORD_MAX_PARTS=64
 RECORD_MAX_BYTES=8388608
+# One event carries at most this many bytes. json_str's chained ${s//...}
+# substitutions are quadratic in the string's length, and a full-screen TUI
+# repaint arrives as one newline-free chunk: 8 KiB keeps one event's escape at
+# ~15 ms, where a 348 KiB chunk cost 110 s (#596).
+RECORD_EVENT_MAX=8192
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
 # file lives in the repository root and the last BRIEF_LEDGER_KEEP hashes are
