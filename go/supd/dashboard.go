@@ -34,6 +34,7 @@ const dashboardListen = "127.0.0.1:8766"
 // dashboardView is one render: the machine's slots and one row per session,
 // each with the badge its pane last earned.
 type dashboardView struct {
+	Root      string
 	Count     int
 	SlotsLine string
 	Now       string
@@ -95,7 +96,7 @@ func dashboardStatus(opts options) (statusDoc, error) {
 // fields the page prints, liveness and age. A live row's badge is filled in by
 // the capture a pane event brings.
 func dashboardRows(opts options) (dashboardView, error) {
-	view := dashboardView{Now: dashboardNow()}
+	view := dashboardView{Root: opts.root, Now: dashboardNow()}
 	doc, err := dashboardStatus(opts)
 	if err != nil {
 		return view, err
@@ -413,6 +414,11 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   td[colspan]::before{content:""}
   td .badge{justify-self:start}
 }
+#spawn{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;background:#fff;border:1px solid #e2e2de;border-radius:.35rem;padding:.5rem .6rem;margin:.5rem 0}
+#spawn label{display:inline-flex;align-items:center;gap:.35rem;color:#444}
+#spawn input{font:inherit;padding:.15rem .35rem;border:1px solid #c8c8c2;border-radius:.25rem}
+#spawn button{font:inherit;padding:.15rem .6rem;border:1px solid #c8c8c2;border-radius:.25rem;background:#efefeb;cursor:pointer}
+#spawnmsg.error{color:#7a1e14}
 .prefs{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .prefs label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer;user-select:none}
 .prefs .note{color:#666}
@@ -434,8 +440,16 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <body>
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
-<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so. A terminal button attaches to that session's pane and types into it, so the dashboard asks for <code>--auth USER:PASS</code> before it offers one; without it the page is read-only.</p>
+<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload.</p>
 <p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
+<h2>New session</h2>
+<form id="spawn">
+<label>name <input name="name" required pattern="[A-Za-z0-9_-]+" size="10" placeholder="work"></label>
+<label>dir <input name="dir" required size="30" value="{{.Root}}"></label>
+<label>model <input name="model" size="26" placeholder="as /model lists it"></label>
+<button type="submit">start</button>
+</form>
+<p id="spawnmsg" class="note"></p>
 <table>
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th></tr></thead>
 <tbody id="rows">{{template "rows" .}}</tbody>
@@ -501,6 +515,49 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       return;
     }
     if (!timer) timer = setTimeout(flush, Math.max(0, 400 - (now - last)));
+  });
+})();
+(function () {
+  // Starting a session from the page (#645). The dashboard has no rules of its
+  // own: it sends the same start the CLI sends and shows what came back, so
+  // the slot limit and the refusal sentence read exactly as they do in a shell.
+  var form = document.getElementById("spawn");
+  var msg = document.getElementById("spawnmsg");
+  if (!form || !form.addEventListener) return;
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var fields = form.elements;
+    var body = {
+      name: fields.name.value.trim(),
+      dir: fields.dir.value.trim(),
+      model: fields.model.value.trim()
+    };
+    msg.className = "note";
+    msg.textContent = "starting " + body.name + "\u2026";
+    fetch("/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (response) {
+      return response.json().then(function (answer) {
+        return { status: response.status, answer: answer || {} };
+      }).catch(function () {
+        return { status: response.status, answer: {} };
+      });
+    }).then(function (result) {
+      if (result.answer.ok) {
+        msg.textContent = "started " + body.name;
+        fields.name.value = "";
+        return;
+      }
+      msg.className = "note error";
+      msg.textContent = result.answer.error ||
+        (result.answer.err && result.answer.err.join(" ")) ||
+        ("the daemon answered " + result.status);
+    }).catch(function (err) {
+      msg.className = "note error";
+      msg.textContent = "the dashboard could not reach its daemon: " + err;
+    });
   });
 })();
 (function () {
@@ -698,6 +755,8 @@ func dashboardHandler(opts options) http.Handler {
 				return
 			}
 			serveDashboardEvents(w, r, opts)
+		case "/session":
+			serveDashboardSpawn(w, r, opts)
 		case "/term":
 			serveDashboardTerminal(w, r, opts)
 		case "/xterm.js", "/xterm.css", "/xterm-fit.js":
@@ -730,6 +789,89 @@ func basicAuth(credentials string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// serveDashboardSpawn starts a session from the page (#645). It is the same
+// `start` request the CLI makes, over the same socket, so the page inherits
+// every rule the verb has — the slot limit, the launch gap, the refusal
+// sentence — instead of keeping a second copy of them. Starting a session
+// writes to the machine, so it is offered only with --auth, exactly like the
+// terminal.
+func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
+	if opts.auth == "" {
+		writeDashboardJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "starting a session needs --auth USER:PASS",
+		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeDashboardJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"ok":    false,
+			"error": "starting a session is a POST",
+		})
+		return
+	}
+	var body struct {
+		Name  string `json:"name"`
+		Dir   string `json:"dir"`
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeDashboardJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "cannot read the request: " + err.Error(),
+		})
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	body.Dir = strings.TrimSpace(body.Dir)
+	body.Model = strings.TrimSpace(body.Model)
+	if !validName(body.Name) {
+		writeDashboardJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "a session name uses letters, digits, _ and -",
+		})
+		return
+	}
+	if body.Dir == "" || !isDir(body.Dir) {
+		writeDashboardJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "the directory does not exist: " + body.Dir,
+		})
+		return
+	}
+	args := []string{body.Name, "--dir", body.Dir}
+	if body.Model != "" {
+		args = append(args, "--model", body.Model)
+	}
+	out, errs, code := request(opts, "start", args)
+	answer := map[string]any{"ok": code == 0, "code": code, "out": out, "err": errs}
+	if code == 0 {
+		writeDashboardJSON(w, http.StatusOK, answer)
+		return
+	}
+	status := http.StatusConflict
+	if len(errs) > 0 && strings.Contains(errs[len(errs)-1], "concurrent-session limit") {
+		status = http.StatusTooManyRequests
+	}
+	writeDashboardJSON(w, status, answer)
+}
+
+// writeDashboardJSON answers the page's own requests. The body is this
+// process's own map, so the page reads JSON, never markup.
+func writeDashboardJSON(w http.ResponseWriter, status int, body map[string]any) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		http.Error(w, "cannot render the answer", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	w.Write(data)
 }
 
 // serveDashboardAsset serves one embedded browser asset. They are vendored with

@@ -221,6 +221,17 @@ supd status [--json]
   is open reconnects. `fullscreen` asks the Fullscreen API for the panel, so
   the terminal is alone on the display and re-fits when the viewport changes
   (#640); Escape or the button leaves it, and closing the panel leaves it too.
+  A `New session` form starts a session (#645) by sending the same `start` the
+  CLI sends, so the page inherits the verb's rules — the slot limit, the launch
+  gap, the refusal sentence — instead of keeping a second copy of them; it
+  needs `--auth` for the same reason the terminal does. A row's directory and
+  model follow the session too: on each silence event the daemon rereads the
+  pane's working directory (`#{pane_current_path}`) and the model on the
+  client's status line, writes the store when either moved and journals the
+  change, so a `cd` or a `/model` shows up in the table as it happens and
+  `status` stops reporting the model the session was started with. Nothing
+  polls: the refresh rides the events the pane watcher already emits.
+
   Without `--auth` the page is read-only and `/term` answers 403. Nothing here
   adds a Go dependency: `websocket.go` is the handshake and frame codec and
   `pty_linux.go` is the pty, so the daemon still builds on the phone with the

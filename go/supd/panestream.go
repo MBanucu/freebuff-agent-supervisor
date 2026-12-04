@@ -226,6 +226,12 @@ func (s *paneStream) start(name, tmuxName string) {
 	s.mu.Unlock()
 	go func() {
 		for ev := range events {
+			// A settled screen is where a `cd` or a `/model` has finished
+			// drawing, so that is when the row's directory and model are
+			// reread (#645). Nothing reads a pane here between events.
+			if ev.Kind == paneKindSilence {
+				s.d.syncPane(tmuxName)
+			}
 			s.broadcast(name, feed, ev)
 		}
 		s.forget(name, feed)
