@@ -130,6 +130,13 @@ func fakeTmux(args []string) int {
 		// command at all is the watcher closing the pipe.
 		return fakePipes(dir, args)
 	case "capture-pane":
+		// The pane watcher compares captures (#633). The read is recorded
+		// so a test can prove a redraw was captured and compared, and that
+		// a quiet pane was not read at all.
+		if record, err := os.OpenFile(filepath.Join(dir, "captures"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			fmt.Fprintf(record, "%s\n", flagValue("-t"))
+			record.Close()
+		}
 		// A pane at rest shows the composer; a test can make it stay busy or
 		// answer with a vendor refusal once something has been typed.
 		if typed, err := os.ReadFile(filepath.Join(dir, "typed")); err == nil && len(typed) > 0 {
@@ -351,6 +358,28 @@ func writeOrFail(path string, data []byte) int {
 		return 1
 	}
 	return 0
+}
+
+// captureCount is how many times the fake tmux has captured a pane.
+func captureCount(dir string) int {
+	raw, err := os.ReadFile(filepath.Join(dir, "captures"))
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(raw), "\n")
+}
+
+// awaitCaptures waits until the fake tmux has captured a pane want times, so a
+// test can change the screen after a capture was read without a sleep.
+func awaitCaptures(t *testing.T, dir string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for captureCount(dir) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fake tmux captured %d time(s), want %d", captureCount(dir), want)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func tmuxSessions(path string) []string {

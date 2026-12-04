@@ -73,8 +73,12 @@ drops it.
 `watch [--session NAME]` is the internal stream behind `wait`, `tail --follow`
 and the dashboard (#622). It carries the journal's lifecycle frames and, as
 `P` frames, the `activity`/`silence` events of the pane watcher (#621,
-#629): tmux pipes each pane's output to a FIFO the daemon reads, every chunk
-is `activity`, and the watcher's debounce reports `silence`. The daemon keeps
+#629, #633): tmux pipes each pane's output to a FIFO the daemon reads, a
+chunk arms one `capture-pane`, and the text it returns is compared with the
+capture before, with the block cursor's blink normalised to the space it
+blinks to. A changed screen is `activity`; the same screen is a redraw and is
+nothing, and `silence` comes once the text has stayed the same for the quiet
+interval. The daemon keeps
 one watch per pane and shares it: two readers of one session never open two
 pipes, and a reader that disconnects releases its share instead of leaving a
 pipe behind. The FIFO lives in a temporary directory, not the root, and the
@@ -156,7 +160,8 @@ supd status [--json]
   when `wait` starts — after the stream is open — so a turn whose output began
   while `send` was typing still arms the wait (#626); that first read is the
   only one before an event. Silence is the quiet interval the watcher's
-  debounce measures, output resets that timer, so the capture still happens —
+  debounce measures, a capture whose text changed resets that timer, so the
+  capture still happens —
   a pane is a screen, not an event — and a screen that is a dialog rather
   than the composer waits for the next silence. A session that was already
   idle never arms, so it times out. It answers `idle=yes session=…
@@ -263,10 +268,12 @@ lifecycle frame update the rows and then a pane frame change that pane's badge
 and text, in order. `wait`'s start read is driven by the same fake stream: a
 busy pane with no activity event behind it arms the wait and the following
 silence answers. The pane watcher is driven through the fake tmux and its
-FIFO: each chunk a test writes is one activity event, the silence debounce
-resets and then fires once, stop closes the pipe and removes the FIFO, and a
-dead session ends the channel. One source check rejects a latched alert
-hook, an alert flag, a control client or a capture in `panewatch.go`. The
+FIFO: each chunk arms a capture, a changed capture is one activity event, a
+redraw that captures the same text is not (#633), the silence debounce resets
+and then fires once, a quiet pane is never captured, stop closes the pipe and
+removes the FIFO, and a dead session ends the channel. One source check
+rejects a latched alert hook, an alert flag, a control client, a ticker or a
+sleep in `panewatch.go`. The
 page script
 itself runs under node (the test skips when it is absent) to prove an open
 pane stays open across an update. One test fails if `tailPoll`, `waitPoll`,

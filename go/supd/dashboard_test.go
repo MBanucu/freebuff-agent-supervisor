@@ -284,6 +284,11 @@ func TestDashboardPageStreamsInsteadOfRefreshing(t *testing.T) {
 // two frames arrive in the order the daemon had the events.
 func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 	sb := newSandbox(t)
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, []byte("Enter a coding task or / for commands\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
 	sb.startDaemon(0)
 	openSession(t, sb, "alpha")
 	base := startDashboard(t, sb)
@@ -309,8 +314,15 @@ func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 		t.Fatalf("the lifecycle frame captured a pane: %+v", life)
 	}
 
-	busyPane(t, sb)
 	pipe := sb.panePipe("fb-alpha")
+	// The first capture is the baseline; the busy screen after it is the
+	// change the badge is owed (#633).
+	before := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, before+1)
+	busyPane(t, sb)
 	if _, err := pipe.Write([]byte("chunk")); err != nil {
 		t.Fatal(err)
 	}

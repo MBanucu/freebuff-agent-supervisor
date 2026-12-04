@@ -13,8 +13,13 @@ import (
 // and this client waits on `watch --session`: an `activity` event arms the
 // wait, the first `silence` after it is the wakeup, and that one capture is
 // where the at-rest composer is read. Silence is the quiet interval the
-// watcher's debounce measured; nothing here decides that a pane is idle by
-// looking at it again and again.
+// watcher's debounce measured, and it means the pane's text stopped
+// changing (#633): after output the watcher captures the pane and compares
+// that text with the capture before, with the block cursor's blink
+// normalised, so a redraw the client makes while it sits at rest (its block
+// cursor blinks about once a second) is not a change and does not hold the
+// debounce. Nothing here decides that a pane is
+// idle by looking at it again and again.
 //
 // The stream is opened before the pane is read (#626): `send` can produce
 // output while it types, before `wait` has subscribed, and a stream only
