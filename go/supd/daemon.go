@@ -36,6 +36,9 @@ type daemon struct {
 	// panes is the daemon's pane feed: the one watcher per pane that
 	// `watch` readers share (#622).
 	panes *paneStream
+	// notifier owns the idle subscriptions (#655). It is a reader of panes like
+	// `watch` is, and it delivers its lines through send's composer wait.
+	notifier *notifier
 	// casts are the recordings in progress, one per recorded session (#647).
 	// recordMu serialises opening and closing them, so a start and a stop
 	// that race cannot leave two writers on one file.
@@ -92,6 +95,7 @@ func runDaemon(opts options) int {
 		casts:   make(map[string]*castWriter),
 	}
 	d.panes = newPaneStream(d)
+	d.notifier = newNotifier(d, filepath.Join(opts.root, subscriptionsName))
 	// A log that cannot be written still gets a daemon: the log is the
 	// evidence, and a read-only root is not a reason to refuse to serve.
 	if err := d.openLog(); err != nil {
@@ -111,6 +115,9 @@ func runDaemon(opts options) int {
 		return fail(1, "cannot write the pid file: "+err.Error())
 	}
 	recovered := d.rebuild()
+	// A subscription outlives the daemon, so the pairs a previous process left
+	// are armed again for the sessions that are still live (#655).
+	d.notifier.restore()
 	d.log("supd: recovered=%d", recovered)
 	if err := d.store.save(); err != nil {
 		d.log("supd: cannot write the store: %v", err)
@@ -160,6 +167,7 @@ func runDaemon(opts options) int {
 		}
 		go d.handle(conn)
 	}
+	d.notifier.close()
 	d.panes.closeAll()
 	// A clean stop removes what it made. A kill -9 leaves the pid file and
 	// the socket behind on purpose: the next start reads them, takes the lock
@@ -408,6 +416,12 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 		return d.cmdTail(args[1:])
 	case "attach":
 		return d.cmdAttach(args[1:])
+	case "notify":
+		return d.cmdNotify(args[1:])
+	case "unnotify":
+		return d.cmdUnnotify(args[1:])
+	case "notifications":
+		return d.cmdNotifications(args[1:])
 	}
 	return nil, []string{prog + ": unknown command: " + args[0]}, 2
 }

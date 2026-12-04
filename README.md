@@ -36,6 +36,10 @@ one's pid and exits 0.
 | `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
 | `wait NAME [--timeout 10m]` | block until a busy pane goes quiet at rest, or answer `timeout=yes` |
 | `subscribe [--since N]` | print journal events as they happen on one connection; `--since` replays first |
+| `notify --as SUB --session NAME` | type an idle line into `SUB`'s chat when `NAME` finishes a turn |
+| `unnotify --as SUB --session NAME` | stop that subscription |
+| `notifications` | list the armed subscriptions |
+| `mcp [--as NAME]` | serve `subscribe` and `send` as MCP tools over stdio |
 | `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
 | `dashboard [--addr 127.0.0.1:8766]` | serve a read-only browser view of the sessions and their panes |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
@@ -81,6 +85,24 @@ cursor, then the stream continues live — the same schema and order as
 `GET /events?since=N`. A reader that stops reading is dropped with a final
 error frame instead of blocking the daemon or another subscriber, and the
 subscription is held in memory only.
+
+`notify --as SUBSCRIBER --session SESSION` subscribes one session to another's
+turns: when the watched pane comes back to its at-rest composer, the daemon
+types `2026-12-04 23:34:42.123    agent-603 is idling` into the subscriber's
+chat, through the same composer wait and paste as `send`. The pairs are state
+in the root (`.supd.subscriptions`) and are armed again after a daemon restart,
+so a supervisor's watch is not lost to a deploy. `mcp` serves `subscribe`,
+`unsubscribe`, `subscriptions` and `send` over stdio to an agent's MCP client;
+put this in `.agents/mcp.json`:
+
+```json
+{"mcpServers": {"supd": {"command": "/path/to/supd", "args": ["mcp"]}}}
+```
+
+The server takes this session's name from `--as`, `SUPD_SESSION`, or the tmux
+session it was started in; when the default socket is not in the working
+directory it walks up to the daemon's root, so the same config works in a
+worktree.
 
 ## What is not here yet
 

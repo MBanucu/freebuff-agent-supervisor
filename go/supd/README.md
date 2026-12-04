@@ -99,6 +99,7 @@ dashboard's one subscription. Nothing is written for a reader.
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
 | `.supd-casts/` | One recording per run, in asciinema's v2 format: a header with the pane's geometry, then one `[seconds, "o", text]` line per chunk the pane drew. Written by the pane watcher, which is already handed those bytes (#647); the store's `cast=` names the file a row belongs to, and the dashboard plays it back. A recording has no size cap: it stops growing only when the filesystem drops below 10% free, leaving a valid cast up to its last whole line (#649). |
 | `.supd-events.jsonl` | The transition journal behind `GET /events?since=` and `subscribe`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
+| `.supd.subscriptions` | The idle-notification pairs (#655): one `{"subscriber": …, "session": …}` line per armed subscription. Written when a pair is armed or removed, and read at daemon start so a live pair is armed again. |
 
 A session's refusal lives in the root ledger `.supd.refusal` and its tmux pane;
 there is no per-session file in a checkout, because the tool does not own the
@@ -113,6 +114,10 @@ supd send [--json] NAME TEXT
 supd tail NAME [--follow]
 supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
+supd notify --as SUBSCRIBER --session SESSION
+supd unnotify --as SUBSCRIBER --session SESSION
+supd notifications
+supd mcp [--as NAME]
 supd attach NAME
 supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
 supd adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
@@ -178,6 +183,15 @@ supd status [--json]
   `--follow` opens one `watch` stream and captures the pane only when tmux
   reports it changed: an `activity` or `silence` event is the wakeup, and the
   capture after it prints only the lines this process has not printed yet.
+- **`notify`** subscribes one session to another's turns (#655). It is an
+  edge-triggered `wait`: the watcher's `silence` event buys one capture, a
+  screen at the at-rest composer is the end of a turn, and the daemon types
+  `2026-12-04 23:34:42.123    agent-603 is idling` into the subscriber's chat
+  through `send`'s composer wait. The same screen on a later silence is not a
+  second turn. `notifications` lists the pairs; `unnotify` removes one. The
+  pairs are state in `.supd.subscriptions` and are rearmed at daemon start for
+  the sessions that are still live; `stop` and a dead pane drop the pairs that
+  named them.
   There is no period; a quiet pane costs nothing, Ctrl-C ends it, and a pane
   that goes away ends the stream with the daemon's sentence.
 - **`wait`** blocks until the session goes from busy to idle, or until
@@ -294,6 +308,29 @@ rather than race it (#585): `.supd.pid` names a process `kill -0` still finds,
 and the refusal names the pid and both ways out — mutate through `supd`, or
 stop the daemon first. `send` goes through the daemon like every other verb. Routing those verbs through the daemon is #571; this is
 the half that stops two owners.
+
+## MCP
+
+`supd mcp` is a stdio MCP server: one JSON-RPC 2.0 message per line in and
+out, nothing else on stdout. It is a thin client of the daemon, so the tools
+work whether or not this process was restarted by the client. The tools are
+`subscribe` (watch a session and receive its idle line in this one),
+`unsubscribe`, `subscriptions`, and `send` (type a message into another
+session). Delivery stays in the daemon; the MCP server only arms the pair.
+
+`.agents/mcp.json` is read from the project root, its parent and the home
+directory by the Freebuff CLI:
+
+```json
+{"mcpServers": {"supd": {"command": "/path/to/supd", "args": ["mcp"]}}}
+```
+
+The subscriber is `--as NAME` when given, else `SUPD_SESSION`, else the tmux
+session this process was started in (`TMUX_PANE`), so one config serves every
+session. When the default `.supd.sock` is not in the working directory, the
+server walks up to the nearest parent that has one; that is what lets a config
+committed at the repository root work in a worktree. A tool call that cannot
+reach the daemon answers with the daemon's sentence as an MCP error result.
 
 ## The protocol
 

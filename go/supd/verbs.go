@@ -493,6 +493,9 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 		d.clearRefusal(d.refusal.Session)
 	}
 	d.journal.append(name, prevState, "stopped", "")
+	if d.notifier != nil {
+		d.notifier.dropSession(name)
+	}
 	d.log("supd: stop name=%s live=%t", name, live)
 	answer := "no"
 	if live {

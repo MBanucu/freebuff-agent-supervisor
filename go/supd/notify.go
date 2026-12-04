@@ -1,0 +1,422 @@
+package main
+
+// Idle notifications (#655). A session can subscribe to another session's
+// turns: when the watched pane finishes a turn and comes back to its at-rest
+// composer, the daemon types one line into the subscriber's chat. This is the
+// same screen rule `wait` uses (#614, #633), but it is edge-triggered by the
+// pane watcher instead of a caller: nothing polls, and a subscription is a
+// reader of the shared pane feed.
+//
+// The line is the one the supervisor uses when a person watches a board:
+//
+//	2026-12-04 23:34:42.123    agent-603 is idling
+//
+// Subscriptions are held in the root (`.supd.subscriptions`), unlike a
+// `subscribe` reader: a daemon restart must not silently end a supervisor's
+// watch. A pair whose sessions are no longer live is dropped at that restart.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// notifyQueue bounds one subscription's pending lines. A pane that flips busy
+// and idle faster than its subscriber accepts a message loses an older line
+// rather than growing the daemon's memory; the log names the drop.
+const notifyQueue = 8
+
+// notifySub is one subscriber watching one session. stop is closed by remove
+// (or by the daemon's own close); queue is drained by the deliver goroutine.
+type notifySub struct {
+	subscriber string
+	target     string
+	subTmux    string
+	targetTmux string
+	reader     *paneReader
+	queue      chan string
+	stop       chan struct{}
+	once       sync.Once
+}
+
+func (s *notifySub) halt() {
+	s.once.Do(func() { close(s.stop) })
+}
+
+// notifyRecord is one line of the root file. Only the pair is stored: tmux
+// names are resolved when the subscription is armed, and the event kind is
+// fixed at idle for now.
+type notifyRecord struct {
+	Subscriber string `json:"subscriber"`
+	Session    string `json:"session"`
+}
+
+type notifier struct {
+	d    *daemon
+	path string
+	mu   sync.Mutex
+	subs map[string]map[string]*notifySub // subscriber -> target -> subscription
+}
+
+func newNotifier(d *daemon, path string) *notifier {
+	return &notifier{d: d, path: path, subs: make(map[string]map[string]*notifySub)}
+}
+
+// notificationLine is the message a subscriber receives. The clock is local:
+// it is the caller's own supervisor time, not the journal's UTC stamp.
+func notificationLine(at time.Time, target string) string {
+	return fmt.Sprintf("%s    %s is idling", at.Format("2006-01-02 15:04:05.000"), target)
+}
+
+// cmdNotify registers one subscription. Both sessions must be live now: a
+// subscription to a pane that is gone would never fire, and a subscriber with
+// no chat has nowhere to receive the line.
+func (d *daemon) cmdNotify(args []string) ([]string, []string, int) {
+	as, target := "", ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--as":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"notify: --as needs a session"}, 2
+			}
+			as = args[i+1]
+			i++
+		case "--session":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"notify: --session needs a session"}, 2
+			}
+			target = args[i+1]
+			i++
+		default:
+			return nil, []string{"notify: unknown option: " + args[i]}, 2
+		}
+	}
+	if as == "" || target == "" {
+		return nil, []string{"notify: --as SUBSCRIBER and --session SESSION are required"}, 2
+	}
+	if !validName(as) || !validName(target) {
+		return nil, []string{"notify: invalid name"}, 2
+	}
+	if as == target {
+		return nil, []string{"notify: a session cannot subscribe to itself"}, 2
+	}
+	_, subTmux, errLines, code := d.paneOf("notify", as)
+	if code != 0 {
+		return nil, errLines, code
+	}
+	_, targetTmux, errLines, code := d.paneOf("notify", target)
+	if code != 0 {
+		return nil, errLines, code
+	}
+	if d.notifier == nil {
+		return nil, []string{"notify: the daemon has no notifier"}, 1
+	}
+	d.notifier.add(as, target, subTmux, targetTmux)
+	return []string{fmt.Sprintf("notify=on subscriber=%s session=%s", as, target)}, nil, 0
+}
+
+// cmdUnnotify removes a pair. An absent pair is not an error: a tool that
+// repeats itself after a reconnect should not fail on the second call.
+func (d *daemon) cmdUnnotify(args []string) ([]string, []string, int) {
+	as, target := "", ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--as":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"unnotify: --as needs a session"}, 2
+			}
+			as = args[i+1]
+			i++
+		case "--session":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"unnotify: --session needs a session"}, 2
+			}
+			target = args[i+1]
+			i++
+		default:
+			return nil, []string{"unnotify: unknown option: " + args[i]}, 2
+		}
+	}
+	if as == "" || target == "" {
+		return nil, []string{"unnotify: --as SUBSCRIBER and --session SESSION are required"}, 2
+	}
+	if d.notifier == nil {
+		return nil, []string{"unnotify: the daemon has no notifier"}, 1
+	}
+	if !d.notifier.remove(as, target) {
+		return nil, []string{"unnotify: no subscription: " + as + " watches " + target}, 1
+	}
+	return []string{fmt.Sprintf("notify=off subscriber=%s session=%s", as, target)}, nil, 0
+}
+
+// cmdNotifications lists the armed pairs, one line each, sorted by the order
+// the subscriber names were added in is not stable; the list is short and a
+// caller only needs the set.
+func (d *daemon) cmdNotifications(args []string) ([]string, []string, int) {
+	if len(args) != 0 {
+		return nil, []string{"notifications: unknown option: " + args[0]}, 2
+	}
+	if d.notifier == nil {
+		return nil, nil, 0
+	}
+	var lines []string
+	for _, sub := range d.notifier.list() {
+		lines = append(lines, fmt.Sprintf("subscriber=%s session=%s event=idle", sub.subscriber, sub.target))
+	}
+	return lines, nil, 0
+}
+
+// add arms a pair, or leaves an existing one alone. A repeated subscribe is
+// how an agent recovers from a lost answer, so it is idempotent.
+func (n *notifier) add(subscriber, target, subTmux, targetTmux string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.subs[subscriber][target]; ok {
+		return
+	}
+	if n.subs[subscriber] == nil {
+		n.subs[subscriber] = make(map[string]*notifySub)
+	}
+	sub := &notifySub{
+		subscriber: subscriber,
+		target:     target,
+		subTmux:    subTmux,
+		targetTmux: targetTmux,
+		queue:      make(chan string, notifyQueue),
+		stop:       make(chan struct{}),
+	}
+	// The reader is attached before the feed starts, so the first silence
+	// after the subscription is seen instead of being missed.
+	sub.reader = n.d.panes.attach(target)
+	n.subs[subscriber][target] = sub
+	n.saveLocked()
+	n.d.panes.ensure(target, targetTmux)
+	go n.watch(sub)
+	go n.deliver(sub)
+	n.d.log("supd: notify subscriber=%s session=%s", subscriber, target)
+}
+
+// remove ends a pair. It answers false when the pair was not armed.
+func (n *notifier) remove(subscriber, target string) bool {
+	n.mu.Lock()
+	sub, ok := n.subs[subscriber][target]
+	if ok {
+		delete(n.subs[subscriber], target)
+		if len(n.subs[subscriber]) == 0 {
+			delete(n.subs, subscriber)
+		}
+		n.saveLocked()
+	}
+	n.mu.Unlock()
+	if !ok {
+		return false
+	}
+	sub.halt()
+	n.d.panes.detach(sub.reader)
+	n.d.log("supd: unnotify subscriber=%s session=%s", subscriber, target)
+	return true
+}
+
+// dropSession ends every subscription whose subscriber or target is the
+// named session. A stopped pane has no chat to type into and cannot idle.
+func (n *notifier) dropSession(name string) {
+	n.mu.Lock()
+	var gone [][2]string
+	for subscriber, targets := range n.subs {
+		for target := range targets {
+			if subscriber == name || target == name {
+				gone = append(gone, [2]string{subscriber, target})
+			}
+		}
+	}
+	n.mu.Unlock()
+	for _, pair := range gone {
+		n.remove(pair[0], pair[1])
+	}
+}
+
+func (n *notifier) list() []*notifySub {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var subs []*notifySub
+	for _, targets := range n.subs {
+		for _, sub := range targets {
+			subs = append(subs, sub)
+		}
+	}
+	return subs
+}
+
+func (n *notifier) close() {
+	n.mu.Lock()
+	var subs []*notifySub
+	for subscriber, targets := range n.subs {
+		for _, sub := range targets {
+			subs = append(subs, sub)
+		}
+		delete(n.subs, subscriber)
+	}
+	n.mu.Unlock()
+	for _, sub := range subs {
+		sub.halt()
+		n.d.panes.detach(sub.reader)
+	}
+}
+
+// watch turns the target's silence into one line per turn. A silence whose
+// screen is the at-rest composer is the end of a turn; the same screen on the
+// next silence is not a second turn, so `idle` latches until a silence shows
+// something else (a dialog, a running turn) or the pane dies.
+func (n *notifier) watch(sub *notifySub) {
+	idle := false
+	for {
+		select {
+		case ev := <-sub.reader.ch:
+			// New output starts another turn: the idle latch must open again,
+			// or only the first turn after subscribing would ever notify.
+			if ev.Kind == paneKindActivity {
+				idle = false
+				continue
+			}
+			if ev.Kind != paneKindSilence {
+				continue
+			}
+			text := paneText(n.d.tmux, sub.targetTmux)
+			lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+			if !paneIdle(lines) {
+				idle = false
+				continue
+			}
+			if idle {
+				continue
+			}
+			idle = true
+			line := notificationLine(time.Now(), sub.target)
+			select {
+			case sub.queue <- line:
+			default:
+				n.d.log("supd: notify subscriber=%s session=%s: queue full, dropped %q",
+					sub.subscriber, sub.target, line)
+			}
+		case <-sub.reader.dead:
+			n.remove(sub.subscriber, sub.target)
+			return
+		case <-sub.stop:
+			return
+		}
+	}
+}
+
+// deliver waits for the subscriber's composer and types the line once. A
+// subscriber in a turn is busy; the wait is the same readiness rule `send`
+// uses, and a composer that never appears costs the line, not a queue that
+// grows for the rest of the session.
+func (n *notifier) deliver(sub *notifySub) {
+	for {
+		select {
+		case line := <-sub.queue:
+			if _, err := n.d.waitComposer(sub.subTmux); err != nil {
+				if subStopped(sub) {
+					return
+				}
+				if n.d.tmux == "" || !execOK(n.d.tmux, "has-session", "-t", sub.subTmux) {
+					n.remove(sub.subscriber, sub.target)
+					return
+				}
+				n.d.log("supd: notify subscriber=%s session=%s: %v",
+					sub.subscriber, sub.target, err)
+				continue
+			}
+			if subStopped(sub) {
+				return
+			}
+			if err := pasteExact(n.d.tmux, sub.subTmux, line); err != nil {
+				n.d.log("supd: notify subscriber=%s session=%s: %v",
+					sub.subscriber, sub.target, err)
+				continue
+			}
+			n.d.log("supd: notified subscriber=%s session=%s", sub.subscriber, sub.target)
+		case <-sub.stop:
+			return
+		}
+	}
+}
+
+// subStopped makes an unnotify win over a delivery that was already waiting
+// for the subscriber's composer.
+func subStopped(sub *notifySub) bool {
+	select {
+	case <-sub.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func (n *notifier) saveLocked() {
+	var records []notifyRecord
+	for subscriber, targets := range n.subs {
+		for target := range targets {
+			records = append(records, notifyRecord{Subscriber: subscriber, Session: target})
+		}
+	}
+	body := ""
+	for _, rec := range records {
+		line, err := json.Marshal(rec)
+		if err != nil {
+			continue
+		}
+		body += string(line) + "\n"
+	}
+	if err := os.WriteFile(n.path, []byte(body), 0o600); err != nil {
+		n.d.log("supd: cannot write the subscriptions: %v", err)
+	}
+}
+
+// restore arms the pairs a previous daemon left in the root. A pair whose
+// sessions are gone is not restored: the file is rewritten with the live set,
+// so a stale subscription does not accumulate.
+func (n *notifier) restore() {
+	raw, err := os.ReadFile(n.path)
+	if err != nil {
+		return
+	}
+	kept := make(map[string]map[string]bool)
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec notifyRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			n.d.log("supd: skipping a subscription line: %v", err)
+			continue
+		}
+		if !validName(rec.Subscriber) || !validName(rec.Session) || rec.Subscriber == rec.Session {
+			continue
+		}
+		if kept[rec.Subscriber] == nil {
+			kept[rec.Subscriber] = make(map[string]bool)
+		}
+		kept[rec.Subscriber][rec.Session] = true
+	}
+	for subscriber, targets := range kept {
+		for target := range targets {
+			_, subTmux, _, code := n.d.paneOf("notify", subscriber)
+			if code != 0 {
+				continue
+			}
+			_, targetTmux, _, code := n.d.paneOf("notify", target)
+			if code != 0 {
+				continue
+			}
+			n.add(subscriber, target, subTmux, targetTmux)
+		}
+	}
+	n.mu.Lock()
+	n.saveLocked()
+	n.mu.Unlock()
+}

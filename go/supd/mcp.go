@@ -1,0 +1,310 @@
+package main
+
+// The MCP server (#655). Freebuff loads MCP servers from a repository's
+// `.agents/mcp.json` (or `.mcp.json`) and starts this process beside the
+// agent. It is a thin client of the daemon: every tool is one socket request,
+// and the server itself keeps no event state.
+//
+//	supd mcp [--as NAME]
+//
+// The transport is stdio: one JSON-RPC 2.0 message per line in, one per line
+// out, and nothing else on stdout. `--as` names the subscriber; without it the
+// server reads SUPD_SESSION or the tmux session it was started in, which is
+// how one checked-in config works for every session without editing it.
+//
+// The tools:
+//
+//	subscribe     watch SESSION and type "NAME is idling" into this session's
+//	              chat when it finishes a turn
+//	unsubscribe   stop watching it
+//	subscriptions list the armed pairs
+//	send          type TEXT into another session's chat through the daemon
+//
+// Delivery is the daemon's, not this process's: a subscription survives this
+// server being restarted by the client, and the line arrives through the
+// pane's composer exactly as `supd send` arrives.
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+const mcpProtocol = "2024-11-05"
+
+func runMCP(opts options, args []string) int {
+	as := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--as":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return fail(2, "mcp: --as needs a session")
+			}
+			as = args[i+1]
+			i++
+		default:
+			return fail(2, "mcp: unknown option: "+args[i])
+		}
+	}
+	// A client starts this server in the session's working directory, which is
+	// often a worktree below the daemon's root. When the default socket is not
+	// there, the nearest ancestor that has one is the daemon this project is
+	// supervised by, so one config works from a worktree without an absolute
+	// --root.
+	if _, err := os.Stat(opts.socket); err != nil {
+		if socket := findSocket(opts.root); socket != "" {
+			opts.root, opts.socket = filepath.Dir(socket), socket
+		}
+	}
+	return serveMCP(opts, mcpIdentity(as), os.Stdin, os.Stdout)
+}
+
+// findSocket walks up from dir looking for the daemon's default socket.
+func findSocket(dir string) string {
+	for {
+		candidate := filepath.Join(dir, sockName)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// mcpIdentity is who the notifications are for. The explicit flag wins, then
+// the environment the supervisor hands a session, then the tmux session this
+// process was started in. A server with no identity can still send and list;
+// only subscribe refuses.
+func mcpIdentity(explicit string) string {
+	if explicit != "" {
+		return strings.TrimPrefix(explicit, "fb-")
+	}
+	if name := os.Getenv("SUPD_SESSION"); name != "" {
+		return strings.TrimPrefix(name, "fb-")
+	}
+	tmux := tmuxBin()
+	pane := os.Getenv("TMUX_PANE")
+	if tmux == "" || pane == "" {
+		return ""
+	}
+	out, err := exec.Command(tmux, "display-message", "-p", "-t", pane, "#{session_name}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimSpace(string(out)), "fb-")
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// serveMCP is the whole protocol. A notification (no id) is acknowledged with
+// silence; a request is always answered, including the ones this server does
+// not implement, because a client waiting on an id must not hang.
+func serveMCP(opts options, as string, in io.Reader, out io.Writer) int {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	writer := bufio.NewWriter(out)
+	defer writer.Flush()
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req rpcRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			writeRPC(writer, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+			continue
+		}
+		if len(req.ID) == 0 {
+			// notifications/initialized and notifications/cancelled: nothing
+			// in this server has a lifecycle to cancel.
+			continue
+		}
+		writeRPC(writer, mcpAnswer(opts, as, req))
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: mcp: %v\n", prog, err)
+		return 1
+	}
+	return 0
+}
+
+func writeRPC(w *bufio.Writer, res rpcResponse) {
+	body, err := json.Marshal(res)
+	if err != nil {
+		return
+	}
+	w.Write(body)
+	w.WriteByte('\n')
+	w.Flush()
+}
+
+func mcpAnswer(opts options, as string, req rpcRequest) rpcResponse {
+	answer := func(result any) rpcResponse {
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}
+	}
+	fail := func(code int, message string) rpcResponse {
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: code, Message: message}}
+	}
+	switch req.Method {
+	case "initialize":
+		version := mcpProtocol
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &params) == nil && params.ProtocolVersion != "" {
+			version = params.ProtocolVersion
+		}
+		return answer(map[string]any{
+			"protocolVersion": version,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "supd", "version": "1"},
+		})
+	case "ping":
+		return answer(map[string]any{})
+	case "tools/list":
+		return answer(map[string]any{"tools": mcpTools()})
+	case "tools/call":
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return fail(-32602, "invalid params: "+err.Error())
+		}
+		text, isError := mcpCall(opts, as, params.Name, params.Arguments)
+		return answer(map[string]any{
+			"content": []map[string]any{{"type": "text", "text": text}},
+			"isError": isError,
+		})
+	}
+	return fail(-32601, "method not found: "+req.Method)
+}
+
+func mcpTools() []map[string]any {
+	session := map[string]any{
+		"type":        "string",
+		"description": "the session to watch, by its supd name",
+	}
+	return []map[string]any{
+		{
+			"name": "subscribe",
+			"description": "Watch another session and receive a chat message in this session " +
+				"when it finishes a turn and sits idle again. The subscription lives in the " +
+				"supervisor daemon, so it is not tied to this process.",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"session": session},
+				"required":   []string{"session"},
+			},
+		},
+		{
+			"name":        "unsubscribe",
+			"description": "Stop watching a session previously passed to subscribe.",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"session": session},
+				"required":   []string{"session"},
+			},
+		},
+		{
+			"name":        "subscriptions",
+			"description": "List the session pairs the supervisor is delivering idle notifications for.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name": "send",
+			"description": "Send a message into another live session's chat through the supervisor, " +
+				"as if it were typed there and submitted.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"session": session,
+					"text": map[string]any{
+						"type":        "string",
+						"description": "the message to type into that session",
+					},
+				},
+				"required": []string{"session", "text"},
+			},
+		},
+	}
+}
+
+// mcpCall maps one tool to one daemon request. The daemon's stdout/stderr
+// lines become the tool's text, and its non-zero code becomes isError: an
+// agent reads the same sentence a person would see in a shell.
+func mcpCall(opts options, as, name string, args map[string]any) (string, bool) {
+	arg := func(key string) string {
+		value, _ := args[key].(string)
+		return strings.TrimSpace(value)
+	}
+	run := func(verb string, argv ...string) (string, bool) {
+		out, errs, code := request(opts, verb, argv)
+		lines := append(append([]string{}, out...), errs...)
+		text := strings.Join(lines, "\n")
+		if text == "" {
+			text = fmt.Sprintf("%s exited %d", verb, code)
+		}
+		return text, code != 0
+	}
+	switch name {
+	case "subscribe":
+		target := arg("session")
+		if target == "" {
+			return "subscribe: session is required", true
+		}
+		if as == "" {
+			return "subscribe: this MCP server has no subscriber; start it with --as NAME " +
+				"(or set SUPD_SESSION) so the notification has a chat to arrive in", true
+		}
+		return run("notify", "--as", as, "--session", target)
+	case "unsubscribe":
+		target := arg("session")
+		if target == "" {
+			return "unsubscribe: session is required", true
+		}
+		if as == "" {
+			return "unsubscribe: this MCP server has no subscriber; start it with --as NAME", true
+		}
+		return run("unnotify", "--as", as, "--session", target)
+	case "subscriptions":
+		text, isError := run("notifications")
+		if text == "" && !isError {
+			text = "no subscriptions"
+		}
+		return text, isError
+	case "send":
+		target := arg("session")
+		text := arg("text")
+		if target == "" || text == "" {
+			return "send: session and text are required", true
+		}
+		return run("send", target, text)
+	}
+	return "unknown tool: " + name, true
+}
