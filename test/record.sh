@@ -102,6 +102,11 @@ check contains "$(cat "$TMP/rec-start.out")" \
     'record=started mode=builtin file=session.cast'
 check contains "$(cat "$WT_REC/.supervisor-record")" 'mode=builtin'
 check contains "$(cat "$FAKE_DIR/pipe")" 'open fb-test-rec'
+# The writer is handed to tmux under the shell that is already running, so a
+# host without /usr/bin/env (or an artifact without its exec bit) still
+# records: the artifact's shebang never decides whether a cast exists (#594).
+check test "$(cut -d' ' -f1 <"$FAKE_DIR/pipe_cmd")" = "${BASH:-bash}"
+check contains "$(cat "$FAKE_DIR/pipe_cmd")" 'record-writer --file'
 
 header=$(head -n 1 "$CAST")
 check json_ok "$header"
@@ -225,6 +230,26 @@ if "$TOOL" --root "$REPO" stop test-kill >"$TMP/kill-stop.out" 2>&1; then rc=0; 
 check test "$rc" -eq 0
 check test -f "$WT_KILL/$RECORD_FILE.gz" -o -f "$WT_KILL/$RECORD_FILE"
 check contains "$(cat "$TMP/kill-stop.out")" 'stopped=no (fb-test-kill not running)'
+
+# ---- one large newline-free repaint is split into bounded events (#596) ---- #
+# The escape is quadratic in the chunk's length and a TUI repaint arrives as
+# one newline-free chunk, so a big frame used to stall the writer for minutes
+# while the cast stopped growing. The pieces are byte ranges of the same
+# stream, so replay still returns exactly what was fed in.
+if launch_brief test-big 2113 --no-gh --record=builtin >"$TMP/big-start.out" 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
+WT_BIG="$REPO/.worktrees/test-big"
+CAST_BIG="$WT_BIG/$RECORD_FILE"
+big=$(head -c 300000 /dev/zero | tr '\0' 'x')
+big+=$(printf '\033[1;31mred\033[0m')
+printf '%s' "$big" >"$TMP/big.expected"
+fake_pipe_write "$big"
+cast_replay "$CAST_BIG" >"$TMP/big.got"
+check cmp -s "$TMP/big.got" "$TMP/big.expected"
+check test "$(grep -c '^\[[0-9.]*, "o"' "$CAST_BIG" || true)" -gt 1
+check cast_lines_ok "$CAST_BIG"
+if "$TOOL" --root "$REPO" stop test-big >/dev/null 2>&1; then rc=0; else rc=$?; fi
+check test "$rc" -eq 0
 
 # ---- the byte cap rotates into another part and the TUI keeps running ---- #
 

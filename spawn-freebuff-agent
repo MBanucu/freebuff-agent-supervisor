@@ -124,7 +124,8 @@
 #     concord_identity, claims_bin, claims_paths_parse, claims_claimant
 #     claims_check, claims_task_note, claims_changed_files, claims
 #   start [src/83-start.sh]
-#     launch_show, launch_json_verdict, base_behind, start, worktree_unused
+#     kill_session_settle, launch_show, launch_json_verdict, base_behind
+#     start, worktree_unused
 #   resume [src/84-resume.sh]
 #     worktree_has_own_commits, resume
 #   status [src/85-status.sh]
@@ -277,6 +278,11 @@ RECORD_WRITER_PID='.supervisor-record.pid'
 # truncation marker again.
 RECORD_MAX_PARTS=64
 RECORD_MAX_BYTES=8388608
+# One event carries at most this many bytes. json_str's chained ${s//...}
+# substitutions are quadratic in the string's length, and a full-screen TUI
+# repaint arrives as one newline-free chunk: 8 KiB keeps one event's escape at
+# ~15 ms, where a 348 KiB chunk cost 110 s (#596).
+RECORD_EVENT_MAX=8192
 # The vendor refuses a message identical to a recent one as scripted use and
 # counts a strike, so every sent brief is hashed here before it is typed. The
 # file lives in the repository root and the last BRIEF_LEDGER_KEEP hashes are
@@ -9979,43 +9985,52 @@ record_writer() {
         if [ "$rc" -eq 0 ]; then
             chunk+=$'\n'
         fi
-        now_ns=$(record_ns_now)
-        diff=$((now_ns - start_ns))
-        [ "$diff" -ge 0 ] || diff=0
-        t=$(record_time "$diff")
-        # One event per line, so a redraw split by the 200 ms flush across two
-        # events still replays in order. The whole line is written or none of
-        # it is: a line that does not fit in the part opens the next one whole,
-        # which keeps every line of every part parseable.
-        line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$chunk")")
-        if [ $((total + ${#line} + 1)) -gt "$max" ]; then
-            next=$(record_part_name "$file" $((part + 1)))
-            if [ "$part" -lt "$RECORD_MAX_PARTS" ] &&
-                record_part_open "$file" "$next"; then
-                # The part that filled up says where the turn continues, and
-                # the event that did not fit opens the new part whole: a cut
-                # inside an escape sequence would leave a line no reader can
-                # parse (#207).
-                printf '[%s, "m", %s]\n' "$t" \
-                    "$(json_str "continued in ${next##*/}")" \
-                    >>"$file" 2>/dev/null || true
-                file=$next
-                part=$((part + 1))
-                total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
-                is_num "$total" || total=0
-                record_log "$wt" "rotated part=$part file=${file##*/} max_bytes=$max"
-            else
-                record_log "$wt" "stopped reason=max-bytes bytes=$total part=$part"
-                line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
-                printf '%s\n' "$line" >>"$file" 2>/dev/null || true
-                break
+        # json_str's chained substitutions are quadratic in the chunk's
+        # length, and one TUI repaint arrives as one newline-free chunk: 348 KiB
+        # cost 110 s of a core (#596). Bounded pieces keep the escape at
+        # milliseconds; they are byte ranges of the same stream, so a replay
+        # concatenates them back unchanged and no escape is altered.
+        while [ -n "$chunk" ]; do
+            piece=${chunk:0:$RECORD_EVENT_MAX}
+            chunk=${chunk:$RECORD_EVENT_MAX}
+            now_ns=$(record_ns_now)
+            diff=$((now_ns - start_ns))
+            [ "$diff" -ge 0 ] || diff=0
+            t=$(record_time "$diff")
+            # One event per line, so a redraw split by the 200 ms flush across
+            # two events still replays in order. The whole line is written or
+            # none of it is: a line that does not fit in the part opens the next
+            # one whole, which keeps every line of every part parseable.
+            line=$(printf '[%s, "o", %s]' "$t" "$(json_str "$piece")")
+            if [ $((total + ${#line} + 1)) -gt "$max" ]; then
+                next=$(record_part_name "$file" $((part + 1)))
+                if [ "$part" -lt "$RECORD_MAX_PARTS" ] &&
+                    record_part_open "$file" "$next"; then
+                    # The part that filled up says where the turn continues, and
+                    # the event that did not fit opens the new part whole: a cut
+                    # inside an escape sequence would leave a line no reader can
+                    # parse (#207).
+                    printf '[%s, "m", %s]\n' "$t" \
+                        "$(json_str "continued in ${next##*/}")" \
+                        >>"$file" 2>/dev/null || true
+                    file=$next
+                    part=$((part + 1))
+                    total=$(wc -c <"$file" 2>/dev/null | tr -d ' ' || true)
+                    is_num "$total" || total=0
+                    record_log "$wt" "rotated part=$part file=${file##*/} max_bytes=$max"
+                else
+                    record_log "$wt" "stopped reason=max-bytes bytes=$total part=$part"
+                    line=$(printf '[%s, "m", %s]' "$t" "$(json_str "truncated at $max bytes")")
+                    printf '%s\n' "$line" >>"$file" 2>/dev/null || true
+                    break 2
+                fi
             fi
-        fi
-        if ! printf '%s\n' "$line" >>"$file" 2>/dev/null; then
-            record_log "$wt" "stopped reason=write bytes=$total"
-            break
-        fi
-        total=$((total + ${#line} + 1))
+            if ! printf '%s\n' "$line" >>"$file" 2>/dev/null; then
+                record_log "$wt" "stopped reason=write bytes=$total"
+                break 2
+            fi
+            total=$((total + ${#line} + 1))
+        done
     done
     record_writer_pid_clear "$wt" "$$"
     return 0
@@ -10354,6 +10369,16 @@ claims() {
 
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
+
+kill_session_settle() {
+    # kill_session_settle SESSION WORKTREE -> stop the session and settle its
+    # cast. A launch that dies in `start` never reaches `stop`, which is the
+    # only other caller of record_finish; without this the sidecar written at
+    # record=started outlives the session and a header-only cast still reads
+    # as a recording (#594).
+    "$tmux" kill-session -t "$1" 2>/dev/null || true
+    record_finish "${2-}" || true
+}
 
 launch_show() {
     # launch_show TEXT... -> the pane diagnostics on stdout, or on stderr when
@@ -11161,8 +11186,13 @@ start() {
                 # fails is named rather than swallowed (#199).
                 record_detach "$tmux" "$session" ||
                     record_log "$wt" 'stopped reason=pipe-stale'
-                pipe_cmd=$(printf '%q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
-                    "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
+                # The writer runs under the shell that is already running this
+                # file, not through the artifact's shebang: tmux's shell would
+                # need the shebang's interpreter to exist on the host, and a
+                # missing `/usr/bin/env` or a copy without its exec bit killed
+                # the writer before its first frame (#594).
+                pipe_cmd=$(printf '%q %q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
+                    "${BASH:-bash}" "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
                     "$record_start_ns" "$record_max" "$wt")
                 "$tmux" pipe-pane -o -t "$session" "$pipe_cmd" 2>/dev/null ||
                     record_log "$wt" 'stopped reason=pipe-pane'
@@ -11188,7 +11218,7 @@ start() {
         # the session here and stops the other instance, so nothing is typed
         # and no .refusal is written; both ways out are named instead.
         if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note 'refused=yes'
             note "session=$session"
             note 'refusal=model-busy'
@@ -11214,7 +11244,7 @@ start() {
                 sleep "$ready_poll"
             done
             if [ "$hours_i" -ge "$hours_polls" ]; then
-                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                kill_session_settle "$session" "$wt"
                 note "session=$session"
                 note 'hours=left'
                 note 'model=none'
@@ -11231,7 +11261,7 @@ start() {
             ready_note "$wt" "hours=left from=${hours_from:--} steps=esc elapsed=$(ready_elapsed "$((hours_i + 1))" "$ready_poll")s session=$session"
         else
             refusal_record "$wt" "$refusal"
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note "session=$session"
             refusal_notes "$refusal" "$pane" "$tmux" "$session"
             note "refusal=$refusal"
@@ -11248,7 +11278,7 @@ start() {
         if [ ! -d "$trust_dir" ] && [ -d "$ROOT/.worktrees/.agents" ]; then
             trust_dir="$ROOT/.worktrees/.agents"
         fi
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         ready_note "$wt" "ready=trust-prompt elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session dir=$trust_dir"
         note "session=$session"
         note 'trust_prompt=yes'
@@ -11270,7 +11300,7 @@ start() {
         ready_pane_dump "$wt" "$pane"
         # A pane that never reached raw input can never accept the brief, so it
         # is dead weight. Kill only the session; the worktree and branch stay.
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         case "$READY_REASON" in
             stty)
                 # Name the binary, the tty and its own error: a toybox stty
@@ -11363,7 +11393,7 @@ start() {
         if ! model_key_take "$wt"; then
             ready_note "$wt" "model=none reason=key-lock detail=$MODEL_KEY_ERROR session=$session"
             if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
-                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                kill_session_settle "$session" "$wt"
                 note "session=$session"
                 note 'model=none'
                 note 'sent=no'
@@ -11382,7 +11412,7 @@ start() {
                 # brief; an empty budget cannot.
                 ready_note "$wt" "model=none reason=no-zero-hour session=$session"
                 if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
-                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    kill_session_settle "$session" "$wt"
                     note "session=$session"
                     note 'model=none'
                     note "model_error=$MODEL_ERROR"
@@ -11392,7 +11422,7 @@ start() {
             else
                 ready_note "$wt" "model=none reason=picker detail=$MODEL_ERROR session=$session"
                 if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
-                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    kill_session_settle "$session" "$wt"
                     note "session=$session"
                     note 'model=none'
                     note "model_error=$MODEL_ERROR"
@@ -11413,7 +11443,7 @@ start() {
         # lock every launch shares and the key this launch found is put back
         # afterwards (#134). A lock that cannot be taken switches nothing.
         if ! model_key_take "$wt"; then
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note "session=$session"
             note "model_want=$model_want"
             note "model_key=$MODEL_KEY_ERROR"
@@ -11427,7 +11457,7 @@ start() {
         if ! model_choose "$tmux" "$session" "$wt" "$model_want"; then
             pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
             "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note "session=$session"
             note "model_want=$model_want"
             note "model_error=$MODEL_ERROR"
@@ -11460,7 +11490,7 @@ start() {
                 fits=$(model_fit_names "$MODEL_FRAME" "$REMAINING_HOURS" |
                     head -n 5 |
                     awk 'NR > 1 { printf ", " } { printf "%s", $0 }' || true)
-                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                kill_session_settle "$session" "$wt"
                 ready_note "$wt" "refused=hours want=$MODEL_RESOLVED cost=${MODEL_COST_HOURS}h remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
                 note "session=$session"
                 note 'refused=hours'
@@ -11575,7 +11605,7 @@ start() {
         # A slot refusal leaves nothing to inspect: stop the session so the
         # vendor slot is freed (issue #556).
         if refusal_is_slots "$refusal"; then
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
         fi
         # A retryable refusal (slot, hours) never took a turn, so the
         # checkout it just made holds nothing: drop it so the next dispatch
@@ -11601,7 +11631,7 @@ start() {
         # The worktree and branch stay, like every other failed launch.
         pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
         ready_note "$wt" "submit=no elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         note "session=$session"
         note 'sent=no'
         note 'submit_proof=none'
@@ -11623,7 +11653,7 @@ start() {
         if ! refusal_is_slots "$refusal"; then
             brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
         fi
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         # A retryable refusal (slot, hours) never took a turn: drop the
         # checkout so the next dispatch does not trip over worktree-exists
         # (#562). Scripted refusals keep their worktree for inspection.
