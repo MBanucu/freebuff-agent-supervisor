@@ -29,13 +29,9 @@ const (
 	logName     = ".supd.log"
 	refusalName = ".supd.refusal"
 	// eventsName is the append-only transition journal behind /events (#581).
-	eventsName  = ".supd-events.jsonl"
-	worktrees   = ".worktrees"
-	refusalFile = ".refusal"
-	resultFile  = ".agent-result"
-	worktreeLog = ".supervisor.log"
-	launchName  = ".supervisor-launch"
-	launchGap   = 600
+	eventsName = ".supd-events.jsonl"
+	launchName = ".supervisor-launch"
+	launchGap  = 600
 )
 
 type options struct {
@@ -64,10 +60,14 @@ func runCLI(args []string) int {
 		return code
 	}
 	if opts.root == "" {
-		opts.root = gitTopLevel()
-	}
-	if opts.root == "" {
-		return fail(2, "not inside a git repository (pass --root DIR)")
+		// The root is where the caller stands: a session is run in a
+		// directory, not in a repository, so resolving a git top level would
+		// be a git read the daemon no longer makes (#600).
+		wd, err := os.Getwd()
+		if err != nil {
+			return fail(2, "cannot read the working directory (pass --root DIR)")
+		}
+		opts.root = wd
 	}
 	if !isDir(opts.root) {
 		return fail(2, "root does not exist: "+opts.root)
@@ -152,23 +152,23 @@ func usage() {
 usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
      [--http ADDR]                                       run the daemon
-  %s start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
-  %s launch --dir DIR --model NAME
+  %s start NAME --dir DIR --model NAME
+  %s launch --dir DIR --model NAME [--name NAME]
   %s resume NAME
   %s stop NAME
   %s sessions [--json]
   %s status [--json]
 
 Every command reaches the running daemon over --socket (default
-.worktrees' sibling .supd.sock in the root); a daemon that is already live
+.supd.sock in the root); a daemon that is already live
 prints its pid and socket and the second exits 0. --max-sessions N is the
 vendor's concurrent-session limit for this machine (0, the default, means
 the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
 
-start cuts a worktree and a branch for an issue. launch starts the Freebuff
-client in a directory the caller already has, with no worktree, branch or
-brief, and records its dir and model.
+A session is a name, a directory and a model: start and launch run the
+Freebuff client in that directory, record it, and never run git. The agent's
+brief names the branch and worktree it works in (#600).
 
 send, finish and land are named but not answered in this slice.
 `, prog, prog, prog, prog, prog, prog, prog, prog)
@@ -177,20 +177,6 @@ send, finish and land are named but not answered in this slice.
 func fail(code int, msg string) int {
 	fmt.Fprintf(os.Stderr, "%s: %s\n", prog, msg)
 	return code
-}
-
-// gitTopLevel is the root the artifact resolves: the enclosing repository.
-// git is resolved through lookPath, never by name (#572).
-func gitTopLevel() string {
-	git, err := lookPath("git")
-	if err != nil {
-		return ""
-	}
-	out, err := exec.Command(git, "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // now is `date +%s`. The suite's clock is a stub `date` on PATH, so a reader
@@ -243,7 +229,7 @@ func atoi64(v string) int64 {
 	return n
 }
 
-// validName is the name a worktree may carry: the same set the artifact
+// validName is the name a session may carry: the same set the artifact
 // accepts, so a name one caller can start is a name the other can stop.
 func validName(v string) bool {
 	if v == "" {

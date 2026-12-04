@@ -65,71 +65,59 @@ events and its own cursor back.
 | `.supd.lock` | The `flock` that keeps the daemon one per machine. The kernel drops it when the process dies, so a `kill -9` leaves nothing to clean up by hand. It also carries the holder's pid and socket, so a second daemon started at the same instant names the first even before the pid file exists. |
 | `.supd.pid` | `pid=`, `boot=`, `start=` and `socket=`. A second `supd` reads it, prints `already running pid=… socket=…` and exits 0. A lock whose pid is gone or whose boot id differs is taken over, with a line in `.supd.log` saying so. |
 | `.supd.sock` | The Unix socket every command goes through (`--socket PATH` moves it). |
-| `.supd.sessions` | The store: one `session=` block per name, with the worktree, tmux session, the brief hash `start --brief` was given, the model, the last transition and its time. A plain session adds `kind=plain` and `dir=` and leaves the worktree and brief empty. Written atomically after the worktree and the session exist. |
+| `.supd.sessions` | The store: one `session=` block per name, with the directory, tmux session, model, the last transition and its time. A file from before #601 that carries `worktree=` is read as the directory. Written atomically after the pane exists. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
 | `.supd-events.jsonl` | The transition journal behind `GET /events?since=`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
 
-A session's own worktree still carries the artifact's `.refusal` and
-`.supervisor.log`, and a refusal recorded against a session is written there
-as well as in the root ledger — the same two places `status` and `refusal_record`
-already read.
+A session's refusal lives in the root ledger `.supd.refusal` and its tmux pane;
+there is no per-session file in a checkout, because the tool does not own the
+directory it runs in (#600).
 
 ## The verbs
 
 ```bash
-supd start NAME [--model NAME] [--branch BRANCH] [--base REF] [--brief HASH]
-supd launch --dir DIR --model NAME
+supd start NAME --dir DIR --model NAME
+supd launch --dir DIR --model NAME [--name NAME]
 supd resume NAME
 supd stop NAME
 supd sessions [--json]
 supd status [--json]
 ```
 
-- **`start`** counts the live `fb-*` sessions before it spends anything. At
-  `--max-sessions N` it records `concurrent-session limit` against the
-  session that hit it, prints the sentence and creates nothing — no worktree,
-  no tmux pane — so the invisible pane the issue names is never parked. That
-  sentence is the daemon's own, not one the vendor gave: the vendor never saw
-  the start. Only a sentence already in a worktree's `.refusal`, which a
-  later `start` or `resume` reads back, is the vendor's. Below the limit it
-  cuts the worktree, starts `tmux new-session -d -s fb-NAME -c WORKTREE`,
-  then writes the store; a failure after the worktree or the session exists
-  takes both back. `--brief HASH` records the brief hash the caller
-  submitted, so the store holds it and `sessions --json` and `status --json`
-  return it beside the worktree and the model.
-- **`launch`** is the other kind of session (#590): the Freebuff client runs in
-  a directory the caller already has, with no worktree, branch, brief, task or
-  PR. It validates that `--dir` names an existing directory and that `--model`
-  is a model name the client can take, starts `tmux new-session -d -s
-  fb-plain-<basename> -c DIR` running `freebuff --cwd DIR`, writes `kind=plain`,
-  `dir=` and `model=` to the store, and answers `session=NAME`. The name is
-  derived from the directory and numbered until free, because the pane and its
-  slot share the `fb-` space with the agent sessions. A refused launch (bad
+- **`start` and `launch`** are one session start (#600): the Freebuff client
+  runs in a directory the caller already has, with no worktree, branch, brief,
+  task or PR. The directory must exist and the model must be one the client's
+  picker would accept. The daemon counts the live `fb-*` sessions first: at
+  `--max-sessions N` it records `concurrent-session limit` against the name,
+  prints the sentence and creates nothing, so the invisible pane the issue
+  names is never parked. It then starts `tmux new-session -d -s fb-NAME -c
+  DIR` running `freebuff --cwd DIR`, writes `dir=`, `model=` and `state=` to
+  the store, and answers `session=NAME`. `launch` may omit the name; it is
+  derived from the directory and numbered until free. A refused start (bad
   directory, a model the client would reject, no tmux or freebuff, a tmux that
-  will not start) records the sentence in `.supd.refusal` and the journal and
-  creates no row and no pane. The client has no `--model` flag and its picker is
-  the only switch, so the daemon records the chosen model as the session's
-  metadata; driving the picker is the dashboard slice (#587).
-- **`resume`** refuses while the worktree's `.refusal` stands (`stop` is what
-  clears a refusal), and relaunches the pane in the worktree the session
-  left.
-- **`stop`** kills the pane, clears the worktree's `.refusal`, records the
-  transition and takes back a refusal this daemon derived from the limit once
-  the stop leaves room.
+  will not start, the launch gap) records the sentence in `.supd.refusal` and
+  the journal and leaves no row and no pane. The client has no `--model` flag
+  and its picker is the only switch, so the daemon records the chosen model as
+  the session's metadata; driving the picker is the dashboard slice (#587).
+- **`resume`** refuses while the session is on a refusal (`stop` clears it) and
+  brings the pane back in the stored `dir`, consuming a slot and the launch gap
+  exactly as a start does.
+- **`stop`** kills the pane, clears the refusal, records the transition and
+  takes back a refusal this daemon derived from the limit once the stop leaves
+  room.
 - **`sessions`** is one read: the store in memory plus one `tmux
   list-sessions`, never a process per row.
 - **`status`** answers in one object: the daemon's pid and uptime, one row
   per session with `state`, `age` and `reason`, `slots` used and free, the
   last `refusal` and the wave's `next_launch` from `.supervisor-launch`.
 
-A plain row is not an agent row, and the reads say so. `sessions --json` and
-`status --json` give it `name`, `kind`, `dir`, `model`, `tmux`, `live`,
-`state`, `age` and `reason` — and no `worktree` or `brief` — while an agent row
-keeps exactly the shape it had. A plain session has no worktree and no result
-file, so the pane is its only evidence: a pane that is gone reads `stopped`
-rather than `unknown`, and after a daemon restart the row is rebuilt from the
-store and the one `tmux list-sessions`, with the same `dir` and `model`.
+Both reads answer the same row: `name`, `dir`, `model`, `tmux`, `live`,
+`state`, `age` and `reason` — no `worktree`, `branch` or `brief`, because a
+session has none (#600). The pane is its only evidence: a pane that is gone
+reads `stopped` rather than `unknown`, and after a daemon restart the row is
+rebuilt from the store and the one `tmux list-sessions`, with the same `dir`
+and `model`.
 
 `send`, `finish` and `land` are named by the issue and refused by this slice
 with exit 2, naming the artifact's command: they type into a session and
@@ -155,10 +143,7 @@ R <exit code>   the verb's answer; the connection ends after it
 
 The socket is the only way in, so a command that skipped it could not be a
 second process creating a session. `status --json` does not shell out per
-session: a read of 262 worktrees is the store plus one tmux call, and
-`TestSessionsOver262WorktreesBoundsTheRowRead` bounds that row read — in
-process, so the number is the daemon's own and not the spawn of a CLI around
-it — at 100 ms warm.
+session: a read of any number of sessions is the store plus one tmux call.
 
 ## Tests
 
@@ -168,7 +153,8 @@ cd go && go test ./...
 
 The lock's live, stale and foreign-boot cases, the store's round trip and
 hand-written read, and a scripted start/refuse/stop round trip over a
-temporary socket, plus the `kill -9` recovery and the 262-worktree read. Two
+temporary socket, plus the `kill -9` recovery, the gone-pane recovery and the
+plain session's refusals. Two
 daemons are also started at the same instant, before either has answered: one
 serves and the other exits 0 naming it, which is the acceptance's "started at
 once" rather than the second daemon run after the first replied. The tests

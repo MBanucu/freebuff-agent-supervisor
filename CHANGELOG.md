@@ -803,6 +803,22 @@ Add a fragment, never a line here.
   that never ran the daemon behaves exactly as before, `start --dry-run` still
   prints its plan, and `send` is not gated.
 
+- `supd` is session-only (#601, part of #600). `start NAME --dir DIR --model
+  NAME` and `launch --dir DIR --model NAME [--name NAME]` share one start that
+  runs the Freebuff client in the caller's directory; the daemon no longer
+  creates a worktree or a branch, scans `.worktrees` on recovery, reads
+  `.agent-result`, or asks git for the root and for an exclude file. The store
+  row is `name/dir/tmux/model/state/at`; a file from before this change that
+  carries `worktree=` is read as `dir=`, so a migrated session still resumes.
+  Both reads answer `name`, `dir`, `model`, `tmux`, `live`, `state`, `age` and
+  `reason` with no `worktree` or `brief`, and a row whose pane is gone reads
+  `stopped`.
+- `resume` and `stop` operate on the stored directory. A resume that brings a
+  pane back still consumes a slot and the launch gap.
+- Behaviour change: `supd` without `--root` uses the current directory instead
+  of the enclosing repository, and the daemon's `.supd.*` files are left for
+  the operator to ignore — the tool no longer writes `.git/info/exclude`.
+
 ### Fixed
 
 - the tmux staleness probe no longer reads a healthy server as stale (#530).

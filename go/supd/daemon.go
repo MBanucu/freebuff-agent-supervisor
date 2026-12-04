@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,11 +94,6 @@ func runDaemon(opts options) int {
 	if err := writeLockInfo(pidPath, info); err != nil {
 		return fail(1, "cannot write the pid file: "+err.Error())
 	}
-	// The daemon's own files belong to the machine, not the project, so they
-	// are excluded from the checkout's status before anything is written:
-	// a start that left `root=dirty` behind would make the CLI's finish check
-	// read the daemon's state as the agent's work (#588).
-	d.excludeState()
 	recovered := d.rebuild()
 	d.log("supd: recovered=%d", recovered)
 	if err := d.store.save(); err != nil {
@@ -219,92 +213,44 @@ func (d *daemon) log(format string, args ...any) {
 	fmt.Fprintf(d.logFile, "%s %s\n", isoUTC(now()), line)
 }
 
-// rebuild reads the list back from the worktrees and tmux, so a daemon that
-// was killed -9 answers for the same sessions again instead of for the store
-// it last wrote. The store only supplies what a directory cannot say. It
-// answers how many sessions it recovered, which is the size of the list it
-// rebuilt.
+// rebuild reads the list back from the store and tmux, so a daemon that was
+// killed -9 answers for the same sessions again instead of for a stale store.
+// The store supplies the row and tmux proves whether its pane still runs: one
+// whose pane is gone reads `stopped`, and a live pane nobody wrote is kept so
+// it still holds a slot (#600).
 func (d *daemon) rebuild() int {
 	live := d.liveNames()
 	fresh := make(map[string]*session)
-	found := 0
-	for _, name := range d.worktreeNames() {
-		wt := filepath.Join(d.opts.root, worktrees, name)
-		sess := &session{Name: name, Worktree: wt, Tmux: "fb-" + name, State: "unknown"}
-		if old, ok := d.store.get(name); ok {
-			sess.Brief, sess.Model, sess.Reason = old.Brief, old.Model, old.Reason
-			sess.State, sess.At = old.State, old.At
-		}
-		if state, at, ok := readResult(wt); ok {
-			sess.State, sess.At = state, at
-		}
-		if sess.State == "" {
-			sess.State = "unknown"
-		}
-		fresh[name] = sess
-		found++
-	}
-	// A plain session has no worktree to find on disk, so the store is what
-	// names it and tmux is what proves it still runs (#590). One whose pane is
-	// gone is `stopped`, not the `unknown` a directory-less row would
-	// otherwise fall back to.
 	for _, name := range d.store.names() {
 		old, ok := d.store.get(name)
-		if !ok || old.Kind != "plain" {
+		if !ok {
 			continue
 		}
-		if _, ok := fresh[name]; ok {
-			continue
+		row := *old
+		if row.Tmux == "" {
+			row.Tmux = "fb-" + name
 		}
-		copy := *old
 		if live[name] {
-			if copy.State == "" {
-				copy.State = "started"
+			if row.State == "" || row.State == "stopped" {
+				row.State = "started"
 			}
 		} else {
-			copy.State = "stopped"
+			row.State = "stopped"
 		}
-		if copy.Tmux == "" {
-			copy.Tmux = "fb-" + name
-		}
-		fresh[name] = &copy
-		found++
+		fresh[name] = &row
 	}
-	// A live pane whose worktree is gone still holds a slot, so the list
-	// keeps it instead of answering for the directories alone.
 	for name := range live {
 		if _, ok := fresh[name]; ok {
 			continue
 		}
-		if old, ok := d.store.get(name); ok {
-			fresh[name] = old
-		} else {
-			fresh[name] = &session{Name: name, Tmux: "fb-" + name, State: "unknown"}
-		}
-		found++
+		fresh[name] = &session{Name: name, Tmux: "fb-" + name, State: "started"}
 	}
 	d.store.sessions = fresh
-	return found
-}
-
-func (d *daemon) worktreeNames() []string {
-	entries, err := os.ReadDir(filepath.Join(d.opts.root, worktrees))
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() || !validName(e.Name()) {
-			continue
-		}
-		names = append(names, e.Name())
-	}
-	sort.Strings(names)
-	return names
+	return len(fresh)
 }
 
 // liveNames is one `tmux list-sessions`, not one `has-session` per session:
-// the read must not shell out per row, or 262 worktrees is 262 processes.
+// the read must not shell out per row, or 262 sessions is 262 processes.
 func (d *daemon) liveNames() map[string]bool {
 	names := map[string]bool{}
 	if d.tmux == "" {
@@ -320,37 +266,6 @@ func (d *daemon) liveNames() map[string]bool {
 		}
 	}
 	return names
-}
-
-// readResult is result_state plus the file's time: `.agent-result` is the
-// evidence a run left, and a value the tool does not know is `unknown` rather
-// than a guess.
-func readResult(wt string) (string, int64, bool) {
-	path := filepath.Join(wt, resultFile)
-	st, err := os.Stat(path)
-	if err != nil {
-		return "", 0, false
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return "", 0, false
-	}
-	return resultState(string(raw)), st.ModTime().Unix(), true
-}
-
-func resultState(raw string) string {
-	for _, line := range strings.Split(raw, "\n") {
-		value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "state=")
-		if !ok {
-			continue
-		}
-		switch value {
-		case "done", "blocked", "failed":
-			return value
-		}
-		return "unknown"
-	}
-	return "unknown"
 }
 
 func (d *daemon) handle(conn net.Conn) {
@@ -460,11 +375,11 @@ func loadRefusal(path string) *refusal {
 	return r
 }
 
-// recordRefusal keeps the sentence in the root ledger and, when the session
-// has a worktree, in its `.refusal` and its `.supervisor.log` — the two places
-// the artifact already reads a refusal from. A sentence the budget wrote is
-// the daemon's own, so `refusalKind` reads it as the concurrent limit it is
-// rather than as something the vendor said.
+// recordRefusal keeps the sentence in the root ledger, which is what
+// `status --json` reports and what the next start or resume of that session
+// reads. A sentence the budget wrote is the daemon's own, so `refusalKind`
+// reads it as the concurrent limit it is rather than as something the vendor
+// said.
 func (d *daemon) recordRefusal(name, sentence string) {
 	sentence = oneLine(sentence)
 	stamp := isoUTC(now())
@@ -472,12 +387,6 @@ func (d *daemon) recordRefusal(name, sentence string) {
 	body := fmt.Sprintf("session=%s\nat=%s\nsentence=%s\n", name, stamp, sentence)
 	if err := writeAtomic(filepath.Join(d.opts.root, refusalName), []byte(body), 0o600); err != nil {
 		d.log("supd: cannot write the refusal ledger: %v", err)
-	}
-	wt := filepath.Join(d.opts.root, worktrees, name)
-	if isDir(wt) {
-		writeAtomic(filepath.Join(wt, refusalFile), []byte(sentence+"\n"), 0o600)
-		d.appendWorktreeLog(wt, fmt.Sprintf("refused at=%s kind=%s sentence=%s",
-			stamp, refusalKind(sentence), sentence))
 	}
 	from := "unknown"
 	if sess, ok := d.store.get(name); ok && sess.State != "" {
@@ -513,80 +422,4 @@ func refusalKind(sentence string) string {
 		return "budget"
 	}
 	return "unmodelled"
-}
-
-func refusalRecorded(wt string) string {
-	raw, err := os.ReadFile(filepath.Join(wt, refusalFile))
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if line = strings.TrimSuffix(line, "\r"); line != "" {
-			return line
-		}
-	}
-	return ""
-}
-
-func (d *daemon) appendWorktreeLog(wt, line string) {
-	file, err := os.OpenFile(filepath.Join(wt, worktreeLog),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	fmt.Fprintf(file, "%s\n", line)
-}
-
-// excludeState records the daemon's runtime files in the checkout's
-// `.git/info/exclude`, the same idempotent read-and-append the artifact's
-// ensure_excludes does for its own files (#588). It is best-effort: a root
-// that is not a git checkout, or a git that cannot answer, leaves the start
-// exactly as it was, because the exclusion is a courtesy rather than a
-// precondition.
-func (d *daemon) excludeState() {
-	git, err := gitBin()
-	if err != nil {
-		return
-	}
-	out, err := exec.Command(git, "-C", d.opts.root, "rev-parse", "--git-common-dir").Output()
-	if err != nil {
-		return
-	}
-	common := strings.TrimSpace(string(out))
-	if common == "" {
-		return
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(d.opts.root, common)
-	}
-	file := filepath.Join(common, "info", "exclude")
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return
-	}
-	have, _ := os.ReadFile(file)
-	text := string(have)
-	var add strings.Builder
-	// The sock may live outside the root (--socket), so only the names a
-	// default start writes under the root are patterns here.
-	for _, name := range []string{pidName, lockName, storeName, logName, refusalName, eventsName} {
-		if text != "" && !strings.HasSuffix(text, "\n") {
-			text += "\n"
-			add.WriteString("\n")
-		}
-		if strings.Contains(text, name+"\n") {
-			continue
-		}
-		add.WriteString(name + "\n")
-		text += name + "\n"
-	}
-	if add.Len() == 0 {
-		return
-	}
-	handle, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return
-	}
-	handle.WriteString(add.String())
-	handle.Close()
 }
