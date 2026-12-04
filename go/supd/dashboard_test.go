@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
 	"net"
@@ -289,8 +290,12 @@ func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 
 	frames, stop := openSSE(t, base)
 	defer stop()
-	if first := nextUpdate(t, frames); !strings.Contains(first.Rows, "alpha") {
-		t.Fatalf("the first frame does not carry alpha: %+v", first)
+	// The badge must change on the pane event, not just on a lifecycle event
+	// (#626): the frame at connect reads alpha idle, and the frame a pane
+	// alert buys reads it working.
+	if first := nextUpdate(t, frames); !strings.Contains(first.Rows, "alpha") ||
+		!strings.Contains(first.Rows, `<span class="badge idle">idle</span>`) {
+		t.Fatalf("the first frame does not carry alpha idle: %+v", first)
 	}
 
 	if _, errOut, code := sb.run("start", "beta", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
@@ -314,6 +319,9 @@ func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 	}
 	if !strings.Contains(pane.Panes, "Add to the current task") {
 		t.Fatalf("the pane frame does not carry the captured pane: %+v", pane)
+	}
+	if !strings.Contains(pane.Panes, `<span class="badge working">working</span>`) {
+		t.Fatalf("the pane frame does not carry the changed badge: %+v", pane)
 	}
 }
 
@@ -356,5 +364,104 @@ func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	_, errOut, code := bare.run("dashboard", "--addr", "127.0.0.1:0")
 	if code != 1 || !strings.Contains(errOut, "not running") {
 		t.Fatalf("dashboard without a daemon: code=%d stderr=%s, want 1 and not running", code, errOut)
+	}
+}
+
+// dashboardDOMShim models the two browser behaviours #627 is about: replacing
+// a region's innerHTML creates new <details> elements, so every one of them is
+// closed afterwards, and querySelectorAll("details[open]") is how the page
+// learns which ones a reader had opened. Everything else the page script
+// touches is a stub, so the script itself runs unchanged.
+const dashboardDOMShim = `var listeners = {};
+var current = "";
+var open = { "pane-hello": true };
+var summaryNode = { set innerHTML(value) {} };
+var rowsNode = { set innerHTML(value) {} };
+var panesNode = {
+  set innerHTML(html) {
+    current = html;
+    open = {};
+  },
+  querySelectorAll: function (selector) {
+    if (selector !== "details[open]") return [];
+    return Object.keys(open)
+      .filter(function (id) { return open[id]; })
+      .map(function (id) { return { id: id }; });
+  }
+};
+var document = {
+  getElementById: function (id) {
+    if (id === "summary") return summaryNode;
+    if (id === "rows") return rowsNode;
+    if (id === "panes") return panesNode;
+    if (current.indexOf('<details id="' + id + '"') < 0) return null;
+    var node = { id: id };
+    Object.defineProperty(node, "open", {
+      get: function () { return !!open[id]; },
+      set: function (value) { open[id] = !!value; }
+    });
+    return node;
+  }
+};
+function EventSource() {
+  return { addEventListener: function (name, handler) { listeners[name] = handler; } };
+}
+`
+
+// TestDashboardKeepsAnOpenPaneAcrossAnUpdate is #627 with the shipped script:
+// the page is rendered, an SSE frame for the same sessions is handed to the
+// update listener under node, and the shim's wholesale replace is what would
+// close every pane if the script did not reopen them. Node is the only way to
+// run the page's own JavaScript without a browser; a machine without it skips
+// this one test rather than pretending the script was read.
+func TestDashboardKeepsAnOpenPaneAcrossAnUpdate(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed, so the page script is not exercised")
+	}
+	view := dashboardView{
+		Count: 2, SlotsLine: "2 used", Now: "12:00:00 UTC",
+		Rows: []dashboardRow{
+			{sessionJSON: sessionJSON{Name: "hello", Live: true, State: "started"},
+				Badge: "working", AgeText: "3s", Pane: "working...", Anchor: "pane-hello"},
+			{sessionJSON: sessionJSON{Name: "beta", Live: true, State: "started"},
+				Badge: "idle", AgeText: "5s", Pane: "idle", Anchor: "pane-beta"},
+		},
+	}
+	var page, panes bytes.Buffer
+	if err := dashboardTemplates.ExecuteTemplate(&page, "dashboard", view); err != nil {
+		t.Fatal(err)
+	}
+	if err := dashboardTemplates.ExecuteTemplate(&panes, "panes", view); err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(page.String(), "<script>")
+	if !ok {
+		t.Fatalf("the page carries no script:\n%s", page.String())
+	}
+	script, _, ok := strings.Cut(rest, "</script>")
+	if !ok {
+		t.Fatalf("the page's script is not closed:\n%s", page.String())
+	}
+	paneJSON, err := json.Marshal(panes.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := dashboardDOMShim + script + "\n" +
+		`listeners["update"]({ data: JSON.stringify({ summary: "", rows: "", panes: ` + string(paneJSON) + ` }) });` + "\n" +
+		`var stillOpen = Object.keys(open).filter(function (id) { return open[id]; });` + "\n" +
+		`console.log(JSON.stringify(stillOpen));` + "\n"
+	path := filepath.Join(t.TempDir(), "page.js")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := exec.Command(node, path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("the page script failed under node: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != `["pane-hello"]` {
+		t.Fatalf("open panes after the update = %s, want pane-hello open and pane-beta closed", got)
 	}
 }

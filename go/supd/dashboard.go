@@ -431,7 +431,20 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     var next = JSON.parse(message.data);
     summary.innerHTML = next.summary;
     rows.innerHTML = next.rows;
+    // Replacing the panes region makes the browser forget which details were
+    // open (#627). The ids are stable, so remember them across the replace and
+    // put them back: a pane the reader opened stays open, and one they closed
+    // has no id to restore.
+    var open = [];
+    var shown = panes.querySelectorAll("details[open]");
+    for (var i = 0; i < shown.length; i++) {
+      open.push(shown[i].id);
+    }
     panes.innerHTML = next.panes;
+    for (var j = 0; j < open.length; j++) {
+      var pane = document.getElementById(open[j]);
+      if (pane) pane.open = true;
+    }
   });
 })();
 </script>
