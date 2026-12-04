@@ -124,12 +124,11 @@ func fakeTmux(args []string) int {
 			file = "hooks"
 		}
 		return fakeSetting(dir, file, args)
-	case "wait-for":
-		return fakeWaitFor(dir, args)
-	case "-C":
-		// `tmux -C attach`: a control client, which the pane watcher keeps
-		// attached so tmux re-arms its alert flags.
-		return fakeControlClient(dir, args[1:])
+	case "pipe-pane":
+		// The pane watcher pipes the pane into a FIFO. The command is
+		// recorded so a test can open the write end and post a chunk; no
+		// command at all is the watcher closing the pipe.
+		return fakePipes(dir, args)
 	case "capture-pane":
 		// A pane at rest shows the composer; a test can make it stay busy or
 		// answer with a vendor refusal once something has been typed.
@@ -263,79 +262,87 @@ func fakeSetting(dir, file string, args []string) int {
 	return 0
 }
 
-// fakeWaitFor is the watcher's `tmux wait-for`: -S leaves a signal file and a
-// plain wait blocks until it appears, the way a tmux channel wakes its waiter.
-// The polling is this fake's, not the watcher's.
-func fakeWaitFor(dir string, args []string) int {
-	signal, name := false, ""
-	for i := 0; i < len(args); i++ {
+// fakePipes records one `tmux pipe-pane`: the target session and the command
+// (empty when the watcher closes the pipe). A test reads the record back to
+// find the FIFO and to prove stop removed the pipe.
+func fakePipes(dir string, args []string) int {
+	target, command := "", ""
+	for i := 1; i < len(args); i++ {
 		switch args[i] {
-		case "-S", "-L", "-U":
-			signal = args[i] == "-S"
+		case "-t":
+			if i+1 < len(args) {
+				target = args[i+1]
+				i++
+			}
 		default:
 			if !strings.HasPrefix(args[i], "-") {
-				name = args[i]
+				command = args[i]
 			}
-		}
-	}
-	if name == "" {
-		return 1
-	}
-	if signal {
-		return writeOrFail(filepath.Join(dir, "signal-"+name), nil)
-	}
-	waiting := filepath.Join(dir, "waiting-"+name)
-	if err := os.WriteFile(waiting, nil, 0o600); err != nil {
-		return 1
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "signal-"+name)); err == nil {
-			os.Remove(filepath.Join(dir, "signal-"+name))
-			os.Remove(waiting)
-			return 0
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-}
-
-// fakeControlClient is `tmux -C attach`: it records that it attached and then
-// stays, like a control client whose input is still open, until its stdin is
-// closed (the watcher stopping) or the session is gone (the pane died).
-func fakeControlClient(dir string, args []string) int {
-	target := ""
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-t" {
-			target = args[i+1]
-			i++
 		}
 	}
 	if target == "" {
 		return 1
 	}
-	if err := os.WriteFile(filepath.Join(dir, "control-"+target), nil, 0o600); err != nil {
+	op := "set"
+	if command == "" {
+		op = "unset"
+	}
+	record, err := os.OpenFile(filepath.Join(dir, "pipes"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
 		return 1
 	}
-	defer os.WriteFile(filepath.Join(dir, "control-end-"+target), nil, 0o600)
-	closed := make(chan struct{})
+	defer record.Close()
+	fmt.Fprintf(record, "%s\t%s\t%s\n", op, target, command)
+	return 0
+}
+
+// recordedPipe is the command the watcher most recently piped a session with,
+// or "" when no pipe has been opened for it.
+func recordedPipe(dir, session string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "pipes"))
+	if err != nil {
+		return ""
+	}
+	command := ""
+	for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) == 3 && parts[0] == "set" && parts[1] == session {
+			command = parts[2]
+		}
+	}
+	return command
+}
+
+// pipeFIFO is the path out of the watcher's `cat > '<path>'` command.
+func pipeFIFO(command string) string {
+	path := strings.TrimPrefix(command, "cat > ")
+	return strings.Trim(path, "'")
+}
+
+// openFIFO opens the write end a pane's `cat` would hold. The open blocks
+// until the watcher's reader is there, so it runs in a goroutine with a
+// deadline the way a real writer waits.
+func openFIFO(t *testing.T, path string) *os.File {
+	t.Helper()
+	type opened struct {
+		file *os.File
+		err  error
+	}
+	ch := make(chan opened, 1)
 	go func() {
-		io.Copy(io.Discard, os.Stdin)
-		close(closed)
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		ch <- opened{file: file, err: err}
 	}()
-	for {
-		found := false
-		for _, have := range tmuxSessions(filepath.Join(dir, "sessions")) {
-			if have == target {
-				found = true
-			}
+	select {
+	case o := <-ch:
+		if o.err != nil {
+			t.Fatalf("open %s: %v", path, o.err)
 		}
-		if !found {
-			return 0
-		}
-		select {
-		case <-closed:
-			return 0
-		case <-time.After(5 * time.Millisecond):
-		}
+		t.Cleanup(func() { o.file.Close() })
+		return o.file
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the watcher never read %s", path)
+		return nil
 	}
 }
 

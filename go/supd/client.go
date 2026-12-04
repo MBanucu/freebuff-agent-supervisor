@@ -146,7 +146,7 @@ func runSubscribe(opts options, args []string) int {
 
 // runTail prints the pane's recent lines. --follow opens one `watch` stream
 // and reads the pane only when that stream says the pane changed: an activity
-// or silence alert is the wakeup, and the capture after it prints the lines
+// or silence event is the wakeup, and the capture after it prints the lines
 // this process has not printed yet. Ctrl-C ends it, and a pane that is gone
 // ends the stream in the daemon's own words (#603, #622).
 func runTail(opts options, args []string) int {

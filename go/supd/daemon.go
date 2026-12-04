@@ -149,6 +149,7 @@ func runDaemon(opts options) int {
 		}
 		go d.handle(conn)
 	}
+	d.panes.closeAll()
 	// A clean stop removes what it made. A kill -9 leaves the pid file and
 	// the socket behind on purpose: the next start reads them, takes the lock
 	// over and says what it recovered.

@@ -191,7 +191,7 @@ after its composer appears. Nothing is composed, prefixed or rewritten (#602).
 
 tail prints the pane's recent lines; --follow reads it again only when tmux
 reports the pane changed, printing the lines it has not printed yet. wait is
-woken by tmux: an activity alert arms it, the first silence after it captures
+woken by tmux: an activity event arms it, the first silence after it captures
 the pane once and checks the at-rest composer, and a session that was already
 idle times out. attach refuses a pane that is gone and otherwise runs tmux
 attach for it. None reads a result or keeps a turn log: the pane is the
