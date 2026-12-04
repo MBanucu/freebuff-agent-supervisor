@@ -378,6 +378,7 @@ var open = { "pane-hello": true };
 var summaryNode = { set innerHTML(value) {} };
 var rowsNode = { set innerHTML(value) {} };
 var panesNode = {
+  addEventListener: function () {},
   set innerHTML(html) {
     current = html;
     open = {};
@@ -438,6 +439,11 @@ func TestDashboardKeepsAnOpenPaneAcrossAnUpdate(t *testing.T) {
 	_, rest, ok := strings.Cut(page.String(), "<script>")
 	if !ok {
 		t.Fatalf("the page carries no script:\n%s", page.String())
+	}
+	for _, want := range []string{"pointerdown", "400"} {
+		if !strings.Contains(page.String(), want) {
+			t.Fatalf("the page script does not coalesce or pause updates (%q missing)", want)
+		}
 	}
 	script, _, ok := strings.Cut(rest, "</script>")
 	if !ok {
