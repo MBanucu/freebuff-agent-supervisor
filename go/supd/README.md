@@ -6,9 +6,8 @@ sessions itself, so no caller could know the machine was full. This daemon is
 the one process allowed to create one: `start`, `resume` and `stop` reach it
 over a socket, and it is what counts the slots.
 
-It is a slice of the [Go migration](../docs/runtime.md), not the shipped tool:
-`spawn-freebuff-agent` is still the bash artifact, and this daemon answers for
-the verbs below and nothing else.
+It is the shipped tool: the bash artifact it was measured against was deleted
+in #606, and this daemon answers for the verbs below and nothing else.
 
 ## Build and run
 

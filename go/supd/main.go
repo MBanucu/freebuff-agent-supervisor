@@ -2,9 +2,9 @@
 //
 // It is the one process allowed to create a session: `start`, `resume` and
 // `stop` reach it over a Unix socket, so no caller can start a session behind
-// another caller's back and every caller reads the same list. It is a slice of
-// the Go migration, not the shipped tool: the bash artifact is still the tool
-// until the last slice ([docs/runtime.md](../docs/runtime.md)).
+// another caller's back and every caller reads the same list. It is the one
+// implementation: the bash artifact it was checked against was deleted in
+// #606 ([docs/runtime.md](../docs/runtime.md)).
 package main
 
 import (
@@ -82,7 +82,7 @@ func runCLI(args []string) int {
 		return runDaemon(opts)
 	}
 	switch verb := rest[0]; verb {
-	case "start", "launch", "resume", "stop", "send", "finish", "land", "sessions", "status":
+	case "start", "launch", "resume", "stop", "send", "sessions", "status":
 		return callDaemon(opts, verb, rest[1:])
 	default:
 		return fail(2, "unknown command: "+verb+" (try --help)")
@@ -170,7 +170,7 @@ A session is a name, a directory and a model: start and launch run the
 Freebuff client in that directory, record it, and never run git. The agent's
 brief names the branch and worktree it works in (#600).
 
-send, finish and land are named but not answered in this slice.
+send is named but not answered yet (#603).
 `, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 

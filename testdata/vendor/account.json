@@ -1,4 +1,0 @@
-# expect: models=3 free=1 daily=1 hours=0/21
-# source=the account API's answer, minified as it arrives, invented ids:
-# testdata/vendor/README.md
-{"daily":{"remaining":0,"limit":105,"resetAt":"2026-12-02T00:00:00.000Z"},"freebucks":{"prices":{"fbc/deepseek-v4-flash":0,"fbc/gpt-6-luna":10}},"rateLimitsByModel":[{"model":"fbc/solar-pro-4","recentCount":2,"limit":5,"resetAt":"2026-12-02T00:00:00.000Z"}]}

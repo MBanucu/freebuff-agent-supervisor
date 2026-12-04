@@ -322,10 +322,9 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 		return d.cmdSessions(args[1:])
 	case "status":
 		return d.cmdStatus(args[1:])
-	case "send", "finish", "land":
+	case "send":
 		return nil, []string{fmt.Sprintf(
-			"%s: %s is not answered by this slice yet; run spawn-freebuff-agent %s",
-			prog, args[0], args[0])}, 2
+			"%s: send is not answered yet; steering lands in #603", prog)}, 2
 	}
 	return nil, []string{prog + ": unknown command: " + args[0]}, 2
 }

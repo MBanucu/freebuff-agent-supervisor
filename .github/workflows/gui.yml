@@ -1,15 +1,12 @@
 name: gui
 
-# The gui suite drives gui/server.py over loopback with curl: a fake tmux
-# serves the fixture panes, so no Freebuff, account slot, gh or network is
-# needed. It is a separate job from `deviceless` because it is a separate
-# required check, and it is named `gui` so a ruleset can require it.
+# The ruleset on main requires a check named `gui`. The HTML dashboard it used
+# to run was deleted with the bash CLI (#606); the name now runs the Go static
+# checks, so a merge is still gated by a job that exists.
 on:
   push:
     branches: [main]
   pull_request:
-  # Required by the ruleset, so it has to answer a merge-queue build as well as
-  # a pull request (ADR 0003, #477). `go-port` is not required and does not.
   merge_group:
   workflow_dispatch:
 
@@ -24,16 +21,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The server shells out to the CLI, which resolves the Freebuff binary
-      # at startup; the suite never launches one, so a stub keeps that path
-      # honest on a runner without the CLI installed.
-      - name: Stub freebuff on PATH
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          printf '#!/usr/bin/env bash\nexit 0\n' >"$RUNNER_TEMP/bin/freebuff"
-          chmod +x "$RUNNER_TEMP/bin/freebuff"
-          printf '%s\n' "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: false
 
-      - name: Run the gui server suite
-        # --no-wait: the shared lock is for parallel worktrees on one machine.
-        run: ./gui-test.sh --no-wait
+      - name: gofmt
+        working-directory: go
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            printf 'gofmt needs: %s\n' "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: go
+        run: go vet ./...

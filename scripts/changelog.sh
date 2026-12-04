@@ -9,11 +9,9 @@
 #
 # A fragment opens with its section — `### Added`, `### Changed`,
 # `### Deprecated`, `### Removed`, `### Fixed` or `### Security`, Keep a
-# Changelog's six — and carries its bullets below it. build.sh splices this
-# script's output between `<!-- changelog:begin -->` and
-# `<!-- changelog:end -->`, and `--check` reports a stale render as
-# `stale=changelog file=CHANGELOG.md`, the way it reports a stale completion
-# fixture (#507).
+# Changelog's six — and carries its bullets below it. Splice this script's
+# output between `<!-- changelog:begin -->` and `<!-- changelog:end -->` in
+# CHANGELOG.md; there is no build to check the render any more (#606).
 #
 # The render is a function of the fragments alone, never of the order they
 # arrived: each section prints its fragments in issue-number order and the

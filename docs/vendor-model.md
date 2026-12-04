@@ -1,3 +1,7 @@
+> **Historical.** This page describes the bash tool that was deleted in
+> #606. The current implementation is `go/supd`; see its README for the
+> live surface. The constraints and lessons here still apply to a session.
+
 # The vendor's model
 
 What this tool knows about the states a Freebuff session can be in, the
