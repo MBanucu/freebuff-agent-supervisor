@@ -1,6 +1,16 @@
 # ---- start ----
 # The launch: flags, worktree, brief, tmux, readiness and submission.
 
+kill_session_settle() {
+    # kill_session_settle SESSION WORKTREE -> stop the session and settle its
+    # cast. A launch that dies in `start` never reaches `stop`, which is the
+    # only other caller of record_finish; without this the sidecar written at
+    # record=started outlives the session and a header-only cast still reads
+    # as a recording (#594).
+    "$tmux" kill-session -t "$1" 2>/dev/null || true
+    record_finish "${2-}" || true
+}
+
 launch_show() {
     # launch_show TEXT... -> the pane diagnostics on stdout, or on stderr when
     # `start --json` keeps stdout for its one object (#493). The human output
@@ -807,8 +817,13 @@ start() {
                 # fails is named rather than swallowed (#199).
                 record_detach "$tmux" "$session" ||
                     record_log "$wt" 'stopped reason=pipe-stale'
-                pipe_cmd=$(printf '%q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
-                    "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
+                # The writer runs under the shell that is already running this
+                # file, not through the artifact's shebang: tmux's shell would
+                # need the shebang's interpreter to exist on the host, and a
+                # missing `/usr/bin/env` or a copy without its exec bit killed
+                # the writer before its first frame (#594).
+                pipe_cmd=$(printf '%q %q --root %q record-writer --file %q --start-ns %q --max-bytes %q --worktree %q' \
+                    "${BASH:-bash}" "$(tool_path)" "$ROOT" "$wt/$RECORD_FILE" \
                     "$record_start_ns" "$record_max" "$wt")
                 "$tmux" pipe-pane -o -t "$session" "$pipe_cmd" 2>/dev/null ||
                     record_log "$wt" 'stopped reason=pipe-pane'
@@ -834,7 +849,7 @@ start() {
         # the session here and stops the other instance, so nothing is typed
         # and no .refusal is written; both ways out are named instead.
         if printf '%s\n' "$pane" | grep -qiE "$MODEL_BUSY_RE"; then
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note 'refused=yes'
             note "session=$session"
             note 'refusal=model-busy'
@@ -860,7 +875,7 @@ start() {
                 sleep "$ready_poll"
             done
             if [ "$hours_i" -ge "$hours_polls" ]; then
-                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                kill_session_settle "$session" "$wt"
                 note "session=$session"
                 note 'hours=left'
                 note 'model=none'
@@ -877,7 +892,7 @@ start() {
             ready_note "$wt" "hours=left from=${hours_from:--} steps=esc elapsed=$(ready_elapsed "$((hours_i + 1))" "$ready_poll")s session=$session"
         else
             refusal_record "$wt" "$refusal"
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note "session=$session"
             refusal_notes "$refusal" "$pane" "$tmux" "$session"
             note "refusal=$refusal"
@@ -894,7 +909,7 @@ start() {
         if [ ! -d "$trust_dir" ] && [ -d "$ROOT/.worktrees/.agents" ]; then
             trust_dir="$ROOT/.worktrees/.agents"
         fi
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         ready_note "$wt" "ready=trust-prompt elapsed=${READY_ELAPSED}s timeout=${ready_timeout}s poll=${ready_poll}s session=$session dir=$trust_dir"
         note "session=$session"
         note 'trust_prompt=yes'
@@ -916,7 +931,7 @@ start() {
         ready_pane_dump "$wt" "$pane"
         # A pane that never reached raw input can never accept the brief, so it
         # is dead weight. Kill only the session; the worktree and branch stay.
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         case "$READY_REASON" in
             stty)
                 # Name the binary, the tty and its own error: a toybox stty
@@ -1009,7 +1024,7 @@ start() {
         if ! model_key_take "$wt"; then
             ready_note "$wt" "model=none reason=key-lock detail=$MODEL_KEY_ERROR session=$session"
             if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
-                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                kill_session_settle "$session" "$wt"
                 note "session=$session"
                 note 'model=none'
                 note 'sent=no'
@@ -1028,7 +1043,7 @@ start() {
                 # brief; an empty budget cannot.
                 ready_note "$wt" "model=none reason=no-zero-hour session=$session"
                 if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
-                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    kill_session_settle "$session" "$wt"
                     note "session=$session"
                     note 'model=none'
                     note "model_error=$MODEL_ERROR"
@@ -1038,7 +1053,7 @@ start() {
             else
                 ready_note "$wt" "model=none reason=picker detail=$MODEL_ERROR session=$session"
                 if [ "$hours_empty" = 1 ] || [ "$hours_recover" = 1 ]; then
-                    "$tmux" kill-session -t "$session" 2>/dev/null || true
+                    kill_session_settle "$session" "$wt"
                     note "session=$session"
                     note 'model=none'
                     note "model_error=$MODEL_ERROR"
@@ -1059,7 +1074,7 @@ start() {
         # lock every launch shares and the key this launch found is put back
         # afterwards (#134). A lock that cannot be taken switches nothing.
         if ! model_key_take "$wt"; then
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note "session=$session"
             note "model_want=$model_want"
             note "model_key=$MODEL_KEY_ERROR"
@@ -1073,7 +1088,7 @@ start() {
         if ! model_choose "$tmux" "$session" "$wt" "$model_want"; then
             pane=$("$tmux" capture-pane -p -t "$session" -S "-$REFUSAL_WINDOW" 2>/dev/null || true)
             "$tmux" send-keys -t "$session" Escape 2>/dev/null || true
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
             note "session=$session"
             note "model_want=$model_want"
             note "model_error=$MODEL_ERROR"
@@ -1106,7 +1121,7 @@ start() {
                 fits=$(model_fit_names "$MODEL_FRAME" "$REMAINING_HOURS" |
                     head -n 5 |
                     awk 'NR > 1 { printf ", " } { printf "%s", $0 }' || true)
-                "$tmux" kill-session -t "$session" 2>/dev/null || true
+                kill_session_settle "$session" "$wt"
                 ready_note "$wt" "refused=hours want=$MODEL_RESOLVED cost=${MODEL_COST_HOURS}h remaining=$REMAINING_HOURS source=$REMAINING_SOURCE"
                 note "session=$session"
                 note 'refused=hours'
@@ -1221,7 +1236,7 @@ start() {
         # A slot refusal leaves nothing to inspect: stop the session so the
         # vendor slot is freed (issue #556).
         if refusal_is_slots "$refusal"; then
-            "$tmux" kill-session -t "$session" 2>/dev/null || true
+            kill_session_settle "$session" "$wt"
         fi
         # A retryable refusal (slot, hours) never took a turn, so the
         # checkout it just made holds nothing: drop it so the next dispatch
@@ -1247,7 +1262,7 @@ start() {
         # The worktree and branch stay, like every other failed launch.
         pane=$("$tmux" capture-pane -p -t "$session" -S -15 2>/dev/null || true)
         ready_note "$wt" "submit=no elapsed=${SUBMIT_ELAPSED}s timeout=${submit_timeout}s poll=${ready_poll}s session=$session"
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         note "session=$session"
         note 'sent=no'
         note 'submit_proof=none'
@@ -1269,7 +1284,7 @@ start() {
         if ! refusal_is_slots "$refusal"; then
             brief_ledger_mark_refused "$brief_hash_value" "$name" "$branch"
         fi
-        "$tmux" kill-session -t "$session" 2>/dev/null || true
+        kill_session_settle "$session" "$wt"
         # A retryable refusal (slot, hours) never took a turn: drop the
         # checkout so the next dispatch does not trip over worktree-exists
         # (#562). Scripted refusals keep their worktree for inspection.
