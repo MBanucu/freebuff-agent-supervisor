@@ -421,6 +421,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #termbar .grow{flex:1}
 #termbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
 #termstate{color:#a8a8a0;font-variant-numeric:tabular-nums}
+#termbar label.opt{display:flex;align-items:center;gap:.3rem;color:#c8c8c0;cursor:pointer;user-select:none;white-space:nowrap}
+#termbar input{accent-color:#8ab4f8;margin:0}
 #screen{flex:1;min-height:0;padding:.2rem}
 </style>
 </head>
@@ -435,11 +437,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <h2>Panes</h2>
 <div id="panes">{{template "panes" .}}</div>
 <div id="term">
-<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><button type="button" id="termclose">close</button></div>
+<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><button type="button" id="termclose">close</button></div>
 <div id="screen"></div>
 </div>
-<script src="/xterm.js"></script>
-<script src="/xterm-fit.js"></script>
 <script>
 (function () {
   var summary = document.getElementById("summary");
@@ -506,16 +506,35 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var label = document.getElementById("termname");
   var state = document.getElementById("termstate");
   var closeBtn = document.getElementById("termclose");
+  var ignore = document.getElementById("termignore");
   var term = null;
   var fit = null;
   var sock = null;
+  var current = null;
+
+  // The preference is remembered between visits. It is read through window
+  // because the page script also runs under the test harness, which has no
+  // storage and no window.
+  function preference(key, value) {
+    try {
+      if (typeof window === "undefined" || !window.localStorage) return null;
+      if (value === null) return window.localStorage.getItem(key);
+      window.localStorage.setItem(key, value);
+      return value;
+    } catch (e) {
+      return null;
+    }
+  }
+  if (ignore) ignore.checked = preference("supd.termIgnoreSize", null) === "1";
 
   function send(payload) {
     if (!sock || sock.readyState !== 1) return;
     sock.send(JSON.stringify(payload));
   }
   function size() {
-    if (!term || !sock || sock.readyState !== 1) return;
+    // With the window's own size kept (#636) the browser has nothing to say
+    // about it, and the server ignores a resize anyway.
+    if (!term || !sock || sock.readyState !== 1 || ignore.checked) return;
     try { fit.fit(); } catch (e) { return; }
     send({ type: "resize", cols: term.cols, rows: term.rows });
   }
@@ -536,13 +555,16 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       term.open(screen);
       term.onData(function (data) { send({ type: "data", data: data }); });
     }
+    current = name;
     label.textContent = name;
     state.textContent = "connecting\u2026";
     panel.classList.add("open");
     try { fit.fit(); } catch (e) {}
     term.focus();
     var proto = location.protocol === "https:" ? "wss://" : "ws://";
-    var ws = new WebSocket(proto + location.host + "/term?session=" + encodeURIComponent(name));
+    var query = "/term?session=" + encodeURIComponent(name);
+    if (ignore.checked) query += "&size=keep";
+    var ws = new WebSocket(proto + location.host + query);
     ws.binaryType = "arraybuffer";
     sock = ws;
     ws.onopen = function () { state.textContent = "connected"; size(); term.focus(); };
@@ -551,6 +573,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
         var control = null;
         try { control = JSON.parse(ev.data); } catch (e) { control = null; }
         if (control && control.type === "size") {
+          // A fixed size is the window's own (#636): draw at it rather than
+          // at the browser's, so the session is not re-wrapped.
+          if (control.fixed) { term.resize(control.cols, control.rows); }
           state.textContent = control.cols + "x" + control.rows + " connected";
           return;
         }
@@ -580,8 +605,18 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     window.addEventListener("resize", size);
     window.addEventListener("orientationchange", function () { setTimeout(size, 200); });
   }
+  if (ignore && ignore.addEventListener) {
+    ignore.addEventListener("change", function () {
+      preference("supd.termIgnoreSize", ignore.checked ? "1" : "0");
+      if (current) open(current);
+    });
+  }
 })();
 </script>
+<!-- The terminal's library is only needed once a button is clicked, and it is
+     loaded after the page's own script so the page reads top to bottom. -->
+<script src="/xterm.js"></script>
+<script src="/xterm-fit.js"></script>
 </body>
 </html>
 `))

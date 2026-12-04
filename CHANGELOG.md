@@ -606,6 +606,16 @@ Add a fragment, never a line here.
   `websocket.go` and the Linux pty ioctls in `pty_linux.go` — so the daemon
   still builds on the phone with the standard library alone.
 
+- the dashboard terminal can leave the session's own size alone (#636). An
+  attaching tmux client's size becomes the window's, so a browser re-wrapped
+  the pane under everyone else; the panel now carries an `ignore size`
+  checkbox, remembered between visits, that reconnects with `tmux
+  attach-session -f ignore-size` and draws the session at the size it already
+  has instead of fitting the browser. A resize from the page is not applied
+  while it is ticked, and the terminal asks tmux for the window's size (content
+  rows plus the status line it draws, so an attach no longer loses a row) and
+  answers the page with it. Unticked, the browser sizes the session as before.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

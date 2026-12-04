@@ -155,6 +155,71 @@ func TestTerminalAttachesAPTY(t *testing.T) {
 	}
 }
 
+// TestTerminalCanKeepTheWindowSize covers the reader's choice (#636): with
+// size=keep the attach ignores the client's size, the pty is told the size the
+// window already has, and the page is told to draw at it.
+func TestTerminalCanKeepTheWindowSize(t *testing.T) {
+	if _, _, err := openPTY(); err != nil {
+		t.Skipf("no pty on this machine: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("fb-live\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FREEBUFF_TMUX", os.Args[0])
+	t.Setenv("FAKE_TMUX_DIR", dir)
+	t.Setenv("SUPD_FAKE_TMUX", "1")
+
+	server := httptest.NewServer(dashboardHandler(options{auth: "phone:secret"}))
+	defer server.Close()
+	conn, reader := dialTerminal(t, server.URL, "/term?session=live&size=keep", "phone:secret")
+	defer conn.Close()
+
+	sawFixed := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !sawFixed {
+		op, payload := readFrame(t, conn, reader)
+		if op == wsText && strings.Contains(string(payload), `"fixed":true`) &&
+			strings.Contains(string(payload), `"cols":94`) && strings.Contains(string(payload), `"rows":28`) {
+			sawFixed = true
+		}
+	}
+	if !sawFixed {
+		t.Error("the page was not told to draw at the window's own size")
+	}
+
+	// The child starts after the frame that announces the size, so the record
+	// of its argv appears a moment later.
+	var recorded []byte
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if body, err := os.ReadFile(filepath.Join(dir, "attaches")); err == nil {
+			recorded = body
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(recorded) == 0 {
+		t.Fatal("the attach was never recorded")
+	}
+	if !strings.Contains(string(recorded), "-f ignore-size") {
+		t.Errorf("the attach did not ask tmux to ignore the client's size: %q", recorded)
+	}
+
+	// A resize from the page is not applied: the window's size is not the
+	// browser's to set, and nothing may be acknowledged.
+	writeFrame(t, conn, wsText, []byte(`{"type":"resize","cols":10,"rows":10}`))
+	conn.SetReadDeadline(time.Now().Add(700 * time.Millisecond))
+	for {
+		op, payload, err := readFrameErr(conn, reader)
+		if err != nil {
+			break
+		}
+		if op == wsText && strings.Contains(string(payload), `"cols":10`) {
+			t.Fatal("a resize was applied while the window's size was kept")
+		}
+	}
+}
+
 // TestTerminalRejectsAnUnknownSession stops a route from attaching to a name
 // that is not a session.
 func TestTerminalRejectsAnUnknownSession(t *testing.T) {
@@ -234,6 +299,36 @@ func writeFrame(t *testing.T, conn net.Conn, op int, payload []byte) {
 	if _, err := conn.Write(append(head, body...)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// readFrameErr reads one server frame and returns a read or close as an error,
+// for a test that expects the connection to go quiet.
+func readFrameErr(conn net.Conn, reader *bufio.Reader) (int, []byte, error) {
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(reader, head); err != nil {
+		return 0, nil, err
+	}
+	op := int(head[0] & 0x0f)
+	length := int64(head[1] & 0x7f)
+	switch length {
+	case 126:
+		var b [2]byte
+		if _, err := io.ReadFull(reader, b[:]); err != nil {
+			return 0, nil, err
+		}
+		length = int64(binary.BigEndian.Uint16(b[:]))
+	case 127:
+		var b [8]byte
+		if _, err := io.ReadFull(reader, b[:]); err != nil {
+			return 0, nil, err
+		}
+		length = int64(binary.BigEndian.Uint64(b[:]))
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		return 0, nil, err
+	}
+	return op, payload, nil
 }
 
 // readFrame reads one server frame. The server never masks, and a control

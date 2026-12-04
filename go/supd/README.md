@@ -200,6 +200,10 @@ supd status [--json]
   version, url and sha256 of each file for `vendor_test.go`), so the dashboard
   needs no network. The pty takes the browser's size and the route answers with
   the size the pty really has; closing the panel ends the client and the pty.
+  `ignore size` in the panel reconnects with `tmux attach-session -f
+  ignore-size` and draws the session at the size it already has, so a browser
+  never re-wraps the pane for another viewer (#636); the preference is
+  remembered, and while it is on a resize from the page is dropped.
   Without `--auth` the page is read-only and `/term` answers 403. Nothing here
   adds a Go dependency: `websocket.go` is the handshake and frame codec and
   `pty_linux.go` is the pty, so the daemon still builds on the phone with the
