@@ -1,0 +1,231 @@
+package main
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// startDashboard runs the dashboard verb in its own process, on a port the
+// test picked, and waits until the page answers. It is the client the issue
+// describes: no daemon route is added for it, so the test starts it the way a
+// person does.
+func startDashboard(t *testing.T, sb *sandbox) string {
+	t.Helper()
+	addr := freeLocalAddr(t)
+	log, err := os.CreateTemp("", "supd-dashboard-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{"-test.run=TestNoTestRuns", "--",
+		"--root", sb.root, "--socket", sb.sock, "dashboard", "--addr", addr}
+	cmd := exec.Command(os.Args[0], argv...)
+	cmd.Dir = sb.root
+	cmd.Env = append(os.Environ(), "SUPD_EXEC=1")
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		log.Close()
+		os.Remove(log.Name())
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	t.Cleanup(func() {
+		cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			cmd.Process.Kill()
+			<-done
+		}
+		log.Close()
+		os.Remove(log.Name())
+	})
+
+	base := "http://" + addr
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		resp, err := http.Get(base + "/")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return base
+			}
+		}
+		if time.Now().After(deadline) {
+			raw, _ := os.ReadFile(log.Name())
+			t.Fatalf("the dashboard did not answer at %s:\n%s", base, raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// freeLocalAddr asks the kernel for a loopback port and gives it straight
+// back, so two dashboards in one test run do not fight over 8766.
+func freeLocalAddr(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	return addr
+}
+
+func dashboardBody(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s: %v", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s answered %d: %s", url, resp.StatusCode, body)
+	}
+	return string(body)
+}
+
+// TestDashboardListsEverySession is the page's own read: every row with its
+// dir, model, liveness, state, age and badge, and a stopped session shown
+// not-live instead of vanishing.
+func TestDashboardListsEverySession(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "alpha")
+	openSession(t, sb, "beta")
+	base := startDashboard(t, sb)
+
+	body := dashboardBody(t, base+"/")
+	for _, want := range []string{
+		"alpha", "beta", "m-1",
+		filepath.Join(sb.root, "work-alpha"),
+		filepath.Join(sb.root, "work-beta"),
+		"badge idle",
+		"Enter a coding task",
+		"age", // the header names the age column
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the page does not carry %q:\n%s", want, body)
+		}
+	}
+	// The badge is drawn in the row and again in the pane's summary; two
+	// live panes are two rows, so two row badges.
+	if got := strings.Count(body, `<td><span class="badge idle">idle</span></td>`); got != 2 {
+		t.Fatalf("two live panes read %d idle row badge(s), want 2:\n%s", got, body)
+	}
+
+	if _, errOut, code := sb.run("stop", "beta"); code != 0 {
+		t.Fatalf("stop beta: code=%d stderr=%s", code, errOut)
+	}
+	body = dashboardBody(t, base+"/")
+	if !strings.Contains(body, "beta") {
+		t.Fatalf("the stopped session left the page:\n%s", body)
+	}
+	if got := strings.Count(body, `<td><span class="badge not-live">not-live</span></td>`); got != 1 {
+		t.Fatalf("one stopped session read %d not-live row badge(s), want 1:\n%s", got, body)
+	}
+	if !strings.Contains(body, "not live") {
+		t.Fatalf("the stopped session's pane section does not say it is gone:\n%s", body)
+	}
+}
+
+// TestDashboardBadgeTracksThePane uses the fake tmux's busy file: the same
+// session reads working while the pane is working and idle once it rests.
+func TestDashboardBadgeTracksThePane(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "hello")
+	base := startDashboard(t, sb)
+
+	if body := dashboardBody(t, base+"/"); !strings.Contains(body, "badge idle") {
+		t.Fatalf("a resting pane is not idle:\n%s", body)
+	}
+
+	busy := busyPane(t, sb)
+	body := dashboardBody(t, base+"/")
+	if !strings.Contains(body, "badge working") {
+		t.Fatalf("a busy pane is not working:\n%s", body)
+	}
+	if strings.Contains(body, "badge idle") {
+		t.Fatalf("a busy pane also read idle:\n%s", body)
+	}
+	if !strings.Contains(body, "Add to the current task") {
+		t.Fatalf("the page does not show the busy pane's text:\n%s", body)
+	}
+
+	if err := os.Remove(busy); err != nil {
+		t.Fatal(err)
+	}
+	if body := dashboardBody(t, base+"/"); !strings.Contains(body, "badge idle") {
+		t.Fatalf("the pane did not return to idle:\n%s", body)
+	}
+}
+
+// TestDashboardEscapesThePane is the escaping the issue asks for: the pane is
+// the client's text, so markup in it is shown, never interpreted.
+func TestDashboardEscapesThePane(t *testing.T) {
+	sb := newSandbox(t)
+	t.Setenv("FAKE_TMUX_PANE", "<script>alert('pane')</script> & more")
+	sb.startDaemon(0)
+	openSession(t, sb, "hello")
+	base := startDashboard(t, sb)
+
+	body := dashboardBody(t, base+"/")
+	if strings.Contains(body, "<script>alert") {
+		t.Fatalf("the pane's script tag reached the page unescaped:\n%s", body)
+	}
+	for _, want := range []string{"&lt;script&gt;alert", "&amp; more"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the page does not carry the escaped pane text %q:\n%s", want, body)
+		}
+	}
+}
+
+// TestDashboardIsReadOnlyAndNeedsADaemon pins the two refusals: the page is a
+// GET only, and a dashboard started without a daemon names that instead of
+// binding a page that could never answer.
+func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "hello")
+	base := startDashboard(t, sb)
+
+	post, err := http.Post(base+"/", "text/html", strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("POST /: %v", err)
+	}
+	post.Body.Close()
+	if post.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST / answered %d, want 405", post.StatusCode)
+	}
+	missing, err := http.Get(base + "/nope")
+	if err != nil {
+		t.Fatalf("GET /nope: %v", err)
+	}
+	missing.Body.Close()
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /nope answered %d, want 404", missing.StatusCode)
+	}
+
+	if _, _, code := sb.run("dashboard", "--nope"); code != 2 {
+		t.Fatalf("dashboard --nope: code=%d, want 2", code)
+	}
+
+	bare := newSandbox(t)
+	_, errOut, code := bare.run("dashboard", "--addr", "127.0.0.1:0")
+	if code != 1 || !strings.Contains(errOut, "not running") {
+		t.Fatalf("dashboard without a daemon: code=%d stderr=%s, want 1 and not running", code, errOut)
+	}
+}

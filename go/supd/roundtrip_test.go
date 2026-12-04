@@ -127,8 +127,14 @@ func fakeTmux(args []string) int {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "busy")); err == nil {
 			fmt.Println("  • Thinking")
-			fmt.Println(" working...                                                      22s  ■ Esc")
+			fmt.Println(" working...                                                      22s  • Esc")
 			fmt.Println("▍Add to the current task (/ for commands)")
+			return 0
+		}
+		// FAKE_TMUX_PANE is a pane a test wrote, so a reader that escapes
+		// the client's own text can be read back from the page.
+		if pane, ok := os.LookupEnv("FAKE_TMUX_PANE"); ok && pane != "" {
+			fmt.Println(pane)
 			return 0
 		}
 		if os.Getenv("FAKE_TMUX_NEVER_READY") == "1" {

@@ -566,9 +566,19 @@ Add a fragment, never a line here.
   the pane is the evidence.
 
 - `wait NAME [--timeout 10m] [--idle 2s]` blocks until a session goes from
-  working to idle, or answers `timeout=yes` after `--timeout` (#614). It needs
-  a busy marker first, then the at-rest composer for `--idle`; idle means
-  awaiting input, not finished.
+  working to idle, or answers `timeout=yes` after `--timeout` (#614). It polls
+  the same one-capture `tail` read and holds no daemon state: a busy composer
+  or `working...` must be seen first, then the at-rest composer must hold for
+  `--idle`. Idle means awaiting input, not finished, and no result or turn log
+  is read.
+
+- `supd dashboard [--addr 127.0.0.1:8766]` serves a read-only browser view of
+  every session on the machine (#616). The page lists each session's name,
+  directory, model, liveness, state, age and a `working` / `idle` / `not-live`
+  badge, and shows each live pane's text collapsed and HTML-escaped. It reads
+  the existing daemon `status` and `tail` requests — no new daemon route, no
+  daemon state, no writes — reuses the `wait` markers for its badge, refreshes
+  every two seconds and binds loopback unless `--addr` says otherwise.
 
 ### Changed
 
