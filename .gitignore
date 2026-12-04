@@ -8,5 +8,6 @@
 .supd.sessions
 .supd.refusal
 .supd-events.jsonl
+.supd-casts/
 # The launch-gap clock (`.supervisor-launch`); supd reads it when present.
 .supervisor-launch

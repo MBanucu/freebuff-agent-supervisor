@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -34,12 +35,18 @@ const dashboardListen = "127.0.0.1:8766"
 // dashboardView is one render: the machine's slots and one row per session,
 // each with the badge its pane last earned.
 type dashboardView struct {
-	Root      string
-	Count     int
-	SlotsLine string
-	Now       string
-	Err       string
-	Rows      []dashboardRow
+	Root          string
+	Count         int
+	ArchivedCount int
+	SlotsLine     string
+	Now           string
+	Err           string
+	Rows          []dashboardRow
+	// Archived is what the machine has finished with (#647): stopped
+	// sessions, kept for their directory and their recording. It is its own
+	// section because it is not a session anyone can attach to; the recorded
+	// ones carry a cast a reader can play back.
+	Archived []dashboardRow
 }
 
 // dashboardRow is a session row plus what the page adds: the badge, the age as
@@ -65,10 +72,13 @@ type dashboardPane struct {
 // rendered and escaped, never markup a pane built, so the page can assign them
 // to innerHTML.
 type dashboardUpdate struct {
-	Summary string `json:"summary"`
-	Rows    string `json:"rows"`
-	Panes   string `json:"panes"`
-	Now     string `json:"now"`
+	// Archived is the archive section's markup, replaced with the rows: a
+	// session that stops moves there without a reload (#647).
+	Summary  string `json:"summary"`
+	Rows     string `json:"rows"`
+	Archived string `json:"archived"`
+	Panes    string `json:"panes"`
+	Now      string `json:"now"`
 }
 
 func dashboardNow() string {
@@ -102,12 +112,23 @@ func dashboardRows(opts options) (dashboardView, error) {
 		return view, err
 	}
 	view.Count = doc.Count
+	view.ArchivedCount = doc.ArchivedCount
 	view.SlotsLine = dashboardSlots(doc.Slots)
 	sort.Slice(doc.Sessions, func(i, j int) bool {
 		return doc.Sessions[i].Name < doc.Sessions[j].Name
 	})
 	for _, sess := range doc.Sessions {
 		view.Rows = append(view.Rows, dashboardRow{
+			sessionJSON: sess,
+			AgeText:     dashboardAge(sess.Age),
+			Anchor:      "pane-" + sess.Name,
+		})
+	}
+	sort.Slice(doc.Archived, func(i, j int) bool {
+		return doc.Archived[i].Name < doc.Archived[j].Name
+	})
+	for _, sess := range doc.Archived {
+		view.Archived = append(view.Archived, dashboardRow{
 			sessionJSON: sess,
 			AgeText:     dashboardAge(sess.Age),
 			Anchor:      "pane-" + sess.Name,
@@ -294,6 +315,7 @@ func renderDashboardUpdate(view dashboardView) (dashboardUpdate, error) {
 	}{
 		{"summary", &upd.Summary},
 		{"rows", &upd.Rows},
+		{"archived", &upd.Archived},
 		{"panes", &upd.Panes},
 	} {
 		var body bytes.Buffer
@@ -358,7 +380,7 @@ func pumpDashboard(state *dashboardState, feed dashboardFeed) error {
 // dashboardTemplates is the page and the three fragments the SSE frames carry.
 // html/template's contextual escaping is what keeps a pane's own output — the
 // client's text, not this tool's — from becoming the page.
-var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define "summary"}}<p>{{.Count}} session(s) · slots {{.SlotsLine}} · updated {{.Now}}</p>
+var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define "summary"}}<p>{{.Count}} session(s) · {{.ArchivedCount}} archived · slots {{.SlotsLine}} · updated {{.Now}}</p>
 {{if .Err}}<p class="error">{{.Err}}</p>{{end}}{{end}}
 {{define "rows"}}{{range .Rows}}<tr>
 <td data-label="name">{{.Name}}</td>
@@ -371,6 +393,16 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <td data-label="term"><button type="button" class="termbtn" data-session="{{.Name}}">terminal</button></td>
 </tr>
 {{else}}<tr><td colspan="8">no sessions</td></tr>
+{{end}}{{end}}
+{{define "archived"}}{{range .Archived}}<tr>
+<td data-label="name">{{.Name}}</td>
+<td class="dir" data-label="dir">{{.Dir}}</td>
+<td class="model" data-label="model">{{.Model}}</td>
+<td data-label="stopped">{{.AgeText}} ago</td>
+<td data-label="state">{{.State}}</td>
+<td data-label="replay">{{if .Cast}}<button type="button" class="castbtn" data-session="{{.Name}}" title="play the recording this session left behind">replay</button>{{else}}no recording{{end}}</td>
+</tr>
+{{else}}<tr><td colspan="6">nothing archived yet</td></tr>
 {{end}}{{end}}
 {{define "panes"}}{{range .Rows}}<details id="{{.Anchor}}">
 <summary>{{.Name}} — <span class="badge {{.Badge}}">{{.Badge}}</span></summary>
@@ -435,12 +467,16 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #termbar label.opt{display:flex;align-items:center;gap:.3rem;color:#c8c8c0;cursor:pointer;user-select:none;white-space:nowrap}
 #termbar input{accent-color:#8ab4f8;margin:0}
 #screen{flex:1;min-height:0;padding:.2rem}
+#termprogress{width:12rem;height:.6rem;display:none;accent-color:#8ab4f8}
+#termprogress.on{display:inline-block}
+.castbtn{font:inherit;font-size:.8rem;padding:.1rem .45rem;border:1px solid #c8c8c2;border-radius:.25rem;background:#fff;cursor:pointer}
+.castbtn:hover{background:#efefeb}
 </style>
 </head>
 <body>
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
-<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload.</p>
+<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a stopped one moves to the archive with its recording, and replay plays that recording in the terminal panel.</p>
 <p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
 <h2>New session</h2>
 <form id="spawn">
@@ -454,10 +490,16 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th></tr></thead>
 <tbody id="rows">{{template "rows" .}}</tbody>
 </table>
+<h2>Archive</h2>
+<p class="note">A session that stops moves here: its directory, its model and, when the recording has it, the terminal output it drew. It is not a session any more, so the table above holds only the ones that exist; replay plays the recording back in the terminal panel.</p>
+<table>
+<thead><tr><th>name</th><th>dir</th><th>model</th><th>stopped</th><th>state</th><th>replay</th></tr></thead>
+<tbody id="archived">{{template "archived" .}}</tbody>
+</table>
 <h2>Panes</h2>
 <div id="panes">{{template "panes" .}}</div>
 <div id="term">
-<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
+<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><progress id="termprogress" max="1" value="0" title="drag to seek within the recording"></progress><button type="button" id="termpause" disabled>pause</button><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
 <div id="screen"></div>
 </div>
 <script>
@@ -465,6 +507,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var summary = document.getElementById("summary");
   var rows = document.getElementById("rows");
   var panes = document.getElementById("panes");
+  var archivedList = document.getElementById("archived");
   var source = new EventSource("/events");
   // Events arrive at ~11 Hz while a turn runs (#630). Applying every one
   // replaces the panes under the reader's finger, so taps are lost. Apply the
@@ -489,6 +532,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     for (var i = 0; i < shown.length; i++) {
       open.push(shown[i].id);
     }
+    if (archivedList) archivedList.innerHTML = next.archived;
     panes.innerHTML = next.panes;
     for (var j = 0; j < open.length; j++) {
       var pane = document.getElementById(open[j]);
@@ -612,25 +656,33 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     var old = sock;
     sock = null;
     if (old) { try { old.close(); } catch (e) {} }
+    stopPlayback();
     panel.classList.remove("open");
     state.textContent = "closed";
   }
-  function open(name) {
-    close();
-    if (!term) {
-      term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 3000,
-        fontFamily: "ui-monospace,monospace" });
-      fit = new FitAddon.FitAddon();
-      term.loadAddon(fit);
-      term.open(screen);
-      term.onData(function (data) { send({ type: "data", data: data }); });
-    }
-    current = name;
+  // ensureTerm creates the one terminal both modes draw on: an attach writes
+  // into it from a pty, a replay writes into it from a recording.
+  function ensureTerm() {
+    if (term) return;
+    term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 3000,
+      fontFamily: "ui-monospace,monospace" });
+    fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(screen);
+    term.onData(function (data) { send({ type: "data", data: data }); });
+  }
+  function openPanel(name) {
+    ensureTerm();
     label.textContent = name;
-    state.textContent = "connecting\u2026";
     panel.classList.add("open");
     try { fit.fit(); } catch (e) {}
     term.focus();
+  }
+  function open(name) {
+    close();
+    openPanel(name);
+    current = name;
+    state.textContent = "connecting\u2026";
     var proto = location.protocol === "https:" ? "wss://" : "ws://";
     var query = "/term?session=" + encodeURIComponent(name);
     if (ignore.checked) query += "&size=keep";
@@ -660,6 +712,148 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       state.textContent = "closed";
     };
   }
+  // Replay (#647). An archived session's cast is asciinema's v2 format: one
+  // JSON line per chunk with the seconds since it was drawn, so the page
+  // schedules the chunks itself instead of streaming them from a pty. Pause and
+  // seek are this object's bookkeeping and nothing on the daemon's side.
+  var pauseBtn = document.getElementById("termpause");
+  var progress = document.getElementById("termprogress");
+  var player = null;
+
+  function elapsed() {
+    if (!player) return 0;
+    if (player.playing) return (Date.now() - player.startedAt) / 1000;
+    return player.at;
+  }
+  function drawProgress() {
+    if (!player || !progress) return;
+    var at = Math.min(elapsed(), player.total);
+    if (progress.value !== undefined) {
+      progress.value = player.total > 0 ? at / player.total : 0;
+    }
+    state.textContent = "replay " + at.toFixed(1) + "s / " + player.total.toFixed(1) + "s";
+  }
+  function step() {
+    if (!player || !player.playing) return;
+    if (player.index >= player.events.length) {
+      player.playing = false;
+      player.at = player.total;
+      if (player.tick) { clearInterval(player.tick); player.tick = null; }
+      if (pauseBtn) pauseBtn.textContent = "play";
+      drawProgress();
+      return;
+    }
+    var ev = player.events[player.index];
+    var wait = ev.at * 1000 - (Date.now() - player.startedAt);
+    if (wait > 0) { player.timer = setTimeout(step, wait); return; }
+    term.write(ev.data);
+    player.index++;
+    drawProgress();
+    player.timer = setTimeout(step, 0);
+  }
+  function seek(at) {
+    if (!player) return;
+    if (!isFinite(at) || at < 0) at = 0;
+    if (at > player.total) at = player.total;
+    player.at = at;
+    term.reset();
+    player.index = 0;
+    while (player.index < player.events.length && player.events[player.index].at <= at) {
+      term.write(player.events[player.index].data);
+      player.index++;
+    }
+    if (player.playing) {
+      player.startedAt = Date.now() - at * 1000;
+      step();
+    }
+    drawProgress();
+  }
+  function play() {
+    if (!player || !player.events.length) return;
+    if (player.at >= player.total) seek(0);
+    player.playing = true;
+    if (pauseBtn) pauseBtn.textContent = "pause";
+    player.startedAt = Date.now() - player.at * 1000;
+    if (player.tick) clearInterval(player.tick);
+    player.tick = setInterval(drawProgress, 200);
+    step();
+  }
+  function pausePlayback() {
+    if (!player || !player.playing) return;
+    player.at = elapsed();
+    player.playing = false;
+    if (player.timer) { clearTimeout(player.timer); player.timer = null; }
+    if (player.tick) { clearInterval(player.tick); player.tick = null; }
+    if (pauseBtn) pauseBtn.textContent = "play";
+    drawProgress();
+  }
+  function stopPlayback() {
+    if (player) {
+      if (player.timer) clearTimeout(player.timer);
+      if (player.tick) clearInterval(player.tick);
+    }
+    player = null;
+    if (pauseBtn) { pauseBtn.disabled = true; pauseBtn.textContent = "pause"; }
+    if (progress) {
+      progress.classList.remove("on");
+      if (progress.value !== undefined) progress.value = 0;
+    }
+  }
+  function parseCast(text) {
+    var lines = String(text).split("\n");
+    var events = [];
+    var total = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (!line) continue;
+      var ev = null;
+      try { ev = JSON.parse(line); } catch (e) { continue; }
+      if (!ev || typeof ev !== "object" || ev.length < 3 || ev[1] !== "o") continue;
+      var at = Number(ev[0]);
+      if (!isFinite(at) || at < 0) continue;
+      events.push({ at: at, data: String(ev[2]) });
+      if (at > total) total = at;
+    }
+    return { events: events, total: total };
+  }
+  function replay(name) {
+    close();
+    stopPlayback();
+    openPanel(name + " \u2014 replay");
+    state.textContent = "loading\u2026";
+    fetch("/cast?session=" + encodeURIComponent(name)).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.text();
+    }).then(function (text) {
+      var cast = parseCast(text);
+      term.reset();
+      player = { events: cast.events, total: cast.total, index: 0, at: 0,
+        playing: false, startedAt: 0, timer: null, tick: null };
+      if (progress) { progress.classList.add("on"); progress.value = 0; }
+      if (pauseBtn) { pauseBtn.disabled = false; pauseBtn.textContent = "pause"; }
+      if (!cast.events.length) {
+        state.textContent = "the recording is empty";
+        return;
+      }
+      play();
+    }).catch(function (err) {
+      state.textContent = "no recording (" + err + ")";
+    });
+  }
+  if (pauseBtn && pauseBtn.addEventListener) {
+    pauseBtn.addEventListener("click", function () {
+      if (!player) return;
+      if (player.playing) pausePlayback(); else play();
+    });
+  }
+  if (progress && progress.addEventListener) {
+    progress.addEventListener("click", function (ev) {
+      if (!player) return;
+      var rect = progress.getBoundingClientRect();
+      if (!rect || !rect.width) return;
+      seek(player.total * (ev.clientX - rect.left) / rect.width);
+    });
+  }
   // The page script is also run by the test harness without a browser, so the
   // listeners are only registered where there is something to register them on.
   if (document && document.addEventListener) {
@@ -668,6 +862,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       if (!target || !target.closest) return;
       var button = target.closest("button.termbtn");
       if (button) { open(button.getAttribute("data-session")); return; }
+      var replayBtn = target.closest("button.castbtn");
+      if (replayBtn) { replay(replayBtn.getAttribute("data-session")); return; }
       if (target === closeBtn) close();
     });
   }
@@ -759,6 +955,8 @@ func dashboardHandler(opts options) http.Handler {
 			serveDashboardSpawn(w, r, opts)
 		case "/term":
 			serveDashboardTerminal(w, r, opts)
+		case "/cast":
+			serveDashboardCast(w, r, opts)
 		case "/xterm.js", "/xterm.css", "/xterm-fit.js":
 			serveDashboardAsset(w, r, path.Base(r.URL.Path))
 		default:
@@ -857,6 +1055,53 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 		status = http.StatusTooManyRequests
 	}
 	writeDashboardJSON(w, status, answer)
+}
+
+// serveDashboardCast serves an archived session's recording (#647), which the
+// page plays in the terminal panel. The path comes from the store rather than
+// from the request, and it is checked to be inside the recordings directory, so
+// a name cannot read a file this daemon did not write.
+func serveDashboardCast(w http.ResponseWriter, r *http.Request, opts options) {
+	if !allowGet(w, r) {
+		return
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("session"))
+	if name == "" {
+		http.Error(w, "cast: ?session=NAME is required", http.StatusBadRequest)
+		return
+	}
+	doc, err := dashboardStatus(opts)
+	if err != nil {
+		http.Error(w, "cast: "+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	cast := ""
+	for _, list := range [][]sessionJSON{doc.Sessions, doc.Archived} {
+		for _, row := range list {
+			if row.Name == name {
+				cast = row.Cast
+			}
+		}
+	}
+	if cast == "" {
+		http.Error(w, "cast: "+name+" has no recording", http.StatusNotFound)
+		return
+	}
+	path := filepath.Join(opts.root, filepath.FromSlash(cast))
+	rel, err := filepath.Rel(castDir(opts.root), path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		http.Error(w, "cast: "+name+" has no recording", http.StatusNotFound)
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		http.Error(w, "cast: "+err.Error(), http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-asciicast; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(data)
 }
 
 // writeDashboardJSON answers the page's own requests. The body is this
@@ -1057,6 +1302,12 @@ collapsed. It reads the daemon's status and tail requests, then subscribes
 once: lifecycle events update the rows and a pane event captures that one
 pane, and the page is updated over Server-Sent Events, so there is no refresh
 timer on the page or in the daemon.
+
+Below the table is the archive: sessions that stopped, with the time they
+stopped and a replay button for the recording each one left. A session is
+recorded while it runs (see .supd-casts), so replay is the only way to see
+what a stopped pane showed; it plays in the same panel, with pause and a
+seekable progress bar.
 
 --auth puts the whole page behind USER:PASS and turns on the terminal: each
 row gets a button that attaches to that session's tmux window through a pty

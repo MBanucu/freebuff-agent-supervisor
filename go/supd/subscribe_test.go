@@ -263,8 +263,10 @@ func TestSubscribeClientGoneDoesNotAffectNext(t *testing.T) {
 	if ev.Session != "gone-1" || ev.To != "stopped" {
 		t.Fatalf("the next subscriber saw %+v", ev)
 	}
-	if doc := sb.status(); doc.Count != 1 {
-		t.Fatalf("the daemon stopped serving after a subscriber left: %+v", doc.Sessions)
+	// The stop archived the row (#647), and the daemon still answers for it.
+	doc := sb.status()
+	if doc.Count != 0 || len(doc.Archived) != 1 || doc.Archived[0].Name != "gone-1" {
+		t.Fatalf("the daemon stopped serving after a subscriber left: %+v / %+v", doc.Sessions, doc.Archived)
 	}
 }
 

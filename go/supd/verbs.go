@@ -182,6 +182,9 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 	d.clearRefusal(name)
 	d.journal.append(name, "", "started", "")
 	d.log("supd: %s name=%s dir=%s model=%s", verb, name, abs, model)
+	// The pane is recorded from here on, so the session can be replayed once
+	// it is archived (#647).
+	d.beginRecording(name, tmuxName)
 	return []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s%s",
 		name, abs, model, tmuxName, sent)}, nil, 0
 }
@@ -308,12 +311,17 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 	}
 	prevState := sess.State
 	sess.Tmux, sess.State, sess.At = tmuxName, "resumed", now()
+	// A resumed session is a live session again: it leaves the archive, and
+	// its new run gets its own recording rather than continuing the one the
+	// archived run left behind.
+	sess.Archived, sess.Cast = false, ""
 	if err := d.store.save(); err != nil {
 		return nil, []string{"resume: cannot write the store: " + err.Error()}, 1
 	}
 	d.clearRefusal(name)
 	d.journal.append(name, prevState, "resumed", "")
 	d.log("supd: resume name=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)
+	d.beginRecording(name, tmuxName)
 	return []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)}, nil, 0
 }
 
@@ -415,6 +423,7 @@ func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
 	d.clearRefusal(name)
 	d.journal.append(name, prev, "started", "adopted")
 	d.log("supd: adopt name=%s tmux=%s dir=%s from=%s", name, target, dir, src)
+	d.beginRecording(name, target)
 	where := dir
 	if where == "" {
 		where = "-"
@@ -452,7 +461,10 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 			// waiting for a rebuild to notice.
 			d.store.drop(name)
 		} else {
-			sess.State, sess.At = "stopped", now()
+			// A stopped session is an archive, not a row in the live list
+			// (#647): the pane is gone, and what is left is its directory,
+			// its model and its recording. `resume` still finds it.
+			sess.State, sess.At, sess.Archived = "stopped", now(), true
 		}
 	} else {
 		sess = &session{Name: name, Tmux: tmuxName, State: "stopped", At: now()}
@@ -817,16 +829,25 @@ func (d *daemon) paneOf(verb, name string) (tmux, tmuxName string, errLines []st
 // cmdSessions is the one read a script makes: the store in memory plus one
 // `tmux list-sessions`, never a process per session.
 func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
-	jsonOut := false
+	jsonOut, all := false, false
 	for _, arg := range args {
-		if arg != "--json" {
+		switch arg {
+		case "--json":
+			jsonOut = true
+		case "--all":
+			// Archived rows are what a session left behind, not a session
+			// (#647); a caller asking for the machine's history says so.
+			all = true
+		default:
 			return nil, []string{"sessions: unknown option: " + arg}, 2
 		}
-		jsonOut = true
 	}
 	d.mu.Lock()
 	rows := d.rows(false)
 	d.mu.Unlock()
+	if !all {
+		rows = listSessions(rows, false)
+	}
 	if jsonOut {
 		body, err := json.MarshalIndent(sessionsDoc{Count: len(rows), Sessions: rows}, "", "  ")
 		if err != nil {
@@ -917,14 +938,16 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 			reason = d.refusal.Sentence
 		}
 		rows = append(rows, sessionJSON{
-			Name:   name,
-			Dir:    sess.Dir,
-			Tmux:   sess.Tmux,
-			Model:  sess.Model,
-			Live:   live[name],
-			State:  state,
-			Age:    age,
-			Reason: reason,
+			Name:     name,
+			Dir:      sess.Dir,
+			Tmux:     sess.Tmux,
+			Model:    sess.Model,
+			Live:     live[name],
+			State:    state,
+			Age:      age,
+			Reason:   reason,
+			Archived: sess.Archived,
+			Cast:     sess.Cast,
 		})
 	}
 	return rows
@@ -942,6 +965,11 @@ type sessionJSON struct {
 	State  string `json:"state"`
 	Age    *int64 `json:"age"`
 	Reason string `json:"reason"`
+	// Archived marks a row whose session is over (#647). It is kept for its
+	// directory and its recording, not listed as a session; Cast is the
+	// recording that makes it replayable, relative to the root.
+	Archived bool   `json:"archived,omitempty"`
+	Cast     string `json:"cast,omitempty"`
 }
 
 func (r sessionJSON) line() string {
@@ -990,16 +1018,18 @@ type launchJSON struct {
 // allowed launch. A read that had to shell out per session would not answer
 // this in one object at any number of sessions.
 type statusDoc struct {
-	PID        int           `json:"pid"`
-	Uptime     int64         `json:"uptime"`
-	Socket     string        `json:"socket"`
-	HTTP       string        `json:"http,omitempty"`
-	Store      string        `json:"store"`
-	Count      int           `json:"count"`
-	Slots      slotsJSON     `json:"slots"`
-	Sessions   []sessionJSON `json:"sessions"`
-	Refusal    *refusalJSON  `json:"refusal"`
-	NextLaunch *launchJSON   `json:"next_launch"`
+	PID           int           `json:"pid"`
+	ArchivedCount int           `json:"archived_count"`
+	Uptime        int64         `json:"uptime"`
+	Socket        string        `json:"socket"`
+	HTTP          string        `json:"http,omitempty"`
+	Store         string        `json:"store"`
+	Count         int           `json:"count"`
+	Slots         slotsJSON     `json:"slots"`
+	Sessions      []sessionJSON `json:"sessions"`
+	Archived      []sessionJSON `json:"archived"`
+	Refusal       *refusalJSON  `json:"refusal"`
+	NextLaunch    *launchJSON   `json:"next_launch"`
 }
 
 // statusDoc is the one document both `status --json` and the HTTP listener
@@ -1018,9 +1048,11 @@ func (d *daemon) statusDoc() statusDoc {
 		Socket:   d.opts.socket,
 		HTTP:     d.httpAddr,
 		Store:    storePath,
-		Count:    len(rows),
-		Sessions: rows,
+		Sessions: listSessions(rows, false),
+		Archived: listSessions(rows, true),
 	}
+	doc.Count = len(doc.Sessions)
+	doc.ArchivedCount = len(doc.Archived)
 	doc.Slots.Used = len(live)
 	doc.Slots.Max = d.opts.max
 	if d.opts.max > 0 {
@@ -1134,4 +1166,19 @@ func modelOrDash(model string) string {
 		return "-"
 	}
 	return model
+}
+
+// listSessions is the one split between what the machine is running and what it
+// has finished with (#647). An archived row is a session's remains: its
+// directory, its model and its recording, kept for a resume or a replay. It is
+// not counted, not listed, and not offered a terminal — but `sessions --all`
+// and the dashboard's archive section ask for exactly those rows.
+func listSessions(rows []sessionJSON, archived bool) []sessionJSON {
+	out := make([]sessionJSON, 0, len(rows))
+	for _, row := range rows {
+		if row.Archived == archived {
+			out = append(out, row)
+		}
+	}
+	return out
 }

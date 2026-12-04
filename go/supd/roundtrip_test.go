@@ -1341,10 +1341,12 @@ func TestLaunchPlainRecoveryStopsAGoneSession(t *testing.T) {
 	proc = sb.startDaemon(0)
 	_ = proc
 	doc := sb.status()
-	if doc.Count != 1 || len(doc.Sessions) != 1 {
-		t.Fatalf("recovery reads %+v", doc.Sessions)
+	// The recovery stops the row and archives it (#647): what is left is the
+	// record of the session, not a session the machine is running.
+	if doc.Count != 0 || len(doc.Archived) != 1 {
+		t.Fatalf("recovery reads %+v / %+v", doc.Sessions, doc.Archived)
 	}
-	row := doc.Sessions[0]
+	row := doc.Archived[0]
 	if row.Name != name || row.Dir != dir || row.Model != "m-1" {
 		t.Fatalf("the recovered row lost its metadata: %+v", row)
 	}
