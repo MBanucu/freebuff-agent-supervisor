@@ -182,6 +182,19 @@ td.dir,td.model{max-width:22rem;overflow-wrap:anywhere}
 details{background:#fff;border:1px solid #e2e2de;border-radius:.35rem;margin:.5rem 0;padding:.4rem .6rem}
 summary{cursor:pointer;font-weight:600}
 pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:auto;max-height:28rem;white-space:pre-wrap}
+@media (max-width:700px){
+  table,thead,tbody,tr,td,th{display:block}
+  thead{display:none}
+  table{background:transparent}
+  tr{background:#fff;border:1px solid #e2e2de;border-radius:.35rem;margin:.75rem 0;padding:.5rem .6rem}
+  td{border:0;padding:.2rem 0;display:grid;grid-template-columns:6rem 1fr;gap:.5rem;overflow-wrap:anywhere}
+  td:empty{display:none}
+  td::before{content:attr(data-label);font-weight:600;color:#555}
+  td.dir,td.model{max-width:none}
+  td[colspan]{display:block}
+  td[colspan]::before{content:""}
+  td .badge{justify-self:start}
+}
 </style>
 </head>
 <body>
@@ -193,13 +206,13 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th></tr></thead>
 <tbody>
 {{range .Rows}}<tr>
-<td>{{.Name}}</td>
-<td class="dir">{{.Dir}}</td>
-<td class="model">{{.Model}}</td>
-<td>{{if .Live}}yes{{else}}no{{end}}</td>
-<td>{{.State}}</td>
-<td>{{.AgeText}}</td>
-<td><span class="badge {{.Badge}}">{{.Badge}}</span></td>
+<td data-label="name">{{.Name}}</td>
+<td class="dir" data-label="dir">{{.Dir}}</td>
+<td class="model" data-label="model">{{.Model}}</td>
+<td data-label="live">{{if .Live}}yes{{else}}no{{end}}</td>
+<td data-label="state">{{.State}}</td>
+<td data-label="age">{{.AgeText}}</td>
+<td data-label="badge"><span class="badge {{.Badge}}">{{.Badge}}</span></td>
 </tr>
 {{else}}<tr><td colspan="7">no sessions</td></tr>
 {{end}}
