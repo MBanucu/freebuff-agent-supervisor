@@ -580,6 +580,16 @@ Add a fragment, never a line here.
   daemon state, no writes — reuses the `wait` markers for its badge, refreshes
   every two seconds and binds loopback unless `--addr` says otherwise.
 
+- `supd subscribe [--since N]` streams the journal on one long-lived connection
+  (#620). The daemon registers the reader, replays the entries after `--since`
+  and then pushes every journaled lifecycle event — `started`, `resumed`,
+  `stopped`, `refused`, `sent` — at the moment it happens, in cursor order and
+  in the same schema and order as `GET /events?since=N`. One JSON event per line, no polling and no second
+  format; Ctrl-C closes it and the daemon forgets the reader. Each subscriber
+  has a bounded queue: one that stops reading is dropped with a final error
+  frame, leaving the daemon and the other subscribers untouched, and no daemon
+  state is written for a reader.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
@@ -1233,6 +1243,10 @@ Add a fragment, never a line here.
   `.supd.pid`, `.supd.lock`, `.supd.sessions`, `.supd.log`, `.supd.refusal` and
   `.supd-events.jsonl` as the agent's untracked work (#588). The exclusion is
   best-effort, idempotent, and a root that is not a checkout starts as before.
+
+- `dashboard` turns each session row into a labelled card under 700px instead
+  of squeezing a seven-column table into a phone width (#618). The desktop
+  table is unchanged; the cards read their labels from each cell's `data-label`.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

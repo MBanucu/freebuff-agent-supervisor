@@ -52,9 +52,22 @@ corrupt line is skipped instead of failing the read. `GET /events` answers
 anything else is 400, and a cursor ahead of the file (a rotation) gets no
 events and its own cursor back.
 
+`supd subscribe [--since CURSOR]` keeps one socket connection open and prints
+one journal event per line as it happens (#620). `--since` replays the entries
+after that cursor first, then the same connection continues live: the schema
+and the order are exactly `GET /events?since=CURSOR`'s. The daemon registers
+the reader before it replays and pushes each lifecycle event when it is
+journaled, so nothing polls the file. Each subscription has a 256-event queue;
+a reader that stops draining it is dropped with a final `X` frame naming the
+last cursor it can resume from (a 5 s write deadline ends a dead socket too),
+while the daemon and every other subscriber keep going. The subscription lives
+in process memory only: no daemon state is written for a reader, and a restart
+drops it.
+
 ```bash
 ./supd --root . --max-sessions 3 &
 ./supd --root . status --json | sed -n 's/.*"http": "\([^"]*\)".*/\1/p'
+./supd --root . subscribe --since 7
 ```
 
 ## The state it keeps, all in the root
@@ -67,7 +80,7 @@ events and its own cursor back.
 | `.supd.sessions` | The store: one `session=` block per name, with the directory, tmux session, model, the last transition and its time. A file from before #601 that carries `worktree=` is read as the directory. Written atomically after the pane exists. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
-| `.supd-events.jsonl` | The transition journal behind `GET /events?since=`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
+| `.supd-events.jsonl` | The transition journal behind `GET /events?since=` and `subscribe`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
 
 A session's refusal lives in the root ledger `.supd.refusal` and its tmux pane;
 there is no per-session file in a checkout, because the tool does not own the
@@ -81,6 +94,7 @@ supd launch --dir DIR --model NAME [--name NAME]
 supd send [--json] NAME TEXT
 supd tail NAME [--follow]
 supd wait NAME [--timeout 10m] [--idle 2s]
+supd subscribe [--since N]
 supd attach NAME
 supd dashboard [--addr 127.0.0.1:8766]
 supd resume NAME
@@ -124,6 +138,13 @@ supd status [--json]
   task` or `working...`) before idle counts, then the at-rest composer must
   hold for `--idle` (default 2s). It answers `idle=yes session=… waited=…` or
   `timeout=yes …`. Idle is awaiting input, not finished; no result is read.
+- **`subscribe`** streams the journal on one connection (#620): an `H since=…`
+  header, the entries after `--since`, then every journaled lifecycle event —
+  `started`, `resumed`, `stopped`, `refused`, `sent` — as it happens, one JSON
+  object per line. It is the same journal schema and cursor `GET /events`
+  answers, never a second format and never a poll. Ctrl-C closes it and the
+  daemon forgets the reader; a slow reader is dropped with a final error frame
+  instead of blocking anyone.
 - **`dashboard`** serves a read-only page on `127.0.0.1:8766` (`--addr`
   moves it) in the calling process (#616). It is a client, not a route: the
   list is one `status` request and each live pane one `tail` request, so no
@@ -162,18 +183,22 @@ the half that stops two owners.
 
 ## The protocol
 
-One request per connection. Arguments are length-prefixed, so a string with a
-newline or a quote reaches the daemon byte for byte:
+One request per connection, except `subscribe`, whose answer is the
+connection. Arguments are length-prefixed, so a string with a newline or a
+quote reaches the daemon byte for byte:
 
 ```text
 supd/2 N        N arguments follow
 <length>        each argument's byte count, then exactly that many bytes
-O <line>        a line for the caller's stdout
+H since=N       subscribe only: the reader is registered and the replay begins
+O <line>        a line for the caller's stdout; for subscribe, one JSON event
 X <line>        a line for the caller's stderr
-R <exit code>   the verb's answer; the connection ends after it
+R <exit code>   the verb's answer; every other verb ends after it
 ```
 
-The daemon still reads `supd/1` (one line per argument), where a newline was
+A `subscribe` connection stays open after `H`: the replayed and live events
+arrive as `O` frames, and only a drop or a daemon stop ends the stream. The
+daemon still reads `supd/1` (one line per argument), where a newline was
 impossible to carry.
 
 The socket is the only way in, so a command that skipped it could not be a
@@ -189,7 +214,10 @@ cd go && go test ./...
 The lock's live, stale and foreign-boot cases, the store's round trip and
 hand-written read, and a scripted start/refuse/stop round trip over a
 temporary socket, plus the `kill -9` recovery, the gone-pane recovery and the
-plain session's refusals. Two
+plain session's refusals. Two subscribers read the same start/refusal/stop in
+cursor order, `--since` replays the journal `GET /events` answers and then
+continues live, a killed `subscribe` client does not affect the next reader,
+and a filled subscriber queue is dropped without stalling the journal. Two
 daemons are also started at the same instant, before either has answered: one
 serves and the other exits 0 naming it, which is the acceptance's "started at
 once" rather than the second daemon run after the first replied. The tests
