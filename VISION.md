@@ -8,18 +8,20 @@ improve.
 > is isolated, the evidence of what happened survives the session, and nothing
 > was done to the repository behind their back.
 
-`spawn-freebuff-agent` is the layer between a person (or a loop, like
+`supd` is the layer between a person (or a loop, like
 [`fb-team`](https://github.com/MBanucu/freebuff-team)) and Freebuff's terminal
-client. It owns the things the client deliberately does not: a worktree and a
-branch per task, a session that can be inspected and steered, and a result that
-can be read by a script hours later.
+client. It owns the things the client deliberately does not: a session that can
+be inspected and steered, the account's slots and the spacing between launches,
+and a result that can be read by a script hours later. Git is not its feature:
+the brief tells the agent which worktree, branch and base to use.
 
 ## What the supervisor is trying to be
 
-1. **Isolation is absolute.** One task, one worktree, one branch, one session.
-   The main checkout is never modified by a launch, and a session that dies
-   leaves its worktree, branch and recording behind as evidence rather than
-   cleaning up after itself.
+1. **Isolation is absolute.** One task, one worktree, one branch, one session
+   — created by the agent from the brief, never by the supervisor. A launch
+   does not modify a checkout, and a session that dies leaves the agent's
+   worktree, branch and result behind as evidence rather than cleaning up after
+   itself.
 2. **Evidence beats inference.** A session's state is read from what the run
    wrote (`.agent-result`), then from the pane or the turn log, and `unknown` is
    a real answer when no rule matches. "Probably finished" is never reported as
@@ -36,14 +38,14 @@ can be read by a script hours later.
    `--json` where an object is useful; the human table is a rendering of the
    same read, not a second implementation. Exit codes are the contract CI and
    the loops depend on.
-6. **One binary, copied in.** The tool ships as one static
-   `spawn-freebuff-agent` binary plus `git`, `tmux` and the client — no
-   download step, no package manager, no database, no JSON helper, and it has to
-   be as usable on a Termux checkout as on a server. The singleton that owns the
-   machine's sessions is a verb of that same binary (`supd`), not a second
-   program: starting a session goes through it, so two loops on one phone queue
-   instead of racing for the vendor's slots. [ADR 0004](docs/adr/0004-one-binary-daemon.md)
-   records why this replaced the one-bash-file contract.
+6. **One binary, copied in.** The tool ships as one static `supd` binary plus
+   `tmux` and the client — no download step, no package manager, no database,
+   no JSON helper, and it has to be as usable on a Termux checkout as on a
+   server. The singleton that owns the machine's sessions is that same binary,
+   not a second program: starting a session goes through it, so two loops on
+   one phone queue instead of racing for the vendor's slots.
+   [ADR 0004](docs/adr/0004-one-binary-daemon.md) records the one-binary
+   decision; the bash file it replaced was deleted in #606.
 7. **It never decides for the person.** The tool does not merge, push to a
    shared branch, delete a worktree or approve a review. Those are the caller's
    or the agent's actions, taken deliberately.
@@ -69,8 +71,9 @@ needs it.
 - Report a session as finished when it cannot show why.
 - Stop, kill or delete something the calling person did not ask it to.
 - Type into a session that is on a refusal, or retry a refusal it just read.
-- Add a runtime dependency, a second shipped file or a JSON helper. The
-  daemon is a verb of the one binary, not a second thing to install.
+- Add a runtime dependency, a second shipped file or a JSON helper. The daemon
+  is the one binary, not a second thing to install. `git` is not a dependency:
+  the agent runs it from the brief.
 - Hide a failure in a log line no reader prints.
 
 ## How the vision changes
@@ -86,7 +89,7 @@ reads it from `main`.
   with a fixed set of commands, and a caller that wants a team builds it on top.
 - Hosting, accounts or a control plane. Sessions belong to one machine, and
   their state is files in the checkout.
-- A GUI-first product. `gui --snapshot` renders an existing read; it is not the
+- A GUI-first product. `GET /status` serves an existing read; it is not the
   interface.
 - Deciding what work is worth doing. Choosing the next task is the caller's job;
   the supervisor only runs what it was given, well and honestly.
