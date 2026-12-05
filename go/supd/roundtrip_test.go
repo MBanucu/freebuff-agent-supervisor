@@ -175,6 +175,12 @@ func fakeTmux(args []string) int {
 			fmt.Println("/tmp/adopted-dir")
 			return 0
 		}
+		// A test that resizes a pane writes the new geometry here (#699);
+		// without it the fake keeps one size for every reader.
+		if raw, err := os.ReadFile(filepath.Join(dir, "windowsize")); err == nil {
+			fmt.Print(string(raw))
+			return 0
+		}
 		fmt.Println("94x28xoff")
 		return 0
 	case "capture-pane":

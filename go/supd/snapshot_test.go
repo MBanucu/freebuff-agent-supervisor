@@ -91,6 +91,34 @@ func TestSnapshotKeepsIndentationAndCursorPlaces(t *testing.T) {
 	}
 }
 
+// TestSnapshotAppliesResizeEvents is #699: a v3 `r` event moves the grid, so
+// the screen after it is drawn at the size the pane really had, and the
+// answer's geometry is that size too.
+func TestSnapshotAppliesResizeEvents(t *testing.T) {
+	path := writeTestCast(t, `{"version":3,"term":{"cols":10,"rows":3}}`,
+		`[0.1,"o","0123456789"]`,
+		`[0.1,"r","5x2"]`,
+		`[0.1,"o","\r\nAB"]`,
+	)
+	before, err := snapshotCast(path, 0.15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Cols != 10 || before.Rows != 3 || before.Lines[0] != "0123456789" {
+		t.Fatalf("before the resize the snapshot is %dx%d %q", before.Cols, before.Rows, before.Lines)
+	}
+	after, err := snapshotCast(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Cols != 5 || after.Rows != 2 {
+		t.Fatalf("after the resize the snapshot is %dx%d, want 5x2", after.Cols, after.Rows)
+	}
+	if after.Lines[0] != "01234" || after.Lines[1] != "AB" {
+		t.Fatalf("the resized screen is %q, want the cells that fit and the new row", after.Lines)
+	}
+}
+
 // TestSnapshotWrapsAndScrolls keeps the grid honest: the last column wraps
 // rather than overwriting, and a line feed at the bottom scrolls the screen
 // instead of falling off it.

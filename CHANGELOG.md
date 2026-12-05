@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 <!-- changelog:begin -->
-<!-- changelog:begin -->
 Generated from the fragments in `changelog.d/` by `scripts/changelog.sh`:
 `./build.sh` rewrites this region and `--check` fails when it is stale.
 Add a fragment, never a line here.
@@ -1607,7 +1606,17 @@ Add a fragment, never a line here.
   carry the status line's ` · ` separator. A transcript that merely mentions
   `/model to change` was being joined into a model name, and `sync` wrote the
   sentence into the session row.
-<!-- changelog:end -->
+
+- A recording follows a pane that is resized while it runs (#699). The cast
+  header now names the pane's content size — `window_width` by
+  `window_height`, without the status row an attached client has — and the
+  recorder writes a v3 `[interval, "r", "COLSxROWS"]` event when the size
+  changes, asking tmux at most once per 500 ms and before the chunk drawn for
+  the new grid. A daemon that restarts and appends to a cast emits the current
+  size at once when it differs from the header. `snapshot` applies those
+  events, so a screen taken after a resize is drawn on the new grid and its
+  `cols`/`rows` are the size at that second; a recording made before this has
+  no resize events and is still drawn at its header's geometry.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

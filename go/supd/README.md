@@ -97,7 +97,7 @@ dashboard's one subscription. Nothing is written for a reader.
 | `.supd.sessions` | The store: one `session=` block per name, with the directory, tmux session, model, the last transition and its time. A file from before #601 that carries `worktree=` is read as the directory. Written atomically after the pane exists. |
 | `.supd.log` | The daemon's own log: started, the takeover, `recovered=N`, refusals and the stop. |
 | `.supd.refusal` | The last refusal: `session=`, `at=` and `sentence=`. |
-| `.supd-casts/` | One recording per run, in asciinema's v2 format: a header with the pane's geometry, then one `[seconds, "o", text]` line per chunk the pane drew. Written by the pane watcher, which is already handed those bytes (#647); the store's `cast=` names the file a row belongs to, and the dashboard plays it back. A recording has no size cap: it stops growing only when the filesystem drops below 10% free, leaving a valid cast up to its last whole line (#649). |
+| `.supd-casts/` | One recording per run, in asciinema's v3 format: a header with the pane's content geometry, then one `[interval, "o", text]` line per chunk the pane drew, plus an `[interval, "r", "COLSxROWS"]` line whenever the pane was resized (#699). Written by the pane watcher, which is already handed those bytes (#647); the store's `cast=` names the file a row belongs to, and the dashboard plays it back. A recording has no size cap: it stops growing only when the filesystem drops below 10% free, leaving a valid cast up to its last whole line (#649). |
 | `.supd-events.jsonl` | The transition journal behind `GET /events?since=` and `subscribe`: one JSON line per transition with a monotonic cursor, capped at 1 MiB with the cursor preserved (#581). |
 | `.supd.subscriptions` | The idle-notification pairs (#655): one `{"subscriber": …, "session": …}` line per armed subscription. Written when a pair is armed or removed, and read at daemon start so a live pair is armed again. |
 
@@ -216,11 +216,13 @@ supd status [--json]
   `NAME`'s cast is read through the store, resolved inside `.supd-casts/`, and
   the v3 events up to `--at` (the end of the recording when it is left out)
   are drawn again. The renderer is the daemon's own fixed grid, so the CLI,
-  the MCP `snapshot` tool and the dashboard's `/snapshot` route all print the
-  same rows at the recording's geometry, with trailing blanks trimmed. A live
-  session snapshots what has been recorded so far, a half-written last line is
+  the MCP `snapshot` tool and the dashboard's `/snapshot` route all print   the same rows at the recording's geometry, with trailing blanks trimmed. A
+  live session snapshots what has been recorded so far, a half-written last line is
   ignored, and a cast whose header is not `"version": 3` is refused by its
-  version instead of read with the wrong clock. `--json` carries the session,
+  version instead of read with the wrong clock. A resize event moves the grid,
+  so the answer's `cols` and `rows` are the size at the requested second, not
+  the size the run began at (#699); a recording made before resize events
+  existed still draws at its header's geometry. `--json` carries the session,
   the second drawn, `cols`, `rows` and the rows as `screen`.
 - **`notify`** subscribes one session to another's turns (#655). It is an
   edge-triggered `wait`: the watcher's `silence` event buys one capture, a

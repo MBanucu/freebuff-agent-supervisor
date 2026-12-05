@@ -14,6 +14,15 @@ package main
 // intervals are rounded to milliseconds with the rounding error carried into
 // the next one (the v3 spec's advice), so a long recording does not drift.
 //
+// A pane can be resized while it runs (#699), so the header is not the whole
+// story: the recorder asks tmux for the pane's content size before a chunk, at
+// most once per castSizeEvery, and writes a v3 `[interval, "r", "COLSxROWS"]`
+// event when it changed. A restarted daemon that appends to a cast emits the
+// current size at once when it differs from the header. The header holds the
+// content size the run began at — window_width by window_height — not the
+// attached client's terminal, whose extra row is tmux's status line and not
+// part of what `pipe-pane` records.
+//
 // A cast is opened when a session starts and closed when its pane goes away. It
 // is named after the run, not after the session, so resuming a name keeps the
 // previous run's recording instead of overwriting it; the store row names the
@@ -30,7 +39,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -52,6 +63,11 @@ const castMinFree = 10
 // castCheckEvery is how many bytes are written between two looks at the disk.
 // A statfs per chunk would cost more than the write it guards.
 const castCheckEvery = 1 << 20
+
+// castSizeEvery bounds how often a recording looks at the pane's geometry. A
+// `display-message` per chunk would cost more than the resize it guards, and a
+// pane cannot usefully resize faster than this.
+const castSizeEvery = 500 * time.Millisecond
 
 // castDisk reports the free and total bytes of the filesystem holding path.
 // It is a variable so a test can put the phone near full without filling one.
@@ -80,6 +96,27 @@ func castDir(root string) string {
 	return filepath.Join(root, castDirName)
 }
 
+// tmuxPaneSize is the pane's content size: the cells the recorded bytes are
+// drawn into. It is not tmuxWindowSize, which answers for an attached client's
+// terminal and adds the status row; `pipe-pane` records the pane alone (#699).
+func tmuxPaneSize(tmux, tmuxName string) (cols, rows int, ok bool) {
+	out, err := exec.Command(tmux, "display-message", "-p", "-t", tmuxName,
+		"#{window_width}x#{window_height}").Output()
+	if err != nil {
+		return 0, 0, false
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), "x")
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	cols, errCols := strconv.Atoi(parts[0])
+	rows, errRows := strconv.Atoi(parts[1])
+	if errCols != nil || errRows != nil || cols <= 0 || rows <= 0 {
+		return 0, 0, false
+	}
+	return cols, rows, true
+}
+
 // castWriter is one session's recording. write is called from the pane
 // watcher's single reader goroutine, and close from whichever goroutine ends
 // the session, so the file has a mutex rather than an assumption.
@@ -97,6 +134,11 @@ type castWriter struct {
 	legacyV2 bool
 	carry    time.Duration
 	path     string
+	// cols and rows are the geometry the next chunk is drawn at. A v3 cast
+	// follows a resize with an `r` event (#699): the header names the size the
+	// run started at, and every later size is a line of its own.
+	cols int
+	rows int
 	// size counts the bytes written and checked is where the last look at
 	// the disk was taken, so the free-space test runs once per MiB rather
 	// than once per chunk.
@@ -124,7 +166,17 @@ func openCastFor(root, name string, cols, rows int, rel string) (*castWriter, er
 		if within, err := filepath.Rel(castDir(root), path); err == nil &&
 			within != ".." && !strings.HasPrefix(within, ".."+string(filepath.Separator)) {
 			if info, err := os.Stat(path); err == nil && info.Size() > 0 {
-				return appendCast(path, info.Size())
+				w, err := appendCast(path, info.Size())
+				if err != nil {
+					return nil, err
+				}
+				// The pane may have been resized while the daemon was away,
+				// and the header still names the size the run began at. Mark
+				// the new size before the next chunk is written.
+				if !w.legacyV2 && cols > 0 && rows > 0 && (w.cols != cols || w.rows != rows) {
+					w.resize(cols, rows, time.Now())
+				}
+				return w, nil
 			}
 		}
 	}
@@ -144,6 +196,7 @@ func appendCast(path string, size int64) (*castWriter, error) {
 	}
 	now := time.Now()
 	w := &castWriter{file: file, path: path, size: int(size), last: now, start: now}
+	w.cols, w.rows = castGeometry(path)
 	if castVersion(path) == 2 {
 		w.legacyV2 = true
 		if last := lastCastTime(path, size); last > 0 {
@@ -155,6 +208,33 @@ func appendCast(path string, size int64) (*castWriter, error) {
 		w.last = info.ModTime()
 	}
 	return w, nil
+}
+
+// castGeometry reads a cast's header for the size its run started at. A file
+// that cannot be read answers 0, which the resize check treats as unknown.
+func castGeometry(path string) (cols, rows int) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer file.Close()
+	line, _ := bufio.NewReader(file).ReadString('\n')
+	var header struct {
+		Term struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		} `json:"term"`
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	}
+	if json.Unmarshal([]byte(line), &header) != nil {
+		return 0, 0
+	}
+	cols, rows = header.Term.Cols, header.Term.Rows
+	if cols == 0 {
+		cols, rows = header.Width, header.Height
+	}
+	return cols, rows
 }
 
 // castVersion reads a cast's first line for the format it names. A file that
@@ -276,7 +356,7 @@ func createCast(root, name string, cols, rows int) (*castWriter, error) {
 		os.Remove(path)
 		return nil, fmt.Errorf("cast: %v", err)
 	}
-	return &castWriter{file: file, start: now, last: now, path: path, size: len(line)}, nil
+	return &castWriter{file: file, start: now, last: now, path: path, size: len(line), cols: cols, rows: rows}, nil
 }
 
 // write records one chunk. The pane watcher hands over the buffer it just read
@@ -292,24 +372,51 @@ func (w *castWriter) write(chunk []byte, at time.Time) {
 	if w.file == nil || w.full || w.err != nil {
 		return
 	}
-	var seconds float64
-	if w.legacyV2 {
-		seconds = at.Sub(w.start).Seconds()
-		if seconds < 0 {
-			seconds = 0
-		}
-	} else {
-		gap := at.Sub(w.last) + w.carry
-		if gap < 0 {
-			gap = 0
-			w.carry = 0
-		} else {
-			w.carry = gap - gap.Round(time.Millisecond)
-		}
-		w.last = at
-		seconds = gap.Round(time.Millisecond).Seconds()
+	w.emitLocked(w.gapLocked(at), "o", string(chunk))
+}
+
+// resize records the pane's new geometry as the v3 `r` event a player expects
+// (#699), measured on the same clock as an output chunk. A v2 file has no
+// resize event and is left alone: its header is all a v2 reader knows.
+func (w *castWriter) resize(cols, rows int, at time.Time) {
+	if cols <= 0 || rows <= 0 || cols == w.cols && rows == w.rows {
+		return
 	}
-	data, err := json.Marshal([]any{seconds, "o", string(chunk)})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil || w.full || w.err != nil || w.legacyV2 {
+		return
+	}
+	w.cols, w.rows = cols, rows
+	w.emitLocked(w.gapLocked(at), "r", fmt.Sprintf("%dx%d", cols, rows))
+}
+
+// gapLocked is the interval this event sits at, and advances the recording's
+// clock to it. v3 measures from the previous event and carries the rounding
+// error into the next one; v2 is absolute from the run's start.
+func (w *castWriter) gapLocked(at time.Time) float64 {
+	if w.legacyV2 {
+		seconds := at.Sub(w.start).Seconds()
+		if seconds < 0 {
+			return 0
+		}
+		return seconds
+	}
+	gap := at.Sub(w.last) + w.carry
+	if gap < 0 {
+		gap = 0
+		w.carry = 0
+	} else {
+		w.carry = gap - gap.Round(time.Millisecond)
+	}
+	w.last = at
+	return gap.Round(time.Millisecond).Seconds()
+}
+
+// emitLocked appends one whole v3 event line, with the free-space check the
+// writer makes once per MiB. It is called with the lock held.
+func (w *castWriter) emitLocked(seconds float64, kind, payload string) {
+	data, err := json.Marshal([]any{seconds, kind, payload})
 	if err != nil {
 		w.err = err
 		return
@@ -391,7 +498,7 @@ func (d *daemon) startRecording(name, tmuxName string) {
 		return
 	}
 	cols, rows := 80, 24
-	if c, r, ok := tmuxWindowSize(d.tmux, tmuxName); ok {
+	if c, r, ok := tmuxPaneSize(d.tmux, tmuxName); ok {
 		cols, rows = c, r
 	}
 	w, err := openCastFor(d.opts.root, name, cols, rows, existing)
@@ -411,8 +518,28 @@ func (d *daemon) startRecording(name, tmuxName string) {
 	d.castsMu.Lock()
 	d.casts[name] = w
 	d.castsMu.Unlock()
-	d.panes.record(name, tmuxName, w.write)
+	d.panes.record(name, tmuxName, d.recordChunk(w, tmuxName))
 	d.log("supd: record name=%s cast=%s", name, rel)
+}
+
+// recordChunk is the recorder a pane watch is given (#699). Before a chunk is
+// written it asks tmux for the pane's content size, at most once per
+// castSizeEvery, so a resize event lands before the bytes drawn for the new
+// grid rather than behind them. The clock is the watcher's, so the event and
+// the chunk it precedes measure their intervals from the same run of events.
+func (d *daemon) recordChunk(w *castWriter, tmuxName string) recorderFunc {
+	cols, rows := w.cols, w.rows
+	var checked time.Time
+	return func(chunk []byte, at time.Time) {
+		if checked.IsZero() || at.Sub(checked) >= castSizeEvery {
+			checked = at
+			if c, r, ok := tmuxPaneSize(d.tmux, tmuxName); ok && (c != cols || r != rows) {
+				cols, rows = c, r
+				w.resize(c, r, at)
+			}
+		}
+		w.write(chunk, at)
+	}
 }
 
 // closeCast ends one session's recording, if it has one. The file stays where
