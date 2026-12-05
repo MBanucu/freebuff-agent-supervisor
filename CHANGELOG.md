@@ -1049,6 +1049,15 @@ Add a fragment, never a line here.
 
 ### Fixed
 
+- a global `~/.agents/mcp.json` loaded in every session, but `subscribe` still
+  refused: Freebuff starts an MCP child with a stripped environment, so neither
+  `TMUX_PANE` nor `SUPD_SESSION` reached `supd mcp` and it had no subscriber
+  name. The server now falls back to the session's working directory — Freebuff
+  starts the child in the directory the daemon records for the session — and
+  names the one live session that matches; two sessions in one directory stay
+  unidentified rather than being guessed (#663). With `--root` naming the
+  daemon, one home entry now serves every session.
+
 - the idle-notification pairs are runtime state beside the checkout, like the
   store and the journal, but `.supd.subscriptions` was not ignored, so every
   subscription showed up as an untracked change (#657).

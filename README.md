@@ -99,17 +99,20 @@ chat, through the same composer wait and paste as `send`. The pairs are state
 in the root (`.supd.subscriptions`) and are armed again after a daemon restart,
 so a supervisor's watch is not lost to a deploy. `mcp` serves `subscribe`,
 `unsubscribe`, `subscriptions` and `send` over stdio to an agent's MCP client.
-The `send` tool takes `mode: "now"` (default), `"queue"` or `"force"`; put this in
-`.agents/mcp.json`:
+The `send` tool takes `mode: "now"` (default), `"queue"` or `"force"`. A
+project-level `.agents/mcp.json` looks like this (for every project at once,
+put the same entry in `~/.agents/mcp.json`, with `--root` naming the daemon):
 
 ```json
 {"mcpServers": {"supd": {"command": "/path/to/supd", "args": ["mcp"]}}}
 ```
 
-The server takes this session's name from `--as`, `SUPD_SESSION`, or the tmux
-session it was started in; when the default socket is not in the working
-directory it walks up to the daemon's root, so the same config works in a
-worktree.
+The server takes this session's name from `--as`, `SUPD_SESSION`, the tmux
+session it was started in, or the one live session the daemon records for its
+working directory; when the default socket is not in the working directory it
+walks up to the daemon's root. The same config therefore works in a worktree,
+and in `~/.agents/mcp.json` it works for every session: Freebuff strips the
+environment from an MCP child, but the session's directory is still its cwd.
 
 ## What is not here yet
 
