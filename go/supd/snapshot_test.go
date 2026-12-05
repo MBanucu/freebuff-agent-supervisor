@@ -65,6 +65,32 @@ func TestSnapshotDrawsAV3CastAtASecond(t *testing.T) {
 	}
 }
 
+// TestSnapshotKeepsIndentationAndCursorPlaces is the difference a tmux
+// comparison found: blank cells before a rune are spaces, and a cursor address
+// is a column, not the start of the line.
+func TestSnapshotKeepsIndentationAndCursorPlaces(t *testing.T) {
+	path := writeTestCast(t, v3Header,
+		`[0.1,"o","   indented\r\n\tTab"]`,
+		`[0.1,"o","\u001b[3;5H\u001b[1;1H"]`,
+	)
+	snap, err := snapshotCast(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Lines[0] != "   indented" {
+		t.Fatalf("row 1 is %q, want its leading blanks kept", snap.Lines[0])
+	}
+	if snap.Lines[1] != "        Tab" {
+		t.Fatalf("row 2 is %q, want the tab expanded to column 9", snap.Lines[1])
+	}
+
+	screen := newScreen(20, 10)
+	screen.write("\u001b[7;5HX")
+	if got := screen.lines()[6]; got != "    X" {
+		t.Fatalf("a cursor address at column 5 drew %q", got)
+	}
+}
+
 // TestSnapshotWrapsAndScrolls keeps the grid honest: the last column wraps
 // rather than overwriting, and a line feed at the bottom scrolls the screen
 // instead of falling off it.
