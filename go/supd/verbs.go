@@ -117,7 +117,7 @@ func parseSession(verb string, args []string) (name, dir, model, text string, er
 // and "the one the phone had selected" is not a thing a caller can read back.
 // Naming one default makes a start reproducible and keeps `--model` for the
 // callers that care.
-const defaultModel = "DeepSeek V4.1 Flash Fast"
+const defaultModel = "DeepSeek V4.1 Flash Efficient"
 
 // startSession runs one Freebuff session in an existing directory and records
 // it. The model is optional and, when given, must be one the client's picker
