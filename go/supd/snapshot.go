@@ -169,14 +169,16 @@ func blankGrid(cols, rows int) [][]rune {
 func (s *screen) lines() []string {
 	out := make([]string, s.rows)
 	for y := 0; y < s.rows; y++ {
-		var line strings.Builder
-		for _, r := range s.cells[y] {
+		// A blank cell is a space, not something to drop: leading indentation
+		// is part of the screen, and only the trailing blanks are trimmed.
+		line := make([]rune, len(s.cells[y]))
+		for x, r := range s.cells[y] {
 			if r == 0 {
-				continue
+				r = ' '
 			}
-			line.WriteRune(r)
+			line[x] = r
 		}
-		out[y] = strings.TrimRight(line.String(), " ")
+		out[y] = strings.TrimRight(string(line), " ")
 	}
 	return out
 }
