@@ -16,6 +16,8 @@ package main
 //
 // The tools:
 //
+//	spawn         start a new session in DIR, optionally named, on a model,
+//	              with an initial message
 //	subscribe     watch SESSION and type "NAME is idling" into this session's
 //	              chat when it finishes a turn
 //	unsubscribe   stop watching it
@@ -262,6 +264,36 @@ func mcpTools() []map[string]any {
 	}
 	return []map[string]any{
 		{
+			"name": "spawn",
+			"description": "Start a new Freebuff session in DIR, in its own tmux pane, and return " +
+				"the name it runs under. The session is recorded before the tool answers. name is " +
+				"optional: without it the daemon takes its next free codename. model defaults to the " +
+				"daemon's default; text, when given, is typed into the new session before the tool " +
+				"returns.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"dir": map[string]any{
+						"type":        "string",
+						"description": "the existing directory the new session runs in",
+					},
+					"name": map[string]any{
+						"type":        "string",
+						"description": "the session name; omit to take the daemon's next codename",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "the model name; omit for the daemon's default",
+					},
+					"text": map[string]any{
+						"type":        "string",
+						"description": "an initial message to type into the new session",
+					},
+				},
+				"required": []string{"dir"},
+			},
+		},
+		{
 			"name": "subscribe",
 			"description": "Watch another session and receive a chat message in this session " +
 				"when it finishes a turn and sits idle again. The subscription lives in the " +
@@ -330,6 +362,22 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		return text, code != 0
 	}
 	switch name {
+	case "spawn":
+		dir := arg("dir")
+		if dir == "" {
+			return "spawn: dir is required (the directory the new session runs in)", true
+		}
+		argv := []string{"--dir", dir}
+		if name := arg("name"); name != "" {
+			argv = append(argv, "--name", name)
+		}
+		if model := arg("model"); model != "" {
+			argv = append(argv, "--model", model)
+		}
+		if text := arg("text"); text != "" {
+			argv = append(argv, "--text", text)
+		}
+		return run("start", argv...)
 	case "subscribe":
 		target := arg("session")
 		if target == "" {
