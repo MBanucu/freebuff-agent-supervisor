@@ -31,6 +31,11 @@ func TestPaneModelReadsTheStatusLine(t *testing.T) {
 			want: "Solar Mini 4.5",
 		},
 		{
+			name: "the wrap happens inside the directory",
+			text: " DeepSeek V4.1 Flash Fast • high · ~/projects/x/.git/\n model-live · /model to change · Chat: New chat",
+			want: "DeepSeek V4.1 Flash Fast",
+		},
+		{
 			name: "the whole line on one row",
 			text: " Solar Mini 4.5 · ~/projects/x · /model to change · Chat: y",
 			want: "Solar Mini 4.5",
@@ -65,13 +70,13 @@ func TestTheNarrowStatusLineIsRead(t *testing.T) {
 func TestASettledPaneUpdatesTheRow(t *testing.T) {
 	sb := newSandbox(t)
 	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
+	sb.startDaemon(0)
+	openSession(t, sb, "hello")
 	start := "Enter a coding task or / for commands\n DeepSeek V4.1 Flash Fast • high · ~/work · /model to change · Chat: x\n"
 	if err := os.WriteFile(paneFile, []byte(start), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
-	sb.startDaemon(0)
-	openSession(t, sb, "hello")
 
 	// Something watches the pane: the dashboard does this whenever it is open,
 	// and the watch is what drives the refresh.

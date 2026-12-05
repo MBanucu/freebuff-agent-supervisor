@@ -25,6 +25,15 @@ func paneModel(text string) string {
 			continue
 		}
 		if model := statusModel(line); model != "" {
+			// A narrow pane can wrap inside the directory: the marker row
+			// then starts with the last path component ("model-live ·"),
+			// not with a model. The row that carries the ` • reasoning`
+			// field is the one with the name.
+			if !strings.Contains(line, " • ") && i > 0 && strings.Contains(lines[i-1], " • ") {
+				if model := statusModel(lines[i-1]); model != "" {
+					return model
+				}
+			}
 			return model
 		}
 		// A narrow pane wraps the status line after the directory, so the

@@ -152,11 +152,14 @@ supd status [--json]
   derived from the directory and numbered until free. A refused start (bad
   directory, a model the client would reject, no tmux or freebuff, a tmux that
   will not start, the launch gap) records the sentence in `.supd.refusal` and
-  the journal and leaves no row and no pane. The client has no `--model` flag
-  and its picker is the only switch, so the daemon records the model it was
-  given — or the default when it was given none — as the session's metadata,
-  and the pane's own status line replaces it once the client shows which model
-  it really picked; driving the picker is the dashboard slice (#587).
+  the journal and leaves no row and no pane. The client has no `--model` flag,
+  so the daemon drives the picker itself: once the composer and its status
+  line are drawn, it opens `/model`, walks the list until the requested name is
+  the selected row, presses Enter, and reads the name back from the status
+  line. The picker writes the client's one settings.json, so the daemon
+  snapshots `freebuffModelKey` first and puts it back once the switch settles
+  (#134). A name the picker does not offer refuses the launch and stops the
+  pane, so no row claims a model the client is not running (#599).
 - **`adopt`** takes a tmux session this daemon did not start under
   supervision (#643). supd supervises tmux panes, so a Freebuff running inside
   tmux is a session the moment its tmux name is `fb-NAME` and the store has a
