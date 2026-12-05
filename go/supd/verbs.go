@@ -173,6 +173,18 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
 		return refuse("tmux did not keep " + tmuxName + "; nothing was created.")
 	}
+	// The model is the client's, not the argv's (#599). A pane that has not
+	// drawn yet is given time to draw; a pane already showing something else
+	// (a dialog, a test fixture) is left alone. Only after the switch is the
+	// row written, so a refused switch leaves no session booked under a model
+	// it is not running.
+	if strings.TrimSpace(paneText(d.tmux, tmuxName)) == "" {
+		d.waitComposerFor(tmuxName, pickerWait)
+	}
+	if err := d.ensureModel(tmuxName, model); err != nil {
+		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		return refuse(fmt.Sprintf("could not choose model %q: %v. Stopped it; nothing was created.", model, err))
+	}
 	// The row is written after the pane exists and before the answer, so a
 	// reader never sees a session whose process is not there yet.
 	sess := &session{Name: name, Dir: abs, Tmux: tmuxName,

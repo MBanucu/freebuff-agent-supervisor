@@ -1,0 +1,24 @@
+ │ May use data for AI training                                     │
+ │                                                                  │
+ │ ✦ Refer friends → earn hours:                                    │
+ │                                                                  │
+ │ ⎘ Copy invite link  Learn More ↵                                 │
+ └──────────────────────────────────────────────────────────────────┘          ▄
+                                                                               █
+ ↑↓ choose model · Tab reasoning · Enter select · Esc cancel
+                                                                             ▀
+ PREMIUM · Strongest price-to-performance models
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │ › DeepSeek V4.1 Flash Fast • high · Fastest · Images                     │
+ │                Recommended · May use data for AI training                │
+ └──────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │   DeepSeek V4.1 Flash • high · Steady speed · Images                     │
+ │                    2x · May use data for AI training                     │
+ └──────────────────────────────────────────────────────────────────────────┘
+
+ POWERFUL · Frontier models like GPT-6.1 Sol and more
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ DeepSeek V4.1 Flash Fast • high · ~/.fbcfg-test-work · /model to change · Chat:
+  New chat
+ ← for history · ? for help

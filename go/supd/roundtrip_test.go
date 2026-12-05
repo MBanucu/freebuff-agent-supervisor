@@ -256,6 +256,13 @@ func fakeTmux(args []string) int {
 		if target == "" || len(args) < 2 {
 			return 1
 		}
+		// When a test gives the fake a model list, `/model` draws a picker,
+		// Down/Up move its marker, and Enter writes the composer and the key
+		// the client's picker would have written. Other tests record keys
+		// exactly as before.
+		if os.Getenv("FAKE_TMUX_PICKER_MODELS") != "" {
+			fakePickerKey(dir, args[len(args)-1])
+		}
 		file, err := os.OpenFile(filepath.Join(dir, "keys"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return 1
@@ -277,6 +284,111 @@ func fakeTmux(args []string) int {
 		return 0
 	}
 	return 0
+}
+
+// fakePickerKey is the picker behind FAKE_TMUX_PICKER_MODELS. The selected
+// row and the open flag live in files, so the driver's capture between keys
+// sees the same state a client would draw.
+func fakePickerKey(dir, key string) {
+	pane := os.Getenv("FAKE_TMUX_PANE_FILE")
+	raw := os.Getenv("FAKE_TMUX_PICKER_MODELS")
+	if pane == "" || raw == "" {
+		return
+	}
+	var names []string
+	for _, name := range strings.Split(raw, "\n") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	open := filepath.Join(dir, "picker-open")
+	armed := filepath.Join(dir, "picker-armed")
+	indexFile := filepath.Join(dir, "picker-index")
+	if key == "/model" {
+		// The command line is submitted with the next C-m; the picker
+		// draws after that, not before, so the driver's wait has a frame.
+		os.WriteFile(armed, nil, 0o600)
+		return
+	}
+	if _, err := os.Stat(armed); err == nil && (key == "C-m" || key == "Enter") {
+		os.Remove(armed)
+		os.WriteFile(indexFile, []byte("0"), 0o600)
+		os.WriteFile(open, nil, 0o600)
+		fakePickerFrame(pane, names, 0)
+		return
+	}
+	if _, err := os.Stat(open); err != nil {
+		return
+	}
+	index := 0
+	if raw, err := os.ReadFile(indexFile); err == nil {
+		fmt.Sscanf(string(raw), "%d", &index)
+	}
+	switch key {
+	case "Down":
+		if index < len(names)-1 {
+			index++
+		}
+	case "Up":
+		if index > 0 {
+			index--
+		}
+	case "Enter", "C-m":
+		os.Remove(open)
+		fakeModelPane(pane, names[index])
+		if picked := os.Getenv("FAKE_TMUX_PICKER_KEY"); picked != "" {
+			fakePickerSettings(picked)
+		}
+		return
+	case "Escape":
+		os.Remove(open)
+		fakeModelPane(pane, names[index])
+		return
+	}
+	os.WriteFile(indexFile, []byte(fmt.Sprintf("%d", index)), 0o600)
+	fakePickerFrame(pane, names, index)
+}
+
+func fakePickerFrame(pane string, names []string, selected int) {
+	var b strings.Builder
+	b.WriteString(" ↑↓ choose model · Tab reasoning · Enter select · Esc cancel\n")
+	for i, name := range names {
+		marker := "  "
+		if i == selected {
+			marker = "› "
+		}
+		fmt.Fprintf(&b, " ┌────────────────────────────┐\n")
+		fmt.Fprintf(&b, " │ %s%s • high · test          │\n", marker, name)
+		fmt.Fprintf(&b, " └────────────────────────────┘\n")
+	}
+	os.WriteFile(pane, []byte(b.String()), 0o600)
+}
+
+func fakeModelPane(pane, model string) {
+	body := "Enter a coding task or / for commands\n " + model +
+		" • high · /work · /model to change · Chat: test\n"
+	os.WriteFile(pane, []byte(body), 0o600)
+}
+
+// fakePickerSettings is the one write the picker really makes: the chosen
+// row's key in the client's single settings file.
+func fakePickerSettings(key string) {
+	dir := os.Getenv("FREEBUFF_CONFIG_DIR")
+	if dir == "" {
+		return
+	}
+	path := filepath.Join(dir, "settings.json")
+	doc := map[string]any{}
+	if raw, err := os.ReadFile(path); err == nil {
+		json.Unmarshal(raw, &doc)
+	}
+	doc["freebuffModelKey"] = key
+	if body, err := json.MarshalIndent(doc, "", "  "); err == nil {
+		os.WriteFile(path, append(body, '\n'), 0o600)
+	}
 }
 
 // fakeSetting records one tmux option or hook change: the operation, the
