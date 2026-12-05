@@ -151,7 +151,7 @@ supd status [--json]
   runs in a directory the caller already has, with no task metadata. The
   directory must exist, and a model that is passed must be one the client's
   picker would accept. `--model` itself is optional: left out, the session runs
-  `DeepSeek V4.1 Flash Fast`, so a start is reproducible instead of inheriting
+  `DeepSeek V4.1 Flash Efficient`, so a start is reproducible instead of inheriting
   whatever the picker happened to hold. The daemon counts the live `fb-*`
   sessions first: at
   `--max-sessions N` it records `concurrent-session limit` against the name,

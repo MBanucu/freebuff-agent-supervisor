@@ -556,7 +556,7 @@ func TestDashboardOffersTheModelCatalog(t *testing.T) {
 	body := dashboardBody(t, base+"/")
 	for _, want := range []string{
 		`<select name="model">`,
-		`client default (DeepSeek V4.1 Flash Fast)`,
+		`client default (DeepSeek V4.1 Flash Efficient)`,
 		`>DeepSeek V4.1 Flash Fast — free (daily) · recommended</option>`,
 		`>GPT-6 Luna — 20 Freebucks</option>`,
 	} {

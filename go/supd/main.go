@@ -211,7 +211,7 @@ optional too: left out, start takes the codename the daemon is offering
 (status prints it as "suggested"), an adjective-animal pair from
 codenames.txt such as noble-numbat, checked against every name the store and
 the panes already hold. --model is optional and defaults to "DeepSeek V4.1
-Flash Fast"; a model that is given must be one the client's picker would
+Flash Efficient"; a model that is given must be one the client's picker would
 accept. Every session's
 pane is also recorded while it runs (.supd-casts), so a session that stops is
 archived rather than forgotten: sessions and status list the live ones, and
