@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,12 @@ import (
 // person does.
 func startDashboard(t *testing.T, sb *sandbox) string {
 	t.Helper()
+	// The page offers the account catalog. A test that does not give the
+	// dashboard a config gets an empty one, so a page load never reaches the
+	// real account from the suite.
+	if os.Getenv("FREEBUFF_CONFIG_DIR") == "" {
+		t.Setenv("FREEBUFF_CONFIG_DIR", t.TempDir())
+	}
 	addr := freeLocalAddr(t)
 	log, err := os.CreateTemp("", "supd-dashboard-*.log")
 	if err != nil {
@@ -510,5 +517,67 @@ func TestDashboardKeepsAnOpenPaneAcrossAnUpdate(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != `["pane-hello"]` {
 		t.Fatalf("open panes after the update = %s, want pane-hello open and pane-beta closed", got)
+	}
+}
+
+// TestDashboardOffersTheModelCatalog is the form change: the new-session box
+// is a list of the account's models with what each costs, not a freeform name.
+func TestDashboardOffersTheModelCatalog(t *testing.T) {
+	sb := newSandbox(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog":
+			json.NewEncoder(w).Encode(map[string]any{"rows": []map[string]any{
+				{"key": "m-fast", "displayName": "DeepSeek V4.1 Flash Fast",
+					"placement": map[string]any{"recommended": true}},
+				{"key": "m-luna", "displayName": "GPT-6 Luna"},
+			}})
+		case "/session":
+			json.NewEncoder(w).Encode(map[string]any{
+				"freebucks":         map[string]any{"prices": map[string]int{"openai/gpt-6-luna": 20}},
+				"rateLimitsByModel": map[string]any{"deepseek/deepseek-v4-flash-fast": map[string]any{"limit": 6}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SUPD_CATALOG_URL", srv.URL+"/catalog")
+	t.Setenv("SUPD_SESSION_URL", srv.URL+"/session")
+	cfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg, "credentials.json"),
+		[]byte(`{"default":{"authToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FREEBUFF_CONFIG_DIR", cfg)
+	sb.startDaemon(0)
+
+	base := startDashboard(t, sb)
+	body := dashboardBody(t, base+"/")
+	for _, want := range []string{
+		`<select name="model">`,
+		`client default (DeepSeek V4.1 Flash Fast)`,
+		`>DeepSeek V4.1 Flash Fast — free (daily) · recommended</option>`,
+		`>GPT-6 Luna — 20 Freebucks</option>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the form is missing %q:\n%s", want, body)
+		}
+	}
+}
+
+// TestDashboardFallsBackToFreeformWithoutACatalog keeps an unreadable account
+// from removing the ability to start a session: the input is back and the page
+// says why.
+func TestDashboardFallsBackToFreeformWithoutACatalog(t *testing.T) {
+	sb := newSandbox(t)
+	t.Setenv("FREEBUFF_CONFIG_DIR", t.TempDir())
+	sb.startDaemon(0)
+	base := startDashboard(t, sb)
+	body := dashboardBody(t, base+"/")
+	for _, want := range []string{`<input name="model"`, `models unavailable`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the fallback form is missing %q:\n%s", want, body)
+		}
 	}
 }
