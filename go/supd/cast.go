@@ -4,9 +4,15 @@ package main
 // pane to capture, so "replay" can only mean a recording made while the
 // session ran. The pane watcher is already handed every byte the pane draws —
 // that is how it knows the pane moved at all — so the recording is one file
-// beside the store and no second pipe. The format is the one every terminal
-// recorder writes, asciinema's v2 cast: a JSON header naming the geometry, then
-// one `[seconds, "o", text]` line per chunk, which is what the page plays back.
+// beside the store and no second pipe. The format is asciinema's v3 cast: a
+// JSON header naming the geometry, then one `[interval, "o", text]` line per
+// chunk, which is what the page plays back.
+//
+// v3 measures each event from the one before it rather than from the recording's
+// start, so a resumed run does not have to remember where the clock was — only
+// when the last chunk was written, which the file's own mtime holds. The
+// intervals are rounded to milliseconds with the rounding error carried into
+// the next one (the v3 spec's advice), so a long recording does not drift.
 //
 // A cast is opened when a session starts and closed when its pane goes away. It
 // is named after the run, not after the session, so resuming a name keeps the
@@ -14,6 +20,7 @@ package main
 // file that belongs to the run it describes.
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -72,10 +79,19 @@ func castDir(root string) string {
 // watcher's single reader goroutine, and close from whichever goroutine ends
 // the session, so the file has a mutex rather than an assumption.
 type castWriter struct {
-	mu    sync.Mutex
-	file  *os.File
-	start time.Time
-	path  string
+	mu   sync.Mutex
+	file *os.File
+	// last is when the previous chunk was drawn; each v3 event's interval is
+	// measured from it. carry is the sub-millisecond part of the previous
+	// interval, added to the next one so rounding does not accumulate.
+	last time.Time
+	// start and legacyV2 keep a recording that began before v3 readable:
+	// its file is already v2, whose events are absolute, so appending
+	// continues in v2 rather than mixing the two clocks.
+	start    time.Time
+	legacyV2 bool
+	carry    time.Duration
+	path     string
 	// size counts the bytes written and checked is where the last look at
 	// the disk was taken, so the free-space test runs once per MiB rather
 	// than once per chunk.
@@ -110,21 +126,49 @@ func openCastFor(root, name string, cols, rows int, rel string) (*castWriter, er
 	return createCast(root, name, cols, rows)
 }
 
-// appendCast continues a cast: the file is opened for appending, and the
-// recording's clock restarts at the last chunk's time so the player sees one
-// continuous run rather than a second header in the middle.
+// appendCast continues a cast: the file is opened for appending and the
+// recording's clock restarts where the last event left it, so the player sees
+// one continuous run rather than a second header in the middle. A v3 file's
+// intervals start again from the moment the previous chunk landed (the file's
+// mtime), which is the gap the reader saw; a v2 file made before the upgrade is
+// continued in its own absolute clock.
 func appendCast(path string, size int64) (*castWriter, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("cast: %v", err)
 	}
-	last := lastCastTime(path, size)
 	now := time.Now()
-	w := &castWriter{file: file, path: path, size: int(size), start: now}
-	if last > 0 {
-		w.start = now.Add(-time.Duration(last * float64(time.Second)))
+	w := &castWriter{file: file, path: path, size: int(size), last: now, start: now}
+	if castVersion(path) == 2 {
+		w.legacyV2 = true
+		if last := lastCastTime(path, size); last > 0 {
+			w.start = now.Add(-time.Duration(last * float64(time.Second)))
+		}
+		return w, nil
+	}
+	if info, err := os.Stat(path); err == nil && info.ModTime().Before(now) {
+		w.last = info.ModTime()
 	}
 	return w, nil
+}
+
+// castVersion reads a cast's first line for the format it names. A file that
+// cannot be read or has no version answers 0, which is treated as a v3 file:
+// the writer is the only thing that appends, and it writes v3.
+func castVersion(path string) int {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	line, _ := bufio.NewReader(file).ReadString('\n')
+	var header struct {
+		Version int `json:"version"`
+	}
+	if json.Unmarshal([]byte(line), &header) != nil {
+		return 0
+	}
+	return header.Version
 }
 
 // lastCastTime reads the tail of a cast for its last chunk's time. A file that
@@ -206,12 +250,15 @@ func createCast(root, name string, cols, rows int) (*castWriter, error) {
 	}
 	now := time.Now()
 	header := struct {
-		Version   int    `json:"version"`
-		Width     int    `json:"width"`
-		Height    int    `json:"height"`
+		Version int `json:"version"`
+		Term    struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		} `json:"term"`
 		Timestamp int64  `json:"timestamp"`
 		Title     string `json:"title"`
-	}{2, cols, rows, now.Unix(), "supd session " + name}
+	}{Version: 3, Timestamp: now.Unix(), Title: "supd session " + name}
+	header.Term.Cols, header.Term.Rows = cols, rows
 	line, err := json.Marshal(header)
 	if err != nil {
 		file.Close()
@@ -224,7 +271,7 @@ func createCast(root, name string, cols, rows int) (*castWriter, error) {
 		os.Remove(path)
 		return nil, fmt.Errorf("cast: %v", err)
 	}
-	return &castWriter{file: file, start: now, path: path, size: len(line)}, nil
+	return &castWriter{file: file, start: now, last: now, path: path, size: len(line)}, nil
 }
 
 // write records one chunk. The pane watcher hands over the buffer it just read
@@ -240,9 +287,22 @@ func (w *castWriter) write(chunk []byte, at time.Time) {
 	if w.file == nil || w.full || w.err != nil {
 		return
 	}
-	seconds := at.Sub(w.start).Seconds()
-	if seconds < 0 {
-		seconds = 0
+	var seconds float64
+	if w.legacyV2 {
+		seconds = at.Sub(w.start).Seconds()
+		if seconds < 0 {
+			seconds = 0
+		}
+	} else {
+		gap := at.Sub(w.last) + w.carry
+		if gap < 0 {
+			gap = 0
+			w.carry = 0
+		} else {
+			w.carry = gap - gap.Round(time.Millisecond)
+		}
+		w.last = at
+		seconds = gap.Round(time.Millisecond).Seconds()
 	}
 	data, err := json.Marshal([]any{seconds, "o", string(chunk)})
 	if err != nil {

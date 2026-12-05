@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-// TestCastWritesAsciinemaV2 pins the format a player has to read (#647): a
-// header naming the geometry, then one `[seconds, "o", text]` line per chunk,
-// with the seconds measured from the recording's start and never going
+// TestCastWritesAsciinemaV3 pins the format a player has to read (#690): a
+// header naming the geometry, then one `[interval, "o", text]` line per chunk,
+// with each interval measured from the chunk before it and never going
 // backwards.
-func TestCastWritesAsciinemaV2(t *testing.T) {
+func TestCastWritesAsciinemaV3(t *testing.T) {
 	root := t.TempDir()
 	w, err := openCast(root, "hello", 94, 26)
 	if err != nil {
@@ -37,16 +37,18 @@ func TestCastWritesAsciinemaV2(t *testing.T) {
 	}
 	var header struct {
 		Version int `json:"version"`
-		Width   int `json:"width"`
-		Height  int `json:"height"`
+		Term    struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		} `json:"term"`
 	}
 	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil {
 		t.Fatalf("the header is not JSON: %v (%s)", err, lines[0])
 	}
-	if header.Version != 2 || header.Width != 94 || header.Height != 26 {
+	if header.Version != 3 || header.Term.Cols != 94 || header.Term.Rows != 26 {
 		t.Fatalf("the header lost the geometry: %+v", header)
 	}
-	var last float64 = -1
+	var at float64
 	var text strings.Builder
 	for _, line := range lines[1:] {
 		var ev []any
@@ -54,21 +56,21 @@ func TestCastWritesAsciinemaV2(t *testing.T) {
 			t.Fatalf("an event is not JSON: %v (%s)", err, line)
 		}
 		if len(ev) != 3 || ev[1] != "o" {
-			t.Fatalf("an event is not [seconds, o, text]: %s", line)
+			t.Fatalf("an event is not [interval, o, text]: %s", line)
 		}
-		at, ok := ev[0].(float64)
-		if !ok || at < last {
-			t.Fatalf("the event's time went backwards: %s", line)
+		interval, ok := ev[0].(float64)
+		if !ok || interval < 0 {
+			t.Fatalf("the event's interval is not a duration: %s", line)
 		}
-		last = at
+		at += interval
 		chunk, _ := ev[2].(string)
 		text.WriteString(chunk)
 	}
 	if got := text.String(); got != "first second\n" {
 		t.Fatalf("the cast records %q, want the chunks in order", got)
 	}
-	if last != 1.5 {
-		t.Fatalf("the second chunk landed at %v seconds, want 1.5", last)
+	if at != 1.5 {
+		t.Fatalf("the intervals add up to %v seconds, want 1.5", at)
 	}
 	if rel := w.rel(root); rel != filepath.Join(castDirName, filepath.Base(w.path)) {
 		t.Fatalf("the cast's stored path is %q", rel)
@@ -227,7 +229,7 @@ func TestASessionIsRecordedAndArchived(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "hello from the pane") {
 		t.Fatalf("the recording does not carry the pane's text:\n%s", rec.Body.String())
 	}
-	if !strings.HasPrefix(rec.Body.String(), `{"version":2`) {
+	if !strings.HasPrefix(rec.Body.String(), `{"version":3`) || !strings.Contains(rec.Body.String(), `"term":{"cols":`) {
 		t.Fatalf("the recording does not start with the cast header:\n%.200s", rec.Body.String())
 	}
 	if rec := get("/cast?session=unknown"); rec.Code != http.StatusNotFound {
@@ -289,7 +291,8 @@ func TestAPaneThatDiesIsArchived(t *testing.T) {
 // TestACastContinuesAfterARestart pins the append path (#647): a daemon that
 // restarts while a session is live continues that run's recording instead of
 // starting a second one, so the row still points at everything the session drew
-// and no file is left unreachable.
+// and no file is left unreachable. The continuation is measured from the last
+// chunk's own time, so the file holds one v3 event stream and no second header.
 func TestACastContinuesAfterARestart(t *testing.T) {
 	root := t.TempDir()
 	first, err := openCastFor(root, "kept", 94, 26, "")
@@ -324,17 +327,70 @@ func TestACastContinuesAfterARestart(t *testing.T) {
 	var header struct {
 		Version int `json:"version"`
 	}
-	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil || header.Version != 2 {
+	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil || header.Version != 3 {
 		t.Fatalf("the append lost the header: %v (%s)", err, lines[0])
+	}
+	var at float64
+	for _, line := range lines[1:] {
+		var ev []any
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if interval, ok := ev[0].(float64); ok {
+			at += interval
+		}
+	}
+	if at < 1.9 || at > 3.5 {
+		t.Fatalf("the recording's events add up to %v seconds, want about 2", at)
 	}
 	var last []any
 	if err := json.Unmarshal([]byte(lines[3]), &last); err != nil {
 		t.Fatal(err)
 	}
-	if at, ok := last[0].(float64); !ok || at < 1.9 || at > 3 {
-		t.Fatalf("the chunk after the restart landed at %v seconds, want about 2", last[0])
+	// The restart itself is the gap the reader must see: measured from the
+	// file's mtime, which the first run just wrote.
+	if interval, ok := last[0].(float64); !ok || interval < 0 || interval > 1 {
+		t.Fatalf("the chunk after the restart is %v seconds after the one before, want about 0", last[0])
 	}
 	if got, _ := last[2].(string); got != "after\n" {
 		t.Fatalf("the chunk after the restart is %q", got)
+	}
+}
+
+// TestAnOldCastIsContinuedInItsOwnFormat pins the upgrade boundary: a session
+// that was already being recorded when the daemon was replaced has a v2 file,
+// and the new daemon must append to it without mixing absolute and interval
+// times in one file.
+func TestAnOldCastIsContinuedInItsOwnFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.cast")
+	old := `{"version":2,"width":80,"height":24,"timestamp":1}` + "\n" +
+		`[0.5,"o","old"]` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := appendCast(path, int64(len(old)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.legacyV2 {
+		t.Fatal("a v2 cast was appended to as if it were v3")
+	}
+	w.write([]byte("new"), time.Now())
+	w.close()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("the appended cast reads %d lines:\n%s", len(lines), raw)
+	}
+	var ev []any
+	if err := json.Unmarshal([]byte(lines[2]), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := ev[0].(float64); !ok || at < 0.4 || at > 1 {
+		t.Fatalf("the chunk after the restart landed at %v seconds, want the v2 clock's 0.5", ev[0])
 	}
 }

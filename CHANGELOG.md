@@ -484,6 +484,19 @@ Add a fragment, never a line here.
   through Concord stays disabled, and what the `curl | sh` installer writes so
   it can be removed.
 
+- `supd models [--json]` lists the picker's catalog from the account, with no
+  session and no tmux: it reads `default.authToken` from the client's
+  `credentials.json`, `GET /api/v1/freebuff/models`, and the prices and daily
+  pools in the session body. Each row prints
+  `model=NAME price=P free=yes|no|unknown`, then `models=N free=F
+  source=account`; `--json` carries the key, price, free flag and recommended
+  flag. A missing or rejected token is named instead of reading as an empty
+  catalog. The MCP server exposes the same list as its `models` tool, and the
+  dashboard's New session form offers it as a select with the same price and
+  free labels, keeping the client default as the first option and falling back
+  to the freeform box when the account cannot be read. This restores the
+  account source the bash tool had (#135) after the Go port (#606).
+
 - `supd`, the Go daemon that owns every session (#552): one process per
   machine, kept one by `$ROOT/.supd.lock` with `$ROOT/.supd.pid` naming the
   pid, the boot id, the start and the socket. Two daemons started at once
@@ -553,6 +566,22 @@ Add a fragment, never a line here.
   restart rebuilds the same plain sessions from the store and tmux, and one
   whose pane is gone reads `stopped` rather than `unknown`.
 
+- the dashboard opens a terminal on a session (#593). With `--auth USER:PASS`
+  the whole page sits behind basic auth and every row carries a `terminal`
+  button: the browser attaches to that session's tmux window over one
+  WebSocket, in front of a pty the dashboard process owns, and draws it with
+  the xterm.js build embedded in the binary. Keystrokes reach the pane, the pty
+  takes the browser's size, a resize is acknowledged with the size the pty
+  really has, and closing the panel ends the client and the pty with it.
+  `assets/vendor.json` records the version, url and sha256 of each vendored
+  file and a test recomputes them, so the page works on a phone with no
+  network and the build carries exactly the bytes that were reviewed. Without
+  `--auth` the page stays read-only and the terminal route answers 403: typing
+  into a live session is not something an unauthenticated listener offers. No
+  Go dependency is added — the handshake and frame codec are in
+  `websocket.go` and the Linux pty ioctls in `pty_linux.go` — so the daemon
+  still builds on the phone with the standard library alone.
+
 - `send`, `tail` and `attach` steer a live session (#603). `send NAME TEXT`
   types the caller's text unchanged, with the composer wait, the exact-bytes
   paste and the refusal rules `--text` already has, and `send --json NAME TEXT`
@@ -590,21 +619,13 @@ Add a fragment, never a line here.
   frame, leaving the daemon and the other subscribers untouched, and no daemon
   state is written for a reader.
 
-- the dashboard opens a terminal on a session (#593). With `--auth USER:PASS`
-  the whole page sits behind basic auth and every row carries a `terminal`
-  button: the browser attaches to that session's tmux window over one
-  WebSocket, in front of a pty the dashboard process owns, and draws it with
-  the xterm.js build embedded in the binary. Keystrokes reach the pane, the pty
-  takes the browser's size, a resize is answered with the size the pty really
-  has, and closing the panel ends the client and the pty with it.
-  `assets/vendor.json` records the version, url and sha256 of each vendored
-  file and a test recomputes them, so the page works on a phone with no
-  network and the build carries exactly the bytes that were reviewed. Without
-  `--auth` the page stays read-only and the terminal route answers 403: typing
-  into a live session is not something an unauthenticated listener offers. No
-  Go dependency is added — the handshake and frame codec are in
-  `websocket.go` and the Linux pty ioctls in `pty_linux.go` — so the daemon
-  still builds on the phone with the standard library alone.
+- the daemon can watch a pane from tmux's own alerts (#621): `startPaneWatch`
+  arms tmux 3.8's `monitor-activity`/`monitor-silence` options and
+  `alert-activity`/`alert-silence` hooks for a session and returns `activity`
+  and `silence` events until stop, which removes the hooks and the waiter and
+  leaves the session alone. The watcher blocks in `tmux wait-for`: nothing
+  sleeps, ticks or captures the pane to find out that it changed. It is an
+  internal API; no verb, daemon route or page uses it yet (#622 does that).
 
 - the dashboard terminal can leave the session's own size alone (#636). An
   attaching tmux client's size becomes the window's, so a browser re-wrapped
@@ -615,14 +636,6 @@ Add a fragment, never a line here.
   while it is ticked, and the terminal asks tmux for the window's size (content
   rows plus the status line it draws, so an attach no longer loses a row) and
   answers the page with it. Unticked, the browser sizes the session as before.
-
-- the `ignore size` choice is offered before the terminal opens, not only
-  inside it (#638). Attaching is what hands the browser's size to the tmux
-  window, so a checkbox in the panel could only be ticked after the resize it
-  prevents; the dashboard now carries `terminal: ignore size` on the page, and
-  the panel's box is the same preference, so either one applies to the next
-  attach and a fresh profile no longer pays one resize before the choice
-  exists. Toggling either box while a terminal is open reconnects at once.
 
 - the dashboard terminal has a `fullscreen` button (#640). It asks the
   Fullscreen API for the panel, so the terminal is alone on the display with
@@ -676,24 +689,60 @@ Add a fragment, never a line here.
   that seeks. A recording is the only way to see a stopped session again: the
   pane, and the screen it drew, are gone.
 
-- a recording stopped at 32 MiB, which a pane that redraws its whole screen
-  reaches in about an hour and a half, so the tail of a long run was lost on a
-  phone with gigabytes to spare. A cast now has no size cap: it is written for
-  as long as the pane draws, and stops only when the filesystem holding
-  `.supd-casts/` is below 10% free — the check runs once per MiB, a statfs that
-  fails is not taken for a full disk, and `.supd.log` says when a recording
-  ended early for this reason (#649).
+- a session had to be named by whoever started it, and the names callers reach
+  for — `work`, `test`, `agent-2` — are the ones a session list cannot tell
+  apart. A name is now optional: `start` without one takes the codename the
+  daemon is offering, an adjective and an animal in the shape every Ubuntu
+  release has (`noble-numbat`, `mantic-minotaur`), shown as `suggested` in
+  `status` and prefilled in the dashboard's new-session box, which no longer
+  requires one (#653). The words are Ubuntu's own release codenames, downloaded
+  once from distro-info-data into `go/supd/codenames.txt` and embedded, so a
+  phone suggests names with no network; the generator pairs the two vocabularies
+  freshly and checks each pair against every store row and every live pane, so a
+  suggestion never collides and the pool of a few thousand outlives a phone's
+  archive. `launch` is unchanged: it still names a session after its directory,
+  because that name says where it runs.
+
+- an agent had to block in `wait` or poll a pane to learn that another agent had
+  finished a turn, and it had no way to reach another session from its chat. A
+  session can now subscribe to another's idling: `notify --as SUBSCRIBER
+  --session NAME` watches `NAME` through the same tmux pipe `wait` uses, and
+  when the pane is back at its at-rest composer the daemon types
+  `2026-12-04 23:34:42.123    agent-603 is idling` into `SUBSCRIBER`'s chat
+  through `send`'s composer wait (#655). The same idle screen on a later
+  silence is not a second turn, the pairs are state in `.supd.subscriptions`
+  and are rearmed after a daemon restart, and `notifications` lists them. The
+  subscriptions and `send` are also served as MCP tools by `supd mcp`, so an
+  agent configures them from its chat: the subscriber is `--as`,
+  `SUPD_SESSION`, or the tmux session the server was started in, and the
+  daemon's socket is discovered above the working directory so one
+  `.agents/mcp.json` works from a worktree.
+
+- `send` had one speed: wait up to 90s for the target's composer. A message to
+  an agent in a long turn therefore held the daemon's lock, outlived an MCP
+  client's request timeout, and was refused without ever being typed. The
+  caller now chooses (#659): the default `now` answers `session is busy` at
+  once and types nothing, while `send --queue` (MCP `mode: "queue"`) records
+  the message and answers `queued=yes session=NAME ahead=N` immediately; a
+  daemon worker pastes it when that pane is next at its composer, in order and
+  one message at a time, without holding the lock while it waits. Queued
+  messages are dropped with a log line when the session stops or the daemon
+  restarts.
+
+- `send` had two choices: refuse a busy pane or wait for its composer. There is
+  now a third: `send --force` pastes into the pane immediately, even mid-turn,
+  for the caller that means to interrupt; MCP `send` takes `mode: "force"`
+  (#661). The same refusal look and recording follows the paste, and the two
+  other modes are unchanged: `now` (the default) still refuses a busy pane and
+  `--queue` still delivers at the next idle composer.
+
+- `supd mcp` exposes `spawn`: start a new session in an existing directory,
+  optionally named, on a model, with an initial message. It answers with the
+  session's name — the daemon's next free codename when none was given — and
+  the pane is recorded before the tool answers, so an agent can hand off work
+  without leaving its own chat (#666).
 
 ### Changed
-
-- `start` and `launch` refused to run without `--model`, which made a session
-  a two-part answer even when the caller had no preference and left the model
-  to whatever the client's picker happened to hold. `--model` is now optional
-  and a session that names none runs `DeepSeek V4.1 Flash Fast`, so the answer,
-  the row and the journal all name the same model every time (#651). A model
-  that is passed is still checked the way the picker would check it, and the
-  dashboard's new-session form takes the same default: its model box is
-  optional and shows the default as its placeholder.
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
   the one table in `src/15-model.sh`, and the new `states [--json]` command is
@@ -915,71 +964,7 @@ Add a fragment, never a line here.
   to date is merged as it stands; the verdict carries `replays=N` for the
   replays it made and `waited=Ns` for the checks it waited out.
 
-- `wait`, `tail --follow` and `dashboard` are woken by events instead of
-  timers (#622). The daemon shares one pane watch per session (#621) and
-  streams its `activity`/`silence` alerts beside the journal's lifecycle
-  events on the internal `watch` stream, so `tail --follow` captures the pane
-  only when tmux says it changed, `wait` arms on a busy alert and captures
-  once on the first silence after it — that one capture still checks the
-  at-rest composer, because a pane is a screen, not an event — and the
-  dashboard serves its page immediately and then updates it over
-  Server-Sent Events. A lifecycle event updates the rows without reading a
-  pane; a pane event captures exactly that pane and only then. `--timeout`,
-  the already-idle timeout rule, the exit codes and the bytes printed are
-  unchanged, no polling is left in the three readers, the page has no refresh
-  tag, and nothing new is written to disk.
-- `wait --idle` is gone: the quiet period `wait` waits for is the one tmux
-  measures (`monitor-silence`), so a second client-side idle timer would be
-  the poll this change removes. `wait --timeout` is unchanged.
-
 ### Added
-
-- `send` had two choices: refuse a busy pane or wait for its composer. There is
-  now a third: `send --force` pastes into the pane immediately, even mid-turn,
-  for the caller that means to interrupt; MCP `send` takes `mode: "force"`
-  (#661). The same refusal look and recording follows the paste, and the two
-  other modes are unchanged: `now` (the default) still refuses a busy pane and
-  `--queue` still delivers at the next idle composer.
-
-- `send` had one speed: wait up to 90s for the target's composer. A message to
-  an agent in a long turn therefore held the daemon's lock, outlived an MCP
-  client's request timeout, and was refused without ever being typed. The
-  caller now chooses (#659): the default `now` answers `session is busy` at
-  once and types nothing, while `send --queue` (MCP `mode: "queue"`) records
-  the message and answers `queued=yes session=NAME ahead=N` immediately; a
-  daemon worker pastes it when that pane is next at its composer, in order and
-  one message at a time, without holding the lock while it waits. Queued
-  messages are dropped with a log line when the session stops or the daemon
-  restarts.
-
-- an agent had to block in `wait` or poll a pane to learn that another agent had
-  finished a turn, and it had no way to reach another session from its chat. A
-  session can now subscribe to another's idling: `notify --as SUBSCRIBER
-  --session NAME` watches `NAME` through the same tmux pipe `wait` uses, and
-  when the pane is back at its at-rest composer the daemon types
-  `2026-12-04 23:34:42.123    agent-603 is idling` into `SUBSCRIBER`'s chat
-  through `send`'s composer wait (#655). The same idle screen on a later
-  silence is not a second turn, the pairs are state in `.supd.subscriptions`
-  and are rearmed after a daemon restart, and `notifications` lists them. The
-  subscriptions and `send` are also served as MCP tools by `supd mcp`, so an
-  agent configures them from its chat: the subscriber is `--as`,
-  `SUPD_SESSION`, or the tmux session the server was started in, and the
-  daemon's socket is discovered above the working directory so one
-  `.agents/mcp.json` works from a worktree.
-
-- a session had to be named by whoever started it, and the names callers reach
-  for — `work`, `test`, `agent-2` — are the ones a session list cannot tell
-  apart. A name is now optional: `start` without one takes the codename the
-  daemon is offering, an adjective and an animal in the shape every Ubuntu
-  release has (`noble-numbat`, `mantic-minotaur`), shown as `suggested` in
-  `status` and prefilled in the dashboard's new-session box, which no longer
-  requires one (#653). The words are Ubuntu's own release codenames, downloaded
-  once from distro-info-data into `go/supd/codenames.txt` and embedded, so a
-  phone suggests names with no network; the generator pairs the two vocabularies
-  freshly and checks each pair against every store row and every live pane, so a
-  suggestion never collides and the pool of a few thousand outlives a phone's
-  archive. `launch` is unchanged: it still names a session after its directory,
-  because that name says where it runs.
 
 - `land --dry-run` prints the plan and changes nothing (#542): `replay=` and
   `merge=` are the two decisions, with the check buckets the run would poll,
@@ -1023,7 +1008,74 @@ Add a fragment, never a line here.
   of the enclosing repository, and the daemon's `.supd.*` files are left for
   the operator to ignore — the tool no longer writes `.git/info/exclude`.
 
+- `wait`, `tail --follow` and `dashboard` are woken by events instead of timers
+  (#622). The daemon shares one pane watch per session (#621) and streams its
+  `activity`/`silence` alerts beside the journal's lifecycle events on the
+  internal `watch` stream, so `tail --follow` captures the pane only when tmux
+  says it changed, `wait` arms on a busy alert and captures once on the first
+  silence after it — that one capture still checks the at-rest composer,
+  because a pane is a screen, not an event — and the dashboard serves its page
+  immediately and then updates it over Server-Sent Events. A lifecycle event
+  updates the rows without reading a pane; a pane event captures exactly that
+  pane and only then. `--timeout`, the already-idle timeout rule, the exit
+  codes and the bytes printed are unchanged, no polling is left in the three
+  readers, the page has no refresh tag, and nothing new is written to disk.
+- `wait --idle` is gone: the quiet period `wait` waits for is the one tmux
+  measures (`monitor-silence`), so a second client-side idle timer would be
+  the poll this change removes. `wait --timeout` is unchanged.
+
+- a recording stopped at 32 MiB, which a pane that redraws its whole screen
+  reaches in about an hour and a half, so the tail of a long run was lost on a
+  phone with gigabytes to spare. A cast now has no size cap: it is written for
+  as long as the pane draws, and stops only when the filesystem holding
+  `.supd-casts/` is below 10% free — the check runs once per MiB, a statfs that
+  fails is not taken for a full disk, and `.supd.log` says when a recording
+  ended early for this reason (#649).
+
+- `start` and `launch` refused to run without `--model`, which made a session
+  a two-part answer even when the caller had no preference and left the model
+  to whatever the client's picker happened to hold. `--model` is now optional
+  and a session that names none runs `DeepSeek V4.1 Flash Fast`, so the answer,
+  the row and the journal all name the same model every time (#651). A model
+  that is passed is still checked the way the picker would check it, and the
+  dashboard's new-session form takes the same default: its model box is
+  optional and shows the default as its placeholder.
+
+- An idle notification is typed at once instead of waiting for the subscriber
+  (#679): `notify` used to hold its idle line until the subscriber's composer
+  appeared, which cost the line when the subscriber was mid-turn or on another
+  screen: the only trace was a `ready-timeout` in the log. The line is now typed
+  the way `send --force` types — immediately, into whatever the subscriber's
+  pane shows — and the one look after the paste presses the released dialog's
+  retry key. A line that arrives while the previous one is still being pasted is
+  dropped with a log entry rather than delivered late, so a subscription never
+  builds a queue.
+
+- A session started without `--model` runs DeepSeek V4.1 Flash Efficient
+  (#681): `defaultModel` is now `DeepSeek V4.1 Flash Efficient`, so `start`,
+  `launch`, `spawn` and the dashboard's blank model field all land on it instead
+  of the Fast variant. `--model` is unchanged, and a name that is given still
+  has to be one the client's picker accepts.
+
+- `go/bin/` is ignored, so the binary `cd go && go build -o bin/supd ./supd`
+  writes no longer shows up in `git status` and cannot be committed by accident
+  (#687).
+
+- Session recordings are asciicast v3 (#690): the header names the geometry
+  under `term`, and each event's time is the interval since the event before it
+  rather than seconds since the recording started, rounded to milliseconds with
+  the error carried forward. A session that was already being recorded when the
+  daemon was replaced keeps its v2 file in its own clock, and replay reads both
+  versions, so the archive's older casts still play.
+
 ### Removed
+
+- six `.fuse_hidden*` files are untracked again (#306). They are the FUSE
+  mount's placeholders for a file deleted while still open — overlayfs copies
+  of the bash client #606 deleted, about 5 MB in all — and nothing reads them.
+  The `git add -A` that shipped #607 swept them in after the same commit
+  dropped `.gitignore`'s `.fuse_hidden*` rule, so the tree stops carrying them
+  here.
 
 - the bash CLI is gone (#606). `spawn-freebuff-agent`, `src/` (36 parts),
   `build.sh` and its generated artifact, the deviceless shell suite and its
@@ -1048,19 +1100,6 @@ Add a fragment, never a line here.
   build to render it.
 
 ### Fixed
-
-- a global `~/.agents/mcp.json` loaded in every session, but `subscribe` still
-  refused: Freebuff starts an MCP child with a stripped environment, so neither
-  `TMUX_PANE` nor `SUPD_SESSION` reached `supd mcp` and it had no subscriber
-  name. The server now falls back to the session's working directory — Freebuff
-  starts the child in the directory the daemon records for the session — and
-  names the one live session that matches; two sessions in one directory stay
-  unidentified rather than being guessed (#663). With `--root` naming the
-  daemon, one home entry now serves every session.
-
-- the idle-notification pairs are runtime state beside the checkout, like the
-  store and the journal, but `.supd.subscriptions` was not ignored, so every
-  subscription showed up as an untracked change (#657).
 
 - the tmux staleness probe no longer reads a healthy server as stale (#530).
   The throwaway session it starts was created without a size, so its pane was
@@ -1424,6 +1463,14 @@ Add a fragment, never a line here.
   `.supd-events.jsonl` as the agent's untracked work (#588). The exclusion is
   best-effort, idempotent, and a root that is not a checkout starts as before.
 
+- `start`, `launch`, and MCP `spawn` recorded `--model` but never applied it,
+  so a session launched on the client's inherited model while its row claimed
+  the requested one. The daemon now drives the client's `/model` picker before
+  typing anything, walks to the requested name, reads it back off the status
+  line, and restores the global `freebuffModelKey` the picker moved. A model
+  the picker does not offer refuses the launch and stops the pane instead of
+  booking it under the wrong name (#599).
+
 - `dashboard` turns each session row into a labelled card under 700px instead
   of squeezing a seven-column table into a phone width (#618). The desktop
   table is unchanged; the cards read their labels from each cell's `data-label`.
@@ -1442,6 +1489,7 @@ Add a fragment, never a line here.
   update and reopens them after the panes region is replaced, so a lifecycle or
   pane event no longer collapses an expanded pane; a pane the reader closed
   stays closed (#627).
+
 - The pane watcher reads the pane through `tmux pipe-pane` and a FIFO instead
   of tmux's `alert-activity`/`alert-silence` hooks and a control client
   (#629). Each chunk the FIFO delivers is one `activity` event and one debounce
@@ -1451,6 +1499,11 @@ Add a fragment, never a line here.
   session itself is left alone, a dead session still ends the channel, and no
   ticker, sleep loop or repeated capture is added. `wait` still reads the pane
   once at start (#626) and the dashboard still reopens an expanded pane (#627).
+
+- the dashboard coalesces its event updates to at most one per 400 ms and pauses
+  them for 1.5 s after a `pointerdown` on the panes (#630), so taps are not
+  applied to a replaced pane. With ~11 updates/s a tap landed on a new node and
+  a pane took many tries to open.
 
 - `wait` no longer times out on a live pane whose client redraws its block
   cursor at rest (#633). #629 measured silence in bytes, and Freebuff keeps
@@ -1466,6 +1519,14 @@ Add a fragment, never a line here.
   activity, `tail --follow` still prints only new lines, and no ticker, sleep
   loop or capture loop is added.
 
+- the `ignore size` choice is offered before the terminal opens, not only
+  inside it (#638). Attaching is what hands the browser's size to the tmux
+  window, so a checkbox in the panel could only be ticked after the resize it
+  prevents; the dashboard now carries `terminal: ignore size` on the page, and
+  the panel's box is the same preference, so either one applies to the next
+  attach and a fresh profile no longer pays one resize before the choice
+  exists. Toggling either box while a terminal is open reconnects at once.
+
 - a `send` that never finds the composer no longer kills the pane it could not
   type into (#642). The timeout path killed the tmux session for every verb,
   which is what a `start` wants — a pane that never accepted text leaves no
@@ -1473,6 +1534,51 @@ Add a fragment, never a line here.
   so it now reports `ready-timeout` and leaves the pane running. An adopted
   session made this visible: one `send` to a pane without a Freebuff composer
   took the whole session down.
+
+- the idle-notification pairs are runtime state beside the checkout, like the
+  store and the journal, but `.supd.subscriptions` was not ignored, so every
+  subscription showed up as an untracked change (#657).
+
+- a global `~/.agents/mcp.json` loaded in every session, but `subscribe` still
+  refused: Freebuff starts an MCP child with a stripped environment, so neither
+  `TMUX_PANE` nor `SUPD_SESSION` reached `supd mcp` and it had no subscriber
+  name. The server now falls back to the session's working directory — Freebuff
+  starts the child in the directory the daemon records for the session — and
+  names the one live session that matches; two sessions in one directory stay
+  unidentified rather than being guessed (#663). With `--root` naming the
+  daemon, one home entry now serves every session.
+
+- a client showing `This session was released` was treated as merely busy, so
+  `send --now` refused and a queued or notification message waited out its
+  timeout and was dropped. Every typed delivery now reads the bottom of the
+  pane as a state: composer, busy, or released. A released client is repaired
+  by pressing the retry key its own dialog prints (spaced by 8s, at most three
+  times), and the message is typed at the composer that comes back. Markers are
+  read from the bottom lines only, so an old composer in scrollback no longer
+  makes a modal look ready (#665).
+
+- a release that appeared only after the paste was answered `sent=yes` while
+  the message sat in the client's saved draft, and only a manual Enter started
+  it. The supervisor now treats that dialog as an undelivered message: it
+  presses the dialog's Enter once (the client saved the text, so nothing is
+  pasted again), waits for the released screen to go away, and reports success
+  only then. A dialog that survives the retry fails the send instead of
+  claiming delivery (#677).
+
+- A wrapped status line no longer makes the directory's tail look like a model
+  (#683): `paneModel` now reads the wrapped status block as one line: the rows
+  above the `/model to change` marker, back to the composer's border, joined in
+  order. On a narrow pane a long directory used to push its tail onto the marker
+  row (`4YnEAsODcO · /model to change`), and a model without a
+  ` • reasoning` field gave the reader no fallback, so a launch refused a picker
+  that had chosen correctly and `sync` recorded the path fragment as the model.
+
+- A chat transcript is no longer read as a session's status line (#685):
+  `paneModel` anchors on the client's help line (`← for history · ? for help`),
+  which is drawn under the status block, and requires the block's first row to
+  carry the status line's ` · ` separator. A transcript that merely mentions
+  `/model to change` was being joined into a model name, and `sync` wrote the
+  sentence into the session row.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
