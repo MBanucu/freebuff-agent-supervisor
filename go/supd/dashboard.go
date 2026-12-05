@@ -517,7 +517,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #termstate{color:#a8a8a0;font-variant-numeric:tabular-nums}
 #termbar label.opt{display:flex;align-items:center;gap:.3rem;color:#c8c8c0;cursor:pointer;user-select:none;white-space:nowrap}
 #termbar input{accent-color:#8ab4f8;margin:0}
-#screen{flex:1;min-height:0;padding:.2rem}
+#screen{flex:1;min-height:0;padding:.2rem;overflow:auto}
 #ap{display:none;flex:1;min-height:0;padding:.3rem;overflow:auto;box-sizing:border-box}
 #ap>.ap-wrapper{height:100%}
 #snapwrap{display:none;flex:1;min-height:0;flex-direction:column;background:#101012;color:#e8e8e2}
@@ -693,6 +693,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var fullBtn = document.getElementById("termfull");
   var term = null;
   var fit = null;
+  // The live terminal's text size; a replay draws the recording's own grid and
+  // scales the font to fit it, so the two modes are restored on the way in.
+  var baseFontSize = 13;
   var sock = null;
   var current = null;
   var apHost = document.getElementById("ap");
@@ -777,9 +780,13 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     sock.send(JSON.stringify(payload));
   }
   function size() {
+    if (!term) return;
+    // A replay draws at the recording's grid (#703): the panel's size changes
+    // how large that grid is drawn, not how many cells it has.
+    if (!sock) { if (player) sizeReplay(); return; }
     // With the window's own size kept (#636) the browser has nothing to say
     // about it, and the server ignores a resize anyway.
-    if (!term || !sock || sock.readyState !== 1 || ignore.checked) return;
+    if (sock.readyState !== 1 || ignore.checked) return;
     try { fit.fit(); } catch (e) { return; }
     send({ type: "resize", cols: term.cols, rows: term.rows });
   }
@@ -791,6 +798,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     sock = null;
     if (old) { try { old.close(); } catch (e) {} }
     stopPlayback();
+    if (term) term.options.fontSize = baseFontSize;
     disposeAsciinema();
     replayName = null;
     hideSnapshot();
@@ -803,7 +811,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   // into it from a pty, a replay writes into it from a recording.
   function ensureTerm() {
     if (term) return;
-    term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 3000,
+    term = new Terminal({ fontSize: baseFontSize, cursorBlink: true, scrollback: 3000,
       fontFamily: "ui-monospace,monospace" });
     fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
@@ -895,10 +903,44 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     var ev = player.events[player.index];
     var wait = ev.at * 1000 - (Date.now() - player.startedAt);
     if (wait > 0) { player.timer = setTimeout(step, wait); return; }
-    term.write(ev.data);
+    applyReplayEvent(ev);
     player.index++;
     drawProgress();
     player.timer = setTimeout(step, 0);
+  }
+  // applyReplayEvent draws one parsed event: output goes to the terminal, and
+  // a resize event moves it to the grid the recording had from then on (#699).
+  function applyReplayEvent(ev) {
+    if (!ev) return;
+    if (ev.cols) {
+      player.cols = ev.cols;
+      player.rows = ev.rows;
+      sizeReplay();
+      return;
+    }
+    term.write(ev.data);
+  }
+  // sizeReplay draws the recording at its own grid (#703). The xterm is set to
+  // the cast's columns and rows, and the font is scaled so that grid fills the
+  // panel the way the asciinema player's fit:"both" does, instead of
+  // re-wrapping the recording at the panel's width: a cast addresses cells, and
+  // a wider or taller grid moves every line it placed with a cursor.
+  function sizeReplay() {
+    if (!term || !player || !player.cols || !player.rows) return;
+    var cols = player.cols, rows = player.rows;
+    if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows);
+    var grid = screen.querySelector ? screen.querySelector(".xterm-screen") : null;
+    var css = window.getComputedStyle ? window.getComputedStyle(screen) : null;
+    if (!grid || !grid.offsetWidth || !grid.offsetHeight || !css) return;
+    var availW = screen.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+    var availH = screen.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+    if (!(availW > 0) || !(availH > 0)) return;
+    var scale = Math.min(availW / grid.offsetWidth, availH / grid.offsetHeight);
+    var size = Math.floor(term.options.fontSize * scale);
+    if (!isFinite(size) || size < 4) size = 4;
+    if (size !== term.options.fontSize) term.options.fontSize = size;
+    // A font size alone does not lay the rows out again; this does.
+    term.resize(cols, rows);
   }
   function seek(at) {
     if (!player) return;
@@ -906,9 +948,14 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     if (at > player.total) at = player.total;
     player.at = at;
     term.reset();
+    // Seeking draws the part before the second again, so it starts from the
+    // grid the recording opened at, not the one a later resize left behind.
+    player.cols = player.startCols;
+    player.rows = player.startRows;
+    sizeReplay();
     player.index = 0;
     while (player.index < player.events.length && player.events[player.index].at <= at) {
-      term.write(player.events[player.index].data);
+      applyReplayEvent(player.events[player.index]);
       player.index++;
     }
     if (player.playing) {
@@ -954,6 +1001,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     var total = 0;
     var version = 3;
     var seen = false;
+    var cols = 0, rows = 0;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       if (!line || line.charAt(0) === "#") continue;
@@ -962,17 +1010,32 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       if (!seen && ev && typeof ev === "object" && typeof ev.version === "number") {
         version = ev.version;
         seen = true;
+        // The header names the size the recording was made at: v3 keeps it
+        // under "term", v2 at the top level (#699).
+        if (ev.term && typeof ev.term === "object") {
+          cols = Number(ev.term.cols) || 0;
+          rows = Number(ev.term.rows) || 0;
+        }
+        cols = cols || Number(ev.width) || 0;
+        rows = rows || Number(ev.height) || 0;
         continue;
       }
       seen = true;
-      if (!ev || typeof ev !== "object" || ev.length < 3 || ev[1] !== "o") continue;
+      if (!ev || typeof ev !== "object" || ev.length < 3) continue;
       var t = Number(ev[0]);
       if (!isFinite(t) || t < 0) continue;
-      // v3 counts from the previous event, v2 from the start.
+      // v3 counts from the previous event, v2 from the start, and an event
+      // this page does not draw still takes its time.
       total = version >= 3 ? total + t : t;
-      events.push({ at: total, data: String(ev[2]) });
+      if (ev[1] === "o") {
+        events.push({ at: total, data: String(ev[2]) });
+      } else if (ev[1] === "r") {
+        var size = String(ev[2]).split("x");
+        var rc = Number(size[0]), rr = Number(size[1]);
+        if (rc > 0 && rr > 0) events.push({ at: total, cols: rc, rows: rr });
+      }
     }
-    return { events: events, total: total, version: version };
+    return { events: events, total: total, version: version, cols: cols, rows: rows };
   }
   function replayAsciinema(name) {
     disposeAsciinema();
@@ -1060,9 +1123,11 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       return res.text();
     }).then(function (text) {
       var cast = parseCast(text);
-      term.reset();
       player = { events: cast.events, total: cast.total, index: 0, at: 0,
-        playing: false, startedAt: 0, timer: null, tick: null };
+        playing: false, startedAt: 0, timer: null, tick: null,
+        cols: cast.cols, rows: cast.rows, startCols: cast.cols, startRows: cast.rows };
+      sizeReplay();
+      term.reset();
       if (progress) { progress.classList.add("on"); progress.value = 0; }
       if (pauseBtn) { pauseBtn.disabled = false; pauseBtn.textContent = "pause"; }
       if (!cast.events.length) {
