@@ -765,10 +765,12 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       state.textContent = "closed";
     };
   }
-  // Replay (#647). An archived session's cast is asciinema's v2 format: one
-  // JSON line per chunk with the seconds since it was drawn, so the page
-  // schedules the chunks itself instead of streaming them from a pty. Pause and
-  // seek are this object's bookkeeping and nothing on the daemon's side.
+  // Replay (#647). An archived session's cast is asciinema's v3 format: one
+  // JSON line per chunk with the interval since the previous one, so the page
+  // schedules the chunks itself instead of streaming them from a pty. A cast
+  // recorded before the upgrade is v2, whose times are absolute, and reads the
+  // same way once its intervals are accumulated. Pause and seek are this
+  // object's bookkeeping and nothing on the daemon's side.
   var pauseBtn = document.getElementById("termpause");
   var progress = document.getElementById("termprogress");
   var player = null;
@@ -856,18 +858,27 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     var lines = String(text).split("\n");
     var events = [];
     var total = 0;
+    var version = 3;
+    var seen = false;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
-      if (!line) continue;
+      if (!line || line.charAt(0) === "#") continue;
       var ev = null;
       try { ev = JSON.parse(line); } catch (e) { continue; }
+      if (!seen && ev && typeof ev === "object" && typeof ev.version === "number") {
+        version = ev.version;
+        seen = true;
+        continue;
+      }
+      seen = true;
       if (!ev || typeof ev !== "object" || ev.length < 3 || ev[1] !== "o") continue;
-      var at = Number(ev[0]);
-      if (!isFinite(at) || at < 0) continue;
-      events.push({ at: at, data: String(ev[2]) });
-      if (at > total) total = at;
+      var t = Number(ev[0]);
+      if (!isFinite(t) || t < 0) continue;
+      // v3 counts from the previous event, v2 from the start.
+      total = version >= 3 ? total + t : t;
+      events.push({ at: total, data: String(ev[2]) });
     }
-    return { events: events, total: total };
+    return { events: events, total: total, version: version };
   }
   function replay(name) {
     close();
