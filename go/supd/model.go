@@ -206,14 +206,21 @@ func normalizeModelName(v string) string {
 // settingsPath is the client's one settings file. A launch can be given its
 // own config dir through FREEBUFF_CONFIG_DIR, which is also how a test keeps
 // the real one untouched.
+func clientConfigDir() string {
+	if dir := os.Getenv("FREEBUFF_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "manicode")
+}
+
 func settingsPath() string {
-	dir := os.Getenv("FREEBUFF_CONFIG_DIR")
+	dir := clientConfigDir()
 	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".config", "manicode")
+		return ""
 	}
 	return filepath.Join(dir, "settings.json")
 }

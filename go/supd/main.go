@@ -104,6 +104,8 @@ func runCLI(args []string) int {
 		return runDashboard(opts, rest[1:])
 	case "mcp":
 		return runMCP(opts, rest[1:])
+	case "models":
+		return runModels(rest[1:])
 	default:
 		return fail(2, "unknown command: "+verb+" (try --help)")
 	}
@@ -181,13 +183,14 @@ usage:
   %s notify --as SUBSCRIBER --session SESSION
   %s unnotify --as SUBSCRIBER --session SESSION
   %s notifications
-  %s mcp [--as NAME]            (stdio; tools for subscribe and send)
+  %s mcp [--as NAME]            (stdio; tools for models, subscribe and send)
   %s attach NAME
   %s dashboard [--addr 127.0.0.1:8766]
   %s adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
   %s resume NAME
   %s stop NAME
   %s sessions [--json] [--all]
+  %s models [--json]
   %s status [--json]
 
 Every command reaches the running daemon over --socket (default
@@ -196,6 +199,11 @@ prints its pid and socket and the second exits 0. --max-sessions N is the
 vendor's concurrent-session limit for this machine (0, the default, means
 the limit was not set): a start at the limit records the refusal and
 creates nothing, so no pane is parked behind a slot nobody can see.
+
+models reads the picker's catalog from the account instead of a pane: one
+model=NAME line per row in catalog order, then models=N source=account, with
+--json carrying each row's key and recommended flag. It needs no session and
+no tmux; a missing or rejected token is its own answer, not an empty list.
 
 A session is a name, a directory and a model: start and launch run the
 Freebuff client in that directory, record it and report it. The name is
@@ -256,7 +264,7 @@ directory is read from the pane, and the row is written, so send, tail, wait,
 attach and the dashboard work on it without restarting the daemon (#643). A
 Freebuff running outside tmux cannot be adopted: supd supervises tmux panes,
 and there is no way to take over a process in another terminal.
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

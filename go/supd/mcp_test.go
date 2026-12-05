@@ -129,7 +129,7 @@ func TestMCPServesSubscribeAndSend(t *testing.T) {
 		tool, _ := raw.(map[string]any)
 		names = append(names, tool["name"].(string))
 	}
-	if strings.Join(names, ",") != "spawn,subscribe,unsubscribe,subscriptions,send" {
+	if strings.Join(names, ",") != "spawn,models,subscribe,unsubscribe,subscriptions,send" {
 		t.Fatalf("tools = %v", names)
 	}
 	if text := toolText(t, frames[3]); !strings.Contains(text, "notify=on subscriber=subscriber session=target") {

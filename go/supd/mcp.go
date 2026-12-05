@@ -18,6 +18,8 @@ package main
 //
 //	spawn         start a new session in DIR, optionally named, on a model,
 //	              with an initial message
+//	models        list the model catalog with price and free status, without
+//	              starting a session
 //	subscribe     watch SESSION and type "NAME is idling" into this session's
 //	              chat when it finishes a turn
 //	unsubscribe   stop watching it
@@ -294,6 +296,12 @@ func mcpTools() []map[string]any {
 			},
 		},
 		{
+			"name": "models",
+			"description": "List the Freebuff model catalog from the account, with each model's " +
+				"price and free status, without starting a session. Returns JSON.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
 			"name": "subscribe",
 			"description": "Watch another session and receive a chat message in this session " +
 				"when it finishes a turn and sits idle again. The subscription lives in the " +
@@ -362,6 +370,16 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		return text, code != 0
 	}
 	switch name {
+	case "models":
+		reports, err := collectModels()
+		if err != nil {
+			return "models: " + err.Error(), true
+		}
+		text, err := modelsJSON(reports)
+		if err != nil {
+			return "models: cannot encode the catalog: " + err.Error(), true
+		}
+		return text, false
 	case "spawn":
 		dir := arg("dir")
 		if dir == "" {

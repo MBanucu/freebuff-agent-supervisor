@@ -39,7 +39,8 @@ one's pid and exits 0.
 | `notify --as SUB --session NAME` | type an idle line into `SUB`'s chat when `NAME` finishes a turn |
 | `unnotify --as SUB --session NAME` | stop that subscription |
 | `notifications` | list the armed subscriptions |
-| `mcp [--as NAME]` | serve `spawn`, `subscribe` and `send` as MCP tools over stdio |
+| `models [--json]` | list the picker's catalog from the account, with price and free status, without a session |
+| `mcp [--as NAME]` | serve `spawn`, `models`, `subscribe` and `send` as MCP tools over stdio |
 | `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
 | `dashboard [--addr 127.0.0.1:8766]` | serve a read-only browser view of the sessions and their panes |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
