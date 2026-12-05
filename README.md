@@ -62,7 +62,10 @@ launch too soon after the last proven one.
 
 `start`/`launch --text TEXT` and `send [--json] NAME TEXT` pass the string to
 the client unchanged: one bracketed paste and Enter once its composer appears,
-and a refusal is read back from the pane (#602). `send` does not wait: a pane
+and a refusal is read back from the pane (#602). A pane showing the client's
+`This session was released` dialog is not treated as busy: the daemon presses
+the `Enter: retry` key the dialog prints (spaced, at most three times) and
+types the message at the composer that comes back (#665). `send` does not wait: a pane
 in a turn answers `session is busy` and nothing is typed. `send --queue`
 answers at once with the queue position and the daemon types the message when
 that pane is next at its composer, in order, without holding the daemon lock

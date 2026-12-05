@@ -174,8 +174,12 @@ supd status [--json]
   takes back a refusal this daemon derived from the limit once the stop leaves
   room.
 - **`send`** types the caller's text into a live session unchanged: it pastes
-  the exact bytes and presses Enter. The default (`--now`) does not wait: a
-  pane in a turn answers `session is busy` and nothing is typed. **`--queue`**
+  the exact bytes and presses Enter. Every one of these deliveries reads the
+  bottom of the pane as a state. A pane showing `This session was released` is
+  repaired first: the daemon presses the retry key that dialog prints (spaced
+  by 8s, at most three times) and types the message at the composer that comes
+  back (#665). The default (`--now`) otherwise does not wait: a pane in a turn
+  answers `session is busy` and nothing is typed. **`--queue`**
   answers at once with `queued=yes session=NAME ahead=N` and the daemon types
   the message when that pane is next at its composer, one message at a time
   and in order, so an instruction to a working agent is not lost to its turn

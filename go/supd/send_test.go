@@ -229,6 +229,145 @@ func TestSendNowRefusesABusyPane(t *testing.T) {
 	}
 }
 
+// TestPaneStateOfTheRecordedRelease reads the pane that agent-603 showed when
+// its session was released, captured verbatim into testdata. It must read as a
+// modal, not as the composer, and the marker must not be found in old
+// scrollback when the bottom of the pane is something else.
+func TestPaneStateOfTheRecordedRelease(t *testing.T) {
+	raw, err := os.ReadFile("testdata/agent-603-released.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paneStateOf(string(raw)); got != stateReleased {
+		t.Fatalf("the recorded release reads state=%v, want stateReleased", got)
+	}
+	// Enter retried so fast that the turn finished before the capture: the
+	// recorded pane is the composer it returned to, which is the state the
+	// machine is waiting for anyway.
+	after, err := os.ReadFile("testdata/agent-603-after-enter.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paneStateOf(string(after)); got != stateComposer {
+		t.Fatalf("the recorded retry reads state=%v, want stateComposer", got)
+	}
+	busy := " thinking...                                       \u25a0 Esc\n" +
+		"\u256d\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502   Add to the current task (/ for commands)   \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n"
+	if got := paneStateOf(busy); got != stateBusy {
+		t.Fatalf("the observed retry turn reads state=%v, want stateBusy", got)
+	}
+	idle, err := os.ReadFile("testdata/agent-603-idle.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paneStateOf(string(idle)); got != stateComposer {
+		t.Fatalf("the recorded idle pane reads state=%v, want stateComposer", got)
+	}
+
+	// A composer far above the bottom is history, not the current screen.
+	old := "Enter a coding task or / for commands\n"
+	for i := 0; i < paneTail+2; i++ {
+		old += "working...\n"
+	}
+	if got := paneStateOf(old); got == stateComposer {
+		t.Fatal("an old composer in scrollback made the pane look ready")
+	}
+}
+
+// TestSendRetriesAReleasedSession is the recovery (#665): the pane starts on
+// the exact dialog agent-603 showed, the state machine presses Enter, the fake
+// client then draws its composer, and the message is typed.
+func TestSendRetriesAReleasedSession(t *testing.T) {
+	sb := newSandbox(t)
+	release, err := os.ReadFile("testdata/agent-603-released.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, release, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
+	t.Setenv("SUPD_READY_TIMEOUT_MS", "5000")
+	sb.startDaemon(0)
+	openSession(t, sb, "phone")
+
+	entered := make(chan struct{})
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "keys")); err == nil &&
+				strings.Contains(string(raw), "fb-phone\tEnter") {
+				// The retry starts a real turn, as agent-603 did: the busy pane
+				// first, the composer it returned to after the turn.
+				os.WriteFile(paneFile, []byte("\n thinking...                                       \u25a0 Esc\n"+
+					"\u256d\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502   Add to the current task (/ for commands)   \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n"), 0o600)
+				time.Sleep(300 * time.Millisecond)
+				if after, err := os.ReadFile("testdata/agent-603-after-enter.txt"); err == nil {
+					os.WriteFile(paneFile, after, 0o600)
+				}
+				os.WriteFile(paneFile, []byte("Enter a coding task or / for commands\n"), 0o600)
+				close(entered)
+				return
+			}
+			if time.Now().After(deadline) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	out, errOut, code := sb.run("send", "phone", "after retry")
+	if code != 0 {
+		t.Fatalf("send: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "sent=yes") {
+		t.Fatalf("send answered %q", out)
+	}
+	select {
+	case <-entered:
+	default:
+		t.Fatal("the state machine never pressed Enter on the released dialog")
+	}
+	typed := typedTexts(t, sb)
+	if len(typed) != 1 || typed[0].Session != "fb-phone" || typed[0].Text != "after retry" {
+		t.Fatalf("typed = %#v, want the recovered paste", typed)
+	}
+}
+
+// TestSendGivesUpOnAStuckReleasedSession: the retry key is pressed once per
+// gap and never hammered; a dialog that stays put is a timeout, not a loop.
+func TestSendGivesUpOnAStuckReleasedSession(t *testing.T) {
+	sb := newSandbox(t)
+	release, err := os.ReadFile("testdata/agent-603-released.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, release, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
+	t.Setenv("SUPD_READY_TIMEOUT_MS", "1000")
+	sb.startDaemon(0)
+	openSession(t, sb, "phone")
+
+	_, errOut, code := sb.run("send", "phone", "never")
+	if code != 1 || !strings.Contains(errOut, "ready-timeout") {
+		t.Fatalf("send: code=%d stderr=%s, want ready-timeout", code, errOut)
+	}
+	raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if presses := strings.Count(string(raw), "fb-phone\tEnter"); presses != 1 {
+		t.Fatalf("pressed Enter %d time(s) in one timeout, want 1: %q", presses, raw)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 0 {
+		t.Fatalf("typed into a stuck dialog: %#v", typed)
+	}
+}
+
 // TestSendForceTypesIntoABusyPane is the third choice (#661): the caller can
 // insist on now even when the pane is in a turn, and the bytes are pasted
 // into whatever it shows.
