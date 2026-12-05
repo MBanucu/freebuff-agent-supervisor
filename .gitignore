@@ -12,3 +12,5 @@
 .supd-casts/
 # The launch-gap clock (`.supervisor-launch`); supd reads it when present.
 .supervisor-launch
+# The daemon's build output, from `cd go && go build -o bin/supd ./supd`.
+go/bin/
