@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -560,6 +561,80 @@ func (d *daemon) cmdTail(args []string) ([]string, []string, int) {
 		return nil, nil, 0
 	}
 	return strings.Split(text, "\n"), nil, 0
+}
+
+// cmdSnapshot prints the screen a session's recording had at one second
+// (#695). It reads the row's cast through the store, resolves it inside the
+// recordings directory, and draws the v3 events up to --at with the daemon's
+// own screen: the CLI, an MCP tool and the dashboard all get the same rows.
+// `--at` is optional and means the end of the recording when it is left out; a
+// cast still being written is read as far as it stands.
+func (d *daemon) cmdSnapshot(args []string) ([]string, []string, int) {
+	name := ""
+	at := math.Inf(1)
+	asJSON := false
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "--at":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return nil, []string{"snapshot: --at needs a number of seconds"}, 2
+			}
+			seconds, err := strconv.ParseFloat(args[i+1], 64)
+			if err != nil || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+				return nil, []string{"snapshot: --at must be seconds (0 or more)"}, 2
+			}
+			at = seconds
+			i++
+		case "--json":
+			asJSON = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return nil, []string{"snapshot: unknown option: " + arg}, 2
+			}
+			if name != "" {
+				return nil, []string{"snapshot: one NAME"}, 2
+			}
+			name = arg
+		}
+	}
+	if name == "" {
+		return nil, []string{"snapshot: NAME is required"}, 2
+	}
+	if !validName(name) {
+		return nil, []string{"snapshot: invalid name"}, 2
+	}
+	d.mu.Lock()
+	sess, known := d.store.get(name)
+	cast := ""
+	if known {
+		cast = sess.Cast
+	}
+	d.mu.Unlock()
+	if !known {
+		return nil, []string{"snapshot: no session named " + name}, 1
+	}
+	path, ok := castFile(d.opts.root, cast)
+	if !ok {
+		return nil, []string{"snapshot: " + name + " has no recording"}, 1
+	}
+	snap, err := snapshotCast(path, at)
+	if err != nil {
+		return nil, []string{"snapshot: " + name + ": " + err.Error()}, 1
+	}
+	if asJSON {
+		doc, err := json.Marshal(struct {
+			Session string   `json:"session"`
+			At      float64  `json:"at"`
+			Cols    int      `json:"cols"`
+			Rows    int      `json:"rows"`
+			Screen  []string `json:"screen"`
+		}{Session: name, At: snap.At, Cols: snap.Cols, Rows: snap.Rows, Screen: snap.Lines})
+		if err != nil {
+			return nil, []string{"snapshot: cannot encode the screen: " + err.Error()}, 1
+		}
+		return []string{string(doc)}, nil, 0
+	}
+	return snap.Lines, nil, 0
 }
 
 // subscribeWriteTimeout bounds one write to a subscriber. A peer that stopped

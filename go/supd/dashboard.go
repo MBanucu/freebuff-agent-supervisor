@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -508,7 +507,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 .termbtn:hover{background:#efefeb}
 #term{position:fixed;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;background:#101012;z-index:10}
 #term.open{display:flex}
-#termbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif}
+#termbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif;flex-wrap:wrap}
+#termbar strong{white-space:nowrap}
 #termbar .grow{flex:1}
 #termbar button:disabled{opacity:.45;cursor:default}
 #termbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
@@ -518,6 +518,13 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #screen{flex:1;min-height:0;padding:.2rem}
 #ap{display:none;flex:1;min-height:0;padding:.3rem;overflow:auto;box-sizing:border-box}
 #ap>.ap-wrapper{height:100%}
+#snapwrap{display:none;flex:1;min-height:0;flex-direction:column;background:#101012;color:#e8e8e2}
+#snapwrap.open{display:flex}
+#term.snapshot #screen,#term.snapshot #ap{display:none}
+#snapbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif}
+#snapbar .grow{flex:1}
+#snapbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
+#snapout{flex:1;min-height:0;margin:0;padding:.6rem;overflow:auto;font:13px/1.35 ui-monospace,monospace;white-space:pre;tab-size:8}
 #term[data-mode="asciinema"] #screen{display:none}
 #term[data-mode="asciinema"] #ap{display:block}
 #term[data-mode="asciinema"] #termprogress,#term[data-mode="asciinema"] #termpause{display:none}
@@ -558,9 +565,13 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <h2>Panes</h2>
 <div id="panes">{{template "panes" .}}</div>
 <div id="term" data-mode="supd">
-<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><select id="termstrategy" title="which player replays a recording: this page's own, or the asciinema player, whose jump does not fast-forward"><option value="supd">supd player</option><option value="asciinema">asciinema</option></select><progress id="termprogress" max="1" value="0" title="drag to seek within the recording"></progress><button type="button" id="termpause" disabled>pause</button><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
+<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><select id="termstrategy" title="which player replays a recording: this page's own, or the asciinema player, whose jump does not fast-forward"><option value="supd">supd player</option><option value="asciinema">asciinema</option></select><label class="opt" title="the second of the recording to snapshot; leave it empty for the end of the recording"><input type="number" id="termsnapat" min="0" step="0.1" placeholder="end" inputmode="decimal" style="width:5rem"> s</label><button type="button" id="termsnap" disabled title="show the screen the recording had at that second, as text">snapshot</button><progress id="termprogress" max="1" value="0" title="drag to seek within the recording"></progress><button type="button" id="termpause" disabled>pause</button><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
 <div id="screen"></div>
 <div id="ap"></div>
+<div id="snapwrap">
+<div id="snapbar"><strong>snapshot</strong> <span id="snapname"></span><span class="grow"></span><button type="button" id="snapsave">save .txt</button><button type="button" id="snapclose">back</button></div>
+<pre id="snapout"></pre>
+</div>
 </div>
 <script>
 (function () {
@@ -687,6 +698,18 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var asmPlayer = null;
   var asmLoading = null;
   var replayName = null;
+  // Snapshotting a recording (#695): the rows come from the daemon's own
+  // /snapshot route, so the page shows the same screen the CLI and an MCP
+  // tool read instead of keeping a second terminal of its own.
+  var snapBtn = document.getElementById("termsnap");
+  var snapAt = document.getElementById("termsnapat");
+  var snapWrap = document.getElementById("snapwrap");
+  var snapOut = document.getElementById("snapout");
+  var snapName = document.getElementById("snapname");
+  var snapSave = document.getElementById("snapsave");
+  var snapClose = document.getElementById("snapclose");
+  var snapText = "";
+  var snapFile = "snapshot.txt";
 
   // The preference is remembered between visits. It is read through window
   // because the page script also runs under the test harness, which has no
@@ -768,6 +791,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     stopPlayback();
     disposeAsciinema();
     replayName = null;
+    hideSnapshot();
+    if (snapBtn) snapBtn.disabled = true;
     setMode("supd");
     panel.classList.remove("open");
     state.textContent = "closed";
@@ -963,10 +988,62 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       state.textContent = "asciinema replay";
     });
   }
+  function hideSnapshot() {
+    if (snapWrap) snapWrap.classList.remove("open");
+    if (panel) panel.classList.remove("snapshot");
+  }
+  function snapshot() {
+    if (!replayName) return;
+    var who = replayName;
+    var raw = snapAt ? String(snapAt.value).trim() : "";
+    var query = "/snapshot?session=" + encodeURIComponent(who) + "&at=" + Date.now();
+    if (raw !== "") query += "&seconds=" + encodeURIComponent(raw);
+    state.textContent = "snapshot\u2026";
+    fetch(query, { cache: "no-store" }).then(function (res) {
+      return res.text().then(function (text) {
+        if (!res.ok) throw new Error(text || ("HTTP " + res.status));
+        return text;
+      });
+    }).then(function (text) {
+      if (replayName !== who) return;
+      snapText = text;
+      snapFile = who + "-snapshot" +
+        (raw === "" ? "" : "-" + raw.replace(/[^0-9.]/g, "") + "s") + ".txt";
+      if (snapName) snapName.textContent = who + (raw === "" ? " \u2014 end" : " \u2014 " + raw + "s");
+      if (snapOut) snapOut.textContent = text;
+      if (snapWrap) snapWrap.classList.add("open");
+      if (panel) panel.classList.add("snapshot");
+      state.textContent = "snapshot" + (raw === "" ? "" : " at " + raw + "s");
+    }).catch(function (err) {
+      state.textContent = String(err && err.message ? err.message : err);
+    });
+  }
+  function saveSnapshot() {
+    if (!snapText) return;
+    var blob = new Blob([snapText], { type: "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = snapFile;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+  }
+  if (snapBtn && snapBtn.addEventListener) {
+    snapBtn.addEventListener("click", snapshot);
+  }
+  if (snapSave && snapSave.addEventListener) {
+    snapSave.addEventListener("click", saveSnapshot);
+  }
+  if (snapClose && snapClose.addEventListener) {
+    snapClose.addEventListener("click", hideSnapshot);
+  }
   function replay(name) {
     close();
     stopPlayback();
     replayName = name;
+    if (snapBtn) snapBtn.disabled = false;
     openPanel(name + " \u2014 replay");
     if (replayStrategy === "asciinema") {
       setMode("asciinema");
@@ -1119,6 +1196,8 @@ func dashboardHandler(opts options) http.Handler {
 			serveDashboardTerminal(w, r, opts)
 		case "/cast":
 			serveDashboardCast(w, r, opts)
+		case "/snapshot":
+			serveDashboardSnapshot(w, r, opts)
 		case "/xterm.js", "/xterm.css", "/xterm-fit.js", "/asciinema-player.js", "/asciinema-player.css":
 			serveDashboardAsset(w, r, path.Base(r.URL.Path))
 		default:
@@ -1255,13 +1334,8 @@ func serveDashboardCast(w http.ResponseWriter, r *http.Request, opts options) {
 			}
 		}
 	}
-	if cast == "" {
-		http.Error(w, "cast: "+name+" has no recording", http.StatusNotFound)
-		return
-	}
-	path := filepath.Join(opts.root, filepath.FromSlash(cast))
-	rel, err := filepath.Rel(castDir(opts.root), path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	path, ok := castFile(opts.root, cast)
+	if !ok {
 		http.Error(w, "cast: "+name+" has no recording", http.StatusNotFound)
 		return
 	}
@@ -1274,6 +1348,45 @@ func serveDashboardCast(w http.ResponseWriter, r *http.Request, opts options) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write(data)
+}
+
+// serveDashboardSnapshot renders one recording's screen at one second (#695).
+// The page is a client here too: the rows come from the daemon's own
+// `snapshot` verb, so the browser shows exactly what the CLI and an MCP tool
+// read, and there is no second terminal implementation in JavaScript.
+func serveDashboardSnapshot(w http.ResponseWriter, r *http.Request, opts options) {
+	if !allowGet(w, r) {
+		return
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("session"))
+	if name == "" {
+		http.Error(w, "snapshot: ?session=NAME is required", http.StatusBadRequest)
+		return
+	}
+	args := []string{}
+	if seconds := strings.TrimSpace(r.URL.Query().Get("seconds")); seconds != "" {
+		args = append(args, "--at", seconds)
+	}
+	args = append(args, name)
+	out, errs, code := request(opts, "snapshot", args)
+	if code != 0 {
+		sentence := "snapshot: the daemon gave no answer"
+		if len(errs) > 0 {
+			sentence = errs[len(errs)-1]
+		}
+		status := http.StatusNotFound
+		if code == 2 {
+			status = http.StatusBadRequest
+		}
+		http.Error(w, sentence, status)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	for _, line := range out {
+		fmt.Fprintln(w, line)
+	}
 }
 
 // writeDashboardJSON answers the page's own requests. The body is this

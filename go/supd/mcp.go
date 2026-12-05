@@ -25,6 +25,7 @@ package main
 //	unsubscribe   stop watching it
 //	subscriptions list the armed pairs
 //	send          type TEXT into another session's chat through the daemon
+//	snapshot      return the screen a session's recording showed at a second
 //
 // Delivery is the daemon's, not this process's: a subscription survives this
 // server being restarted by the client, and the line arrives through the
@@ -38,6 +39,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -327,6 +329,24 @@ func mcpTools() []map[string]any {
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
+			"name": "snapshot",
+			"description": "Return the screen a session's recording showed at a given second, as plain " +
+				"text rows, with the visible screen read at the recording's own geometry. It works " +
+				"for a live session (recorded so far) and a stopped one; at defaults to the end of " +
+				"the recording. The recording is asciinema v3; an older one is refused by version.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"session": session,
+					"at": map[string]any{
+						"type":        "number",
+						"description": "seconds into the recording; omit for the end",
+					},
+				},
+				"required": []string{"session"},
+			},
+		},
+		{
 			"name": "send",
 			"description": "Send a message into another live session's chat through the supervisor, " +
 				"as if it were typed there and submitted. mode=now fails if the session is busy; " +
@@ -421,6 +441,30 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 			text = "no subscriptions"
 		}
 		return text, isError
+	case "snapshot":
+		target := arg("session")
+		if target == "" {
+			return "snapshot: session is required", true
+		}
+		argv := []string{}
+		if raw, ok := args["at"]; ok && raw != nil {
+			seconds := 0.0
+			valid := false
+			switch value := raw.(type) {
+			case float64:
+				seconds, valid = value, true
+			case string:
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+					seconds, valid = parsed, true
+				}
+			}
+			if !valid || seconds < 0 {
+				return "snapshot: at must be a number of seconds (0 or more)", true
+			}
+			argv = append(argv, "--at", strconv.FormatFloat(seconds, 'f', -1, 64))
+		}
+		argv = append(argv, target)
+		return run("snapshot", argv...)
 	case "send":
 		target := arg("session")
 		text := arg("text")

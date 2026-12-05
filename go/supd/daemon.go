@@ -419,6 +419,8 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 		return d.cmdAdopt(args[1:])
 	case "tail":
 		return d.cmdTail(args[1:])
+	case "snapshot":
+		return d.cmdSnapshot(args[1:])
 	case "attach":
 		return d.cmdAttach(args[1:])
 	case "notify":

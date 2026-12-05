@@ -90,7 +90,7 @@ func runCLI(args []string) int {
 	}
 	switch verb := rest[0]; verb {
 	case "start", "launch", "adopt", "resume", "stop", "send", "sessions", "status",
-		"notify", "unnotify", "notifications":
+		"notify", "unnotify", "notifications", "snapshot":
 		return callDaemon(opts, verb, rest[1:])
 	case "tail":
 		return runTail(opts, rest[1:])
@@ -178,6 +178,7 @@ usage:
   %s launch --dir DIR [--model NAME] [--name NAME] [--text TEXT]
   %s send [--json] [--now|--queue|--force] NAME TEXT    (options first)
   %s tail NAME [--follow]
+  %s snapshot NAME [--at SECONDS] [--json]
   %s wait NAME [--timeout 10m]
   %s subscribe [--since N]
   %s notify --as SUBSCRIBER --session SESSION
@@ -237,6 +238,15 @@ idle times out. attach refuses a pane that is gone and otherwise runs tmux
 attach for it. None reads a result or keeps a turn log: the pane is the
 evidence (#603, #614, #622).
 
+snapshot draws a recording's screen at one second: NAME's cast is read up to
+--at (the end of the recording when it is left out), the v3 events are fed to
+the daemon's own fixed grid, and the visible rows are printed with trailing
+blanks trimmed. --json carries the session, the time drawn, the geometry and
+the rows as an array. A live session snapshots the recording as far as it
+stands; a session with no recording is refused by name, and a cast that is not
+asciinema v3 is refused by its version rather than read with the wrong clock
+(#695).
+
 subscribe keeps one connection open and prints one JSON journal event per line
 as it happens: --since N replays the entries after that cursor and then the
 stream continues live. It is the same schema and order GET /events answers, and
@@ -264,7 +274,7 @@ directory is read from the pane, and the row is written, so send, tail, wait,
 attach and the dashboard work on it without restarting the daemon (#643). A
 Freebuff running outside tmux cannot be adopted: supd supervises tmux panes,
 and there is no way to take over a process in another terminal.
-`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
+`, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog)
 }
 
 func fail(code int, msg string) int {

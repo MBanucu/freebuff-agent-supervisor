@@ -112,6 +112,7 @@ supd start [NAME] --dir DIR [--model NAME]
 supd launch --dir DIR [--model NAME] [--name NAME]
 supd send [--json] [--now|--queue|--force] NAME TEXT
 supd tail NAME [--follow]
+supd snapshot NAME [--at SECONDS] [--json]
 supd wait NAME [--timeout 10m]
 supd subscribe [--since N]
 supd notify --as SUBSCRIBER --session SESSION
@@ -211,6 +212,16 @@ supd status [--json]
   `--follow` opens one `watch` stream and captures the pane only when tmux
   reports it changed: an `activity` or `silence` event is the wakeup, and the
   capture after it prints only the lines this process has not printed yet.
+- **`snapshot`** answers what a recording's screen was at one second (#695):
+  `NAME`'s cast is read through the store, resolved inside `.supd-casts/`, and
+  the v3 events up to `--at` (the end of the recording when it is left out)
+  are drawn again. The renderer is the daemon's own fixed grid, so the CLI,
+  the MCP `snapshot` tool and the dashboard's `/snapshot` route all print the
+  same rows at the recording's geometry, with trailing blanks trimmed. A live
+  session snapshots what has been recorded so far, a half-written last line is
+  ignored, and a cast whose header is not `"version": 3` is refused by its
+  version instead of read with the wrong clock. `--json` carries the session,
+  the second drawn, `cols`, `rows` and the rows as `screen`.
 - **`notify`** subscribes one session to another's turns (#655). It is an
   edge-triggered `wait`: the watcher's `silence` event buys one capture, a
   screen at the at-rest composer is the end of a turn, and the daemon types
@@ -304,7 +315,11 @@ supd status [--json]
   same panel, at the speed it was recorded, with `pause`/`play` and a progress
   bar you can click to seek; the terminal's fullscreen button works there too.
   A row with no recording says so rather than offering a button that would show
-  nothing.
+  nothing. The replay panel can also snapshot (#695): an optional `at` box
+  names the second (empty means the end of the recording), and `snapshot`
+  shows the rows the daemon renders with a `save .txt` action. The page
+  fetches the daemon's own answer, so it shows exactly what the CLI and the
+  MCP tool print, and never a second terminal of its own.
 
   Without `--auth` the page is read-only and `/term` answers 403. Nothing here
   adds a Go dependency: `websocket.go` is the handshake and frame codec and
@@ -352,7 +367,9 @@ work whether or not this process was restarted by the client. The tools are
 model and initial message; the answer carries the name it chose), `models`
 (the account catalog with price and free status, as JSON, without a session),
 `subscribe` (watch a session and receive its idle line in this one),
-`unsubscribe`, `subscriptions`, and `send` (type a message into another session;
+`unsubscribe`, `subscriptions`, `snapshot` (the screen a session's recording
+showed at an optional second, as text rows), and `send` (type a message into
+another session;
 `mode: "now"` refuses a busy pane, `"queue"` delivers when it idles,
 `"force"` types into it mid-turn). Delivery stays in the daemon; the MCP server only arms the pair or
 queues the message.
