@@ -742,6 +742,14 @@ Add a fragment, never a line here.
   the pane is recorded before the tool answers, so an agent can hand off work
   without leaving its own chat (#666).
 
+- A session that has not ended can be replayed from the dashboard (#691). A
+  live row now offers `replay` beside `terminal`, and a live row with no
+  recording says `no recording` instead of offering a button. The player reads
+  the recording as it stands and stops at its last complete event, so the end
+  of a live replay is "recorded so far"; clicking `replay` again re-reads the
+  file so a reader can catch up without attaching to the pane. A replay stays
+  read-only: no pane watch, no resize, no keys, and the store row is unchanged.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from

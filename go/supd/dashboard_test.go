@@ -520,6 +520,34 @@ func TestDashboardKeepsAnOpenPaneAcrossAnUpdate(t *testing.T) {
 	}
 }
 
+// TestDashboardLiveRowOffersItsRecording is #691: a running session's replay
+// sits beside its terminal, and a live row whose recording is missing says so
+// instead of offering a button that would answer 404.
+func TestDashboardLiveRowOffersItsRecording(t *testing.T) {
+	view := dashboardView{
+		Rows: []dashboardRow{
+			{sessionJSON: sessionJSON{Name: "alpha", Live: true, State: "started",
+				Cast: filepath.Join(castDirName, "alpha-1.cast")},
+				Badge: "idle", AgeText: "3s"},
+			{sessionJSON: sessionJSON{Name: "beta", Live: true, State: "started"},
+				Badge: "idle", AgeText: "5s"},
+		},
+	}
+	var body bytes.Buffer
+	if err := dashboardTemplates.ExecuteTemplate(&body, "rows", view); err != nil {
+		t.Fatal(err)
+	}
+	rows := body.String()
+	terminal := strings.Index(rows, `<button type="button" class="termbtn" data-session="alpha">terminal</button>`)
+	replay := strings.Index(rows, `<button type="button" class="castbtn" data-session="alpha"`)
+	if terminal < 0 || replay < 0 || replay < terminal {
+		t.Fatalf("a live row with a recording does not offer replay beside terminal:\n%s", rows)
+	}
+	if !strings.Contains(rows, "no recording") {
+		t.Fatalf("a live row without a recording still offers the button:\n%s", rows)
+	}
+}
+
 // TestDashboardOffersTheModelCatalog is the form change: the new-session box
 // is a list of the account's models with what each costs, not a freeform name.
 func TestDashboardOffersTheModelCatalog(t *testing.T) {

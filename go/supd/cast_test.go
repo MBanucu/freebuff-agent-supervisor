@@ -247,6 +247,51 @@ func TestASessionIsRecordedAndArchived(t *testing.T) {
 	}
 }
 
+// TestALiveSessionServesItsRecording is the other half of replay (#691): a
+// session that has not ended answers `/cast` with the recording as it stands,
+// and asking for it reads the file without touching the pane or the row.
+func TestALiveSessionServesItsRecording(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "running")
+	castPath := waitCast(t, sb.root, "running")
+	pipe := sb.panePipe("fb-running")
+	if _, err := pipe.Write([]byte("still working\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitContains(t, castPath, "still working")
+
+	before := sb.status()
+	if before.Count != 1 || len(before.Sessions) != 1 || before.Sessions[0].Cast == "" {
+		t.Fatalf("the live row has no recording: %+v", before.Sessions)
+	}
+	handler := dashboardHandler(options{root: sb.root, socket: sb.sock, auth: "phone:secret"})
+	req := httptest.NewRequest("GET", "/cast?session=running", nil)
+	req.SetBasicAuth("phone", "secret")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a live session's recording answered %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "still working") {
+		t.Fatalf("the recording does not carry the live pane's text:\n%s", rec.Body.String())
+	}
+	if !strings.HasPrefix(rec.Body.String(), `{"version":3`) {
+		t.Fatalf("the recording does not start with the cast header:\n%.200s", rec.Body.String())
+	}
+
+	// Reading a recording is read-only: the session is still live, still a
+	// session, and its row still names the same file.
+	after := sb.status()
+	if after.Count != 1 || len(after.Sessions) != 1 {
+		t.Fatalf("serving a recording changed the sessions: %+v", after.Sessions)
+	}
+	row, was := after.Sessions[0], before.Sessions[0]
+	if !row.Live || row.Archived || row.State != was.State || row.Cast != was.Cast {
+		t.Fatalf("serving a recording changed the row: before %+v, after %+v", was, row)
+	}
+}
+
 // TestAPaneThatDiesIsArchived is the automatic case (#647): nothing asks for
 // the archive, the session simply ends — tmux loses the pane and the pipe stops
 // — and the row moves to the archive with the recording it made.

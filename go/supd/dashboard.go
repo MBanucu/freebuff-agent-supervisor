@@ -438,8 +438,9 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <td data-label="age">{{.AgeText}}</td>
 <td data-label="badge"><span class="badge {{.Badge}}">{{.Badge}}</span></td>
 <td data-label="term"><button type="button" class="termbtn" data-session="{{.Name}}">terminal</button></td>
+<td data-label="replay">{{if .Cast}}<button type="button" class="castbtn" data-session="{{.Name}}" title="play the recording this session has made so far">replay</button>{{else}}no recording{{end}}</td>
 </tr>
-{{else}}<tr><td colspan="8">no sessions</td></tr>
+{{else}}<tr><td colspan="9">no sessions</td></tr>
 {{end}}{{end}}
 {{define "archived"}}{{range .Archived}}<tr>
 <td data-label="name">{{.Name}}</td>
@@ -523,7 +524,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <body>
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
-<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a stopped one moves to the archive with its recording, and replay plays that recording in the terminal panel.</p>
+<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a live row offers <code>replay</code> for what it has drawn so far — click it again to catch up — and a stopped one moves to the archive with its recording, where replay plays all of it in the terminal panel.</p>
 <p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
 <h2>New session</h2>
 <form id="spawn">
@@ -538,7 +539,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 {{if .ModelsErr}}<p class="note">models unavailable ({{.ModelsErr}}); type a name instead.</p>{{end}}
 <p id="spawnmsg" class="note"></p>
 <table>
-<thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th></tr></thead>
+<thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th><th>replay</th></tr></thead>
 <tbody id="rows">{{template "rows" .}}</tbody>
 </table>
 <h2>Archive</h2>
@@ -765,12 +766,19 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       state.textContent = "closed";
     };
   }
-  // Replay (#647). An archived session's cast is asciinema's v3 format: one
-  // JSON line per chunk with the interval since the previous one, so the page
-  // schedules the chunks itself instead of streaming them from a pty. A cast
-  // recorded before the upgrade is v2, whose times are absolute, and reads the
-  // same way once its intervals are accumulated. Pause and seek are this
-  // object's bookkeeping and nothing on the daemon's side.
+  // Replay (#647). A session's cast is asciinema's v3 format: one JSON line
+  // per chunk with the interval since the previous one, so the page schedules
+  // the chunks itself instead of streaming them from a pty. A cast recorded
+  // before the upgrade is v2, whose times are absolute, and reads the same way
+  // once its intervals are accumulated. Pause and seek are this object's
+  // bookkeeping and nothing on the daemon's side.
+  //
+  // A live session replays the same way (#691): the cast is read as it stands
+  // and the player stops at its last complete event, so the end of a live
+  // replay is "recorded so far". Each click reads the file again — no-store,
+  // and a fresh URL — so a reader catches up without attaching to the pane.
+  // Replay stays read-only: it opens no socket, so no resize and no keys are
+  // sent, and the store row is not written.
   var pauseBtn = document.getElementById("termpause");
   var progress = document.getElementById("termprogress");
   var player = null;
@@ -885,7 +893,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     stopPlayback();
     openPanel(name + " \u2014 replay");
     state.textContent = "loading\u2026";
-    fetch("/cast?session=" + encodeURIComponent(name)).then(function (res) {
+    fetch("/cast?session=" + encodeURIComponent(name) + "&at=" + Date.now(),
+      { cache: "no-store" }).then(function (res) {
       if (!res.ok) throw new Error("HTTP " + res.status);
       return res.text();
     }).then(function (text) {
