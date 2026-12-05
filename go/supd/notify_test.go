@@ -110,6 +110,60 @@ func TestSubscribeTypesWhenTheTargetIdles(t *testing.T) {
 	await(2)
 }
 
+// TestNotifyTypesIntoABusySubscriber: an idle line is news about the watched
+// session, not a task for the subscriber, so it is typed the way
+// `send --force` types — now, into whatever the subscriber's pane shows. The
+// wait this replaces lost the line to a ready-timeout when the subscriber was
+// mid-turn (#679).
+func TestNotifyTypesIntoABusySubscriber(t *testing.T) {
+	quiet, settle := paneSilence, paneSettle
+	paneSilence, paneSettle = 300*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { paneSilence, paneSettle = quiet, settle })
+
+	sb := newSandbox(t)
+	panes := t.TempDir()
+	composer := []byte("Enter a coding task or / for commands\n")
+	for _, name := range []string{"fb-subscriber", "fb-target"} {
+		if err := os.WriteFile(filepath.Join(panes, name), composer, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FAKE_TMUX_PANE_DIR", panes)
+	sb.startDaemon(0)
+	openSession(t, sb, "subscriber")
+	openSession(t, sb, "target")
+	if _, errOut, code := sb.run("notify", "--as", "subscriber", "--session", "target"); code != 0 {
+		t.Fatalf("notify: code=%d stderr=%s", code, errOut)
+	}
+
+	// The subscriber is in a turn while the target comes back to rest.
+	busy := []byte("  • Thinking\n working...  22s  • Esc\n▍Add to the current task (/ for commands)\n")
+	if err := os.WriteFile(filepath.Join(panes, "fb-subscriber"), busy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(panes, "fb-target"),
+		[]byte("all done\nEnter a coding task or / for commands\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipe := sb.panePipe("fb-target")
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		for _, rec := range typedTexts(t, sb) {
+			if rec.Session == "fb-subscriber" && strings.HasSuffix(rec.Text, "    target is idling") {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the busy subscriber received no idle line; typed=%#v", typedTexts(t, sb))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // TestSubscriptionsSurviveADaemonRestart: unlike a `subscribe` reader, the
 // pair is state in the root, so the next daemon arms it again for the sessions
 // it finds live.
