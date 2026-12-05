@@ -750,6 +750,14 @@ Add a fragment, never a line here.
   file so a reader can catch up without attaching to the pane. A replay stays
   read-only: no pane watch, no resize, no keys, and the store row is unchanged.
 
+- The dashboard offers both replay players, selectable in the terminal bar
+  (#693). The page's own xterm.js player stays the default; choosing
+  `asciinema` loads the vendored asciinema-player bundle on demand and replays
+  the recording with its WASM virtual terminal, whose seek rebuilds the screen
+  without visibly fast-forwarding. Switching strategy while a replay is open
+  restarts it in the other player, a live terminal attach stays on xterm, and a
+  reader who never selects asciinema does not fetch its script.
+
 ### Changed
 
 - `status`, `sessions`, `probe` and the GUI take a state's word and colour from
