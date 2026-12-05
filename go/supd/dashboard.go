@@ -507,7 +507,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 .termbtn:hover{background:#efefeb}
 #term{position:fixed;top:0;right:0;bottom:0;left:0;display:none;flex-direction:column;background:#101012;z-index:10}
 #term.open{display:flex}
-#termbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif}
+#termbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif;flex-wrap:wrap}
+#termbar strong{white-space:nowrap}
 #termbar .grow{flex:1}
 #termbar button:disabled{opacity:.45;cursor:default}
 #termbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
