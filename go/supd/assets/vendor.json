@@ -19,6 +19,22 @@
       "license": "MIT"
     },
     {
+      "name": "asciinema-player.js",
+      "package": "asciinema-player",
+      "version": "3.18.0",
+      "url": "https://cdn.jsdelivr.net/npm/asciinema-player@3.18.0/dist/bundle/asciinema-player.min.js",
+      "sha256": "752c9b528b664f5b16f27c68ba22fc7973d1d6063a1c3e4795a4c8015943acf6",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "asciinema-player.css",
+      "package": "asciinema-player",
+      "version": "3.18.0",
+      "url": "https://cdn.jsdelivr.net/npm/asciinema-player@3.18.0/dist/bundle/asciinema-player.css",
+      "sha256": "981fe7bc6042048b2a373b6da297f747e324e90a8b6264e833e3a92cec22dfb9",
+      "license": "Apache-2.0"
+    },
+    {
       "name": "xterm-fit.js",
       "package": "@xterm/addon-fit",
       "version": "0.10.0",

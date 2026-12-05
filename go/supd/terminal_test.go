@@ -80,6 +80,32 @@ func TestDashboardServesTheTerminalBuild(t *testing.T) {
 	}
 }
 
+// TestDashboardServesTheAsciinemaPlayer checks the vendored replay bundle
+// (#693) is reachable with the types a browser executes and styles with.
+func TestDashboardServesTheAsciinemaPlayer(t *testing.T) {
+	handler := dashboardHandler(options{})
+	for _, asset := range []struct {
+		target string
+		type_  string
+		body   string
+	}{
+		{"/asciinema-player.js", "text/javascript", "AsciinemaPlayer"},
+		{"/asciinema-player.css", "text/css", "asciinema-player"},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", asset.target, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s answered %d, want 200", asset.target, rec.Code)
+		}
+		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, asset.type_) {
+			t.Errorf("%s is served as %q", asset.target, got)
+		}
+		if !strings.Contains(rec.Body.String(), asset.body) {
+			t.Errorf("%s does not look like the player's %s", asset.target, asset.type_)
+		}
+	}
+}
+
 // TestTerminalAttachesAPTY runs the whole route: upgrade, pty, child, and bytes
 // in both directions. The fake tmux is this test binary, whose attach-session
 // echoes what it is given, so the round trip is exact.

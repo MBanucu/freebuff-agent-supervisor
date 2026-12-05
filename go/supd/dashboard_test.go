@@ -548,6 +548,29 @@ func TestDashboardLiveRowOffersItsRecording(t *testing.T) {
 	}
 }
 
+// TestDashboardOffersBothReplayPlayers is #693: the terminal bar carries the
+// strategy selector, the page has a container for the asciinema player, and
+// the bundle is fetched only when a reader chooses it.
+func TestDashboardOffersBothReplayPlayers(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	body := dashboardBody(t, startDashboard(t, sb)+"/")
+	for _, want := range []string{
+		`<select id="termstrategy"`,
+		`<option value="supd">supd player</option>`,
+		`<option value="asciinema">asciinema</option>`,
+		`<div id="ap"></div>`,
+		`"/asciinema-player.js"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the page is missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `<script src="/asciinema-player.js">`) {
+		t.Fatal("the asciinema bundle is loaded up front instead of on demand")
+	}
+}
+
 // TestDashboardOffersTheModelCatalog is the form change: the new-session box
 // is a list of the account's models with what each costs, not a freeform name.
 func TestDashboardOffersTheModelCatalog(t *testing.T) {

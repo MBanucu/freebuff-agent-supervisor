@@ -464,6 +464,7 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>supd sessions</title>
 <link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/asciinema-player.css">
 <style>
 body{font:14px/1.4 system-ui,sans-serif;margin:0;padding:1.5rem;background:#f6f6f4;color:#1d1d1b}
 h1{font-size:1.25rem;margin:0 0 .25rem}
@@ -515,6 +516,12 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #termbar label.opt{display:flex;align-items:center;gap:.3rem;color:#c8c8c0;cursor:pointer;user-select:none;white-space:nowrap}
 #termbar input{accent-color:#8ab4f8;margin:0}
 #screen{flex:1;min-height:0;padding:.2rem}
+#ap{display:none;flex:1;min-height:0;padding:.3rem;overflow:auto;box-sizing:border-box}
+#ap>.ap-wrapper{height:100%}
+#term[data-mode="asciinema"] #screen{display:none}
+#term[data-mode="asciinema"] #ap{display:block}
+#term[data-mode="asciinema"] #termprogress,#term[data-mode="asciinema"] #termpause{display:none}
+#termbar select{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .3rem}
 #termprogress{width:12rem;height:.6rem;display:none;accent-color:#8ab4f8}
 #termprogress.on{display:inline-block}
 .castbtn{font:inherit;font-size:.8rem;padding:.1rem .45rem;border:1px solid #c8c8c2;border-radius:.25rem;background:#fff;cursor:pointer}
@@ -550,9 +557,10 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 </table>
 <h2>Panes</h2>
 <div id="panes">{{template "panes" .}}</div>
-<div id="term">
-<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><progress id="termprogress" max="1" value="0" title="drag to seek within the recording"></progress><button type="button" id="termpause" disabled>pause</button><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
+<div id="term" data-mode="supd">
+<div id="termbar"><strong id="termname">terminal</strong> <span id="termstate">closed</span><span class="grow"></span><label class="opt" title="leave the session at the size it already has; the browser then draws it at that size instead of re-wrapping it for everyone"><input type="checkbox" id="termignore"> ignore size</label><select id="termstrategy" title="which player replays a recording: this page's own, or the asciinema player, whose jump does not fast-forward"><option value="supd">supd player</option><option value="asciinema">asciinema</option></select><progress id="termprogress" max="1" value="0" title="drag to seek within the recording"></progress><button type="button" id="termpause" disabled>pause</button><button type="button" id="termfull" title="the terminal alone on the display, as a video player does (Escape leaves it)">fullscreen</button><button type="button" id="termclose">close</button></div>
 <div id="screen"></div>
+<div id="ap"></div>
 </div>
 <script>
 (function () {
@@ -674,6 +682,11 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var fit = null;
   var sock = null;
   var current = null;
+  var apHost = document.getElementById("ap");
+  var strategySel = document.getElementById("termstrategy");
+  var asmPlayer = null;
+  var asmLoading = null;
+  var replayName = null;
 
   // The preference is remembered between visits. It is read through window
   // because the page script also runs under the test harness, which has no
@@ -691,6 +704,48 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   var keepSize = preference("supd.termIgnoreSize", null) === "1";
   if (ignore) ignore.checked = keepSize;
   if (ignoreTop) ignoreTop.checked = keepSize;
+
+  // Replay has two players (#693): this page's own, which reads the cast and
+  // feeds xterm.js, and the asciinema bundle, whose WASM virtual terminal
+  // rebuilds the screen without painting the skipped part. The page's own is
+  // the default, and the bundle's script is fetched only when a reader asks
+  // for it.
+  var replayStrategy = preference("supd.replayStrategy", null) === "asciinema" ? "asciinema" : "supd";
+  if (strategySel) strategySel.value = replayStrategy;
+  function setStrategy(value) {
+    replayStrategy = value === "asciinema" ? "asciinema" : "supd";
+    preference("supd.replayStrategy", replayStrategy);
+    if (strategySel) strategySel.value = replayStrategy;
+  }
+  function setMode(mode) {
+    if (!panel) return;
+    if (panel.setAttribute) panel.setAttribute("data-mode", mode);
+  }
+  function disposeAsciinema() {
+    if (asmPlayer) {
+      try { asmPlayer.dispose(); } catch (e) {}
+      asmPlayer = null;
+    }
+    if (apHost) apHost.textContent = "";
+  }
+  function loadAsciinema(done) {
+    if (typeof AsciinemaPlayer !== "undefined") { done(null); return; }
+    if (asmLoading) { asmLoading.push(done); return; }
+    asmLoading = [done];
+    var script = document.createElement("script");
+    script.src = "/asciinema-player.js";
+    script.onload = function () {
+      var queue = asmLoading;
+      asmLoading = null;
+      for (var i = 0; queue && i < queue.length; i++) queue[i](null);
+    };
+    script.onerror = function () {
+      var queue = asmLoading;
+      asmLoading = null;
+      for (var i = 0; queue && i < queue.length; i++) queue[i](new Error("the asciinema player did not load"));
+    };
+    document.head.appendChild(script);
+  }
 
   function send(payload) {
     if (!sock || sock.readyState !== 1) return;
@@ -711,6 +766,9 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     sock = null;
     if (old) { try { old.close(); } catch (e) {} }
     stopPlayback();
+    disposeAsciinema();
+    replayName = null;
+    setMode("supd");
     panel.classList.remove("open");
     state.textContent = "closed";
   }
@@ -734,6 +792,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   }
   function open(name) {
     close();
+    setMode("supd");
     openPanel(name);
     current = name;
     state.textContent = "connecting\u2026";
@@ -888,10 +947,33 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
     }
     return { events: events, total: total, version: version };
   }
+  function replayAsciinema(name) {
+    disposeAsciinema();
+    state.textContent = "loading\u2026";
+    loadAsciinema(function (err) {
+      if (err) { state.textContent = err.message; return; }
+      if (replayName !== name) return;
+      var url = "/cast?session=" + encodeURIComponent(name) + "&at=" + Date.now();
+      try {
+        asmPlayer = AsciinemaPlayer.create(url, apHost, { autoPlay: true, fit: "both" });
+      } catch (e) {
+        state.textContent = "asciinema could not play it: " + e;
+        return;
+      }
+      state.textContent = "asciinema replay";
+    });
+  }
   function replay(name) {
     close();
     stopPlayback();
+    replayName = name;
     openPanel(name + " \u2014 replay");
+    if (replayStrategy === "asciinema") {
+      setMode("asciinema");
+      replayAsciinema(name);
+      return;
+    }
+    setMode("supd");
     state.textContent = "loading\u2026";
     fetch("/cast?session=" + encodeURIComponent(name) + "&at=" + Date.now(),
       { cache: "no-store" }).then(function (res) {
@@ -925,6 +1007,13 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
       var rect = progress.getBoundingClientRect();
       if (!rect || !rect.width) return;
       seek(player.total * (ev.clientX - rect.left) / rect.width);
+    });
+  }
+  if (strategySel && strategySel.addEventListener) {
+    strategySel.addEventListener("change", function () {
+      setStrategy(strategySel.value);
+      var again = replayName;
+      if (again && panel.classList.contains("open")) replay(again);
     });
   }
   // The page script is also run by the test harness without a browser, so the
@@ -1030,7 +1119,7 @@ func dashboardHandler(opts options) http.Handler {
 			serveDashboardTerminal(w, r, opts)
 		case "/cast":
 			serveDashboardCast(w, r, opts)
-		case "/xterm.js", "/xterm.css", "/xterm-fit.js":
+		case "/xterm.js", "/xterm.css", "/xterm-fit.js", "/asciinema-player.js", "/asciinema-player.css":
 			serveDashboardAsset(w, r, path.Base(r.URL.Path))
 		default:
 			http.NotFound(w, r)
