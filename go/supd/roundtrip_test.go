@@ -250,6 +250,13 @@ func fakeTmux(args []string) int {
 		fmt.Fprintf(file, "%s\n", record)
 		file.Close()
 		os.Remove(path)
+		// A test can make the client refuse the turn only after it received
+		// the paste, which is the state that produced issue #677.
+		if release := os.Getenv("FAKE_TMUX_RELEASE_AFTER_PASTE"); release != "" {
+			if pane := os.Getenv("FAKE_TMUX_PANE_FILE"); pane != "" {
+				os.WriteFile(pane, []byte(release), 0o600)
+			}
+		}
 		return 0
 	case "send-keys":
 		target := flagValue("-t")
