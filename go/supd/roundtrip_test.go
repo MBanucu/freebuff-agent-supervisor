@@ -199,6 +199,15 @@ func fakeTmux(args []string) int {
 			fmt.Println("▍Add to the current task (/ for commands)")
 			return 0
 		}
+		// FAKE_TMUX_PANE_DIR holds one pane per session, for a test that needs
+		// two sessions on different screens at once: a busy subscriber and an
+		// idle target (#679).
+		if panes := os.Getenv("FAKE_TMUX_PANE_DIR"); panes != "" {
+			if raw, err := os.ReadFile(filepath.Join(panes, flagValue("-t"))); err == nil {
+				fmt.Print(string(raw))
+				return 0
+			}
+		}
 		// FAKE_TMUX_PANE_FILE is a pane a test rewrites between captures, so
 		// a reader woken by an alert can be shown new lines.
 		if file := os.Getenv("FAKE_TMUX_PANE_FILE"); file != "" {

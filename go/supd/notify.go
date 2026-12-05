@@ -24,20 +24,22 @@ import (
 	"time"
 )
 
-// notifyQueue bounds one subscription's pending lines. A pane that flips busy
-// and idle faster than its subscriber accepts a message loses an older line
-// rather than growing the daemon's memory; the log names the drop.
-const notifyQueue = 8
+// notifyPending is the one line a subscription can hold while its delivery is
+// in flight. A notification is typed immediately (#679), so a line that finds
+// the previous one still being pasted is news that has already been overtaken;
+// it is dropped with a log line rather than pasted late and out of order.
+const notifyPending = 1
 
 // notifySub is one subscriber watching one session. stop is closed by remove
-// (or by the daemon's own close); queue is drained by the deliver goroutine.
+// (or by the daemon's own close); pending carries the one line the deliver
+// goroutine types.
 type notifySub struct {
 	subscriber string
 	target     string
 	subTmux    string
 	targetTmux string
 	reader     *paneReader
-	queue      chan string
+	pending    chan string
 	stop       chan struct{}
 	once       sync.Once
 }
@@ -185,7 +187,7 @@ func (n *notifier) add(subscriber, target, subTmux, targetTmux string) {
 		target:     target,
 		subTmux:    subTmux,
 		targetTmux: targetTmux,
-		queue:      make(chan string, notifyQueue),
+		pending:    make(chan string, notifyPending),
 		stop:       make(chan struct{}),
 	}
 	// The reader is attached before the feed starts, so the first silence
@@ -296,9 +298,9 @@ func (n *notifier) watch(sub *notifySub) {
 			idle = true
 			line := notificationLine(time.Now(), sub.target)
 			select {
-			case sub.queue <- line:
+			case sub.pending <- line:
 			default:
-				n.d.log("supd: notify subscriber=%s session=%s: queue full, dropped %q",
+				n.d.log("supd: notify subscriber=%s session=%s: delivery still in flight, dropped %q",
 					sub.subscriber, sub.target, line)
 			}
 		case <-sub.reader.dead:
@@ -310,15 +312,19 @@ func (n *notifier) watch(sub *notifySub) {
 	}
 }
 
-// deliver waits for the subscriber's composer and types the line once. A
-// subscriber in a turn is busy; the wait is the same readiness rule `send`
-// uses, and a composer that never appears costs the line, not a queue that
-// grows for the rest of the session.
+// deliver types the line as soon as the watcher produces it, the way
+// `send --force` types into a pane (#679). A notification is news about the
+// watched session, not a task for the subscriber: it does not wait for the
+// subscriber's composer, and a subscriber in a turn receives it in the middle
+// of that turn instead of losing it to a timeout.
 func (n *notifier) deliver(sub *notifySub) {
 	for {
 		select {
-		case line := <-sub.queue:
-			if _, err := n.d.waitComposer(sub.subTmux); err != nil {
+		case line := <-sub.pending:
+			if subStopped(sub) {
+				return
+			}
+			if err := pasteExact(n.d.tmux, sub.subTmux, line); err != nil {
 				if subStopped(sub) {
 					return
 				}
@@ -330,14 +336,7 @@ func (n *notifier) deliver(sub *notifySub) {
 					sub.subscriber, sub.target, err)
 				continue
 			}
-			if subStopped(sub) {
-				return
-			}
-			if err := pasteExact(n.d.tmux, sub.subTmux, line); err != nil {
-				n.d.log("supd: notify subscriber=%s session=%s: %v",
-					sub.subscriber, sub.target, err)
-				continue
-			}
+			n.settle(sub)
 			n.d.log("supd: notified subscriber=%s session=%s", sub.subscriber, sub.target)
 		case <-sub.stop:
 			return
@@ -345,8 +344,21 @@ func (n *notifier) deliver(sub *notifySub) {
 	}
 }
 
-// subStopped makes an unnotify win over a delivery that was already waiting
-// for the subscriber's composer.
+// settle is the one look after the paste that a send also makes: a client
+// released by the force-paste has already saved the line, so the dialog's own
+// retry key is what starts the turn (#677). A notification never records a
+// refusal or stops a session — it is a note from a watcher, not a task.
+func (n *notifier) settle(sub *notifySub) {
+	time.Sleep(200 * time.Millisecond)
+	if paneStateOf(paneText(n.d.tmux, sub.subTmux)) != stateReleased {
+		return
+	}
+	if err := n.d.retryReleasedAfterPaste(sub.subTmux); err != nil {
+		n.d.log("supd: notify subscriber=%s session=%s: %v", sub.subscriber, sub.target, err)
+	}
+}
+
+// subStopped makes an unnotify win over a delivery that is already pasting.
 func subStopped(sub *notifySub) bool {
 	select {
 	case <-sub.stop:

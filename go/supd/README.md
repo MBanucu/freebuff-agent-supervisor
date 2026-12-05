@@ -215,7 +215,10 @@ supd status [--json]
   edge-triggered `wait`: the watcher's `silence` event buys one capture, a
   screen at the at-rest composer is the end of a turn, and the daemon types
   `2026-12-04 23:34:42.123    agent-603 is idling` into the subscriber's chat
-  through `send`'s composer wait. The same screen on a later silence is not a
+  the way `send --force` types: now, into whatever the subscriber's pane shows,
+  without waiting for its composer and without queueing the line. A subscriber
+  mid-turn receives it inside that turn, and a released client gets the retry
+  key the line's paste brings up (#679). The same screen on a later silence is not a
   second turn. `notifications` lists the pairs; `unnotify` removes one. The
   pairs are state in `.supd.subscriptions` and are rearmed at daemon start for
   the sessions that are still live; `stop` and a dead pane drop the pairs that
