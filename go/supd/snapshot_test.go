@@ -39,13 +39,15 @@ func TestSnapshotDrawsAV3CastAtASecond(t *testing.T) {
 	)
 	for _, want := range []struct {
 		at    float64
+		last  float64
 		lines []string
 	}{
-		{0.4, []string{"", "", ""}},
-		{0.5, []string{"hello", "", ""}},
-		{1.0, []string{"hello", "world", ""}},
-		{1.5, []string{"bye", "world", ""}},
-		{60, []string{"bye", "world", ""}},
+		{0.4, 0, []string{"", "", ""}},
+		{0.5, 0.5, []string{"hello", "", ""}},
+		{1.0, 1.0, []string{"hello", "world", ""}},
+		{1.2, 1.0, []string{"hello", "world", ""}},
+		{1.5, 1.5, []string{"bye", "world", ""}},
+		{60, 1.5, []string{"bye", "world", ""}},
 	} {
 		snap, err := snapshotCast(path, want.at)
 		if err != nil {
@@ -53,6 +55,9 @@ func TestSnapshotDrawsAV3CastAtASecond(t *testing.T) {
 		}
 		if snap.Cols != 12 || snap.Rows != 3 || len(snap.Lines) != 3 {
 			t.Fatalf("at %v: geometry is %dx%d with %d lines", want.at, snap.Cols, snap.Rows, len(snap.Lines))
+		}
+		if snap.At != want.last {
+			t.Fatalf("at %v: the answer says %v, want the last event drawn (%v)", want.at, snap.At, want.last)
 		}
 		if strings.Join(snap.Lines, "|") != strings.Join(want.lines, "|") {
 			t.Fatalf("at %v: screen is %q, want %q", want.at, snap.Lines, want.lines)
