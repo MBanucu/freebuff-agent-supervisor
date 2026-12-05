@@ -1,0 +1,51 @@
+  The attached pane was reproduced on a scratch session with  script -q -c "tmux attach -t fb-live633" : a detached pane doesn't blink, which is why my first attempt "passed"
+  under the byte build too. So the before/after numbers come from the attached pane, which is the case you measured.
+
+  Implementation ( go/supd/panewatch.go ): a chunk arms one  capture-pane  (at most one per 250 ms settle, only while output flows); a changed capture is  activity , the same
+  capture is a redraw and nothing; the 2 s quiet timer resets only on a real change, and  silence  is reported once. A pane that draws nothing arms no capture; no ticker, no
+  sleep loop, no capture loop.
+
+  Tests: the measured idle redraw with the block-cursor blink ( TestPaneWatchIdleRedrawsAreNotActivity ), the two blink states comparing equal (
+  TestPaneScreenNormalisesTheBlinkingCursor ), change→activity / redraw→nothing / one silence ( TestPaneWatchChangesAreActivityAndDebounces ), and silence with zero captures (
+  TestPaneWatchQuietPaneDoesNoCaptures ); the fake tmux now records and returns captures, and the source check allows the compare capture but still bans latched alerts/hooks,
+  control clients, tickers and sleeps. Local gate:  gofmt  clean,  go vet ./... ,  go test ./...  ok.
+
+  Cleanup: scratch daemon, sessions and FIFOs removed; changelog updated ( changelog.d/633.md  +  CHANGELOG.md ). One disclosure: an early at-rest attempt piped  fb-agent-603
+  directly, replacing its  terminal-reset-watchdog  pipe; I re-issued that command afterwards and it reads  pipe=1  again. I did not verify the dashboard badge live this time (
+  scratch daemon ran  --http off ), and  wait  on an already-idle session still times out by design (it arms only on activity/start-busy), so  wait  at rest without a
+  preceding send is not a fix this PR claims.
+
+  Suggested followups:
+  → Dashboard live check
+  → Idle-start wait
+  → Review PR diff
+                                                                                                                                                               ⎘ • 15m 38s • △▽
+
+   [06:00 PM]
+   Reply with exactly: ok ⎘
+
+  ok
+                                                                                                                                                                    ⎘ • 9s • △▽
+
+   [06:02 PM]
+   Reply with exactly: ok ⎘
+
+  ok
+                                                                                                                                                                    ⎘ • 3s • △▽
+
+  [06:47 PM] • ~/projects/freebuff-agent-supervisor/.git/agent-603
+  $ ls
+  AGENTS.md
+  CHANGELOG.md
+  README.md
+  VISION.md
+  changelog.d
+  Show 3 more lines
+                                                                                                                                                                             △▽   █
+
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ This session was released. Choose a model to start a new session.                                                                                                               │
+│ Enter: retry  Esc: back to draft                                                                                                                                                │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ DeepSeek V4.1 Flash Fast • high · ~/projects/freebuff-agent-supervisor/.git/agent-603 · /model to change · Chat: Pipe-Pane Based Pane Watcher Fix
+ ← for history · ? for help

@@ -17,16 +17,83 @@ import (
 
 const composerPoll = 250 * time.Millisecond
 
+// releasedRetryGap spaces the Enters pressed into a released client. The
+// dialog prints its own way out ("Enter: retry"), and pressing the same key on
+// every poll would hammer a modal that is not moving.
+const (
+	releasedRetryGap = 8 * time.Second
+	releasedPressMax = 3
+)
+
+// paneState is what the bottom of the pane shows. Only the composer accepts a
+// message; the released client is the one modal this file repairs, because the
+// client prints the key that retries it.
+type paneState int
+
+const (
+	stateUnknown paneState = iota
+	stateComposer
+	stateBusy
+	stateReleased
+)
+
+// paneStateOf reads the last lines, never the whole scrollback: a composer or
+// a dialog from an earlier screen must not decide what the client is showing
+// now (#665).
+func paneStateOf(text string) paneState {
+	tail := lastLines(strings.Split(strings.TrimSuffix(text, "\n"), "\n"), paneTail)
+	joined := strings.Join(tail, "\n")
+	for _, marker := range []string{
+		"This session was released",
+		"Choose a model to start a new session",
+		"Enter: retry",
+	} {
+		if strings.Contains(joined, marker) {
+			return stateReleased
+		}
+	}
+	for _, marker := range []string{"Enter a coding task", "Type your message"} {
+		if strings.Contains(joined, marker) {
+			return stateComposer
+		}
+	}
+	for _, marker := range []string{"Add to the current task", "working...", "Thinking"} {
+		if strings.Contains(joined, marker) {
+			return stateBusy
+		}
+	}
+	return stateUnknown
+}
+
 // waitComposer polls the pane until the client shows its input composer, and
 // returns its last capture when the deadline passes instead of typing into a
 // client that is not taking input.
 func (d *daemon) waitComposer(tmuxName string) (string, error) {
-	wait := readyWait()
+	return d.waitComposerFor(tmuxName, readyWait())
+}
+
+// waitComposerFor is the small state machine behind every typed message. A
+// released client is not a busier client: it has drawn "This session was
+// released" and its own retry key, so the machine presses Enter (spaced and
+// capped) and keeps waiting for the composer, rather than reporting a timeout
+// and dropping the text. Any other screen is waited on untouched.
+func (d *daemon) waitComposerFor(tmuxName string, wait time.Duration) (string, error) {
 	deadline := time.Now().Add(wait)
+	presses := 0
+	var pressed time.Time
 	for {
 		text := paneText(d.tmux, tmuxName)
-		if composerReady(text) {
+		switch paneStateOf(text) {
+		case stateComposer:
 			return text, nil
+		case stateReleased:
+			if presses < releasedPressMax && (pressed.IsZero() || time.Since(pressed) >= releasedRetryGap) {
+				if err := exec.Command(d.tmux, "send-keys", "-t", tmuxName, "Enter").Run(); err == nil {
+					presses++
+					pressed = time.Now()
+					d.log("supd: composer name=%s released, pressed Enter to retry", tmuxName)
+				}
+			}
 		}
 		if !time.Now().Before(deadline) {
 			last := strings.TrimSpace(text)
@@ -48,20 +115,6 @@ func readyWait() time.Duration {
 		}
 	}
 	return 90 * time.Second
-}
-
-// composerReady recognizes the client at rest. The marker is the composer's
-// placeholder, not a sentence the agent might print.
-func composerReady(text string) bool {
-	for _, marker := range []string{
-		"Enter a coding task",
-		"Type your message",
-	} {
-		if strings.Contains(text, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 func paneText(tmux, tmuxName string) string {
@@ -133,16 +186,6 @@ func (d *daemon) markRefused(name, tmuxName, sentence string) {
 	}
 	d.journal.append(name, "", "refused", sentence)
 	exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
-}
-
-// deliverNow is a send that does not wait for a busy pane: the message is
-// typed only if the composer is on screen now, and a pane in a turn is
-// answered with the way to queue it instead (#659). The caller holds d.mu.
-func (d *daemon) deliverNow(verb, name, tmuxName, text string) ([]string, []string, int) {
-	if !composerReady(paneText(d.tmux, tmuxName)) {
-		return nil, []string{verb + ": session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)"}, 1
-	}
-	return d.deliverForce(verb, name, tmuxName, text)
 }
 
 // deliverForce is the third choice (#661): paste into the pane now, whether it
@@ -275,9 +318,12 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 		return []string{fmt.Sprintf("queued=yes session=%s ahead=%d", name, ahead)}, nil, 0
 	}
 
+	// Resolve and prove liveness without the lock: the released recovery
+	// below can wait, and the daemon must keep answering meanwhile.
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	sess, ok := d.store.get(name)
+	tmux := d.tmux
+	d.mu.Unlock()
 	if !ok {
 		return refuse(1, "unknown session: "+name, false)
 	}
@@ -285,14 +331,22 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	if tmuxName == "" {
 		tmuxName = "fb-" + name
 	}
-	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
+	if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
 		return refuse(1, "session is not live: "+name, false)
 	}
-	deliver := d.deliverNow
-	if mode == "force" {
-		deliver = d.deliverForce
+	// A released client is recoverable, not busy: press its retry key and
+	// wait for the composer before deciding the message can be typed.
+	if mode != "force" && paneStateOf(paneText(tmux, tmuxName)) == stateReleased {
+		if _, err := d.waitComposerFor(tmuxName, readyWait()); err != nil {
+			return refuse(1, err.Error(), false)
+		}
 	}
-	if _, errLines, code := deliver("send", name, tmuxName, text); code != 0 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if mode != "force" && paneStateOf(paneText(d.tmux, tmuxName)) != stateComposer {
+		return refuse(1, "session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)", false)
+	}
+	if _, errLines, code := d.deliverForce("send", name, tmuxName, text); code != 0 {
 		if jsonOut {
 			reason, refused := "", false
 			if d.refusal != nil && d.refusal.Session == name {

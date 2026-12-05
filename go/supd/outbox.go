@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-const outboxPoll = 500 * time.Millisecond
-
 type outbox struct {
 	d       *daemon
 	mu      sync.Mutex
@@ -95,8 +93,9 @@ func (o *outbox) next(name string) (string, bool) {
 
 // awaitComposer waits until the pane shows its input composer, or until the
 // pane is gone. It never gives up on a busy session: that is the promise of
-// --queue. The daemon lock is not held, so status, tail and another send keep
-// answering while this waits.
+// --queue. Each turn of the loop uses the same state machine as a direct send,
+// so a released client is retried rather than waited on forever. The daemon
+// lock is not held, so status, tail and another send keep answering.
 func (o *outbox) awaitComposer(name, tmuxName string) bool {
 	for {
 		o.mu.Lock()
@@ -112,10 +111,9 @@ func (o *outbox) awaitComposer(name, tmuxName string) bool {
 		if !known || tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
 			return false
 		}
-		if composerReady(paneText(tmux, tmuxName)) {
+		if _, err := o.d.waitComposerFor(tmuxName, 30*time.Second); err == nil {
 			return true
 		}
-		time.Sleep(outboxPoll)
 	}
 }
 
