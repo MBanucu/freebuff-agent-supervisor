@@ -18,6 +18,11 @@ package main
 // is named after the run, not after the session, so resuming a name keeps the
 // previous run's recording instead of overwriting it; the store row names the
 // file that belongs to the run it describes.
+//
+// A cast is readable while the run is still going (#691): the file may end in a
+// half-written line, so a reader takes the lines that parse and stops at the
+// last complete event. That is what the dashboard's replay does for a live
+// session, and "the end of the recording" there means "recorded so far".
 
 import (
 	"bufio"
