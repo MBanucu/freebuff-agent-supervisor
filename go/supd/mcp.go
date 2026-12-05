@@ -9,8 +9,10 @@ package main
 //
 // The transport is stdio: one JSON-RPC 2.0 message per line in, one per line
 // out, and nothing else on stdout. `--as` names the subscriber; without it the
-// server reads SUPD_SESSION or the tmux session it was started in, which is
-// how one checked-in config works for every session without editing it.
+// server reads SUPD_SESSION, the tmux session it was started in, or the live
+// session whose recorded directory is its working directory. That last one is
+// what a global `~/.agents/mcp.json` relies on: Freebuff strips the child's
+// environment, but not its cwd.
 //
 // The tools:
 //
@@ -61,7 +63,55 @@ func runMCP(opts options, args []string) int {
 			opts.root, opts.socket = filepath.Dir(socket), socket
 		}
 	}
-	return serveMCP(opts, mcpIdentity(as), os.Stdin, os.Stdout)
+	name := mcpIdentity(as)
+	if name == "" {
+		// Freebuff starts an MCP child with a sanitized environment: neither
+		// SUPD_SESSION nor TMUX_PANE survives, but its working directory is
+		// the session's directory, and the daemon knows which live session
+		// runs there.
+		name = mcpIdentityFromDir(opts)
+	}
+	return serveMCP(opts, name, os.Stdin, os.Stdout)
+}
+
+// mcpIdentityFromDir names the one live session whose directory is this
+// process's working directory. Two sessions can share a directory; then the
+// identity is ambiguous and stays empty rather than sending one session's
+// notifications to the other.
+func mcpIdentityFromDir(opts options) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(wd); err == nil {
+		wd = resolved
+	}
+	out, _, code := request(opts, "sessions", []string{"--json"})
+	if code != 0 {
+		return ""
+	}
+	var doc sessionsDoc
+	if err := json.Unmarshal([]byte(strings.Join(out, "\n")), &doc); err != nil {
+		return ""
+	}
+	name := ""
+	for _, row := range doc.Sessions {
+		if !row.Live || row.Dir == "" {
+			continue
+		}
+		dir := row.Dir
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		if filepath.Clean(dir) != filepath.Clean(wd) {
+			continue
+		}
+		if name != "" {
+			return ""
+		}
+		name = row.Name
+	}
+	return name
 }
 
 // findSocket walks up from dir looking for the daemon's default socket.

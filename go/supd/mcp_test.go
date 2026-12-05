@@ -16,12 +16,19 @@ import (
 // answer is the conversation, not one request.
 func (sb *sandbox) runStdin(input string, timeout time.Duration, args ...string) (string, string, int) {
 	sb.t.Helper()
+	return sb.runStdinIn(sb.root, input, timeout, args...)
+}
+
+// runStdinIn is runStdin with the server started in another working
+// directory, which is how its identity fallback is tested.
+func (sb *sandbox) runStdinIn(dir, input string, timeout time.Duration, args ...string) (string, string, int) {
+	sb.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	argv := append([]string{"-test.run=TestNoTestRuns", "--",
 		"--root", sb.root, "--socket", sb.sock}, args...)
 	cmd := exec.CommandContext(ctx, os.Args[0], argv...)
-	cmd.Dir = sb.root
+	cmd.Dir = dir
 	// The identity fallbacks are stripped: a test that runs inside tmux must
 	// still be able to ask what a config without --as does.
 	env := []string{"SUPD_EXEC=1"}
@@ -265,6 +272,33 @@ func TestFindSocketWalksUpToTheDaemonRoot(t *testing.T) {
 	}
 	if got := findSocket(t.TempDir()); got != "" {
 		t.Fatalf("findSocket outside a root = %q", got)
+	}
+}
+
+// TestMCPIdentityComesFromTheSessionDirectory is what a global config needs:
+// the MCP child has no --as and a stripped environment, but its working
+// directory is the one the daemon recorded for the session, so the subscriber
+// is still known.
+func TestMCPIdentityComesFromTheSessionDirectory(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "probe")
+	openSession(t, sb, "target")
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"subscribe","arguments":{"session":"target"}}}` + "\n"
+	out, errOut, code := sb.runStdinIn(filepath.Join(sb.root, "work-probe"), input, 30*time.Second, "mcp")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	frame := mcpFrames(t, out)[1]
+	if frame.Result["isError"] == true {
+		t.Fatalf("subscribe from the session directory = %#v", frame.Result)
+	}
+	if text := toolText(t, frame); !strings.Contains(text, "notify=on subscriber=probe session=target") {
+		t.Fatalf("subscribe answered %q", text)
+	}
+	if _, errOut, code := sb.run("unnotify", "--as", "probe", "--session", "target"); code != 0 {
+		t.Fatalf("unnotify: code=%d stderr=%s", code, errOut)
 	}
 }
 

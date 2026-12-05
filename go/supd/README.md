@@ -334,10 +334,14 @@ directory by the Freebuff CLI:
 ```
 
 The subscriber is `--as NAME` when given, else `SUPD_SESSION`, else the tmux
-session this process was started in (`TMUX_PANE`), so one config serves every
-session. When the default `.supd.sock` is not in the working directory, the
-server walks up to the nearest parent that has one; that is what lets a config
-committed at the repository root work in a worktree. A tool call that cannot
+session this process was started in (`TMUX_PANE`), else the one live session
+the daemon records for this process's working directory. Freebuff strips the
+environment from an MCP child, so the directory fallback is what makes one
+`~/.agents/mcp.json` entry serve every session; an ambiguous directory (two
+live sessions there) is left unidentified rather than guessed. When the
+default `.supd.sock` is not in the working directory, the server walks up to
+the nearest parent that has one; a home config should pass `--root`, because
+the daemon's root is not an ancestor of every session. A tool call that cannot
 reach the daemon answers with the daemon's sentence as an MCP error result.
 
 ## The protocol
