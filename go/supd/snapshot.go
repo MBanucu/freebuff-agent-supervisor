@@ -102,10 +102,10 @@ func snapshotCast(path string, at float64) (castSnapshot, error) {
 		if !ok || interval < 0 || math.IsNaN(interval) {
 			continue
 		}
-		total += interval
-		if total > at {
+		if total+interval > at {
 			break
 		}
+		total += interval
 		text, ok := ev[2].(string)
 		if !ok {
 			continue
