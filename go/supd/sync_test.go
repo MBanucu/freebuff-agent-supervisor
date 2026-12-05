@@ -78,6 +78,20 @@ func TestTheDirectoryFillsTheMarkerRow(t *testing.T) {
 	}
 }
 
+// TestAProseMentionIsNotTheStatusLine is the regression #685: a chat transcript
+// that says `/model to change` above the real status block must not be read as
+// the status line, which recorded a sentence as a model name.
+func TestAProseMentionIsNotTheStatusLine(t *testing.T) {
+	text := " the picker had chosen correctly; the  /model to change  row begins with the tail\n" +
+		" of the path, and the row above has no reasoning field, so the launch refused.\n" +
+		"╰──────────────────────────────────────────────────────────────────────────────────╯\n" +
+		" DeepSeek V4.1 Flash Efficient · ~/projects · /model to change · Chat: a title\n" +
+		" ← for history · ? for help\n"
+	if got := paneModel(text); got != "DeepSeek V4.1 Flash Efficient" {
+		t.Fatalf("paneModel = %q, want DeepSeek V4.1 Flash Efficient", got)
+	}
+}
+
 // TestTheFragmentSitsAlone keeps the sibling shape: the same directory wraps
 // one row earlier, so the tail occupies a row of its own between the model and
 // the marker.
