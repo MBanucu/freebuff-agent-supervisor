@@ -20,28 +20,55 @@ import (
 // status line.
 func paneModel(text string) string {
 	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if !strings.Contains(line, "/model to change") {
+	// The client draws its help line under the status block, so that line is
+	// where a status block ends. Anchoring on it keeps a chat transcript that
+	// merely mentions `/model to change` from being read as a status line
+	// (#685); the block is then joined and parsed as one row, so a wrapped
+	// directory is not mistaken for a model either (#681).
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.Contains(lines[i], "← for history") {
 			continue
 		}
-		// A narrow pane wraps the status line, and a long directory can push
-		// the marker onto a row that starts with the tail of the path
-		// ("4YnEAsODcO · /model to change") — a fragment, not a model (#681).
-		// The block is read as one line instead: the rows above the marker,
-		// back to the composer's border, joined in order.
-		first := i
-		for first > 0 && i-first < statusBlockRows && statusRow(lines[first-1]) {
-			first--
-		}
-		var block []string
-		for _, row := range lines[first : i+1] {
-			block = append(block, strings.TrimSpace(row))
-		}
-		if model := statusModel(strings.Join(block, " ")); model != "" {
+		if model := statusBlock(lines, i-1); model != "" {
 			return model
 		}
 	}
+	// A pane without the help line — a fake, or a client that scrolled it
+	// away — still answers from the marker row and the rows directly above it.
+	for i, line := range lines {
+		if strings.Contains(line, "/model to change") {
+			if model := statusBlock(lines, i); model != "" {
+				return model
+			}
+		}
+	}
 	return ""
+}
+
+// statusBlock reads the wrapped status line that ends at row END. The model
+// row and the directory rows above it are joined in order; a row that is not
+// part of the block (a border, the composer, prose) ends the walk, and so does
+// the row cap, which keeps a transcript from being joined above a status line
+// that really is there.
+func statusBlock(lines []string, end int) string {
+	if end < 0 || end >= len(lines) || !strings.Contains(lines[end], "/model to change") {
+		return ""
+	}
+	first := end
+	for first > 0 && end-first < statusBlockRows && statusRow(lines[first-1]) {
+		first--
+	}
+	block := make([]string, 0, end-first+1)
+	for _, row := range lines[first : end+1] {
+		block = append(block, strings.TrimSpace(row))
+	}
+	// The first row of a status block is the model row, and that row always
+	// carries the ` · ` that starts its directory. A block that begins without
+	// it is prose that happened to mention the marker, not a status line.
+	if !strings.Contains(block[0], " · ") {
+		return ""
+	}
+	return statusModel(strings.Join(block, " "))
 }
 
 // statusBlockRows bounds the walk above the `/model to change` marker: the
