@@ -191,7 +191,12 @@ supd status [--json]
   bottom of the pane as a state. A pane showing `This session was released` is
   repaired first: the daemon presses the retry key that dialog prints (spaced
   by 8s, at most three times) and types the message at the composer that comes
-  back (#665). The default (`--now`) otherwise does not wait: a pane in a turn
+  back (#665). The same dialog can appear only after the paste, because the
+  client refuses the turn at that point. Then the client has already saved the
+  message, so the daemon presses the dialog's Enter once without pasting the
+  text again, waits for the released screen to go away, and answers `sent=yes`
+  only after that. A dialog that survives the retry fails the send instead
+  (#677). The default (`--now`) otherwise does not wait: a pane in a turn
   answers `session is busy` and nothing is typed. **`--queue`**
   answers at once with `queued=yes session=NAME ahead=N` and the daemon types
   the message when that pane is next at its composer, one message at a time

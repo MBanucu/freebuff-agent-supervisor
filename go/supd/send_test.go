@@ -335,6 +335,110 @@ func TestSendRetriesAReleasedSession(t *testing.T) {
 	}
 }
 
+// TestSendRetriesAReleaseThatAppearsAfterPaste is #677: the composer was on
+// screen when send decided it was ready, and the client draws its released
+// dialog only after the paste. The fake switches the pane on paste; the
+// supervisor must press Enter once and report sent only after the dialog is
+// gone, without pasting the message a second time.
+func TestSendRetriesAReleaseThatAppearsAfterPaste(t *testing.T) {
+	sb := newSandbox(t)
+	release, err := os.ReadFile("testdata/agent-603-released.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, []byte("Enter a coding task or / for commands\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
+	t.Setenv("FAKE_TMUX_RELEASE_AFTER_PASTE", string(release))
+	t.Setenv("SUPD_READY_TIMEOUT_MS", "5000")
+	sb.startDaemon(0)
+	openSession(t, sb, "phone")
+
+	recovered := make(chan struct{})
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "keys"))
+			if err == nil && strings.Count(string(raw), "fb-phone\tEnter") >= 2 {
+				// The retry started the turn. The real client saved the
+				// message, so no second paste is needed to get here.
+				os.WriteFile(paneFile, []byte("\n thinking...                                       \u25a0 Esc\n"+
+					"\u256d\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502   Add to the current task (/ for commands)   \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n"), 0o600)
+				close(recovered)
+				return
+			}
+			if time.Now().After(deadline) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	out, errOut, code := sb.run("send", "phone", "after release")
+	if code != 0 {
+		t.Fatalf("send: code=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "sent=yes") {
+		t.Fatalf("send answered %q", out)
+	}
+	select {
+	case <-recovered:
+	default:
+		t.Fatal("the supervisor never pressed Enter on the post-paste release")
+	}
+	typed := typedTexts(t, sb)
+	if len(typed) != 1 || typed[0].Session != "fb-phone" || typed[0].Text != "after release" {
+		t.Fatalf("typed = %#v, want the message pasted exactly once", typed)
+	}
+	raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if presses := strings.Count(string(raw), "fb-phone\tEnter"); presses != 2 {
+		t.Fatalf("%d Enter press(es), want the paste's Enter and one retry: %q", presses, raw)
+	}
+}
+
+// TestSendFailsWhenReleaseSurvivesTheRetry keeps the dialog on screen after
+// the retry. The message did not land, so the answer must be an error and
+// never `sent=yes`; the client also must not be pasted into twice.
+func TestSendFailsWhenReleaseSurvivesTheRetry(t *testing.T) {
+	sb := newSandbox(t)
+	release, err := os.ReadFile("testdata/agent-603-released.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, []byte("Enter a coding task or / for commands\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
+	t.Setenv("FAKE_TMUX_RELEASE_AFTER_PASTE", string(release))
+	t.Setenv("SUPD_READY_TIMEOUT_MS", "2000")
+	oldWait := releasedRetryWait
+	releasedRetryWait = 400 * time.Millisecond
+	t.Cleanup(func() { releasedRetryWait = oldWait })
+	sb.startDaemon(0)
+	openSession(t, sb, "phone")
+
+	out, errOut, code := sb.run("send", "phone", "stuck release")
+	if code != 1 || !strings.Contains(errOut, "released") || strings.Contains(out, "sent=yes") {
+		t.Fatalf("send: code=%d stdout=%q stderr=%q, want a released failure", code, out, errOut)
+	}
+	if typed := typedTexts(t, sb); len(typed) != 1 {
+		t.Fatalf("pasted %d time(s), want one paste and no second paste: %#v", len(typed), typed)
+	}
+	raw, err := os.ReadFile(filepath.Join(sb.tmuxDir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if presses := strings.Count(string(raw), "fb-phone\tEnter"); presses != 2 {
+		t.Fatalf("%d Enter press(es), want one paste Enter and one retry: %q", presses, raw)
+	}
+}
+
 // TestSendGivesUpOnAStuckReleasedSession: the retry key is pressed once per
 // gap and never hammered; a dialog that stays put is a timeout, not a loop.
 func TestSendGivesUpOnAStuckReleasedSession(t *testing.T) {

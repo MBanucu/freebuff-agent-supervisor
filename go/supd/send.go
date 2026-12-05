@@ -25,6 +25,12 @@ const (
 	releasedPressMax = 3
 )
 
+// releasedRetryWait bounds the post-paste retry. The client saves the message
+// before it draws the released dialog, so one Enter is enough to let it start
+// the session; this is how long the dialog gets to leave the screen before the
+// send says the message did not land. A test may shorten it.
+var releasedRetryWait = 5 * time.Second
+
 // paneState is what the bottom of the pane shows. Only the composer accepts a
 // message; the released client is the one modal this file repairs, because the
 // client prints the key that retries it.
@@ -144,9 +150,10 @@ func pasteExact(tmux, tmuxName, text string) error {
 	return nil
 }
 
-// deliver waits, types and looks once for a refusal. dropOnTimeout is for a
-// start: a pane that never accepted text leaves no session behind, while a
-// refused one keeps its row so `status` can explain it.
+// deliver waits, types and settles the one look after the paste: a refusal or
+// a released client. dropOnTimeout is for a start: a pane that never accepted
+// text leaves no session behind, while a refused one keeps its row so `status`
+// can explain it.
 func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) ([]string, []string, int) {
 	if _, err := d.waitComposer(tmuxName); err != nil {
 		// A start that never typed anything leaves no pane behind (#600).
@@ -165,15 +172,57 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 		d.recordRefusal(name, err.Error())
 		return nil, []string{verb + ": " + err.Error()}, 1
 	}
-	// One look, after the client has had a chance to answer. A refusal is a
-	// sentence on the pane, not a guess about the agent's intent.
+	return d.settlePaste(verb, name, tmuxName)
+}
+
+// settlePaste is the one look after a paste. A vendor refusal stops the
+// session; a released client is the other answer that means the text did not
+// land. The release can appear only after the paste: the composer was on
+// screen when the send was decided, and the client draws its retry dialog when
+// it refuses the turn. The client has already saved the message, so the
+// repair is one Enter and no second paste; an Enter that does not start the
+// session is a failure, not a `sent=yes`.
+func (d *daemon) settlePaste(verb, name, tmuxName string) ([]string, []string, int) {
 	time.Sleep(200 * time.Millisecond)
-	if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
+	text := paneText(d.tmux, tmuxName)
+	if sentence := refusalInPane(text); sentence != "" {
 		d.markRefused(name, tmuxName, sentence)
 		return nil, []string{verb + ": refused: " + sentence}, 1
 	}
+	if paneStateOf(text) == stateReleased {
+		if err := d.retryReleasedAfterPaste(tmuxName); err != nil {
+			return nil, []string{verb + ": " + err.Error()}, 1
+		}
+		if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
+			d.markRefused(name, tmuxName, sentence)
+			return nil, []string{verb + ": refused: " + sentence}, 1
+		}
+	}
 	d.clearRefusal(name)
 	return nil, nil, 0
+}
+
+// retryReleasedAfterPaste presses the dialog's own retry key once and waits
+// for the released screen to go away. It never pastes the text again: the
+// client saved it, and Enter is what starts the session with that saved
+// message. A dialog that survives the retry is reported instead of being
+// mistaken for a delivered message.
+func (d *daemon) retryReleasedAfterPaste(tmuxName string) error {
+	if err := exec.Command(d.tmux, "send-keys", "-t", tmuxName, "Enter").Run(); err != nil {
+		return fmt.Errorf("released: cannot press Enter to retry: %v", err)
+	}
+	deadline := time.Now().Add(releasedRetryWait)
+	for {
+		time.Sleep(composerPoll)
+		text := paneText(d.tmux, tmuxName)
+		if text != "" && paneStateOf(text) != stateReleased {
+			d.log("supd: delivery name=%s released after paste, sent Enter to retry", tmuxName)
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("released: pressed Enter to retry, but the client still shows the released dialog after %s; the message was not sent", releasedRetryWait)
+		}
+	}
 }
 
 // markRefused records a vendor refusal and stops the pane that showed it. The
@@ -191,18 +240,12 @@ func (d *daemon) markRefused(name, tmuxName, sentence string) {
 // deliverForce is the third choice (#661): paste into the pane now, whether it
 // is at its composer or in the middle of a turn. The caller owns the
 // consequence — the text lands in whatever the pane shows — and the same
-// refusal look as a normal send still applies. The caller holds d.mu.
+// post-paste settlement as a normal send still applies. The caller holds d.mu.
 func (d *daemon) deliverForce(verb, name, tmuxName, text string) ([]string, []string, int) {
 	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
 		return nil, []string{verb + ": " + err.Error()}, 1
 	}
-	time.Sleep(200 * time.Millisecond)
-	if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
-		d.markRefused(name, tmuxName, sentence)
-		return nil, []string{verb + ": refused: " + sentence}, 1
-	}
-	d.clearRefusal(name)
-	return nil, nil, 0
+	return d.settlePaste(verb, name, tmuxName)
 }
 
 func refusalInPane(text string) string {
