@@ -128,9 +128,16 @@ func fetchCatalog(endpoint, token string) ([]catalogRow, error) {
 }
 
 // fetchAccount reads the prices and the daily pools in the one session body.
+func endpointURL(env, fallback string) string {
+	if value := os.Getenv(env); value != "" {
+		return value
+	}
+	return fallback
+}
+
 func fetchAccount(token string) (map[string]int, []string, error) {
 	var body sessionBody
-	if err := accountGet(sessionEndpoint, token, &body); err != nil {
+	if err := accountGet(endpointURL("SUPD_SESSION_URL", sessionEndpoint), token, &body); err != nil {
 		return nil, nil, err
 	}
 	pools := make([]string, 0, len(body.RateLimitsByModel))
@@ -148,7 +155,7 @@ func collectModels() ([]modelReport, error) {
 	if token == "" {
 		return nil, fmt.Errorf("%w in %s; log in with the Freebuff client", errNoAccountToken, path)
 	}
-	rows, err := fetchCatalog(catalogEndpoint, token)
+	rows, err := fetchCatalog(endpointURL("SUPD_CATALOG_URL", catalogEndpoint), token)
 	if err != nil {
 		if errors.Is(err, errCatalogUnauthorized) {
 			return nil, fmt.Errorf("%w (401); log in again with the Freebuff client", errAccountRejected)

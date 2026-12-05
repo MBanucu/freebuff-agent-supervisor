@@ -278,7 +278,10 @@ supd status [--json]
   A `New session` form starts a session (#645) by sending the same `start` the
   CLI sends, so the page inherits the verb's rules — the slot limit, the launch
   gap, the refusal sentence — instead of keeping a second copy of them; it
-  needs `--auth` for the same reason the terminal does. A row's directory and
+  needs `--auth` for the same reason the terminal does. Its model box is the
+  account catalog the `models` verb reads, one option per row with that row's
+  price and free status; the client default stays the first option. A catalog
+  that cannot be read falls back to the freeform box and the page says why. A row's directory and
   model follow the session too: on each silence event the daemon rereads the
   pane's working directory (`#{pane_current_path}`) and the model on the
   client's status line, writes the store when either moved and journals the

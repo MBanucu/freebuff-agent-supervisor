@@ -50,6 +50,18 @@ type dashboardView struct {
 	// Suggested is the codename the new-session form opens with (#653): a
 	// start that names nothing takes exactly this one.
 	Suggested string
+	// Models is the account catalog the new-session form offers, with its
+	// prices. Empty when the account could not be read, in which case the
+	// form falls back to the freeform box and ModelsErr says why.
+	Models       []dashboardModel
+	ModelsErr    string
+	DefaultModel string
+}
+
+// dashboardModel is one option in the new-session form.
+type dashboardModel struct {
+	Name  string
+	Label string
 }
 
 // dashboardRow is a session row plus what the page adds: the badge, the age as
@@ -146,6 +158,8 @@ func dashboardRows(opts options) (dashboardView, error) {
 // rather than as idle or working: the capture is what failed.
 func buildDashboard(opts options) dashboardView {
 	view, err := dashboardRows(opts)
+	view.DefaultModel = defaultModel
+	view.Models, view.ModelsErr = dashboardModels()
 	if err != nil {
 		view.Err = err.Error()
 		return view
@@ -160,6 +174,35 @@ func buildDashboard(opts options) dashboardView {
 		row.Badge, row.Pane = dashboardCapture(opts, row.Name)
 	}
 	return view
+}
+
+// dashboardModels offers the account's picker rows in the new-session form,
+// so a launch names a model instead of guessing at one. A catalog that cannot
+// be read leaves the form's freeform box in place and says why.
+func dashboardModels() ([]dashboardModel, string) {
+	reports, err := collectModels()
+	if err != nil {
+		return nil, err.Error()
+	}
+	models := make([]dashboardModel, 0, len(reports))
+	for _, report := range reports {
+		label := report.Name
+		switch {
+		case report.Price != nil && *report.Price == 0:
+			label += " — free"
+		case report.Price != nil:
+			label += fmt.Sprintf(" — %d Freebucks", *report.Price)
+		case report.Free != nil && *report.Free:
+			label += " — free (daily)"
+		default:
+			label += " — price unknown"
+		}
+		if report.Recommended {
+			label += " · recommended"
+		}
+		models = append(models, dashboardModel{Name: report.Name, Label: label})
+	}
+	return models, ""
 }
 
 // dashboardCapture reads one pane and answers its badge and text.
@@ -486,9 +529,13 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 <form id="spawn">
 <label>name <input name="name" pattern="[A-Za-z0-9_-]+" size="14" value="{{.Suggested}}" placeholder="leave empty for a codename"></label>
 <label>dir <input name="dir" required size="30" value="{{.Root}}"></label>
-<label>model <input name="model" size="26" placeholder="DeepSeek V4.1 Flash Fast"></label>
+<label>model {{if .Models}}<select name="model">
+<option value="">client default ({{.DefaultModel}})</option>
+{{range .Models}}<option value="{{.Name}}">{{.Label}}</option>
+{{end}}</select>{{else}}<input name="model" size="26" placeholder="{{.DefaultModel}}">{{end}}</label>
 <button type="submit">start</button>
 </form>
+{{if .ModelsErr}}<p class="note">models unavailable ({{.ModelsErr}}); type a name instead.</p>{{end}}
 <p id="spawnmsg" class="note"></p>
 <table>
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th></tr></thead>
