@@ -64,6 +64,32 @@ func TestTheNarrowStatusLineIsRead(t *testing.T) {
 	}
 }
 
+// TestTheDirectoryFillsTheMarkerRow is the live case from #681: an 84-column
+// pane and a `mktemp -d` directory wrap the status line so the marker row
+// begins with the tail of the path. That tail is not a model, and the launch
+// that read it refused a picker which had already chosen correctly.
+func TestTheDirectoryFillsTheMarkerRow(t *testing.T) {
+	text := "╰──────────────────────────────────────────────────────────────────────────────────╯\n" +
+		" DeepSeek V4.1 Flash Efficient · /data/data/com.termux/files/usr/tmp/tmp.\n" +
+		" 4IFAyrHjmv · /model to change · Chat: New chat\n" +
+		" ← for history · ? for help\n"
+	if got := paneModel(text); got != "DeepSeek V4.1 Flash Efficient" {
+		t.Fatalf("paneModel = %q, want DeepSeek V4.1 Flash Efficient", got)
+	}
+}
+
+// TestTheFragmentSitsAlone keeps the sibling shape: the same directory wraps
+// one row earlier, so the tail occupies a row of its own between the model and
+// the marker.
+func TestTheFragmentSitsAlone(t *testing.T) {
+	text := " DeepSeek V4.1 Flash Fast • high · /data/data/com.termux/files/usr/tmp/\n" +
+		" 4IFAyrHjmv\n" +
+		" · /model to change · Chat: New chat\n"
+	if got := paneModel(text); got != "DeepSeek V4.1 Flash Fast" {
+		t.Fatalf("paneModel = %q, want DeepSeek V4.1 Flash Fast", got)
+	}
+}
+
 // TestASettledPaneUpdatesTheRow is the whole path (#645): a pane draws, the
 // watcher reports silence, and the row's directory and model move to what the
 // pane says without anything asking for a refresh.

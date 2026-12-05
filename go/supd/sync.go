@@ -24,27 +24,46 @@ func paneModel(text string) string {
 		if !strings.Contains(line, "/model to change") {
 			continue
 		}
-		if model := statusModel(line); model != "" {
-			// A narrow pane can wrap inside the directory: the marker row
-			// then starts with the last path component ("model-live ·"),
-			// not with a model. The row that carries the ` • reasoning`
-			// field is the one with the name.
-			if !strings.Contains(line, " • ") && i > 0 && strings.Contains(lines[i-1], " • ") {
-				if model := statusModel(lines[i-1]); model != "" {
-					return model
-				}
-			}
-			return model
+		// A narrow pane wraps the status line, and a long directory can push
+		// the marker onto a row that starts with the tail of the path
+		// ("4YnEAsODcO · /model to change") — a fragment, not a model (#681).
+		// The block is read as one line instead: the rows above the marker,
+		// back to the composer's border, joined in order.
+		first := i
+		for first > 0 && i-first < statusBlockRows && statusRow(lines[first-1]) {
+			first--
 		}
-		// A narrow pane wraps the status line after the directory, so the
-		// model is the head of the row above the marker.
-		if i > 0 {
-			if model := statusModel(lines[i-1]); model != "" {
-				return model
-			}
+		var block []string
+		for _, row := range lines[first : i+1] {
+			block = append(block, strings.TrimSpace(row))
+		}
+		if model := statusModel(strings.Join(block, " ")); model != "" {
+			return model
 		}
 	}
 	return ""
+}
+
+// statusBlockRows bounds the walk above the `/model to change` marker: the
+// model row and at most a couple of directory rows sit there.
+const statusBlockRows = 4
+
+// statusRow reports whether a row is part of the wrapped status block rather
+// than its boundary: the composer, a border, the help line or a blank row.
+func statusRow(line string) bool {
+	row := strings.TrimSpace(line)
+	if row == "" {
+		return false
+	}
+	for _, stop := range []string{
+		"╭", "╰", "│", "▄", "▀", "█", "▍",
+		"Enter a coding task", "/ for commands", "← for history",
+	} {
+		if strings.Contains(row, stop) {
+			return false
+		}
+	}
+	return true
 }
 
 // statusModel is the model field of one status line, or nothing when the line
