@@ -7,9 +7,12 @@ package main
 // all three callers read the same rows.
 //
 // Only asciinema v3 is read. Its `[interval, "o", text]` events measure each
-// interval from the one before, so the timestamp is the running sum. The old v2
-// clock is absolute and is not applied: a recording whose header says anything
-// else is refused by its version instead of being drawn with the wrong times.
+// interval from the one before, so the timestamp is the running sum. Its
+// `[interval, "r", "COLSxROWS"]` events move the grid to a new size (#699),
+// which is how a pane that was resized while it ran is drawn at the size it
+// really had. The old v2 clock is absolute and is not applied: a recording
+// whose header says anything else is refused by its version instead of being
+// drawn with the wrong times.
 //
 // This is not a terminal emulator for arbitrary programs; it is the smallest
 // fixed grid that draws what a pane's recording holds — text, CR/LF/BS/TAB,
@@ -37,6 +40,14 @@ type castSnapshot struct {
 	Rows  int
 	At    float64
 	Lines []string
+}
+
+// castOp is one step of a recording: a resize to apply, or output to draw.
+type castOp struct {
+	text   string
+	cols   int
+	rows   int
+	resize bool
 }
 
 // castFile resolves a store row's recording inside the recordings directory.
@@ -71,7 +82,7 @@ func snapshotCast(path string, at float64) (castSnapshot, error) {
 			Rows int `json:"rows"`
 		} `json:"term"`
 	}
-	var chunks []string
+	var ops []castOp
 	total := 0.0
 	seenHeader := false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -95,7 +106,7 @@ func snapshotCast(path string, at float64) (castSnapshot, error) {
 			// events before it are what the reader gets.
 			break
 		}
-		if len(ev) < 3 || ev[1] != "o" {
+		if len(ev) < 3 {
 			continue
 		}
 		interval, ok := ev[0].(float64)
@@ -106,11 +117,15 @@ func snapshotCast(path string, at float64) (castSnapshot, error) {
 			break
 		}
 		total += interval
-		text, ok := ev[2].(string)
-		if !ok {
-			continue
+		payload, _ := ev[2].(string)
+		switch ev[1] {
+		case "o":
+			ops = append(ops, castOp{text: payload})
+		case "r":
+			if c, r, ok := parseCastSize(payload); ok {
+				ops = append(ops, castOp{cols: c, rows: r, resize: true})
+			}
 		}
-		chunks = append(chunks, text)
 	}
 	if !seenHeader {
 		return castSnapshot{}, fmt.Errorf("the recording is empty")
@@ -123,12 +138,29 @@ func snapshotCast(path string, at float64) (castSnapshot, error) {
 		rows = 24
 	}
 	screen := newScreen(cols, rows)
-	var text strings.Builder
-	for _, chunk := range chunks {
-		text.WriteString(chunk)
+	for _, op := range ops {
+		if op.resize {
+			screen.resize(op.cols, op.rows)
+			continue
+		}
+		screen.write(op.text)
 	}
-	screen.write(text.String())
-	return castSnapshot{Cols: cols, Rows: rows, At: total, Lines: screen.lines()}, nil
+	return castSnapshot{Cols: screen.cols, Rows: screen.rows, At: total, Lines: screen.lines()}, nil
+}
+
+// parseCastSize reads a v3 resize event's `COLSxROWS` payload. A size outside
+// the bounds a header is held to is ignored, exactly as a bad header is.
+func parseCastSize(v string) (cols, rows int, ok bool) {
+	colsPart, rowsPart, cut := strings.Cut(v, "x")
+	if !cut {
+		return 0, 0, false
+	}
+	cols, errCols := strconv.Atoi(colsPart)
+	rows, errRows := strconv.Atoi(rowsPart)
+	if errCols != nil || errRows != nil || cols <= 0 || rows <= 0 || cols > 1000 || rows > 500 {
+		return 0, 0, false
+	}
+	return cols, rows, true
 }
 
 // screen is one fixed grid and the cursor over it. A cell is 0 when nothing was
@@ -181,6 +213,44 @@ func (s *screen) lines() []string {
 		out[y] = strings.TrimRight(string(line), " ")
 	}
 	return out
+}
+
+// resize moves the grid to the size a v3 `r` event names (#699). The cells
+// that still fit stay where they were, which is what a full-screen client
+// redraws over; the recording's own redraw is the authority for the rest.
+func (s *screen) resize(cols, rows int) {
+	if cols <= 0 || rows <= 0 || (cols == s.cols && rows == s.rows) {
+		return
+	}
+	s.cells = resizedGrid(s.cells, s.cols, cols, rows)
+	if s.altCells != nil {
+		s.altCells = resizedGrid(s.altCells, s.cols, cols, rows)
+	}
+	s.cols, s.rows = cols, rows
+	if s.x >= cols {
+		s.x = cols - 1
+	}
+	if s.y >= rows {
+		s.y = rows - 1
+	}
+	if s.altX >= cols {
+		s.altX = cols - 1
+	}
+	if s.altY >= rows {
+		s.altY = rows - 1
+	}
+	s.pending = false
+	s.top, s.bottom = 0, rows-1
+}
+
+// resizedGrid copies the rows and columns that fit into a grid of the new
+// size; the remainder is blank.
+func resizedGrid(old [][]rune, oldCols, cols, rows int) [][]rune {
+	grid := blankGrid(cols, rows)
+	for y := 0; y < rows && y < len(old); y++ {
+		copy(grid[y], old[y][:min(cols, oldCols)])
+	}
+	return grid
 }
 
 func (s *screen) moveTo(x, y int) {

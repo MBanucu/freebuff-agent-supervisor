@@ -247,6 +247,44 @@ func TestASessionIsRecordedAndArchived(t *testing.T) {
 	}
 }
 
+// TestARecordingCarriesAResize pins #699: the header names the pane's content
+// size, and a pane resized while the run goes gets a v3 `r` event before the
+// next chunk, so a snapshot after it uses the new grid.
+func TestARecordingCarriesAResize(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "wide")
+	castPath := waitCast(t, sb.root, "wide")
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "windowsize"), []byte("120x40\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipe := sb.panePipe("fb-wide")
+	if _, err := pipe.Write([]byte("after the resize\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitContains(t, castPath, "after the resize")
+	waitContains(t, castPath, `"r","120x40"`)
+
+	out, errs, code := sb.run("snapshot", "wide", "--json")
+	if code != 0 {
+		t.Fatalf("snapshot wide --json: code=%d stderr=%s", code, errs)
+	}
+	var doc struct {
+		Cols   int      `json:"cols"`
+		Rows   int      `json:"rows"`
+		Screen []string `json:"screen"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("snapshot --json: %v (%s)", err, out)
+	}
+	if doc.Cols != 120 || doc.Rows != 40 {
+		t.Fatalf("the snapshot after the resize is %dx%d, want 120x40", doc.Cols, doc.Rows)
+	}
+	if !strings.Contains(strings.Join(doc.Screen, "\n"), "after the resize") {
+		t.Fatalf("the text after the resize is missing:\n%s", strings.Join(doc.Screen, "\n"))
+	}
+}
+
 // TestALiveSessionServesItsRecording is the other half of replay (#691): a
 // session that has not ended answers `/cast` with the recording as it stands,
 // and asking for it reads the file without touching the pane or the row.
