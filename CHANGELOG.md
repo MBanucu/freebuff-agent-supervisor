@@ -1617,6 +1617,11 @@ Add a fragment, never a line here.
   events, so a screen taken after a resize is drawn on the new grid and its
   `cols`/`rows` are the size at that second; a recording made before this has
   no resize events and is still drawn at its header's geometry.
+
+- The dashboard's new-session form no longer makes a narrow screen scroll
+  sideways (#701). On a screen up to 700 px wide its fields take the row and
+  the input and model select shrink to it, instead of an inline-flex label
+  holding a select at its full intrinsic width and stretching the page.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29

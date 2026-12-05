@@ -493,6 +493,8 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
   td[colspan]{display:block}
   td[colspan]::before{content:""}
   td .badge{justify-self:start}
+  #spawn label{width:100%}
+  #spawn input,#spawn select{flex:1;min-width:0;max-width:100%}
 }
 #spawn{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;background:#fff;border:1px solid #e2e2de;border-radius:.35rem;padding:.5rem .6rem;margin:.5rem 0}
 #spawn label{display:inline-flex;align-items:center;gap:.35rem;color:#444}
