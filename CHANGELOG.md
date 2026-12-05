@@ -1622,6 +1622,15 @@ Add a fragment, never a line here.
   sideways (#701). On a screen up to 700 px wide its fields take the row and
   the input and model select shrink to it, instead of an inline-flex label
   holding a select at its full intrinsic width and stretching the page.
+
+- The dashboard's replay draws at the recording's grid, not the panel's
+  (#703). A cast is one screen, so the page now sizes xterm to the header's
+  geometry — `term.cols`/`term.rows` for v3, `width`/`height` for v2 — applies
+  the recording's `r` resize events as it plays and seeks, and scales the font
+  so that grid fills the panel instead of re-wrapping the recording at the
+  panel's width. An 80x25 cast that used to end on a stale welcome frame now
+  ends on the screen it recorded, and output after a resize event no longer
+  plays early because the event's interval was counted.
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
