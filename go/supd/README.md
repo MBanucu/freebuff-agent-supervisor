@@ -324,9 +324,11 @@ the half that stops two owners.
 `supd mcp` is a stdio MCP server: one JSON-RPC 2.0 message per line in and
 out, nothing else on stdout. It is a thin client of the daemon, so the tools
 work whether or not this process was restarted by the client. The tools are
-`subscribe` (watch a session and receive its idle line in this one),
-`unsubscribe`, `subscriptions`, and `send` (type a message into another
-session; `mode: "now"` refuses a busy pane, `"queue"` delivers when it idles,
+`spawn` (start a new session in an existing directory, with an optional name,
+model and initial message; the answer carries the name it chose), `subscribe`
+(watch a session and receive its idle line in this one), `unsubscribe`,
+`subscriptions`, and `send` (type a message into another session;
+`mode: "now"` refuses a busy pane, `"queue"` delivers when it idles,
 `"force"` types into it mid-turn). Delivery stays in the daemon; the MCP server only arms the pair or
 queues the message.
 

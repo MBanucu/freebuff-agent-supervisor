@@ -129,7 +129,7 @@ func TestMCPServesSubscribeAndSend(t *testing.T) {
 		tool, _ := raw.(map[string]any)
 		names = append(names, tool["name"].(string))
 	}
-	if strings.Join(names, ",") != "subscribe,unsubscribe,subscriptions,send" {
+	if strings.Join(names, ",") != "spawn,subscribe,unsubscribe,subscriptions,send" {
 		t.Fatalf("tools = %v", names)
 	}
 	if text := toolText(t, frames[3]); !strings.Contains(text, "notify=on subscriber=subscriber session=target") {
@@ -170,6 +170,74 @@ func TestMCPServesSubscribeAndSend(t *testing.T) {
 	}
 	if frames[2].Result["isError"] != true {
 		t.Fatalf("the second unsubscribe was not an error: %#v", frames[2])
+	}
+}
+
+// TestMCPSpawnStartsASession drives the spawn tool: a named child is created
+// and recorded with an initial message, an unnamed one takes the daemon's
+// codename, and the answer carries the name either way (#666).
+func TestMCPSpawnStartsASession(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "spawn-child")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir2 := filepath.Join(sb.root, "spawn-unnamed")
+	if err := os.Mkdir(dir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dir + `","name":"child","model":"m-1","text":"hello from spawn"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dir2 + `"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spawn","arguments":{}}}`,
+	}, "\n") + "\n"
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "parent")
+	if code != 0 {
+		t.Fatalf("mcp spawn: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	text := toolText(t, frames[1])
+	if !strings.Contains(text, "session=child") || !strings.Contains(text, "dir="+dir) ||
+		!strings.Contains(text, "model=m-1") {
+		t.Fatalf("spawn answered %q", text)
+	}
+	if !sb.haveSession("fb-child") {
+		t.Fatal("spawn did not leave fb-child live")
+	}
+	if pane, _, code := sb.run("tail", "child"); code != 0 || !strings.Contains(pane, "Enter a coding task") {
+		t.Fatalf("spawned pane: code=%d pane=%q", code, pane)
+	}
+	found := false
+	for _, rec := range typedTexts(t, sb) {
+		if rec.Session == "fb-child" && rec.Text == "hello from spawn" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("spawn did not type its initial message: %#v", typedTexts(t, sb))
+	}
+
+	unnamed := toolText(t, frames[2])
+	name := ""
+	for _, field := range strings.Fields(unnamed) {
+		if strings.HasPrefix(field, "session=") {
+			name = strings.TrimPrefix(field, "session=")
+		}
+	}
+	if name == "" || name == "child" {
+		t.Fatalf("unnamed spawn answered %q, want a codename", unnamed)
+	}
+	if !sb.haveSession("fb-" + name) {
+		t.Fatalf("unnamed spawn did not leave fb-%s live", name)
+	}
+	if _, _, code := sb.run("tail", name); code != 0 {
+		t.Fatalf("tail %s: code=%d", name, code)
+	}
+
+	if frames[3].Result["isError"] != true || !strings.Contains(toolText(t, frames[3]), "dir is required") {
+		t.Fatalf("spawn without dir = %#v", frames[3].Result)
 	}
 }
 
