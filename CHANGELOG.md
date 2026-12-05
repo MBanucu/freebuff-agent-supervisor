@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 <!-- changelog:begin -->
+<!-- changelog:begin -->
 Generated from the fragments in `changelog.d/` by `scripts/changelog.sh`:
 `./build.sh` rewrites this region and `--check` fails when it is stale.
 Add a fragment, never a line here.
@@ -757,6 +758,17 @@ Add a fragment, never a line here.
   without visibly fast-forwarding. Switching strategy while a replay is open
   restarts it in the other player, a live terminal attach stays on xterm, and a
   reader who never selects asciinema does not fetch its script.
+
+- A recording's screen can be read at a given second (#695): `supd snapshot
+  NAME [--at SECONDS] [--json]` draws the asciinema v3 events up to that
+  second on the daemon's own fixed grid and prints the visible rows at the
+  recording's geometry, with the end of the recording when `--at` is left out.
+  The same answer reaches an agent as the MCP `snapshot` tool and a reader as
+  the replay panel's `at` box and `snapshot` button, which shows the rows with
+  a `save .txt` action and fetches the daemon's answer instead of rendering its
+  own. A live session snapshots what has been recorded so far, an unfinished
+  last line is ignored, and a cast whose header is not v3 is refused by its
+  version rather than read with the wrong clock.
 
 ### Changed
 
@@ -1595,6 +1607,7 @@ Add a fragment, never a line here.
   carry the status line's ` · ` separator. A transcript that merely mentions
   `/model to change` was being joined into a model name, and `sync` wrote the
   sentence into the session row.
+<!-- changelog:end -->
 <!-- changelog:end -->
 
 ## [0.1.0] - 2026-11-29
