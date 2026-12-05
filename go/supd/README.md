@@ -124,9 +124,19 @@ supd adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
 supd resume NAME
 supd stop NAME
 supd sessions [--json] [--all]
+supd models [--json]
 supd status [--json]
 ```
 
+- **`models`** reads the picker's catalog from the account, with no session and
+  no tmux: the same Bearer token `credentials.json` holds, `GET
+  /api/v1/freebuff/models`, and the `freebucks.prices` and daily pools in the
+  session body. It prints one `model=NAME price=P free=yes|no|unknown` line per
+  row in catalog order and then `models=N free=F source=account`. `P` is the
+  account's Freebucks rate (0 is free); a row with a daily pool and no rate is
+  `free=yes` with `price=-`, and a row with neither is `free=unknown`. `--json`
+  adds each row's key and recommended flag. A missing token or a rejected one
+  (401) is named as such instead of printing an empty list.
 - **A name is optional** (#653). `start` without a name takes the codename the
   daemon is offering — `status` prints it as `suggested`, and the dashboard's
   new-session form opens with it in the box. A codename is an adjective and an
@@ -328,9 +338,10 @@ the half that stops two owners.
 out, nothing else on stdout. It is a thin client of the daemon, so the tools
 work whether or not this process was restarted by the client. The tools are
 `spawn` (start a new session in an existing directory, with an optional name,
-model and initial message; the answer carries the name it chose), `subscribe`
-(watch a session and receive its idle line in this one), `unsubscribe`,
-`subscriptions`, and `send` (type a message into another session;
+model and initial message; the answer carries the name it chose), `models`
+(the account catalog with price and free status, as JSON, without a session),
+`subscribe` (watch a session and receive its idle line in this one),
+`unsubscribe`, `subscriptions`, and `send` (type a message into another session;
 `mode: "now"` refuses a busy pane, `"queue"` delivers when it idles,
 `"force"` types into it mid-turn). Delivery stays in the daemon; the MCP server only arms the pair or
 queues the message.
