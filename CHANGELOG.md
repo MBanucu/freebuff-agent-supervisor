@@ -12,6 +12,14 @@ Generated from the fragments in `changelog.d/` by `scripts/changelog.sh`:
 `./build.sh` rewrites this region and `--check` fails when it is stale.
 Add a fragment, never a line here.
 
+<!-- changelog:end -->
+
+## [0.2.0] - 2026-12-06
+
+The first release cut from the fragments: everything landed since the
+0.1.0 baseline, folded in as it was rendered and then removed from
+`changelog.d/`.
+
 ### Added
 
 - `start` names a base that is behind its remote instead of handing it out
@@ -1697,5 +1705,6 @@ the commit log.
 - A worktree path no longer leaks past the redactor when the normaliser rewrote
   its prefix into `<time>` (#212).
 
-[Unreleased]: https://github.com/MBanucu/freebuff-agent-supervisor/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MBanucu/freebuff-agent-supervisor/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MBanucu/freebuff-agent-supervisor/releases/tag/v0.2.0
 [0.1.0]: https://github.com/MBanucu/freebuff-agent-supervisor/releases/tag/v0.1.0
