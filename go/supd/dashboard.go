@@ -480,7 +480,7 @@ td.dir,td.model{max-width:22rem;overflow-wrap:anywhere}
 .error{background:#ffe0dc;color:#7a1e14;padding:.5rem .75rem;border-radius:.35rem}
 details{background:#fff;border:1px solid #e2e2de;border-radius:.35rem;margin:.5rem 0;padding:.4rem .6rem}
 summary{cursor:pointer;font-weight:600}
-pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:auto;max-height:28rem;white-space:pre-wrap}
+#panes pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:auto;max-height:28rem;white-space:pre-wrap}
 @media (max-width:700px){
   table,thead,tbody,tr,td,th{display:block}
   thead{display:none}
@@ -526,7 +526,7 @@ pre{margin:.5rem 0 0;padding:.5rem;background:#1d1d1b;color:#e8e8e2;overflow:aut
 #snapbar{display:flex;align-items:center;gap:.5rem;padding:.4rem .6rem;background:#1d1d1b;color:#e8e8e2;font:13px/1.4 system-ui,sans-serif}
 #snapbar .grow{flex:1}
 #snapbar button{font:inherit;background:#2e2e2b;color:#e8e8e2;border:1px solid #55554f;border-radius:.25rem;padding:.15rem .55rem;cursor:pointer}
-#snapout{flex:1;min-height:0;margin:0;padding:.6rem;overflow:auto;font:13px/1.35 ui-monospace,monospace;white-space:pre;tab-size:8}
+#snapout{flex:1;min-height:0;margin:0;padding:.6rem;overflow:auto;font:13px/1.35 ui-monospace,monospace;white-space:pre;tab-size:8;background:#1d1d1b;color:#e8e8e2}
 #term[data-mode="asciinema"] #screen{display:none}
 #term[data-mode="asciinema"] #ap{display:block}
 #term[data-mode="asciinema"] #termprogress,#term[data-mode="asciinema"] #termpause{display:none}
