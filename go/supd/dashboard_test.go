@@ -569,6 +569,15 @@ func TestDashboardOffersBothReplayPlayers(t *testing.T) {
 	if strings.Contains(body, `<script src="/asciinema-player.js">`) {
 		t.Fatal("the asciinema bundle is loaded up front instead of on demand")
 	}
+	// The page's own pre styling must not reach the player's internal
+	// pre.ap-term-text (#705): a bare pre rule leaks in, clamps the text
+	// layer's height, and drifts its rows away from the block canvas.
+	if !strings.Contains(body, "#panes pre{") {
+		t.Fatal("the pane text is not styled through #panes pre")
+	}
+	if strings.Contains(body, "\npre{") {
+		t.Fatal("the page styles every pre, including the player's text layer")
+	}
 }
 
 // TestDashboardOffersTheModelCatalog is the form change: the new-session box
