@@ -27,6 +27,11 @@ type daemon struct {
 	refusal *refusal
 	mu      sync.Mutex
 	logFile *os.File
+	// logMu serialises the log's writes and its rotation, and logSize is the
+	// size the open file already has, so the cap is checked without a stat per
+	// line (#676).
+	logMu   sync.Mutex
+	logSize int64
 	pid     int
 	started time.Time
 	// httpAddr is the read-only listener's address as bound, for status to
@@ -222,25 +227,6 @@ func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(body)
 	w.Write([]byte("\n"))
-}
-
-func (d *daemon) openLog() error {
-	file, err := os.OpenFile(filepath.Join(d.opts.root, logName),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	d.logFile = file
-	return nil
-}
-
-func (d *daemon) log(format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
-	fmt.Fprintf(os.Stderr, "%s\n", line)
-	if d.logFile == nil {
-		return
-	}
-	fmt.Fprintf(d.logFile, "%s %s\n", isoUTC(now()), line)
 }
 
 // rebuild reads the list back from the store and tmux, so a daemon that was
