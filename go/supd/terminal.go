@@ -43,7 +43,14 @@ type termFrame struct {
 // tmux window to a pty this process owns.
 func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options) {
 	if opts.auth == "" {
-		http.Error(w, "terminal is off: start the dashboard with --auth USER:PASS to allow input", http.StatusForbidden)
+		http.Error(w, "terminal is off: start the dashboard with --auth-file FILE or "+dashboardAuthEnv+" to allow input", http.StatusForbidden)
+		return
+	}
+	// A terminal types into a live session, so only the page itself may open
+	// one (#674): a WebSocket upgrade from a foreign Origin, or with a Host
+	// this machine does not answer to, is refused before any pty exists.
+	if reason := dashboardForeignOrigin(r); reason != "" {
+		refuseDashboardRequest(w, r, reason)
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("session"))

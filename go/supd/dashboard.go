@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path"
@@ -33,13 +34,20 @@ import (
 // browser that disconnects closes the stream, the daemon drops that reader's
 // share of the watch, and the daemon keeps serving everyone else.
 
-// The dashboard listens on every interface by default, so the page reached
-// from another machine — the laptop over adb, the USB tether, the LAN — is the
-// same process the phone serves to itself. --addr narrows it to loopback.
+// The dashboard listens on loopback by default: the page is reached from the
+// machine that serves it. A listener beyond loopback — the laptop over adb, the
+// USB tether, the LAN — is a decision a caller makes with --addr and
+// --allow-remote, because it exposes the terminal and POST /session to every
+// host that can reach the address (#674).
 //
 // It is HTTPS only (#715): the certificate is signed in this process, so there
 // is no plaintext mode and no option that turns the encryption off.
-const dashboardListen = "0.0.0.0:8766"
+const dashboardListen = "127.0.0.1:8766"
+
+// dashboardAuthEnv is the environment variable a caller may put the
+// dashboard's USER:PASS in instead of argv, where ps and the shell history
+// would show it (#674).
+const dashboardAuthEnv = "SUPD_DASHBOARD_AUTH"
 
 // dashboardView is one render: the machine's slots and one row per session,
 // each with the badge its pane last earned.
@@ -674,7 +682,7 @@ summary{cursor:pointer;font-weight:600}
 <body>
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
-<p>This page reads the daemon's <code>status</code> once, then the panes and the account catalog over its event stream, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a live row offers <code>replay</code> for what it has drawn so far — click it again to catch up — and a stopped one moves to the archive with its recording, where replay plays all of it in the terminal panel.</p>
+<p>This page reads the daemon's <code>status</code> once, then the panes and the account catalog over its event stream, and it writes nothing without credentials (<code>--auth-file FILE</code> or <code>SUPD_DASHBOARD_AUTH</code>): starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a live row offers <code>replay</code> for what it has drawn so far — click it again to catch up — and a stopped one moves to the archive with its recording, where replay plays all of it in the terminal panel.</p>
 <p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
 <h2>New session</h2>
 <form id="spawn">
@@ -1405,17 +1413,95 @@ func dashboardHandler(opts options) http.Handler {
 			http.NotFound(w, r)
 		}
 	})
+	// The Host guard covers every route (#674): the page and its event stream
+	// carry every pane's text, so a rebound name must not read them either.
+	handler := dashboardHosted(opts.allowRemote, inner)
 	if opts.auth == "" {
-		return inner
+		return handler
 	}
-	return basicAuth(opts.auth, inner)
+	return basicAuth(opts.auth, handler)
+}
+
+// dashboardForeignOrigin is the Origin half of the same-origin rule on the two
+// routes that write (#674). A browser attaches cached Basic credentials to a
+// cross-origin request on its own, so the Origin header is what says who
+// asked, and a page cannot forge another page's Origin. An empty Origin is not
+// a browser — curl and the CLI are not a page a reader was tricked into
+// opening — and is allowed. The Host half is dashboardHosted's guard, which
+// every route passes through. The answer is the reason to print, or empty when
+// allowed.
+func dashboardForeignOrigin(r *http.Request) string {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return ""
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, r.Host) {
+		return "the request came from " + origin + ", not from this page at https://" + r.Host
+	}
+	return ""
+}
+
+// dashboardHosted is the Host half of the rule, on every route (#674): a
+// request is served when its Host is a name this machine answers to, or when
+// --allow-remote was given. In the second case the operator chose the tunnel
+// or proxy's own name, and the Origin check on a write still has to agree with
+// that Host; credentials gate every write either way. Without the flag, a
+// rebound DNS name cannot read the page or the pane stream of a loopback
+// dashboard.
+func dashboardHosted(allowRemote bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dashboardHostAllowed(r.Host, allowRemote) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		refuseDashboardRequest(w, r, "this dashboard answers to "+
+			strings.Join(dashboardNames(), ", ")+", not "+r.Host)
+	})
+}
+
+func dashboardHostAllowed(host string, allowRemote bool) bool {
+	return allowRemote || dashboardHostServed(host)
+}
+
+// dashboardHostServed reports whether a Host header names this machine: the
+// port is dropped, then the name is matched against the same names the
+// certificate covers.
+func dashboardHostServed(host string) bool {
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	name = strings.Trim(name, "[]")
+	if name == "" {
+		return false
+	}
+	for _, served := range dashboardNames() {
+		if strings.EqualFold(served, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseDashboardRequest answers 403 in the shape the route already uses:
+// /session's refusals are JSON like its other answers (#674).
+func refuseDashboardRequest(w http.ResponseWriter, r *http.Request, reason string) {
+	if r.URL.Path == "/session" {
+		writeDashboardJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "dashboard: " + reason,
+		})
+		return
+	}
+	http.Error(w, "dashboard: "+reason, http.StatusForbidden)
 }
 
 // basicAuth is what makes the terminal safe to offer (#591, #593). The page is
 // read-only, but a terminal types into a live session, so the whole dashboard
-// asks for a name and a password once --auth names them. A browser reuses the
-// credentials for the WebSocket upgrade on the same origin, so the terminal is
-// covered by the same check as the page.
+// asks for a name and a password once credentials name them. A browser reuses
+// the credentials for the WebSocket upgrade on the same origin, so the terminal
+// is covered by the same check as the page.
 func basicAuth(credentials string, next http.Handler) http.Handler {
 	user, pass, _ := strings.Cut(credentials, ":")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1435,14 +1521,18 @@ func basicAuth(credentials string, next http.Handler) http.Handler {
 // `start` request the CLI makes, over the same socket, so the page inherits
 // every rule the verb has — the slot limit, the launch gap, the refusal
 // sentence — instead of keeping a second copy of them. Starting a session
-// writes to the machine, so it is offered only with --auth, exactly like the
-// terminal.
+// writes to the machine, so it is offered only with credentials, exactly like
+// the terminal.
 func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 	if opts.auth == "" {
 		writeDashboardJSON(w, http.StatusForbidden, map[string]any{
 			"ok":    false,
-			"error": "starting a session needs --auth USER:PASS",
+			"error": "starting a session needs --auth-file FILE or " + dashboardAuthEnv,
 		})
+		return
+	}
+	if reason := dashboardForeignOrigin(r); reason != "" {
+		refuseDashboardRequest(w, r, reason)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -1652,6 +1742,12 @@ func serveDashboardPage(w http.ResponseWriter, opts options) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// The page is the whole product (#674): it is never framed by another
+	// origin, and its own scripts, styles and same-origin requests are all it
+	// may load. 'unsafe-inline' is for the one <style> and the one <script>
+	// block the page carries, which html/template renders.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", dashboardCSP)
 	w.Write(body.Bytes())
 }
 
@@ -1738,28 +1834,104 @@ func serveDashboardEvents(w http.ResponseWriter, r *http.Request, opts options) 
 	}
 }
 
+// dashboardCSP is the page's whole allowance. It names no host: everything the
+// page loads is served by this process, and the WebSocket and event stream are
+// the same origin. frame-ancestors repeats X-Frame-Options for a browser that
+// reads only one of them.
+const dashboardCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; " +
+	"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
+	"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// dashboardFlags is the dashboard verb's own arguments, before they are
+// resolved into a listener and credentials (#674).
+type dashboardFlags struct {
+	addr        string
+	authFile    string
+	auth        string
+	allowRemote bool
+}
+
+// dashboardLoopbackAddr reports whether an --addr keeps the listener on this
+// machine. An empty host (:8766) and the unspecified addresses listen on every
+// interface; a name that is not localhost is not known to be loopback either.
+func dashboardLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// dashboardCredentials resolves the dashboard's USER:PASS in the order the
+// usage documents: --auth-file first, then SUPD_DASHBOARD_AUTH, then the --auth
+// that is kept only so an existing launcher keeps working. It returns the
+// warning to print when the password came from argv (#674).
+func dashboardCredentials(flags dashboardFlags) (credentials, warning string, err error) {
+	switch {
+	case flags.authFile != "":
+		contents, err := os.ReadFile(flags.authFile)
+		if err != nil {
+			return "", "", fmt.Errorf("cannot read --auth-file: %v", err)
+		}
+		credentials, err := parseDashboardCredentials(strings.TrimSpace(string(contents)))
+		if err != nil {
+			return "", "", fmt.Errorf("--auth-file %s: %v", flags.authFile, err)
+		}
+		return credentials, "", nil
+	case strings.TrimSpace(os.Getenv(dashboardAuthEnv)) != "":
+		credentials, err := parseDashboardCredentials(strings.TrimSpace(os.Getenv(dashboardAuthEnv)))
+		if err != nil {
+			return "", "", fmt.Errorf("%s: %v", dashboardAuthEnv, err)
+		}
+		return credentials, "", nil
+	case flags.auth != "":
+		credentials, err := parseDashboardCredentials(flags.auth)
+		if err != nil {
+			return "", "", fmt.Errorf("--auth %v", err)
+		}
+		return credentials, "--auth puts the password in argv, where ps and the shell history show it; use --auth-file FILE or " + dashboardAuthEnv, nil
+	}
+	return "", "", nil
+}
+
+func parseDashboardCredentials(value string) (string, error) {
+	user, pass, ok := strings.Cut(value, ":")
+	if !ok || user == "" || pass == "" {
+		return "", fmt.Errorf("wants USER:PASS, both parts non-empty")
+	}
+	return value, nil
+}
+
 // runDashboard serves the page on the address it is given until it is interrupted.
 // It probes the daemon once before it binds, so a caller without a daemon is
 // told once instead of getting a page that could never answer.
 func runDashboard(opts options, args []string) int {
-	addr := dashboardListen
+	flags := dashboardFlags{addr: dashboardListen}
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--addr":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return fail(2, "dashboard: --addr needs an address (0.0.0.0:8766)")
+				return fail(2, "dashboard: --addr needs an address (127.0.0.1:8766)")
 			}
-			addr = args[i+1]
+			flags.addr = args[i+1]
 			i++
+		case args[i] == "--auth-file":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return fail(2, "dashboard: --auth-file needs a FILE holding USER:PASS")
+			}
+			flags.authFile = args[i+1]
+			i++
+		case args[i] == "--allow-remote":
+			flags.allowRemote = true
 		case args[i] == "--auth":
 			if i+1 >= len(args) {
 				return fail(2, "dashboard: --auth needs USER:PASS; without it the terminal is off")
 			}
-			user, pass, ok := strings.Cut(args[i+1], ":")
-			if !ok || user == "" || pass == "" {
-				return fail(2, "dashboard: --auth wants USER:PASS, both parts non-empty")
-			}
-			opts.auth = args[i+1]
+			flags.auth = args[i+1]
 			i++
 		case args[i] == "-h" || args[i] == "--help":
 			fmt.Fprint(os.Stdout, dashboardUsage)
@@ -1767,9 +1939,21 @@ func runDashboard(opts options, args []string) int {
 		case strings.HasPrefix(args[i], "-"):
 			return fail(2, "dashboard: unknown option: "+args[i])
 		default:
-			return fail(2, "dashboard: no NAME or TEXT argument (try --addr 0.0.0.0:8766)")
+			return fail(2, "dashboard: no NAME or TEXT argument (try --addr 127.0.0.1:8766)")
 		}
 	}
+	if !flags.allowRemote && !dashboardLoopbackAddr(flags.addr) {
+		return fail(2, "dashboard: --addr "+flags.addr+" listens beyond this machine: the page, every pane's text, the terminal and POST /session are then reachable by anyone who can reach that address, over the self-signed certificate this process signs. Pass --allow-remote to accept that exposure, and put the dashboard behind a TLS-terminating tunnel or reverse proxy; 127.0.0.1:8766 keeps it on this machine")
+	}
+	credentials, warning, err := dashboardCredentials(flags)
+	if err != nil {
+		return fail(2, "dashboard: "+err.Error())
+	}
+	if warning != "" {
+		fmt.Fprintf(os.Stderr, "%s: warning: %s\n", prog, warning)
+	}
+	opts.auth = credentials
+	opts.allowRemote = flags.allowRemote
 	if _, err := dashboardStatus(opts); err != nil {
 		return fail(1, "dashboard: "+err.Error())
 	}
@@ -1782,9 +1966,9 @@ func runDashboard(opts options, args []string) int {
 			prog, filepath.Join(opts.root, dashboardCertFile), dashboardKeyFile)
 	}
 
-	listener, err := net.Listen("tcp", addr)
+	listener, err := net.Listen("tcp", flags.addr)
 	if err != nil {
-		return fail(1, "dashboard: cannot listen on "+addr+": "+err.Error())
+		return fail(1, "dashboard: cannot listen on "+flags.addr+": "+err.Error())
 	}
 	defer listener.Close()
 
@@ -1799,12 +1983,15 @@ func runDashboard(opts options, args []string) int {
 		<-signals
 		srv.Close()
 	}()
-	terminal := "terminal off (no --auth)"
+	terminal := "terminal off (no credentials)"
 	if opts.auth != "" {
 		terminal = "terminal on, behind USER:PASS"
 	}
 	fmt.Fprintf(os.Stdout, "%s: dashboard https://%s/ (live over Server-Sent Events, %s, Ctrl-C stops it)\n",
 		prog, listener.Addr(), terminal)
+	if flags.allowRemote && !dashboardLoopbackAddr(flags.addr) {
+		fmt.Fprintf(os.Stdout, "%s: --allow-remote: this page answers beyond loopback; a TLS-terminating tunnel or reverse proxy is expected in front of it\n", prog)
+	}
 	// ServeTLS takes the pair from TLSConfig when both file names are empty.
 	// The listener answers a plaintext request with a redirect instead of
 	// handing it here (#717), so nothing is ever served without TLS.
@@ -1909,7 +2096,7 @@ func plainDashboardHost(host string) bool {
 const dashboardUsage = `dashboard: a browser view of this machine's sessions
 
 usage:
-  supd dashboard [--addr 0.0.0.0:8766] [--auth USER:PASS]
+  supd dashboard [--addr 127.0.0.1:8766] [--auth-file FILE] [--allow-remote]
 
 The page lists every session with its directory, model, liveness, state, age
 and a working / idle / not-live badge, and shows each live pane's text
@@ -1935,8 +2122,21 @@ certificate is self-signed, so a browser asks once, and installing the .crt as
 a user certificate is what removes the prompt. A name from a real chain still
 belongs to a proxy in front.
 
---auth puts the whole page behind USER:PASS and turns on the terminal: each
-row gets a button that attaches to that session's tmux window through a pty
-this process owns, rendered in the browser by the xterm.js build in the
-binary. Without --auth the page is read-only and the terminal answers 403.
+The listener is on 127.0.0.1:8766 unless --addr says otherwise. An --addr
+beyond loopback is refused unless --allow-remote is given, because it puts the
+page, every pane's text, the terminal and POST /session within reach of every
+host on that network. Without the flag every route refuses a Host that is not
+a name this machine answers to, so a rebound name cannot read the page or the
+pane stream. With the flag, a tunnel or reverse proxy may pass its own Host;
+the terminal and POST /session then require the request's Origin to name that
+same Host, so another page still cannot drive them with cached credentials.
+
+Credentials come from --auth-file FILE (one USER:PASS line, read before the
+listener binds) or from SUPD_DASHBOARD_AUTH in the environment, so the
+password is never in argv. --auth USER:PASS is kept for an existing launcher
+and warns on stderr. Any of the three puts the whole page behind the
+credentials and turns on the terminal: each row gets a button that attaches
+to that session's tmux window through a pty this process owns, rendered in
+the browser by the xterm.js build in the binary. Without credentials the page
+is read-only and the terminal answers 403.
 `

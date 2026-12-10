@@ -258,7 +258,7 @@ func TestSnapshotIsServedByTheVerb(t *testing.T) {
 
 	handler := dashboardHandler(options{root: sb.root, socket: sb.sock, auth: "phone:secret"})
 	get := func(where string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", where, nil)
+		req := httptest.NewRequest("GET", "https://127.0.0.1:8766"+where, nil)
 		req.SetBasicAuth("phone", "secret")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)

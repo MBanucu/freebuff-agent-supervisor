@@ -33,8 +33,9 @@ The first run carries this checkout's path, `0.0.0.0:8766` and
 `<root>/go/bin/supd` as defaults. All four fields are editable and remembered.
 
 - **Start** asks Termux to run
-  `supd --root <root> dashboard --addr <addr> [--auth USER:PASS]` in the
-  background. If the address already answers, it says so and starts nothing.
+  `supd --root <root> dashboard --addr <addr> [--allow-remote] [--auth USER:PASS]`
+  in the background; `--allow-remote` is added for an address beyond loopback,
+  which `supd` refuses otherwise (#674). If the address already answers, it says so and starts nothing.
 - **Stop** runs `pkill -f 'supd .*dashboard --addr <addr>( |$)'` through the
   same service, so it kills only the dashboard at this app's address and leaves
   one started by hand on another port alone.

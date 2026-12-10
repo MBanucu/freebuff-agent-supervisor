@@ -181,6 +181,17 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // The form's default is 0.0.0.0:8766, which supd refuses without
+    // --allow-remote because it exposes the page, the terminal and POST
+    // /session to the network (#674).
+    private static boolean loopbackAddr(String addr) {
+        String host = addr;
+        int colon = addr.lastIndexOf(':');
+        if (colon > 0) host = addr.substring(0, colon);
+        host = host.replace("[", "").replace("]", "");
+        return host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1");
+    }
+
     private String[] argsFor(String root, String addr, String auth) {
         ArrayList<String> args = new ArrayList<>();
         args.add("--root");
@@ -188,6 +199,9 @@ public final class MainActivity extends Activity {
         args.add("dashboard");
         args.add("--addr");
         args.add(addr);
+        if (!loopbackAddr(addr)) {
+            args.add("--allow-remote");
+        }
         if (!auth.isEmpty()) {
             args.add("--auth");
             args.add(auth);

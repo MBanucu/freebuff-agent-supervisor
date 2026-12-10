@@ -19,6 +19,13 @@ import (
 	"time"
 )
 
+// dashboardRun is a dashboard a test started: the base URL the page answers
+// on, and the process behind it, for a test that reads its argv.
+type dashboardRun struct {
+	base string
+	pid  int
+}
+
 // freshCatalog gives a test its own catalog cache, so an account read one test
 // cached cannot answer another test's form (#671). The dashboard process has
 // one cache; a test that serves the page or the stream in process needs the
@@ -35,6 +42,11 @@ func freshCatalog(t *testing.T) {
 // page answers. It is the client the issue describes: no daemon route is added
 // for it, so the test starts it the way a person does.
 func startDashboard(t *testing.T, sb *sandbox, extra ...string) string {
+	t.Helper()
+	return launchDashboard(t, sb, extra...).base
+}
+
+func launchDashboard(t *testing.T, sb *sandbox, extra ...string) dashboardRun {
 	t.Helper()
 	// The page offers the account catalog. A test that does not give the
 	// dashboard a config gets an empty one, so a page load never reaches the
@@ -79,8 +91,10 @@ func startDashboard(t *testing.T, sb *sandbox, extra ...string) string {
 		resp, err := client.Get(base + "/")
 		if err == nil {
 			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return base
+			// A dashboard started with credentials answers 401 here, which is
+			// still the page answering.
+			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized {
+				return dashboardRun{base: base, pid: cmd.Process.Pid}
 			}
 		}
 		if time.Now().After(deadline) {
@@ -872,5 +886,287 @@ func TestDashboardFirstPaintWaitsForNeitherPanesNorTheCatalog(t *testing.T) {
 	})
 	if got := strings.Count(filled.Panes, "Enter a coding task"); got != livePanes {
 		t.Fatalf("the stream carries %d captured pane(s), want %d: %+v", got, livePanes, filled.Panes)
+	}
+}
+
+// dashboardStatusOf reads one URL and hands back only its status, with the
+// credentials the caller names. The dashboard is HTTPS only, so it goes through
+// the same client an unverified self-signed certificate needs.
+func dashboardStatusOf(t *testing.T, url, user, pass string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user != "" {
+		req.SetBasicAuth(user, pass)
+	}
+	resp, err := dashboardClient().Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// TestDashboardCredentialsComeFromAFile is #674's first acceptance: the page
+// asks for the credentials the file holds, and the password is nowhere in the
+// process's argv.
+func TestDashboardCredentialsComeFromAFile(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	authFile := filepath.Join(t.TempDir(), "auth")
+	if err := os.WriteFile(authFile, []byte("phone:s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := launchDashboard(t, sb, "--auth-file", authFile)
+
+	argv, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", run.pid))
+	if err != nil {
+		t.Skipf("cannot read /proc/%d/cmdline: %v", run.pid, err)
+	}
+	if strings.Contains(string(argv), "s3cret") {
+		t.Fatalf("the password is in argv: %s", argv)
+	}
+	if !strings.Contains(string(argv), "--auth-file") {
+		t.Fatalf("the dashboard was not started with --auth-file: %s", argv)
+	}
+
+	if got := dashboardStatusOf(t, run.base+"/", "", ""); got != http.StatusUnauthorized {
+		t.Fatalf("the page answered %d without credentials, want 401", got)
+	}
+	if got := dashboardStatusOf(t, run.base+"/", "phone", "s3cret"); got != http.StatusOK {
+		t.Fatalf("the page answered %d with the file's credentials, want 200", got)
+	}
+}
+
+// TestDashboardCredentialsComeFromTheEnvironment is the other half of the same
+// acceptance: SUPD_DASHBOARD_AUTH carries USER:PASS, and argv stays clean.
+func TestDashboardCredentialsComeFromTheEnvironment(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	t.Setenv(dashboardAuthEnv, "phone:s3cret")
+	run := launchDashboard(t, sb)
+
+	argv, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", run.pid))
+	if err != nil {
+		t.Skipf("cannot read /proc/%d/cmdline: %v", run.pid, err)
+	}
+	if strings.Contains(string(argv), "s3cret") {
+		t.Fatalf("the password is in argv: %s", argv)
+	}
+	if got := dashboardStatusOf(t, run.base+"/", "phone", "s3cret"); got != http.StatusOK {
+		t.Fatalf("the page answered %d with the environment's credentials, want 200", got)
+	}
+}
+
+// TestDashboardWarnsWhenThePasswordIsInArgv keeps --auth working and says what
+// it costs, without repeating the password in the warning.
+func TestDashboardWarnsWhenThePasswordIsInArgv(t *testing.T) {
+	sb := newSandbox(t)
+	_, errOut, code := sb.run("dashboard", "--addr", "127.0.0.1:0", "--auth", "phone:s3cret")
+	if code != 1 || !strings.Contains(errOut, "not running") {
+		t.Fatalf("dashboard without a daemon: code=%d stderr=%s, want 1 and not running", code, errOut)
+	}
+	if !strings.Contains(errOut, "--auth-file") || !strings.Contains(errOut, "argv") {
+		t.Fatalf("--auth was accepted without a warning: %s", errOut)
+	}
+	if strings.Contains(errOut, "s3cret") {
+		t.Fatalf("the warning repeats the password: %s", errOut)
+	}
+}
+
+// TestDashboardRefusesRemoteWithoutAllowRemote is #674's second acceptance: a
+// bind beyond loopback stops with a sentence naming what it would expose, and
+// --allow-remote is what accepts it.
+func TestDashboardRefusesRemoteWithoutAllowRemote(t *testing.T) {
+	sb := newSandbox(t)
+	_, errOut, code := sb.run("dashboard", "--addr", "0.0.0.0:8766")
+	if code != 2 {
+		t.Fatalf("a remote bind answered %d, want 2 (stderr=%s)", code, errOut)
+	}
+	for _, want := range []string{"--allow-remote", "terminal", "/session", "127.0.0.1:8766"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("the refusal does not name %q:\n%s", want, errOut)
+		}
+	}
+
+	// With --allow-remote the exposure check passes and the missing daemon is
+	// what stops it, so the flag is what changed the answer.
+	_, errOut, code = sb.run("dashboard", "--addr", "0.0.0.0:0", "--allow-remote")
+	if code != 1 || !strings.Contains(errOut, "not running") {
+		t.Fatalf("--allow-remote was refused: code=%d stderr=%s", code, errOut)
+	}
+
+	// The default stays on this machine: no --addr and no flag still reaches
+	// the daemon probe instead of the exposure check.
+	_, errOut, code = sb.run("dashboard")
+	if code != 1 || !strings.Contains(errOut, "not running") {
+		t.Fatalf("the default address was refused: code=%d stderr=%s", code, errOut)
+	}
+}
+
+// terminalRequest is a routed request to the terminal, with the page's own
+// credentials as a browser would send them.
+func terminalRequest(host, origin string) *http.Request {
+	req := httptest.NewRequest("GET", "https://"+host+"/term?session=live", nil)
+	req.Host = host
+	req.SetBasicAuth("phone", "secret")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	return req
+}
+
+// sessionRequest is a routed POST /session from the page's own form.
+func sessionRequest(host, origin string) *http.Request {
+	req := httptest.NewRequest("POST", "https://"+host+"/session",
+		strings.NewReader(`{"name":"page","dir":"/nope/nowhere"}`))
+	req.Host = host
+	req.SetBasicAuth("phone", "secret")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	return req
+}
+
+// TestDashboardRefusesAForeignOrigin is #674's third acceptance: a WebSocket
+// upgrade from another page is 403, and so is a spawn.
+func TestDashboardRefusesAForeignOrigin(t *testing.T) {
+	handler := dashboardHandler(options{auth: "phone:secret"})
+	for _, probe := range []struct {
+		name    string
+		request *http.Request
+	}{
+		{"terminal", terminalRequest("127.0.0.1:8766", "https://evil.example")},
+		{"session", sessionRequest("127.0.0.1:8766", "https://evil.example")},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, probe.request)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s from a foreign origin answered %d, want 403", probe.name, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "evil.example") {
+			t.Fatalf("%s does not name the origin it refused: %s", probe.name, rec.Body.String())
+		}
+	}
+}
+
+// TestDashboardRefusesAForeignHost is the DNS-rebinding half: a Host this
+// machine does not answer to is refused even when the Origin agrees with it.
+func TestDashboardRefusesAForeignHost(t *testing.T) {
+	handler := dashboardHandler(options{auth: "phone:secret"})
+	for _, probe := range []struct {
+		name    string
+		request *http.Request
+	}{
+		{"terminal", terminalRequest("evil.example", "https://evil.example")},
+		{"session", sessionRequest("evil.example", "https://evil.example")},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, probe.request)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s on a foreign Host answered %d, want 403", probe.name, rec.Code)
+		}
+	}
+}
+
+// TestDashboardAcceptsItsOwnOrigin keeps the guard from becoming a second
+// wall: the page's own requests reach the routes they were meant for, and a
+// request without an Origin (curl, the CLI) is not a browser to refuse.
+func TestDashboardAcceptsItsOwnOrigin(t *testing.T) {
+	handler := dashboardHandler(options{auth: "phone:secret"})
+	for _, probe := range []struct {
+		name    string
+		request *http.Request
+	}{
+		{"terminal", terminalRequest("127.0.0.1:8766", "https://127.0.0.1:8766")},
+		{"terminal without origin", terminalRequest("127.0.0.1:8766", "")},
+		{"session", sessionRequest("127.0.0.1:8766", "https://127.0.0.1:8766")},
+		{"session without origin", sessionRequest("127.0.0.1:8766", "")},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, probe.request)
+		if rec.Code == http.StatusForbidden {
+			t.Fatalf("%s was refused: %s", probe.name, rec.Body.String())
+		}
+	}
+	// The session route got as far as the directory check, which is past the
+	// guard, so the request was served rather than refused.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, sessionRequest("localhost:8766", "https://localhost:8766"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a same-origin spawn answered %d, want 400 for the missing directory: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestDashboardPageCannotBeFramedOrGrown is the page's own hardening: a denied
+// frame and a policy that allows nothing but this origin.
+func TestDashboardPageCannotBeFramedOrGrown(t *testing.T) {
+	handler := dashboardHandler(options{})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "https://127.0.0.1:8766/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the page answered %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q, want DENY", got)
+	}
+	policy := rec.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"} {
+		if !strings.Contains(policy, want) {
+			t.Fatalf("the policy does not carry %q: %q", want, policy)
+		}
+	}
+}
+
+// TestDashboardTunnelHostNeedsAllowRemote is the deployment #674 exists for: a
+// tunnel terminates TLS at its own name and forwards Host: tunnel.example.com.
+// With --allow-remote that page may spawn; without it the Host guard refuses,
+// and the refusal is JSON like the route's other answers.
+func TestDashboardTunnelHostNeedsAllowRemote(t *testing.T) {
+	tunnel := sessionRequest("tunnel.example.com", "https://tunnel.example.com")
+
+	allowed := httptest.NewRecorder()
+	dashboardHandler(options{auth: "phone:secret", allowRemote: true}).ServeHTTP(allowed, tunnel)
+	if allowed.Code == http.StatusForbidden {
+		t.Fatalf("--allow-remote still refused the tunnel's Host: %s", allowed.Body.String())
+	}
+
+	rec := httptest.NewRecorder()
+	dashboardHandler(options{auth: "phone:secret"}).ServeHTTP(rec, sessionRequest("tunnel.example.com", "https://tunnel.example.com"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("a tunnel Host without --allow-remote answered %d, want 403", rec.Code)
+	}
+	var answer struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("the 403 is not JSON (%s): %v", rec.Body.String(), err)
+	}
+	if answer.OK || !strings.Contains(answer.Error, "tunnel.example.com") {
+		t.Fatalf("the JSON refusal reads %+v, want ok=false naming the Host", answer)
+	}
+}
+
+// TestDashboardRefusesAForeignHostOnReads keeps a rebound name away from the
+// read routes too: the page and /events carry every pane's text.
+func TestDashboardRefusesAForeignHostOnReads(t *testing.T) {
+	handler := dashboardHandler(options{})
+	for _, target := range []string{"/", "/events"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "https://evil.example"+target, nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s on a rebound Host answered %d, want 403", target, rec.Code)
+		}
+	}
+
+	// With --allow-remote the Host is the operator's choice, so the page is
+	// past the guard; a missing daemon is the next thing it reports.
+	rec := httptest.NewRecorder()
+	dashboardHandler(options{allowRemote: true}).ServeHTTP(rec, httptest.NewRequest("GET", "https://tunnel.example.com/", nil))
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("--allow-remote still refused the page at the tunnel's Host: %s", rec.Body.String())
 	}
 }
