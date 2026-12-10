@@ -25,13 +25,53 @@ import (
 // Arguments are length-prefixed so text reaches the daemon byte for byte:
 // newlines, tabs and quotes are data, not framing. supd/1 (one line per
 // argument) is still read by the daemon.
+
+const (
+	// dialTimeout bounds connecting to the daemon's socket.
+	dialTimeout = 2 * time.Second
+	// readVerbDeadline is the whole request/answer for a verb the daemon
+	// answers from its own state: status, sessions, tail, snapshot, attach.
+	readVerbDeadline = 10 * time.Second
+	// paneVerbDeadline covers the verbs that wait for the client's composer
+	// (readyWait is 90s) and for the picker (pickerWait is 15s).
+	paneVerbDeadline = 3 * time.Minute
+	// streamHeaderDeadline bounds only the H header of `subscribe` and
+	// `watch`; once the stream is live it has no total deadline, because a
+	// quiet journal or an idle pane is a normal stream, not a stall (#675).
+	streamHeaderDeadline = 10 * time.Second
+)
+
+// verbDeadline is the whole request/answer for one verb (#675). A verb that
+// waits on the pane is given minutes; a read gets seconds. `wait` is not one
+// request: its total bound is its own --timeout, its watch stream carries only
+// the header deadline, and each capture it makes is a read.
+func verbDeadline(verb string) time.Duration {
+	switch verb {
+	case "send", "start", "launch", "resume":
+		return paneVerbDeadline
+	}
+	return readVerbDeadline
+}
+
+// isTimeout reports whether err is a deadline the client set, rather than a
+// connection the peer closed.
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
+}
+
 func request(opts options, verb string, args []string) (out, errs []string, code int) {
-	conn, err := net.DialTimeout("unix", opts.socket, 2*time.Second)
+	deadline := verbDeadline(verb)
+	conn, err := net.DialTimeout("unix", opts.socket, dialTimeout)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
 			prog, opts.socket)}, 1
 	}
 	defer conn.Close()
+	// The deadline covers the write and the answer: a daemon that accepts and
+	// never answers ends the verb instead of hanging it. A start that times out
+	// is reported, never retried: its pane may already exist (#675).
+	conn.SetDeadline(time.Now().Add(deadline))
 	fmt.Fprintf(conn, "supd/2 %d\n", len(args)+1)
 	writeArg := func(arg string) {
 		fmt.Fprintf(conn, "%d\n", len(arg))
@@ -61,6 +101,11 @@ func request(opts options, verb string, args []string) (out, errs []string, code
 		}
 	}
 	if code < 0 {
+		if err := scanner.Err(); err != nil && isTimeout(err) {
+			return out, append(errs, fmt.Sprintf(
+				"%s: no answer within %s; the daemon accepted the request and stopped",
+				verb, deadline)), 1
+		}
 		return out, append(errs, prog+": the daemon closed the connection without an answer"), 1
 	}
 	return out, errs, code
@@ -113,14 +158,23 @@ func runSubscribe(opts options, args []string) int {
 	if since != "" {
 		argv = append(argv, "--since", since)
 	}
+	conn.SetWriteDeadline(time.Now().Add(streamHeaderDeadline))
 	fmt.Fprintf(conn, "supd/2 %d\n", len(argv))
 	for _, arg := range argv {
 		fmt.Fprintf(conn, "%d\n", len(arg))
 		io.WriteString(conn, arg)
 	}
+	// Only the header is bounded: a live subscription stays open for as long
+	// as the journal is quiet, so a total deadline would end a working stream.
+	conn.SetReadDeadline(time.Now().Add(streamHeaderDeadline))
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	sawHeader := false
 	for scanner.Scan() {
+		if !sawHeader {
+			sawHeader = true
+			conn.SetReadDeadline(time.Time{})
+		}
 		line := scanner.Text()
 		if len(line) < 2 || line[1] != ' ' {
 			continue
@@ -137,6 +191,11 @@ func runSubscribe(opts options, args []string) int {
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if !sawHeader && isTimeout(err) {
+			return fail(1, fmt.Sprintf(
+				"subscribe: no answer within %s; the daemon accepted the request and stopped",
+				streamHeaderDeadline))
+		}
 		return fail(1, "subscribe: "+err.Error())
 	}
 	// The daemon stopped (or closed the stream): the subscription ended with
