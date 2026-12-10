@@ -55,11 +55,15 @@ func openWatchStream(opts options, only string) (*watchStream, error) {
 	if only != "" {
 		argv = append(argv, "--session", only)
 	}
+	conn.SetWriteDeadline(time.Now().Add(streamHeaderDeadline))
 	fmt.Fprintf(conn, "supd/2 %d\n", len(argv))
 	for _, arg := range argv {
 		fmt.Fprintf(conn, "%d\n", len(arg))
 		io.WriteString(conn, arg)
 	}
+	// A watch has no total deadline: an idle pane is a normal watch, not a
+	// stall. Only the header is bounded, and read clears that bound (#675).
+	conn.SetReadDeadline(time.Now().Add(streamHeaderDeadline))
 	st := &watchStream{
 		conn:  conn,
 		panes: make(chan PaneEvent, 32),
@@ -98,7 +102,12 @@ func (st *watchStream) halt() {
 func (st *watchStream) read() {
 	scanner := bufio.NewScanner(st.conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	sawHeader := false
 	for scanner.Scan() {
+		if !sawHeader {
+			sawHeader = true
+			st.conn.SetReadDeadline(time.Time{})
+		}
 		line := scanner.Text()
 		if len(line) < 2 || line[1] != ' ' {
 			continue
@@ -136,7 +145,18 @@ func (st *watchStream) read() {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil && !sawHeader && isTimeout(err) {
+		st.setEnd(fmt.Sprintf("%s: watch: no answer within %s; the daemon accepted the request and stopped",
+			prog, streamHeaderDeadline), 1)
+	}
 	st.finish()
+}
+
+// setEnd records why a stream stopped before finish decides on a default.
+func (st *watchStream) setEnd(sentence string, code int) {
+	st.mu.Lock()
+	st.end, st.code = sentence, code
+	st.mu.Unlock()
 }
 
 // finish records the stream's end once: a daemon that closed without an answer

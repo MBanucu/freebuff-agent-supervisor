@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 // webSocketGUID is the constant RFC 6455 hashes into Sec-WebSocket-Accept.
@@ -36,6 +37,11 @@ const (
 // few bytes; a megabyte is not a terminal message, and reading one unbounded is
 // how a page exhausts the daemon's memory.
 const webSocketMax = 1 << 20
+
+// webSocketWriteTimeout bounds one frame written to the page. A terminal is a
+// stream, so it has no total deadline: each write is bounded on its own, and a
+// browser that stopped reading is closed instead of pinning the handler (#675).
+const webSocketWriteTimeout = 10 * time.Second
 
 // webSocket is one upgraded connection. Reads are single-threaded (the
 // terminal's read loop); writes are serialised because the pane's output and a
@@ -214,6 +220,7 @@ func (c *webSocket) write(op int, payload []byte) error {
 }
 
 func (c *webSocket) writeLocked(op int, payload []byte) error {
+	c.conn.SetWriteDeadline(time.Now().Add(webSocketWriteTimeout))
 	var head []byte
 	n := len(payload)
 	switch {

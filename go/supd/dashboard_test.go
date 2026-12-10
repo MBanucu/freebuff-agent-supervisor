@@ -26,6 +26,17 @@ type dashboardRun struct {
 	pid  int
 }
 
+// freshCatalog gives a test its own catalog cache, so an account read one test
+// cached cannot answer another test's form (#671). The dashboard process has
+// one cache; a test that serves the page or the stream in process needs the
+// same isolation.
+func freshCatalog(t *testing.T) {
+	t.Helper()
+	previous := dashboardCatalog
+	dashboardCatalog = &catalogCache{}
+	t.Cleanup(func() { dashboardCatalog = previous })
+}
+
 // startDashboard runs the dashboard verb in its own process, on a port the
 // test picked, with any extra options the caller passes, and waits until the
 // page answers. It is the client the issue describes: no daemon route is added
@@ -146,8 +157,6 @@ func TestDashboardListsEverySession(t *testing.T) {
 		"alpha", "beta", "m-1",
 		filepath.Join(sb.root, "work-alpha"),
 		filepath.Join(sb.root, "work-beta"),
-		"badge idle",
-		"Enter a coding task",
 		"data-label=\"age\"", // the card layout labels the age
 		"data-label=\"badge\"",
 	} {
@@ -155,10 +164,22 @@ func TestDashboardListsEverySession(t *testing.T) {
 			t.Fatalf("the page does not carry %q:\n%s", want, body)
 		}
 	}
-	// The badge is drawn in the row and again in the pane's summary; two
-	// live panes are two rows, so two row badges.
-	if got := strings.Count(body, `<td data-label="badge"><span class="badge idle">idle</span></td>`); got != 2 {
-		t.Fatalf("two live panes read %d idle row badge(s), want 2:\n%s", got, body)
+	// The first paint reads the status and nothing else (#671): a live row
+	// is unknown until its pane is read over the page's event stream.
+	if got := strings.Count(body, `<td data-label="badge"><span class="badge unknown">unknown</span></td>`); got != 2 {
+		t.Fatalf("two live rows read %d unknown row badge(s), want 2:\n%s", got, body)
+	}
+	if strings.Contains(body, "Enter a coding task") {
+		t.Fatalf("the first paint captured a pane:\n%s", body)
+	}
+
+	frames, stop := openSSE(t, base)
+	defer stop()
+	filled := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Count(upd.Rows, `<span class="badge idle">idle</span>`) == 2
+	})
+	if !strings.Contains(filled.Panes, "Enter a coding task") {
+		t.Fatalf("the filled panes do not carry the pane's text: %+v", filled.Panes)
 	}
 
 	if _, errOut, code := sb.run("stop", "beta"); code != 0 {
@@ -205,35 +226,64 @@ func TestDashboardPrefillsACodename(t *testing.T) {
 }
 
 // TestDashboardBadgeTracksThePane uses the fake tmux's busy file: the same
-// session reads working while the pane is working and idle once it rests.
+// session reads working while the pane is working and idle once it rests. The
+// badge follows the pane events the stream already carries (#671), not a
+// capture on the page's own read.
 func TestDashboardBadgeTracksThePane(t *testing.T) {
 	sb := newSandbox(t)
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	if err := os.WriteFile(paneFile, []byte("Enter a coding task or / for commands\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
 	sb.startDaemon(0)
 	openSession(t, sb, "hello")
 	base := startDashboard(t, sb)
 
-	if body := dashboardBody(t, base+"/"); !strings.Contains(body, "badge idle") {
-		t.Fatalf("a resting pane is not idle:\n%s", body)
+	frames, stop := openSSE(t, base)
+	defer stop()
+	filler := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Rows, `<span class="badge idle">idle</span>`)
+	})
+	if !strings.Contains(filler.Panes, "Enter a coding task") {
+		t.Fatalf("a resting pane's text is missing: %+v", filler.Panes)
 	}
 
+	pipe := sb.panePipe("fb-hello")
+	// The first capture is the baseline; the busy screen after it is the
+	// change the badge is owed (#633).
+	before := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, before+1)
 	busy := busyPane(t, sb)
-	body := dashboardBody(t, base+"/")
-	if !strings.Contains(body, "badge working") {
-		t.Fatalf("a busy pane is not working:\n%s", body)
+	before = captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(body, "badge idle") {
-		t.Fatalf("a busy pane also read idle:\n%s", body)
+	awaitCaptures(t, sb.tmuxDir, before+1)
+	working := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Rows, `<span class="badge working">working</span>`)
+	})
+	if strings.Contains(working.Rows, `<span class="badge idle">idle</span>`) {
+		t.Fatalf("a busy pane also read idle: %+v", working.Rows)
 	}
-	if !strings.Contains(body, "Add to the current task") {
-		t.Fatalf("the page does not show the busy pane's text:\n%s", body)
+	if !strings.Contains(working.Panes, "Add to the current task") {
+		t.Fatalf("the stream does not show the busy pane's text: %+v", working.Panes)
 	}
 
 	if err := os.Remove(busy); err != nil {
 		t.Fatal(err)
 	}
-	if body := dashboardBody(t, base+"/"); !strings.Contains(body, "badge idle") {
-		t.Fatalf("the pane did not return to idle:\n%s", body)
+	before = captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
 	}
+	awaitCaptures(t, sb.tmuxDir, before+1)
+	awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Rows, `<span class="badge idle">idle</span>`)
+	})
 }
 
 // TestDashboardEscapesThePane is the escaping the issue asks for: the pane is
@@ -245,13 +295,17 @@ func TestDashboardEscapesThePane(t *testing.T) {
 	openSession(t, sb, "hello")
 	base := startDashboard(t, sb)
 
-	body := dashboardBody(t, base+"/")
-	if strings.Contains(body, "<script>alert") {
-		t.Fatalf("the pane's script tag reached the page unescaped:\n%s", body)
+	frames, stop := openSSE(t, base)
+	defer stop()
+	upd := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Panes, "&lt;script&gt;alert")
+	})
+	if strings.Contains(upd.Panes, "<script>alert") {
+		t.Fatalf("the pane's script tag reached the page unescaped: %+v", upd.Panes)
 	}
 	for _, want := range []string{"&lt;script&gt;alert", "&amp; more"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the page does not carry the escaped pane text %q:\n%s", want, body)
+		if !strings.Contains(upd.Panes, want) {
+			t.Fatalf("the page does not carry the escaped pane text %q: %+v", want, upd.Panes)
 		}
 	}
 }
@@ -312,6 +366,27 @@ func nextUpdate(t *testing.T, frames <-chan dashboardUpdate) dashboardUpdate {
 	return dashboardUpdate{}
 }
 
+// awaitUpdate reads frames until one carries the state a test is waiting for.
+// Badges and the catalog arrive over the stream after the first paint (#671),
+// so a test that wants them reads frames rather than the served page.
+func awaitUpdate(t *testing.T, frames <-chan dashboardUpdate, carries func(dashboardUpdate) bool) dashboardUpdate {
+	t.Helper()
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case upd, ok := <-frames:
+			if !ok {
+				t.Fatal("the event stream ended")
+			}
+			if carries(upd) {
+				return upd
+			}
+		case <-deadline:
+			t.Fatal("no update frame carried the expected state within 20s")
+		}
+	}
+}
+
 // TestDashboardPageStreamsInsteadOfRefreshing is the page's half of #622: no
 // meta refresh, one EventSource, and a stream whose first frame is the table
 // as the page was served.
@@ -332,8 +407,16 @@ func TestDashboardPageStreamsInsteadOfRefreshing(t *testing.T) {
 	frames, stop := openSSE(t, base)
 	defer stop()
 	first := nextUpdate(t, frames)
-	if !strings.Contains(first.Rows, "hello") || !strings.Contains(first.Rows, "badge idle") {
+	if !strings.Contains(first.Rows, "hello") {
 		t.Fatalf("the first frame reads %+v, want the served table", first)
+	}
+	// The badge follows in a frame of its own, from the pane read the first
+	// paint left out (#671).
+	filled := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Rows, `<span class="badge idle">idle</span>`)
+	})
+	if !strings.Contains(filled.Panes, "Enter a coding task") {
+		t.Fatalf("the filled frame does not carry the pane's text: %+v", filled.Panes)
 	}
 }
 
@@ -354,12 +437,19 @@ func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 
 	frames, stop := openSSE(t, base)
 	defer stop()
-	// The badge must change on the pane event, not just on a lifecycle event
-	// (#626): the frame at connect reads alpha idle, and the frame a pane
-	// alert buys reads it working.
+	// The first frame is the one status read the page was served from: the
+	// pane is unknown until the stream reads it (#671).
 	if first := nextUpdate(t, frames); !strings.Contains(first.Rows, "alpha") ||
-		!strings.Contains(first.Rows, `<span class="badge idle">idle</span>`) {
-		t.Fatalf("the first frame does not carry alpha idle: %+v", first)
+		!strings.Contains(first.Rows, `<span class="badge unknown">unknown</span>`) {
+		t.Fatalf("the first frame does not carry alpha unknown: %+v", first)
+	}
+	// The badge must change on the pane event, not just on a lifecycle event
+	// (#626): the frame after connect reads alpha idle, and the frame a pane
+	// alert buys reads it working.
+	if filled := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Rows, `<span class="badge idle">idle</span>`)
+	}); !strings.Contains(filled.Panes, "Enter a coding task") {
+		t.Fatalf("the filled frame does not carry alpha's pane: %+v", filled)
 	}
 
 	if _, errOut, code := sb.run("start", "beta", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
@@ -641,6 +731,7 @@ func TestDashboardOffersBothReplayPlayers(t *testing.T) {
 // TestDashboardOffersTheModelCatalog is the form change: the new-session box
 // is a list of the account's models with what each costs, not a freeform name.
 func TestDashboardOffersTheModelCatalog(t *testing.T) {
+	freshCatalog(t)
 	sb := newSandbox(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -671,15 +762,21 @@ func TestDashboardOffersTheModelCatalog(t *testing.T) {
 	sb.startDaemon(0)
 
 	base := startDashboard(t, sb)
-	body := dashboardBody(t, base+"/")
+	// The catalog is read beside the page, never inside its render (#671), so
+	// the form gets it from the event stream even when the page painted first.
+	frames, stop := openSSE(t, base)
+	defer stop()
+	field := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Models, `<select name="model">`)
+	}).Models
 	for _, want := range []string{
 		`<select name="model">`,
 		`client default (DeepSeek V4.1 Flash Efficient)`,
 		`>DeepSeek V4.1 Flash Fast — free (daily) · recommended</option>`,
 		`>GPT-6 Luna — 20 Freebucks</option>`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the form is missing %q:\n%s", want, body)
+		if !strings.Contains(field, want) {
+			t.Fatalf("the form is missing %q:\n%s", want, field)
 		}
 	}
 }
@@ -688,15 +785,107 @@ func TestDashboardOffersTheModelCatalog(t *testing.T) {
 // from removing the ability to start a session: the input is back and the page
 // says why.
 func TestDashboardFallsBackToFreeformWithoutACatalog(t *testing.T) {
+	freshCatalog(t)
 	sb := newSandbox(t)
-	t.Setenv("FREEBUFF_CONFIG_DIR", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "the account is having a day", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	t.Setenv("SUPD_CATALOG_URL", srv.URL+"/catalog")
+	t.Setenv("SUPD_SESSION_URL", srv.URL+"/session")
+	cfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg, "credentials.json"),
+		[]byte(`{"default":{"authToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FREEBUFF_CONFIG_DIR", cfg)
 	sb.startDaemon(0)
 	base := startDashboard(t, sb)
-	body := dashboardBody(t, base+"/")
-	for _, want := range []string{`<input name="model"`, `models unavailable`} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("the fallback form is missing %q:\n%s", want, body)
+
+	if body := dashboardBody(t, base+"/"); !strings.Contains(body, `<input name="model"`) {
+		t.Fatalf("the form has no freeform box to use while the account is unreadable:\n%s", body)
+	}
+	frames, stop := openSSE(t, base)
+	defer stop()
+	field := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Models, "models unavailable")
+	}).Models
+	if !strings.Contains(field, `<input name="model"`) {
+		t.Fatalf("the failed catalog removed the freeform box:\n%s", field)
+	}
+}
+
+// TestDashboardFirstPaintWaitsForNeitherPanesNorTheCatalog is #671's
+// acceptance: with ten live sessions and an account endpoint that takes five
+// seconds, GET / answers the table in under a second, the badges arrive over
+// the page's event stream, and the account is read beside the page instead of
+// in its path.
+func TestDashboardFirstPaintWaitsForNeitherPanesNorTheCatalog(t *testing.T) {
+	freshCatalog(t)
+	const livePanes = 10
+	sb := newSandbox(t)
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
 		}
+		if r.URL.Path == "/catalog" {
+			json.NewEncoder(w).Encode(map[string]any{"rows": []map[string]any{
+				{"key": "m-slow", "displayName": "DeepSeek V4.1 Flash Slow"},
+			}})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"freebucks": map[string]any{"prices": map[string]int{}},
+		})
+	}))
+	t.Cleanup(func() {
+		close(release)
+		slow.Close()
+	})
+	t.Setenv("SUPD_CATALOG_URL", slow.URL+"/catalog")
+	t.Setenv("SUPD_SESSION_URL", slow.URL+"/session")
+	cfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg, "credentials.json"),
+		[]byte(`{"default":{"authToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FREEBUFF_CONFIG_DIR", cfg)
+	sb.startDaemon(0)
+	for i := 0; i < livePanes; i++ {
+		openSession(t, sb, fmt.Sprintf("pane%d", i))
+	}
+	base := startDashboard(t, sb)
+
+	started := time.Now()
+	body := dashboardBody(t, base+"/")
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("GET / took %s with a 5s account endpoint, want under 1s", elapsed)
+	}
+	for i := 0; i < livePanes; i++ {
+		if name := fmt.Sprintf("pane%d", i); !strings.Contains(body, ">"+name+"<") {
+			t.Fatalf("the table is missing %s:\n%s", name, body)
+		}
+	}
+	// The first paint is one status read: no pane has been captured, and the
+	// slow catalog has not arrived, so the form is still the freeform box.
+	if strings.Contains(body, "badge idle") || strings.Contains(body, "badge working") {
+		t.Fatalf("the first paint captured a pane:\n%s", body)
+	}
+	if !strings.Contains(body, `<input name="model"`) || !strings.Contains(body, "still loading") {
+		t.Fatalf("the form does not open usable while the catalog is read:\n%s", body)
+	}
+
+	frames, stop := openSSE(t, base)
+	defer stop()
+	filled := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Count(upd.Rows, `<span class="badge idle">idle</span>`) == livePanes
+	})
+	if got := strings.Count(filled.Panes, "Enter a coding task"); got != livePanes {
+		t.Fatalf("the stream carries %d captured pane(s), want %d: %+v", got, livePanes, filled.Panes)
 	}
 }
 
