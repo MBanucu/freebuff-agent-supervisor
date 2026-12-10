@@ -186,11 +186,18 @@ The ttyd terminal link does not widen this: the redirect always targets
 link resolves against the *browser's* own host and does not reach yours. Behind
 a proxy it is simply a broken link unless the proxy also maps the ttyd ports.
 
-### Deployment: TLS and auth belong to a proxy in front
+### Deployment: its own TLS, and a proxy for a trusted name
 
-This server does not terminate TLS, by design; a reverse proxy does, on the
-same host, with the server left on loopback so the only plaintext hop is a
-local one.
+`supd dashboard` serves HTTPS and nothing else: the page uses a certificate the
+process signs itself and keeps in the root, so a tether or a LAN gets an
+encrypted hop without a second program (#715). That certificate is a
+self-signed prompt a browser remembers and, at most, a user certificate on the
+phone; it is not an identity, and it does not replace the proxy below for a
+name a browser already trusts. There is no plaintext mode to fall back to.
+
+A reverse proxy still belongs in front for a name a browser already trusts: it
+terminates TLS for that name on the same host and forwards to the dashboard on
+loopback, so the only hop the self-signed certificate covers is the local one.
 
 Caddy, on the machine running the dashboard:
 

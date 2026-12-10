@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net"
@@ -18,10 +19,10 @@ import (
 )
 
 // startDashboard runs the dashboard verb in its own process, on a port the
-// test picked, and waits until the page answers. It is the client the issue
-// describes: no daemon route is added for it, so the test starts it the way a
-// person does.
-func startDashboard(t *testing.T, sb *sandbox) string {
+// test picked, with any extra options the caller passes, and waits until the
+// page answers. It is the client the issue describes: no daemon route is added
+// for it, so the test starts it the way a person does.
+func startDashboard(t *testing.T, sb *sandbox, extra ...string) string {
 	t.Helper()
 	// The page offers the account catalog. A test that does not give the
 	// dashboard a config gets an empty one, so a page load never reaches the
@@ -34,8 +35,8 @@ func startDashboard(t *testing.T, sb *sandbox) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	argv := []string{"-test.run=TestNoTestRuns", "--",
-		"--root", sb.root, "--socket", sb.sock, "dashboard", "--addr", addr}
+	argv := append([]string{"-test.run=TestNoTestRuns", "--",
+		"--root", sb.root, "--socket", sb.sock, "dashboard", "--addr", addr}, extra...)
 	cmd := exec.Command(os.Args[0], argv...)
 	cmd.Dir = sb.root
 	cmd.Env = append(os.Environ(), "SUPD_EXEC=1")
@@ -59,10 +60,11 @@ func startDashboard(t *testing.T, sb *sandbox) string {
 		os.Remove(log.Name())
 	})
 
-	base := "http://" + addr
+	client := dashboardClient()
+	base := "https://" + addr
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		resp, err := http.Get(base + "/")
+		resp, err := client.Get(base + "/")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -75,6 +77,13 @@ func startDashboard(t *testing.T, sb *sandbox) string {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// dashboardClient is how these tests read the page: the dashboard serves HTTPS
+// only, and its certificate is self-signed, so the chain is not what a test is
+// checking.
+func dashboardClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 }
 
 // freeLocalAddr asks the kernel for a loopback port and gives it straight
@@ -92,7 +101,7 @@ func freeLocalAddr(t *testing.T) string {
 
 func dashboardBody(t *testing.T, url string) string {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := dashboardClient().Get(url)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
@@ -239,7 +248,7 @@ func TestDashboardEscapesThePane(t *testing.T) {
 // frames as they are written, in order.
 func openSSE(t *testing.T, base string) (<-chan dashboardUpdate, func()) {
 	t.Helper()
-	resp, err := http.Get(base + "/events")
+	resp, err := dashboardClient().Get(base + "/events")
 	if err != nil {
 		t.Fatalf("GET /events: %v", err)
 	}
@@ -379,7 +388,7 @@ func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	openSession(t, sb, "hello")
 	base := startDashboard(t, sb)
 
-	post, err := http.Post(base+"/", "text/html", strings.NewReader(""))
+	post, err := dashboardClient().Post(base+"/", "text/html", strings.NewReader(""))
 	if err != nil {
 		t.Fatalf("POST /: %v", err)
 	}
@@ -387,7 +396,7 @@ func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	if post.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("POST / answered %d, want 405", post.StatusCode)
 	}
-	missing, err := http.Get(base + "/nope")
+	missing, err := dashboardClient().Get(base + "/nope")
 	if err != nil {
 		t.Fatalf("GET /nope: %v", err)
 	}
@@ -395,7 +404,7 @@ func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	if missing.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /nope answered %d, want 404", missing.StatusCode)
 	}
-	streamPost, err := http.Post(base+"/events", "text/plain", strings.NewReader(""))
+	streamPost, err := dashboardClient().Post(base+"/events", "text/plain", strings.NewReader(""))
 	if err != nil {
 		t.Fatalf("POST /events: %v", err)
 	}

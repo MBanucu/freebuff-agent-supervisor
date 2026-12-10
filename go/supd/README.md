@@ -261,8 +261,13 @@ supd status [--json]
   daemon forgets the reader; a slow reader is dropped with a final error frame
   instead of blocking anyone.
 - **`dashboard`** serves a page on `0.0.0.0:8766` (`--addr` moves it, and
-  `127.0.0.1:8766` keeps it on this machine) in the
-  calling process (#616, #622). It is a client, not a route:
+  `127.0.0.1:8766` keeps it on this machine) in the calling process (#616,
+  #622), over HTTPS only (#715): the certificate is signed in
+  this process and kept in the root as `.supd-tls.crt` / `.supd-tls.key`,
+  reused across restarts and re-signed when it expires or stops naming an
+  address the machine has. A self-signed certificate is a prompt a browser
+  remembers, not an identity; a real name still belongs to a proxy in front.
+  It is a client, not a route:
   the page is served immediately from one `status` request and one `tail`
   request per live pane, then the browser holds one `EventSource` to
   `/events`, which the dashboard backs with one daemon `watch` subscription.

@@ -14,8 +14,8 @@ import android.widget.EditText;
 import android.widget.TextView;
 
 import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.ArrayList;
 
 /**
@@ -113,7 +113,7 @@ public final class MainActivity extends Activity {
         }
 
         final String command = binary;
-        final String url = "http://" + addr + "/";
+        final String url = "https://" + addr + "/";
         status("Asking Termux to serve " + url + "\u2026");
         new Thread(() -> {
             if (reachable(addr, 700)) {
@@ -166,8 +166,8 @@ public final class MainActivity extends Activity {
                 return;
             }
             status(reachable(addr, 700)
-                    ? "Still answering at http://" + addr + "/."
-                    : "Stopped: http://" + addr + "/ no longer answers.");
+                    ? "Still answering at https://" + addr + "/."
+                    : "Stopped: https://" + addr + "/ no longer answers.");
         }).start();
     }
 
@@ -175,9 +175,9 @@ public final class MainActivity extends Activity {
         String addr = normalizeAddr(text(addrField));
         addrField.setText(addr);
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("http://" + addr + "/")));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + addr + "/")));
         } catch (ActivityNotFoundException e) {
-            status("No browser is installed to open http://" + addr + "/.");
+            status("No browser is installed to open https://" + addr + "/.");
         }
     }
 
@@ -245,23 +245,29 @@ public final class MainActivity extends Activity {
     }
 
     private boolean reachable(String addr, int timeoutMillis) {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection) new URL("http://" + addr + "/").openConnection();
-            connection.setConnectTimeout(timeoutMillis);
-            connection.setReadTimeout(timeoutMillis);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod("GET");
-            // Any answer, including the dashboard's 401 with --auth, means
-            // the listener is up; the page is what the Open button shows.
-            connection.getResponseCode();
-            return true;
-        } catch (IOException e) {
-            return false;
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
+        // A connection is the whole question: the listener is up. It is a
+        // plain TCP connect rather than an HTTPS request because the page uses
+        // a self-signed certificate, whose handshake only a browser can turn
+        // into a warning the reader accepts.
+        String host = addr;
+        int port = 443;
+        int colon = addr.lastIndexOf(':');
+        if (colon > 0) {
+            host = addr.substring(0, colon);
+            try {
+                port = Integer.parseInt(addr.substring(colon + 1));
+            } catch (NumberFormatException e) {
+                return false;
             }
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(host, port), timeoutMillis);
+            return true;
+        } catch (IOException | IllegalArgumentException e) {
+            return false;
         }
     }
 
