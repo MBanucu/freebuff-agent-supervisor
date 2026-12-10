@@ -31,8 +31,13 @@ type daemon struct {
 	// not drive it at once (#134, #670).
 	launchMu sync.Mutex
 	logFile  *os.File
-	pid      int
-	started  time.Time
+	// logMu serialises the log's writes and its rotation, and logSize is the
+	// size the open file already has, so the cap is checked without a stat per
+	// line (#676).
+	logMu   sync.Mutex
+	logSize int64
+	pid     int
+	started time.Time
 	// httpAddr is the read-only listener's address as bound, for status to
 	// report; httpSrv is what a clean stop closes (#580).
 	httpAddr string
@@ -228,25 +233,6 @@ func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("\n"))
 }
 
-func (d *daemon) openLog() error {
-	file, err := os.OpenFile(filepath.Join(d.opts.root, logName),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	d.logFile = file
-	return nil
-}
-
-func (d *daemon) log(format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
-	fmt.Fprintf(os.Stderr, "%s\n", line)
-	if d.logFile == nil {
-		return
-	}
-	fmt.Fprintf(d.logFile, "%s %s\n", isoUTC(now()), line)
-}
-
 // rebuild reads the list back from the store and tmux, so a daemon that was
 // killed -9 answers for the same sessions again instead of for a stale store.
 // The store supplies the row and tmux proves whether its pane still runs: one
@@ -337,8 +323,20 @@ func (d *daemon) liveNames() map[string]bool {
 	return names
 }
 
+const (
+	// requestReadTimeout bounds reading one request's header and arguments. A
+	// peer that connects and then stalls is closed here instead of pinning a
+	// handler and its buffers (#675).
+	requestReadTimeout = 5 * time.Second
+	// answerWriteTimeout bounds writing one verb's answer. A peer that stopped
+	// reading cannot hold the handler; the answer is dropped and the
+	// connection closed.
+	answerWriteTimeout = 10 * time.Second
+)
+
 func (d *daemon) handle(conn net.Conn) {
 	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(requestReadTimeout))
 	reader := bufio.NewReader(conn)
 	head, err := reader.ReadString('\n')
 	if err != nil {
@@ -379,6 +377,11 @@ func (d *daemon) handle(conn net.Conn) {
 		}
 		args[i] = strings.TrimSuffix(line, "\n")
 	}
+	// The request is complete. Its answer can take minutes (a send waits for
+	// the client's composer), so no total deadline covers it: a stream keeps
+	// only its per-frame write deadlines, and a one-shot answer gets a write
+	// deadline of its own (#675).
+	conn.SetDeadline(time.Time{})
 	// `subscribe` and `watch` are the verbs whose answers outlive their
 	// requests: they stream event frames on this connection instead of
 	// returning one answer for dispatch to write (#620, #622).
@@ -391,6 +394,7 @@ func (d *daemon) handle(conn net.Conn) {
 		return
 	}
 	out, errLines, code := d.dispatch(args)
+	conn.SetWriteDeadline(time.Now().Add(answerWriteTimeout))
 	writer := bufio.NewWriter(conn)
 	for _, line := range out {
 		fmt.Fprintf(writer, "O %s\n", oneLine(line))
