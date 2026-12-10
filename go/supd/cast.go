@@ -469,10 +469,10 @@ func (w *castWriter) rel(root string) string {
 }
 
 // beginRecording records a session that has just started. It runs beside the
-// verb that started the pane because that verb holds the daemon's lock, and the
-// recording writes the row's cast path under it: the session is already live,
-// so the few milliseconds before the pipe is opened cost the client's own
-// startup banner and nothing a reader would miss.
+// verb that started the pane, and the recording writes the row's cast path
+// itself: the session is already live, so the few milliseconds before the pipe
+// is opened cost the client's own startup banner and nothing a reader would
+// miss.
 func (d *daemon) beginRecording(name, tmuxName string) {
 	go d.startRecording(name, tmuxName)
 }
