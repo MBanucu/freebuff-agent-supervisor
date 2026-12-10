@@ -108,14 +108,17 @@ func suggestName(taken func(string) bool) string {
 	return ""
 }
 
-// takenNames is every name a suggestion may not use: the store's rows, live or
-// archived, and the panes tmux has.
-func (d *daemon) takenNamesLocked() map[string]bool {
+// takenNamesLocked is every name a suggestion may not use: the store's rows,
+// live or archived, and the panes tmux has. The live panes are the caller's one
+// snapshot: a read takes it before the lock so one read costs one
+// `tmux list-sessions` and never a second while holding the lock, and a launch
+// takes it under the lock for its own slot check (#670).
+func (d *daemon) takenNamesLocked(live map[string]bool) map[string]bool {
 	taken := map[string]bool{}
 	for name := range d.store.sessions {
 		taken[name] = true
 	}
-	for name := range d.liveNames() {
+	for name := range live {
 		taken[name] = true
 	}
 	return taken
@@ -125,8 +128,8 @@ func (d *daemon) takenNamesLocked() map[string]bool {
 // rather than generating per read keeps the page's prefilled box and the CLI's
 // answer the same name, and keeps `status` from answering a different codename
 // on every poll.
-func (d *daemon) suggestLocked() string {
-	taken := d.takenNamesLocked()
+func (d *daemon) suggestLocked(live map[string]bool) string {
+	taken := d.takenNamesLocked(live)
 	if d.suggested != "" && !taken[d.suggested] {
 		return d.suggested
 	}
@@ -136,8 +139,8 @@ func (d *daemon) suggestLocked() string {
 
 // takeSuggestionLocked is what a start with no name uses: the suggestion it was
 // offering, if it can still have it, and a new one next time.
-func (d *daemon) takeSuggestionLocked() string {
-	name := d.suggestLocked()
+func (d *daemon) takeSuggestionLocked(live map[string]bool) string {
+	name := d.suggestLocked(live)
 	d.suggested = ""
 	return name
 }

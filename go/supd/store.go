@@ -34,6 +34,11 @@ type session struct {
 	// The pane watcher is the only writer: it is already handed every byte
 	// the pane draws, so the recording costs one file and no second pipe.
 	Cast string
+	// cancelled marks a `starting` row a `stop` reached before its launch
+	// committed. It is in-memory only because a reservation is never saved:
+	// a daemon that dies mid-launch rebuilds the session from tmux instead
+	// (#670).
+	cancelled bool
 }
 
 // store is the one list every caller reads. It is written atomically after

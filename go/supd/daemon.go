@@ -26,9 +26,13 @@ type daemon struct {
 	journal *journal
 	refusal *refusal
 	mu      sync.Mutex
-	logFile *os.File
-	pid     int
-	started time.Time
+	// launchMu serialises the launches themselves, never the reads: the
+	// picker moves the one global settings.json key, so two launches must
+	// not drive it at once (#134, #670).
+	launchMu sync.Mutex
+	logFile  *os.File
+	pid      int
+	started  time.Time
 	// httpAddr is the read-only listener's address as bound, for status to
 	// report; httpSrv is what a clean stop closes (#580).
 	httpAddr string
@@ -270,7 +274,9 @@ func (d *daemon) rebuild() int {
 			continue
 		}
 		if live[name] {
-			if row.State == "" || row.State == "stopped" {
+			// A reservation a crash persisted is a session now: its pane is
+			// proof the launch got as far as tmux (#670).
+			if row.State == "" || row.State == "stopped" || row.State == "starting" {
 				row.State = "started"
 			}
 		} else if row.State != "refused" {
