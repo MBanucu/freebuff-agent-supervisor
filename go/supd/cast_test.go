@@ -129,7 +129,10 @@ func TestStoreKeepsTheArchive(t *testing.T) {
 	if err := st.save(); err != nil {
 		t.Fatal(err)
 	}
-	back := loadStore(path)
+	back, err := loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sess, ok := back.get("gone")
 	if !ok {
 		t.Fatal("the archived row did not survive the store")

@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -30,6 +32,11 @@ const (
 	// subscribe section in verbs.go), so a reader that stopped reading cannot
 	// hold the daemon or another subscriber.
 	subscriberQueue = 256
+)
+
+var (
+	errNoJournal  = errors.New("the journal is not open")
+	errEmptyEvent = errors.New("a journal event needs a session and a state")
 )
 
 type journalEvent struct {
@@ -159,16 +166,20 @@ func readJournal(path string, since int64) ([]journalEvent, int64) {
 }
 
 // append records one transition. The cursor is the file's newest, plus one, so
-// two writers (or one writer and a rotation) cannot reuse a number.
-func (j *journal) append(session, from, to, reason string) {
-	if j == nil || session == "" || to == "" {
-		return
+// two writers (or one writer and a rotation) cannot reuse a number. The error
+// is what the caller's commit order rests on (#672): a transition whose event
+// could not be written must not reach the store.
+func (j *journal) append(session, from, to, reason string) error {
+	if j == nil {
+		return errNoJournal
+	}
+	if session == "" || to == "" {
+		return errEmptyEvent
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.last++
 	ev := journalEvent{
-		Cursor:  j.last,
+		Cursor:  j.last + 1,
 		At:      isoUTC(now()),
 		Session: session,
 		From:    oneLine(from),
@@ -177,8 +188,7 @@ func (j *journal) append(session, from, to, reason string) {
 	}
 	line, err := json.Marshal(ev)
 	if err != nil {
-		j.last--
-		return
+		return err
 	}
 	data := append(line, '\n')
 	if j.size+int64(len(data)) > journalCap {
@@ -186,18 +196,29 @@ func (j *journal) append(session, from, to, reason string) {
 	}
 	file, err := os.OpenFile(j.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return
+		return fmt.Errorf("cannot open the journal: %w", err)
 	}
 	written, err := file.Write(data)
-	file.Close()
-	if err != nil {
-		return
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
+	if err == nil && written != len(data) {
+		// A short write is not reported by Write; the cursor would claim a
+		// line the file does not hold, so a mismatch is a failed append.
+		err = fmt.Errorf("wrote %d of %d bytes", written, len(data))
+	}
+	if err != nil {
+		return fmt.Errorf("cannot append to the journal: %w", err)
+	}
+	// Only a line the file holds earns its cursor: a later append reuses the
+	// number instead of leaving a gap a reader would wait for.
+	j.last = ev.Cursor
 	j.size += int64(written)
 	// The event is published only once the journal holds it, so
 	// `GET /events` and `subscribe` answer the same events: a reader that
 	// reconnects with the cursor this event earned cannot miss it.
 	j.publishLocked(ev)
+	return nil
 }
 
 // rotate drops the oldest lines until the newest ones fit in journalKeep, and

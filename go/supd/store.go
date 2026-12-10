@@ -8,6 +8,11 @@ import (
 	"strings"
 )
 
+// storeVersion is the one format this daemon reads and writes. A store with no
+// version line predates the field and is read as version 1; anything else is
+// refused rather than guessed at (#672).
+const storeVersion = 1
+
 // session is one row of the store: what the daemon needs to answer for a name
 // without shelling out for it. A session is a name, a working directory and a
 // model (#600). The state is the last transition it recorded, not a pane read:
@@ -48,12 +53,15 @@ type store struct {
 	sessions map[string]*session
 }
 
-func loadStore(path string) *store {
+func loadStore(path string) (*store, error) {
 	s := &store{path: path, sessions: map[string]*session{}}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return s
+		// A missing store has recorded nothing yet; the journal and tmux are
+		// what the next start reconciles and rebuilds from.
+		return s, nil
 	}
+	version := 0
 	var cur *session
 	flush := func() {
 		if cur != nil && cur.Name != "" {
@@ -64,6 +72,13 @@ func loadStore(path string) *store {
 	for _, line := range strings.Split(string(raw), "\n") {
 		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
 		if !ok {
+			continue
+		}
+		if key == "version" {
+			if !isNum(value) {
+				return nil, fmt.Errorf("%s: unreadable store version %q; move the file aside to start fresh", path, value)
+			}
+			version = atoi(value)
 			continue
 		}
 		if key == "session" {
@@ -98,7 +113,11 @@ func loadStore(path string) *store {
 		}
 	}
 	flush()
-	return s
+	if version != 0 && version != storeVersion {
+		return nil, fmt.Errorf("%s: unknown store version %d; this %s reads version %d, so move the file aside to start fresh",
+			path, version, prog, storeVersion)
+	}
+	return s, nil
 }
 
 func (s *store) names() []string {

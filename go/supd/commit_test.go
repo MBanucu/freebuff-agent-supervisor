@@ -1,0 +1,243 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func mustLoadStore(t *testing.T, path string) *store {
+	t.Helper()
+	st, err := loadStore(path)
+	if err != nil {
+		t.Fatalf("loadStore(%s): %v", path, err)
+	}
+	return st
+}
+
+// TestCommitLeavesRestartableStateWhenTheStoreWriteFails is the acceptance's
+// half-crash: the journal took the transition and the snapshot did not. The
+// commit reports the failure, the journal holds the row's new state, and a
+// restart reconciles the row from it (#672).
+func TestCommitLeavesRestartableStateWhenTheStoreWriteFails(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, storeName)
+	journalPath := filepath.Join(root, eventsName)
+
+	before := &store{path: storePath, sessions: map[string]*session{"crash": {
+		Name: "crash", Dir: "/w/crash", Tmux: "fb-crash", Model: "m-1",
+		State: "stopped", At: 1700000000, Archived: true,
+	}}}
+	if err := before.save(); err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{store: mustLoadStore(t, storePath), journal: openJournal(journalPath)}
+
+	// The snapshot write cannot land, as a full or read-only root leaves it.
+	backup := storePath + ".crashed"
+	if err := os.Rename(storePath, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(storePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	row, _ := d.store.get("crash")
+	row.State, row.Archived = "started", false
+	err := d.commit("crash", "stopped", "started", "")
+	if err == nil || !strings.Contains(err.Error(), "cannot write the store") {
+		t.Fatalf("commit on a store that cannot be written: %v", err)
+	}
+	events, _ := readJournal(journalPath, 0)
+	if len(events) != 1 || events[0].Session != "crash" || events[0].To != "started" {
+		t.Fatalf("the journal does not hold the transition: %+v", events)
+	}
+
+	// The crash left the earlier snapshot on disk. A restart must repair the
+	// row from the journal before rebuilding from tmux.
+	if err := os.Remove(storePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backup, storePath); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &daemon{store: mustLoadStore(t, storePath), journal: openJournal(journalPath)}
+	if got := restarted.reconcile(); got != 1 {
+		t.Fatalf("reconcile repaired %d row(s), want 1", got)
+	}
+	repaired, ok := restarted.store.get("crash")
+	if !ok {
+		t.Fatal("the reconciled row is missing")
+	}
+	if repaired.State != "started" || repaired.Archived {
+		t.Fatalf("the reconciled row reads %+v", *repaired)
+	}
+	// The repair reached the snapshot, so the next reader agrees.
+	again := mustLoadStore(t, storePath)
+	persisted, _ := again.get("crash")
+	if persisted == nil || persisted.State != "started" || persisted.Archived {
+		t.Fatalf("the repaired row did not reach the store: %+v", persisted)
+	}
+}
+
+// TestCommitDoesNotWriteTheStoreWhenTheJournalFails pins the order from the
+// other side: an event that could not be journaled must not reach the snapshot,
+// or the row would be a transition history cannot explain.
+func TestCommitDoesNotWriteTheStoreWhenTheJournalFails(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, storeName)
+	journalPath := filepath.Join(root, eventsName)
+
+	before := &store{path: storePath, sessions: map[string]*session{"row": {
+		Name: "row", Dir: "/w/row", Tmux: "fb-row", State: "started", At: 1700000000,
+	}}}
+	if err := before.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(journalPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{store: mustLoadStore(t, storePath), journal: openJournal(journalPath)}
+
+	row, _ := d.store.get("row")
+	row.State, row.Archived = "stopped", true
+	if err := d.commit("row", "started", "stopped", ""); err == nil {
+		t.Fatal("commit wrote a store for an event the journal refused")
+	}
+	back := mustLoadStore(t, storePath)
+	row, _ = back.get("row")
+	if row.State != "started" || row.Archived {
+		t.Fatalf("the store moved without a journal line: %+v", *row)
+	}
+}
+
+// TestReconcileKeepsARowTheJournalCannotDescribe: a refusal moves a row after
+// its last lifecycle event, and the event must not roll it back on restart.
+func TestReconcileKeepsARowTheJournalCannotDescribe(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, storeName)
+	journalPath := filepath.Join(root, eventsName)
+	saved := &store{path: storePath, sessions: map[string]*session{"held": {
+		Name: "held", State: "refused", At: now() + 3600,
+	}}}
+	if err := saved.save(); err != nil {
+		t.Fatal(err)
+	}
+	j := openJournal(journalPath)
+	if err := j.append("held", "started", "started", ""); err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{store: mustLoadStore(t, storePath), journal: j}
+	if got := d.reconcile(); got != 0 {
+		t.Fatalf("reconcile repaired %d row(s), want the refused row left alone", got)
+	}
+	row, _ := d.store.get("held")
+	if row.State != "refused" {
+		t.Fatalf("the refused row reads %+v", *row)
+	}
+}
+
+// TestStoreRefusesAnUnknownVersion is the acceptance's version case: version 1
+// is read, a file predating the field is read as 1, and anything else is
+// refused rather than guessed at.
+func TestStoreRefusesAnUnknownVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, storeName)
+	if err := os.WriteFile(path, []byte("version=2\nsession=future\nstate=started\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadStore(path); err == nil || !strings.Contains(err.Error(), "unknown store version 2") {
+		t.Fatalf("loadStore read an unknown version: %v", err)
+	}
+
+	legacy := filepath.Join(dir, "legacy")
+	if err := os.WriteFile(legacy, []byte("session=old\nstate=stopped\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := mustLoadStore(t, legacy)
+	if _, ok := st.get("old"); !ok {
+		t.Fatal("a store without a version line was not read as version 1")
+	}
+}
+
+// TestDaemonRefusesAnUnknownStoreVersion is the refusal a caller sees: the
+// daemon exits instead of starting on rows it does not understand, and the file
+// is left where it was.
+func TestDaemonRefusesAnUnknownStoreVersion(t *testing.T) {
+	sb := newSandbox(t)
+	path := filepath.Join(sb.root, storeName)
+	body := "version=2\nsession=future\nstate=started\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	proc := sb.spawnDaemon(0)
+	err := proc.wait()
+	if err == nil {
+		t.Fatal("the daemon started on an unknown store version")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("the daemon ended with %v, want exit 1", err)
+	}
+	if errOut := proc.errOut.String(); !strings.Contains(errOut, "unknown store version 2") {
+		t.Fatalf("the refusal reads %q", errOut)
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || string(raw) != body {
+		t.Fatalf("the refused store was changed: %q (%v)", raw, readErr)
+	}
+}
+
+// TestRebuildAfterCrashRestoresRowsAndHistory is the acceptance's rebuild: the
+// journal holds the `started` transition, the snapshot still has the row at its
+// pre-commit state, and a restarted daemon reconciles and rebuilds the row the
+// journal describes without adding history of its own.
+func TestRebuildAfterCrashRestoresRowsAndHistory(t *testing.T) {
+	sb := newSandbox(t)
+	proc := sb.startDaemon(0)
+	dir := newPlainDir(t)
+	if _, errOut, code := sb.run("start", "crash-1", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start crash-1: code=%d stderr=%s", code, errOut)
+	}
+	journalPath := filepath.Join(sb.root, eventsName)
+	before, cursor := readJournal(journalPath, 0)
+	if len(before) != 1 || before[0].To != "started" {
+		t.Fatalf("the journal before the crash: %+v", before)
+	}
+
+	// -9 loses the snapshot's transition but not the journal line, which was
+	// written first.
+	sb.killDaemon(proc)
+	storePath := filepath.Join(sb.root, storeName)
+	raw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := strings.Replace(string(raw), "state=started", "state=starting", 1)
+	if stale == string(raw) {
+		t.Fatalf("the store did not hold the row's state:\n%s", raw)
+	}
+	if err := os.WriteFile(storePath, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	proc = sb.startDaemon(0)
+	doc := sb.status()
+	if doc.Count != 1 || len(doc.Sessions) != 1 {
+		t.Fatalf("after the crash status reads %+v", doc.Sessions)
+	}
+	row := doc.Sessions[0]
+	if row.Name != "crash-1" || row.State != "started" || !row.Live {
+		t.Fatalf("the rebuilt row reads %+v", row)
+	}
+	if row.Dir != dir || row.Model != "m-1" {
+		t.Fatalf("the rebuilt row lost its facts: %+v", row)
+	}
+	after, afterCursor := readJournal(journalPath, 0)
+	if len(after) != len(before) || afterCursor != cursor {
+		t.Fatalf("the rebuild rewrote history: before=%+v after=%+v", before, after)
+	}
+}

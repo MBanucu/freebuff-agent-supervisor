@@ -244,15 +244,7 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 		return nil, []string{verb + ": " + name + " was stopped while it was starting; nothing was created"}, 1
 	}
 	d.store.put(sess)
-	saveErr := d.store.save()
-	if saveErr != nil {
-		d.store.drop(name)
-	}
 	d.mu.Unlock()
-	if saveErr != nil {
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
-		return refuse("cannot write the store: " + saveErr.Error())
-	}
 	sent := ""
 	if text != "" {
 		if out, errLines, code := d.deliver(verb, name, tmuxName, text, true); code != 0 {
@@ -262,8 +254,18 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 	}
 	d.mu.Lock()
 	d.clearRefusal(name)
-	d.journal.append(name, "", "started", "")
+	saveErr := d.commit(name, "", "started", "")
+	if saveErr != nil {
+		d.store.drop(name)
+	}
 	d.mu.Unlock()
+	if saveErr != nil {
+		// The pane is live but no reader can be answered for it: end it rather
+		// than leave a session the store cannot describe. A restart still has
+		// the journal's event to explain what happened (#672).
+		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		return refuse(saveErr.Error())
+	}
 	d.log("supd: %s name=%s dir=%s model=%s", verb, name, abs, model)
 	// The pane is recorded from here on, so the session can be replayed once
 	// it is archived (#647).
@@ -438,11 +440,10 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 	// its new run gets its own recording rather than continuing the one the
 	// archived run left behind.
 	sess.Archived, sess.Cast = false, ""
-	if err := d.store.save(); err != nil {
-		return nil, []string{"resume: cannot write the store: " + err.Error()}, 1
+	if err := d.commit(name, prevState, "resumed", ""); err != nil {
+		return nil, []string{"resume: " + err.Error()}, 1
 	}
 	d.clearRefusal(name)
-	d.journal.append(name, prevState, "resumed", "")
 	d.log("supd: resume name=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)
 	d.beginRecording(name, tmuxName)
 	return []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)}, nil, 0
@@ -535,16 +536,15 @@ func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
 		Name: name, Dir: dir, Tmux: target, Model: model,
 		State: "started", At: now(), Adopted: true,
 	}
-	if err := d.store.save(); err != nil {
+	if err := d.commit(name, prev, "started", "adopted"); err != nil {
 		// The rename is the caller's only lasting change; say what happened
 		// rather than leaving both facts to be guessed.
 		if renamed {
-			return nil, []string{"adopt: tmux " + src + " is now " + target + ", but the store could not be written: " + err.Error()}, 1
+			return nil, []string{"adopt: tmux " + src + " is now " + target + ", but " + err.Error()}, 1
 		}
-		return nil, []string{"adopt: cannot write the store: " + err.Error()}, 1
+		return nil, []string{"adopt: " + err.Error()}, 1
 	}
 	d.clearRefusal(name)
-	d.journal.append(name, prev, "started", "adopted")
 	d.log("supd: adopt name=%s tmux=%s dir=%s from=%s", name, target, dir, src)
 	d.beginRecording(name, target)
 	where := dir
@@ -599,8 +599,8 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 		sess = &session{Name: name, Tmux: tmuxName, State: "stopped", At: now()}
 		d.store.put(sess)
 	}
-	if err := d.store.save(); err != nil {
-		return nil, []string{"stop: cannot write the store: " + err.Error()}, 1
+	if err := d.commit(name, prevState, "stopped", ""); err != nil {
+		return nil, []string{"stop: " + err.Error()}, 1
 	}
 	d.clearRefusal(name)
 	// A refusal this daemon derived from the account's limit is true only
@@ -610,7 +610,6 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 		d.opts.max > 0 && len(d.liveNames()) < d.opts.max {
 		d.clearRefusal(d.refusal.Session)
 	}
-	d.journal.append(name, prevState, "stopped", "")
 	if d.outbox != nil {
 		d.outbox.dropSession(name)
 	}
