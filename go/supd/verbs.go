@@ -25,20 +25,27 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 		return nil, errLines, code
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if name == "" {
 		// A caller with nothing to say gets the codename the daemon was
 		// offering: one name, checked against the store and the panes (#653).
-		name = d.takeSuggestionLocked()
+		name = d.takeSuggestionLocked(d.liveNames())
 		if name == "" {
+			d.mu.Unlock()
 			return nil, []string{"start: no free name to suggest; pass one"}, 1
 		}
 	} else if !validName(name) {
+		d.mu.Unlock()
 		return nil, []string{"start: invalid name"}, 2
 	}
 	if _, ok := d.store.get(name); ok {
+		d.mu.Unlock()
 		return nil, []string{fmt.Sprintf(
 			"start: session %s already exists in the store; resume or stop it", name)}, 1
+	}
+	out, errLines, code := d.reserveStart("start", name, dir, model)
+	d.mu.Unlock()
+	if code != 0 {
+		return out, errLines, code
 	}
 	return d.startSession("start", name, dir, model, text)
 }
@@ -53,8 +60,8 @@ func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
 		return nil, errLines, code
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if dir == "" {
+		d.mu.Unlock()
 		return nil, []string{"launch: --dir is required"}, 2
 	}
 	if name == "" {
@@ -63,12 +70,19 @@ func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
 		name = d.plainName(dir)
 	} else {
 		if !validName(name) {
+			d.mu.Unlock()
 			return nil, []string{"launch: invalid name"}, 2
 		}
 		if _, ok := d.store.get(name); ok {
+			d.mu.Unlock()
 			return nil, []string{fmt.Sprintf(
 				"launch: session %s already exists in the store; resume or stop it", name)}, 1
 		}
+	}
+	out, errLines, code := d.reserveStart("launch", name, dir, model)
+	d.mu.Unlock()
+	if code != 0 {
+		return out, errLines, code
 	}
 	return d.startSession("launch", name, dir, model, text)
 }
@@ -120,11 +134,12 @@ func parseSession(verb string, args []string) (name, dir, model, text string, er
 // callers that care.
 const defaultModel = "DeepSeek V4.1 Flash Efficient"
 
-// startSession runs one Freebuff session in an existing directory and records
-// it. The model is optional and, when given, must be one the client's picker
-// would accept; the slot limit and the launch gap are asked before a pane is
-// spent, so a refusal leaves nothing behind (#573, #590).
-func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []string, int) {
+// reserveStart is the only part of a launch that holds d.mu: it validates the
+// request, asks the slots and the launch gap, and writes a `starting` row. The
+// row is the reservation — it holds the name, the directory, the model and the
+// slot — so a second launch can take neither the same name nor the last slot.
+// The caller releases the lock before any tmux or picker work (#670).
+func (d *daemon) reserveStart(verb, name, dir, model string) ([]string, []string, int) {
 	if model == "" {
 		model = defaultModel
 	}
@@ -144,35 +159,143 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 		return refuse(fmt.Sprintf("%s is not an existing directory; nothing was created.", dir))
 	}
 	if d.opts.max > 0 {
-		if live := len(d.liveNames()); live >= d.opts.max {
+		live := d.liveNames()
+		if used := len(live) + d.startingCountLocked(live); used >= d.opts.max {
 			return refuse(fmt.Sprintf(
-				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
-				live, d.opts.max))
+				"concurrent-session limit: %d fb-* session(s) counted (live or starting) (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
+				used, d.opts.max))
 		}
 	}
 	if out, errLines, code := d.launchGate(verb, name); code != 0 {
 		return out, errLines, code
 	}
+	d.store.put(&session{Name: name, Dir: abs, Tmux: "fb-" + name,
+		Model: model, State: "starting", At: now()})
+	return nil, nil, 0
+}
+
+// startingCountLocked is the launches already in flight. A reservation whose
+// pane is live is not counted twice: the pane is the same slot.
+func (d *daemon) startingCountLocked(live map[string]bool) int {
+	count := 0
+	for name, sess := range d.store.sessions {
+		if sess.State == "starting" && !live[name] {
+			count++
+		}
+	}
+	return count
+}
+
+// dropReservation takes a launch's starting row back. It is a no-op once the
+// row was committed, so a refusal after the commit cannot drop a session.
+func (d *daemon) dropReservation(name string) {
+	if sess, ok := d.store.get(name); ok && sess.State == "starting" {
+		d.store.drop(name)
+	}
+}
+
+// startSession runs one Freebuff session in an existing directory and records
+// it. It owns the reservation reserveStart wrote and runs without d.mu: the
+// tmux start, the composer wait and the picker can take half a minute, and a
+// reader must not wait on them (#670). The model, the directory, the slots and
+// the gap were settled under the lock.
+func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []string, int) {
+	if model == "" {
+		model = defaultModel
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	refuse := func(sentence string) ([]string, []string, int) {
+		d.mu.Lock()
+		d.dropReservation(name)
+		d.recordRefusal(name, sentence)
+		d.mu.Unlock()
+		return nil, []string{verb + ": " + sentence}, 1
+	}
 	if d.tmux == "" {
 		return refuse("no tmux found (set FREEBUFF_TMUX); nothing was created.")
 	}
+	tmuxName := "fb-" + name
+	if err := d.launchPane(tmuxName, abs, model); err != nil {
+		return refuse(err.Error())
+	}
+	// The row is committed after the pane exists and before the answer, so a
+	// reader never sees a session whose process is not there yet. A stop that
+	// reached the reservation while the pane was being spent wins: the launch
+	// leaves the pane it started rather than booking a session nobody asked
+	// for.
+	sess := &session{Name: name, Dir: abs, Tmux: tmuxName,
+		Model: model, State: "started", At: now()}
+	d.mu.Lock()
+	if cur, ok := d.store.get(name); ok && cur.cancelled {
+		// The stop wrote the row as stopped and archived before this launch
+		// could commit, but the launch owns the reservation: the row goes
+		// with the pane, so a session that never existed cannot keep its
+		// name, appear in either read, or be resumed.
+		d.store.drop(name)
+		saveErr := d.store.save()
+		d.mu.Unlock()
+		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		if saveErr != nil {
+			return nil, []string{verb + ": " + name + " was stopped while it was starting, and the store could not be cleaned: " + saveErr.Error()}, 1
+		}
+		return nil, []string{verb + ": " + name + " was stopped while it was starting; nothing was created"}, 1
+	}
+	d.store.put(sess)
+	saveErr := d.store.save()
+	if saveErr != nil {
+		d.store.drop(name)
+	}
+	d.mu.Unlock()
+	if saveErr != nil {
+		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		return refuse("cannot write the store: " + saveErr.Error())
+	}
+	sent := ""
+	if text != "" {
+		if out, errLines, code := d.deliver(verb, name, tmuxName, text, true); code != 0 {
+			return out, errLines, code
+		}
+		sent = " sent=yes"
+	}
+	d.mu.Lock()
+	d.clearRefusal(name)
+	d.journal.append(name, "", "started", "")
+	d.mu.Unlock()
+	d.log("supd: %s name=%s dir=%s model=%s", verb, name, abs, model)
+	// The pane is recorded from here on, so the session can be replayed once
+	// it is archived (#647).
+	d.beginRecording(name, tmuxName)
+	return []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s%s",
+		name, abs, model, tmuxName, sent)}, nil, 0
+}
+
+// launchPane spends one pane and lands it on the model: tmux starts the
+// client, the composer is given time to draw, and the picker is driven. It runs
+// outside d.mu and takes the launch mutex, because the picker snapshots and
+// restores the one global settings.json key (#134): two launches queue here,
+// and a reader waits on neither.
+func (d *daemon) launchPane(tmuxName, dir, model string) error {
+	d.launchMu.Lock()
+	defer d.launchMu.Unlock()
 	fb, err := freebuffBin()
 	if err != nil {
-		return refuse(err.Error() + "; nothing was created.")
+		return fmt.Errorf("%v; nothing was created", err)
 	}
-	tmuxName := "fb-" + name
 	// The client runs in the caller's directory: --cwd is the only option that
 	// sets where Freebuff starts, and the command is one shell-quoted string
 	// because tmux runs it through the user's shell.
 	cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
-		shellQuote(fb), shellQuote(abs))
+		shellQuote(fb), shellQuote(dir))
 	if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName,
-		"-c", abs, cmd).Run(); err != nil {
-		return refuse("tmux new-session failed: " + err.Error())
+		"-c", dir, cmd).Run(); err != nil {
+		return fmt.Errorf("tmux new-session failed: %v", err)
 	}
 	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
-		return refuse("tmux did not keep " + tmuxName + "; nothing was created.")
+		return fmt.Errorf("tmux did not keep %s; nothing was created", tmuxName)
 	}
 	// The model is the client's, not the argv's (#599). A pane that has not
 	// drawn yet is given time to draw; a pane already showing something else
@@ -184,33 +307,9 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 	}
 	if err := d.ensureModel(tmuxName, model); err != nil {
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
-		return refuse(fmt.Sprintf("could not choose model %q: %v. Stopped it; nothing was created.", model, err))
+		return fmt.Errorf("could not choose model %q: %v. Stopped it; nothing was created", model, err)
 	}
-	// The row is written after the pane exists and before the answer, so a
-	// reader never sees a session whose process is not there yet.
-	sess := &session{Name: name, Dir: abs, Tmux: tmuxName,
-		Model: model, State: "started", At: now()}
-	d.store.put(sess)
-	if err := d.store.save(); err != nil {
-		d.store.drop(name)
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
-		return refuse("cannot write the store: " + err.Error())
-	}
-	sent := ""
-	if text != "" {
-		if out, errLines, code := d.deliver(verb, name, tmuxName, text, true); code != 0 {
-			return out, errLines, code
-		}
-		sent = " sent=yes"
-	}
-	d.clearRefusal(name)
-	d.journal.append(name, "", "started", "")
-	d.log("supd: %s name=%s dir=%s model=%s", verb, name, abs, model)
-	// The pane is recorded from here on, so the session can be replayed once
-	// it is archived (#647).
-	d.beginRecording(name, tmuxName)
-	return []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s%s",
-		name, abs, model, tmuxName, sent)}, nil, 0
+	return nil
 }
 
 // plainName is the session name a directory suggests: `plain-<basename>`
@@ -479,6 +578,12 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	sess, ok := d.store.get(name)
 	if ok {
 		prevState = sess.State
+		if sess.State == "starting" {
+			// Stop reached a launch that has not committed yet: the launch
+			// reads this and leaves the pane it spent alone, instead of
+			// booking a session the caller already stopped (#670).
+			sess.cancelled = true
+		}
 		if sess.Adopted {
 			// An adopted session is not this daemon's to resume (#643):
 			// stopping it ends it, so the row goes with the pane instead of
@@ -946,8 +1051,9 @@ func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
 			return nil, []string{"sessions: unknown option: " + arg}, 2
 		}
 	}
+	live := d.liveNames()
 	d.mu.Lock()
-	rows := d.rows(false)
+	rows := d.rows(live, false)
 	d.mu.Unlock()
 	if !all {
 		rows = listSessions(rows, false)
@@ -1005,26 +1111,31 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 	return lines, nil, 0
 }
 
-// rows is one list for every reader: the store, one liveness read, and the
-// time since the last transition. A row whose pane is gone reads `stopped`;
-// there is no result file to read there (#600). `withReason` adds the
+// rows is one list for every reader: the store, the caller's one liveness read,
+// and the time since the last transition. A row whose pane is gone reads
+// `stopped`; there is no result file to read there (#600). `withReason` adds the
 // refusal sentence the daemon holds for that session, which `sessions` leaves
-// out so the fast read stays one process.
-func (d *daemon) rows(withReason bool) []sessionJSON {
-	live := d.liveNames()
+// out so the fast read stays one process. The caller passes in the live panes,
+// so no read runs tmux under d.mu (#670).
+func (d *daemon) rows(live map[string]bool, withReason bool) []sessionJSON {
 	nowSec := now()
 	names := d.store.names()
 	rows := make([]sessionJSON, 0, len(names))
 	for _, name := range names {
 		sess := d.store.sessions[name]
 		state := sess.State
-		if !live[name] {
+		starting := state == "starting"
+		switch {
+		case starting:
+			// A reservation is a launch in flight, not a session whose pane
+			// is gone: its pane may not exist yet.
+		case !live[name]:
 			// A refused session is not live, but it is not merely stopped:
 			// the refusal is the reason it has no pane.
 			if state != "refused" {
 				state = "stopped"
 			}
-		} else if state == "" || state == "stopped" {
+		case state == "" || state == "stopped":
 			state = "started"
 		}
 		// A session with no recorded transition has no age: `0s` would read as
@@ -1052,6 +1163,7 @@ func (d *daemon) rows(withReason bool) []sessionJSON {
 			Reason:   reason,
 			Archived: sess.Archived,
 			Cast:     sess.Cast,
+			Starting: starting,
 		})
 	}
 	return rows
@@ -1074,6 +1186,9 @@ type sessionJSON struct {
 	// recording that makes it replayable, relative to the root.
 	Archived bool   `json:"archived,omitempty"`
 	Cast     string `json:"cast,omitempty"`
+	// Starting marks a launch in flight: the row is a reservation holding a
+	// name and a slot, and its pane may not exist yet (#670).
+	Starting bool `json:"starting,omitempty"`
 }
 
 func (r sessionJSON) line() string {
@@ -1142,12 +1257,16 @@ type statusDoc struct {
 // statusDoc is the one document both `status --json` and the HTTP listener
 // serve (#580), so the two cannot drift.
 func (d *daemon) statusDoc() statusDoc {
-	d.mu.Lock()
-	rows := d.rows(true)
+	// One `tmux list-sessions`, taken before the lock: rows and the offered
+	// codename read the same snapshot, and the read costs one process and no
+	// waiting on a launch (#670).
 	live := d.liveNames()
+	d.mu.Lock()
+	rows := d.rows(live, true)
+	starting := d.startingCountLocked(live)
 	refusal := d.refusal
 	storePath := d.store.path
-	suggested := d.suggestLocked()
+	suggested := d.suggestLocked(live)
 	d.mu.Unlock()
 
 	doc := statusDoc{
@@ -1162,7 +1281,9 @@ func (d *daemon) statusDoc() statusDoc {
 	}
 	doc.Count = len(doc.Sessions)
 	doc.ArchivedCount = len(doc.Archived)
-	doc.Slots.Used = len(live)
+	// A launch in flight holds its slot before its pane exists, so the count
+	// a caller reads is the count the next start is refused by.
+	doc.Slots.Used = len(live) + starting
 	doc.Slots.Max = d.opts.max
 	if d.opts.max > 0 {
 		free := d.opts.max - doc.Slots.Used
