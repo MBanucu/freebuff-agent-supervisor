@@ -29,7 +29,10 @@ import (
 // browser that disconnects closes the stream, the daemon drops that reader's
 // share of the watch, and the daemon keeps serving everyone else.
 
-const dashboardListen = "127.0.0.1:8766"
+// The dashboard listens on every interface by default, so the page reached
+// from another machine — the laptop over adb, the USB tether, the LAN — is the
+// same process the phone serves to itself. --addr narrows it to loopback.
+const dashboardListen = "0.0.0.0:8766"
 
 // dashboardView is one render: the machine's slots and one row per session,
 // each with the badge its pane last earned.
@@ -1580,7 +1583,7 @@ func serveDashboardEvents(w http.ResponseWriter, r *http.Request, opts options) 
 	}
 }
 
-// runDashboard serves the page on a loopback address until it is interrupted.
+// runDashboard serves the page on the address it is given until it is interrupted.
 // It probes the daemon once before it binds, so a caller without a daemon is
 // told once instead of getting a page that could never answer.
 func runDashboard(opts options, args []string) int {
@@ -1589,7 +1592,7 @@ func runDashboard(opts options, args []string) int {
 		switch {
 		case args[i] == "--addr":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return fail(2, "dashboard: --addr needs an address (127.0.0.1:8766)")
+				return fail(2, "dashboard: --addr needs an address (0.0.0.0:8766)")
 			}
 			addr = args[i+1]
 			i++
@@ -1609,7 +1612,7 @@ func runDashboard(opts options, args []string) int {
 		case strings.HasPrefix(args[i], "-"):
 			return fail(2, "dashboard: unknown option: "+args[i])
 		default:
-			return fail(2, "dashboard: no NAME or TEXT argument (try --addr 127.0.0.1:8766)")
+			return fail(2, "dashboard: no NAME or TEXT argument (try --addr 0.0.0.0:8766)")
 		}
 	}
 	if _, err := dashboardStatus(opts); err != nil {
@@ -1646,7 +1649,7 @@ func runDashboard(opts options, args []string) int {
 const dashboardUsage = `dashboard: a browser view of this machine's sessions
 
 usage:
-  supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
+  supd dashboard [--addr 0.0.0.0:8766] [--auth USER:PASS]
 
 The page lists every session with its directory, model, liveness, state, age
 and a working / idle / not-live badge, and shows each live pane's text

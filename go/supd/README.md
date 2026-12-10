@@ -120,7 +120,7 @@ supd unnotify --as SUBSCRIBER --session SESSION
 supd notifications
 supd mcp [--as NAME]
 supd attach NAME
-supd dashboard [--addr 127.0.0.1:8766] [--auth USER:PASS]
+supd dashboard [--addr 0.0.0.0:8766] [--auth USER:PASS]
 supd adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
 supd resume NAME
 supd stop NAME
@@ -260,7 +260,8 @@ supd status [--json]
   answers, never a second format and never a poll. Ctrl-C closes it and the
   daemon forgets the reader; a slow reader is dropped with a final error frame
   instead of blocking anyone.
-- **`dashboard`** serves a page on `127.0.0.1:8766` (`--addr` moves it) in the
+- **`dashboard`** serves a page on `0.0.0.0:8766` (`--addr` moves it, and
+  `127.0.0.1:8766` keeps it on this machine) in the
   calling process (#616, #622). It is a client, not a route:
   the page is served immediately from one `status` request and one `tail`
   request per live pane, then the browser holds one `EventSource` to

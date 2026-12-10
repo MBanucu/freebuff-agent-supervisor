@@ -12,6 +12,13 @@ Generated from the fragments in `changelog.d/` by `scripts/changelog.sh`:
 `./build.sh` rewrites this region and `--check` fails when it is stale.
 Add a fragment, never a line here.
 
+### Added
+
+- `android/`, a launcher that starts `supd dashboard` in Termux from the phone (#711): Start asks Termux's `RUN_COMMAND` service for a background `supd --root <root> dashboard --addr <addr>`, Stop kills only the dashboard at that address, and Open sends the page to the browser. It is a client of the daemon, not a second supervisor.
+
+### Changed
+
+- `supd dashboard` listens on `0.0.0.0:8766` by default (#713): a dashboard started on the phone answers another machine over the same address the phone uses, instead of needing an `adb forward`, a relay on the device or a reverse tunnel, and `--addr 127.0.0.1:8766` keeps it on this machine. The Android launcher carries the same default.
 <!-- changelog:end -->
 
 ## [0.2.0] - 2026-12-06

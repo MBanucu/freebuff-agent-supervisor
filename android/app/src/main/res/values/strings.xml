@@ -7,7 +7,7 @@
     <string name="binary_label">supd binary (leave empty for &lt;root&gt;/go/bin/supd)</string>
     <string name="binary_hint">/data/data/com.termux/files/home/…/go/bin/supd</string>
     <string name="addr_label">Address</string>
-    <string name="addr_hint">127.0.0.1:8766</string>
+    <string name="addr_hint">0.0.0.0:8766</string>
     <string name="auth_label">Auth (optional)</string>
     <string name="auth_hint">USER:PASS</string>
     <string name="start">Start</string>
