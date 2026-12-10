@@ -268,12 +268,19 @@ func (n *notifier) close() {
 	}
 }
 
-// watch turns the target's silence into one line per turn. A silence whose
-// screen is the at-rest composer is the end of a turn; the same screen on the
-// next silence is not a second turn, so `idle` latches until a silence shows
-// something else (a dialog, a running turn) or the pane dies.
+// watch turns the target's silence into one line per finished turn. The
+// at-rest composer alone is not a turn: a resize, the status line's clock or a
+// keystroke in another client redraws that same screen, and calling each one a
+// finished turn tells every subscriber the agent is idling although it never
+// ran (#724). So `turnSeen` records that an activity capture showed the client
+// drawing a turn; a silence at the composer notifies only while it is set, and
+// clears it with `idle` so the same turn is announced once. A long turn emits
+// many activity events and the pane is captured only until the first shows a
+// turn, not once per event. `idle` still latches, because a redraw of the
+// at-rest composer must not reopen the turn that just ended.
 func (n *notifier) watch(sub *notifySub) {
 	idle := false
+	turnSeen := false
 	for {
 		select {
 		case ev := <-sub.reader.ch:
@@ -281,6 +288,16 @@ func (n *notifier) watch(sub *notifySub) {
 			// or only the first turn after subscribing would ever notify.
 			if ev.Kind == paneKindActivity {
 				idle = false
+				// One capture per turn is enough; a turn that keeps drawing
+				// already has its record.
+				if turnSeen {
+					continue
+				}
+				text := paneText(n.d.tmux, sub.targetTmux)
+				lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+				if paneBusy(lines) || paneStateOf(text) == stateBusy {
+					turnSeen = true
+				}
 				continue
 			}
 			if ev.Kind != paneKindSilence {
@@ -292,10 +309,11 @@ func (n *notifier) watch(sub *notifySub) {
 				idle = false
 				continue
 			}
-			if idle {
+			if !turnSeen || idle {
 				continue
 			}
 			idle = true
+			turnSeen = false
 			line := notificationLine(time.Now(), sub.target)
 			select {
 			case sub.pending <- line:

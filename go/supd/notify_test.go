@@ -48,9 +48,24 @@ func TestSubscribeTypesWhenTheTargetIdles(t *testing.T) {
 	}
 
 	// The subscription attached before the feed started, so this pipe is the
-	// watcher's. The screen becomes the at-rest composer, and the chunk makes
-	// it different from the busy baseline.
+	// watcher's. The first chunk gives it the busy screen as its baseline; the
+	// turn then draws on, and the notifier's capture of that activity is what
+	// records the turn (#724).
 	pipe := sb.panePipe("fb-target")
+	base := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, base+1)
+	if err := os.WriteFile(paneFile,
+		[]byte("working...  23s\n▍Add to the current task (/ for commands)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	// The watcher captures the change and the notifier captures the turn.
+	awaitCaptures(t, sb.tmuxDir, base+3)
 	if err := os.WriteFile(paneFile, []byte("all done\nEnter a coding task or / for commands\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +107,10 @@ func TestSubscribeTypesWhenTheTargetIdles(t *testing.T) {
 	await(1)
 
 	// A second turn must notify again: the activity between the two idle
-	// screens opens the latch the first one closed.
+	// screens opens the latch the first one closed. The settle's one capture
+	// of the subscriber runs after the line was typed, so give it time to
+	// finish before counting the next turn's captures.
+	time.Sleep(400 * time.Millisecond)
 	captured := captureCount(sb.tmuxDir)
 	if err := os.WriteFile(paneFile, []byte("working...\n▍Add to the current task (/ for commands)\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -100,7 +118,8 @@ func TestSubscribeTypesWhenTheTargetIdles(t *testing.T) {
 	if _, err := pipe.Write([]byte("chunk")); err != nil {
 		t.Fatal(err)
 	}
-	awaitCaptures(t, sb.tmuxDir, captured+1)
+	// The watcher sees the busy change and the notifier records the turn.
+	awaitCaptures(t, sb.tmuxDir, captured+2)
 	if err := os.WriteFile(paneFile, []byte("done again\nEnter a coding task or / for commands\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +127,54 @@ func TestSubscribeTypesWhenTheTargetIdles(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(2)
+}
+
+// TestNotifyIgnoresAReflowThatSettlesAtTheComposer: a window resize reflows
+// the pane and leaves the composer on screen, but no turn ran, so the
+// subscriber hears nothing (#724). Attaching the dashboard's terminal is
+// itself a resize (#638), so the false positive would reach every subscriber.
+func TestNotifyIgnoresAReflowThatSettlesAtTheComposer(t *testing.T) {
+	quiet, settle := paneSilence, paneSettle
+	paneSilence, paneSettle = 300*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { paneSilence, paneSettle = quiet, settle })
+
+	sb := newSandbox(t)
+	paneFile := filepath.Join(sb.tmuxDir, "pane")
+	composer := "Enter a coding task or / for commands\n"
+	if err := os.WriteFile(paneFile, []byte(composer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TMUX_PANE_FILE", paneFile)
+	sb.startDaemon(0)
+	openSession(t, sb, "subscriber")
+	openSession(t, sb, "target")
+	if _, errOut, code := sb.run("notify", "--as", "subscriber", "--session", "target"); code != 0 {
+		t.Fatalf("notify: code=%d stderr=%s", code, errOut)
+	}
+
+	// The first chunk is the watcher's baseline at the composer.
+	pipe := sb.panePipe("fb-target")
+	base := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, base+1)
+
+	// The pane reflows to a wider screen that still ends at the composer. The
+	// change is an activity, but its capture shows no turn, so the silence
+	// after it must stay quiet too.
+	reflowed := "  session target  " + strings.Repeat("─", 60) + "\n" + composer
+	if err := os.WriteFile(paneFile, []byte(reflowed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, base+3)
+	time.Sleep(2 * paneSilence)
+	if recs := typedTexts(t, sb); len(recs) != 0 {
+		t.Fatalf("a reflow that settled at the composer notified: %#v", recs)
+	}
 }
 
 // TestNotifyTypesIntoABusySubscriber: an idle line is news about the watched
@@ -141,11 +208,27 @@ func TestNotifyTypesIntoABusySubscriber(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(panes, "fb-subscriber"), busy, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	pipe := sb.panePipe("fb-target")
+	base := captureCount(sb.tmuxDir)
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, base+1)
+
+	// The target's turn draws a busy screen, which the notifier records,
+	// before it comes back to rest (#724).
+	if err := os.WriteFile(filepath.Join(panes, "fb-target"),
+		[]byte("working...  22s\n▍Add to the current task (/ for commands)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipe.Write([]byte("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	awaitCaptures(t, sb.tmuxDir, base+3)
 	if err := os.WriteFile(filepath.Join(panes, "fb-target"),
 		[]byte("all done\nEnter a coding task or / for commands\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pipe := sb.panePipe("fb-target")
 	if _, err := pipe.Write([]byte("chunk")); err != nil {
 		t.Fatal(err)
 	}
