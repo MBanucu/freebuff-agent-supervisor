@@ -76,10 +76,14 @@ type dashboardView struct {
 	DefaultModel string
 }
 
-// dashboardModel is one option in the new-session form.
+// dashboardModel is one option in the new-session form. The option's value is
+// the catalog key, the identity `models` lists (#673); Name is the display name
+// the picker draws and Label is what the reader sees.
 type dashboardModel struct {
-	Name  string
-	Label string
+	Key         string
+	Name        string
+	Label       string
+	Recommended bool
 }
 
 // dashboardRow is a session row plus what the page adds: the badge, the age as
@@ -197,9 +201,9 @@ func (row *dashboardRow) fillUncaptured() {
 // the panes and the catalog arrive over the page's event stream afterwards.
 func dashboardFirstPaint(opts options) dashboardView {
 	view, err := dashboardRows(opts)
-	view.DefaultModel = defaultModel
 	models, modelsErr, fresh := dashboardCatalog.snapshot()
 	view.Models, view.ModelsErr = models, modelsErr
+	view.DefaultModel = dashboardDefault(models)
 	if !fresh {
 		// The account read runs beside the render, not inside it.
 		dashboardCatalog.start()
@@ -234,9 +238,30 @@ func dashboardModels() ([]dashboardModel, string) {
 		if report.Recommended {
 			label += " · recommended"
 		}
-		models = append(models, dashboardModel{Name: report.Name, Label: label})
+		models = append(models, dashboardModel{
+			Key: report.Key, Name: report.Name, Label: label, Recommended: report.Recommended})
 	}
 	return models, ""
+}
+
+// dashboardDefault is the model a start without a choice would run, read from
+// the catalog this page last saw: the row the account recommends, then the row
+// the client's settings hold, then the constant. The form's empty option says
+// what the daemon will pick.
+func dashboardDefault(models []dashboardModel) string {
+	for _, model := range models {
+		if model.Recommended && model.Name != "" {
+			return model.Name
+		}
+	}
+	if key, ok := heldModelKey(); ok {
+		for _, model := range models {
+			if model.Key == key && model.Name != "" {
+				return model.Name
+			}
+		}
+	}
+	return defaultModel
 }
 
 // dashboardCatalogTTL is how long a catalog read is served before the account
@@ -592,9 +617,9 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <pre>{{.Pane}}</pre>
 </details>
 {{end}}{{end}}
-{{define "modelfield"}}<label>model {{if .Models}}<select name="model">
+{{define "modelfield"}}<label>model {{if .Models}}<select name="modelKey">
 <option value="">client default ({{.DefaultModel}})</option>
-{{range .Models}}<option value="{{.Name}}">{{.Label}}</option>
+{{range .Models}}<option value="{{.Key}}">{{.Label}}</option>
 {{end}}</select>{{else}}<input name="model" size="26" placeholder="{{.DefaultModel}}">{{end}}</label>
 {{if .ModelsErr}}<p class="note">models unavailable ({{.ModelsErr}}){{if .Models}}; showing the catalog this dashboard read last{{else}}; type a name instead{{end}}.</p>{{else if not .Models}}<p class="note">the model catalog is still loading; type a name instead.</p>{{end}}{{end}}
 <!doctype html>
@@ -786,10 +811,13 @@ summary{cursor:pointer;font-weight:600}
   form.addEventListener("submit", function (ev) {
     ev.preventDefault();
     var fields = form.elements;
+    // The catalog select posts a key; the freeform box, which stands in
+    // when the account cannot be read, posts a name (#673).
     var body = {
       name: fields.name.value.trim(),
       dir: fields.dir.value.trim(),
-      model: fields.model.value.trim()
+      model: fields.model ? fields.model.value.trim() : "",
+      modelKey: fields.modelKey ? fields.modelKey.value.trim() : ""
     };
     msg.className = "note";
     msg.textContent = "starting " + (body.name || "a codename") + "\u2026";
@@ -1544,9 +1572,10 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 		return
 	}
 	var body struct {
-		Name  string `json:"name"`
-		Dir   string `json:"dir"`
-		Model string `json:"model"`
+		Name     string `json:"name"`
+		Dir      string `json:"dir"`
+		Model    string `json:"model"`
+		ModelKey string `json:"modelKey"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
 		writeDashboardJSON(w, http.StatusBadRequest, map[string]any{
@@ -1558,6 +1587,7 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 	body.Name = strings.TrimSpace(body.Name)
 	body.Dir = strings.TrimSpace(body.Dir)
 	body.Model = strings.TrimSpace(body.Model)
+	body.ModelKey = strings.TrimSpace(body.ModelKey)
 	if !validName(body.Name) {
 		writeDashboardJSON(w, http.StatusBadRequest, map[string]any{
 			"ok":    false,
@@ -1578,6 +1608,9 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 		args = append(args, body.Name)
 	}
 	args = append(args, "--dir", body.Dir)
+	if body.ModelKey != "" {
+		args = append(args, "--model-key", body.ModelKey)
+	}
 	if body.Model != "" {
 		args = append(args, "--model", body.Model)
 	}

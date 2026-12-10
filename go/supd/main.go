@@ -178,8 +178,8 @@ func usage() {
 usage:
   %s [--root DIR] [--socket PATH] [--max-sessions N] [--launch-gap N]
      [--http ADDR]                                       run the daemon
-  %s start [NAME] --dir DIR [--model NAME] [--text TEXT]
-  %s launch --dir DIR [--model NAME] [--name NAME] [--text TEXT]
+  %s start [NAME] --dir DIR [--model NAME | --model-key KEY] [--text TEXT]
+  %s launch --dir DIR [--model NAME | --model-key KEY] [--name NAME] [--text TEXT]
   %s send [--json] [--now|--queue|--force] NAME TEXT    (options first)
   %s tail NAME [--follow]
   %s snapshot NAME [--at SECONDS] [--json]
@@ -215,9 +215,12 @@ Freebuff client in that directory, record it and report it. The name is
 optional too: left out, start takes the codename the daemon is offering
 (status prints it as "suggested"), an adjective-animal pair from
 codenames.txt such as noble-numbat, checked against every name the store and
-the panes already hold. --model is optional and defaults to "DeepSeek V4.1
-Flash Efficient"; a model that is given must be one the client's picker would
-accept. Every session's
+the panes already hold. The model is optional: --model-key names a catalog row
+by the key "models" lists and is resolved to the display name the picker draws
+before a pane exists, an absent key is refused, and --model takes a display
+name for callers that already have one. Left out, the model is the catalog's
+recommended row, else the row the client's settings hold, else "DeepSeek V4.1
+Flash Efficient". Every session's
 pane is also recorded while it runs (.supd-casts), so a session that stops is
 archived rather than forgotten: sessions and status list the live ones, and
 sessions --all adds the archive, which keeps each stopped session's directory,

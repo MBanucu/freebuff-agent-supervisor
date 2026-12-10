@@ -767,17 +767,87 @@ func TestDashboardOffersTheModelCatalog(t *testing.T) {
 	frames, stop := openSSE(t, base)
 	defer stop()
 	field := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
-		return strings.Contains(upd.Models, `<select name="model">`)
+		return strings.Contains(upd.Models, `<select name="modelKey">`)
 	}).Models
 	for _, want := range []string{
-		`<select name="model">`,
-		`client default (DeepSeek V4.1 Flash Efficient)`,
-		`>DeepSeek V4.1 Flash Fast — free (daily) · recommended</option>`,
-		`>GPT-6 Luna — 20 Freebucks</option>`,
+		`<select name="modelKey">`,
+		`client default (DeepSeek V4.1 Flash Fast)`,
+		`<option value="m-fast">DeepSeek V4.1 Flash Fast — free (daily) · recommended</option>`,
+		`<option value="m-luna">GPT-6 Luna — 20 Freebucks</option>`,
 	} {
 		if !strings.Contains(field, want) {
 			t.Fatalf("the form is missing %q:\n%s", want, field)
 		}
+	}
+}
+
+// TestDashboardStartsTheModelTheCatalogKeyNames is #673's dashboard
+// acceptance: the form posts the key the catalog lists, and the session it
+// starts records that row's display name.
+func TestDashboardStartsTheModelTheCatalogKeyNames(t *testing.T) {
+	freshCatalog(t)
+	sb := newSandbox(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog":
+			json.NewEncoder(w).Encode(map[string]any{"rows": []map[string]any{
+				{"key": "m-fast", "displayName": "DeepSeek V4.1 Flash Fast",
+					"placement": map[string]any{"recommended": true}},
+				{"key": "m-luna", "displayName": "GPT-6 Luna"},
+			}})
+		default:
+			json.NewEncoder(w).Encode(map[string]any{
+				"freebucks": map[string]any{"prices": map[string]int{}},
+			})
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SUPD_CATALOG_URL", srv.URL+"/catalog")
+	t.Setenv("SUPD_SESSION_URL", srv.URL+"/session")
+	cfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg, "credentials.json"),
+		[]byte(`{"default":{"authToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FREEBUFF_CONFIG_DIR", cfg)
+	// The pane already runs the row the key names, so the launch needs no
+	// picker work: what this test reads is which model the stored row got.
+	t.Setenv("FAKE_TMUX_PANE", "Enter a coding task or / for commands\n GPT-6 Luna • high · test\n")
+	sb.startDaemon(0)
+	authFile := filepath.Join(t.TempDir(), "auth")
+	if err := os.WriteFile(authFile, []byte("phone:secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := startDashboard(t, sb, "--auth-file", authFile)
+
+	dir := newPlainDir(t)
+	payload := fmt.Sprintf(`{"name":"page","dir":%q,"modelKey":"m-luna"}`, dir)
+	req, err := http.NewRequest(http.MethodPost, base+"/session", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth("phone", "secret")
+	resp, err := dashboardClient().Do(req)
+	if err != nil {
+		t.Fatalf("POST /session: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) {
+		t.Fatalf("POST /session answered %d: %s", resp.StatusCode, body)
+	}
+
+	raw, errOut, code := sb.run("sessions", "--json")
+	if code != 0 {
+		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
+	}
+	var doc sessionsDoc
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("sessions --json: %v\n%s", err, raw)
+	}
+	if len(doc.Sessions) != 1 || doc.Sessions[0].Model != "GPT-6 Luna" {
+		t.Fatalf("the posted key did not become its catalog row: %+v", doc.Sessions)
 	}
 }
 

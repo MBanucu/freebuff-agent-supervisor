@@ -30,8 +30,8 @@ one's pid and exits 0.
 
 | Verb | What it does |
 | --- | --- |
-| `start NAME --dir DIR --model M` | run the Freebuff client in `DIR` in tmux session `fb-NAME`, record the row |
-| `launch --dir DIR --model M [--name NAME]` | the same start with a name derived from the directory |
+| `start NAME --dir DIR [--model M \| --model-key K]` | run the Freebuff client in `DIR` in tmux session `fb-NAME`, record the row |
+| `launch --dir DIR [--model M \| --model-key K] [--name NAME]` | the same start with a name derived from the directory |
 | `send [--json] [--now\|--queue\|--force] NAME TEXT` | type the text into a live pane unchanged; queue it for idle or force it into a busy pane |
 | `tail NAME [--follow]` | print the pane's recent lines, and with `--follow` the ones it has not printed |
 | `wait NAME [--timeout 10m]` | block until a busy pane goes quiet at rest, or answer `timeout=yes` |

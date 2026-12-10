@@ -628,6 +628,12 @@ func newSandbox(t *testing.T) *sandbox {
 		t.Fatal(err)
 	}
 
+	// A sandbox has no account credentials of its own: a model catalog read
+	// fails at once instead of reaching the client config this machine holds.
+	if os.Getenv("FREEBUFF_CONFIG_DIR") == "" {
+		t.Setenv("FREEBUFF_CONFIG_DIR", t.TempDir())
+	}
+
 	// The fake tmux is this test binary: FREEBUFF_TMUX is the same override
 	// the artifact honours, so the daemon resolves it without a server.
 	t.Setenv("FREEBUFF_TMUX", os.Args[0])
