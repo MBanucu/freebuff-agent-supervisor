@@ -10,6 +10,10 @@
 .supd-events.jsonl
 .supd.subscriptions
 .supd-casts/
+# The dashboard's self-signed certificate and its key (#715). The key is a
+# secret: it must never be committed, and the certificate is machine state.
+.supd-tls.crt
+.supd-tls.key
 # The launch-gap clock (`.supervisor-launch`); supd reads it when present.
 .supervisor-launch
 # The daemon's build output, from `cd go && go build -o bin/supd ./supd`.

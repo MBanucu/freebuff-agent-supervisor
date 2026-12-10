@@ -42,8 +42,9 @@ is showing.
 - One verb, one file section in `go/supd/verbs.go`; the daemon dispatch is in
   `go/supd/daemon.go`.
 - State lives in the root: `.supd.pid`, `.supd.lock`, `.supd.sock`,
-  `.supd.sessions`, `.supd.log`, `.supd.refusal`, `.supd-events.jsonl`. Do not
-  add a per-session file inside a checkout the tool does not own.
+  `.supd.sessions`, `.supd.log`, `.supd.refusal`, `.supd-events.jsonl`, and the
+  dashboard's `.supd-tls.crt` / `.supd-tls.key`. Do not add a per-session file
+  inside a checkout the tool does not own.
 - The client is `freebuff`; tmux is the pane. A verb that starts or stops a
   session goes through the daemon, never around it.
 - Tests use the fake tmux in `go/supd/roundtrip_test.go`; a test that needs a

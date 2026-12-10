@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -32,6 +34,9 @@ import (
 // The dashboard listens on every interface by default, so the page reached
 // from another machine — the laptop over adb, the USB tether, the LAN — is the
 // same process the phone serves to itself. --addr narrows it to loopback.
+//
+// It is HTTPS only (#715): the certificate is signed in this process, so there
+// is no plaintext mode and no option that turns the encryption off.
 const dashboardListen = "0.0.0.0:8766"
 
 // dashboardView is one render: the machine's slots and one row per session,
@@ -834,7 +839,7 @@ summary{cursor:pointer;font-weight:600}
     openPanel(name);
     current = name;
     state.textContent = "connecting\u2026";
-    var proto = location.protocol === "https:" ? "wss://" : "ws://";
+    var proto = "wss://";
     var query = "/term?session=" + encodeURIComponent(name);
     if (ignore.checked) query += "&size=keep";
     var ws = new WebSocket(proto + location.host + query);
@@ -1618,6 +1623,15 @@ func runDashboard(opts options, args []string) int {
 	if _, err := dashboardStatus(opts); err != nil {
 		return fail(1, "dashboard: "+err.Error())
 	}
+	cert, created, err := dashboardCertificate(opts.root)
+	if err != nil {
+		return fail(1, "dashboard: "+err.Error())
+	}
+	if created {
+		fmt.Fprintf(os.Stdout, "%s: signed a self-signed certificate %s (%s, for localhost and this machine's addresses)\n",
+			prog, filepath.Join(opts.root, dashboardCertFile), dashboardKeyFile)
+	}
+
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fail(1, "dashboard: cannot listen on "+addr+": "+err.Error())
@@ -1626,6 +1640,7 @@ func runDashboard(opts options, args []string) int {
 
 	srv := &http.Server{
 		Handler:           dashboardHandler(opts),
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	signals := make(chan os.Signal, 1)
@@ -1638,9 +1653,11 @@ func runDashboard(opts options, args []string) int {
 	if opts.auth != "" {
 		terminal = "terminal on, behind USER:PASS"
 	}
-	fmt.Fprintf(os.Stdout, "%s: dashboard http://%s/ (live over Server-Sent Events, %s, Ctrl-C stops it)\n",
+	fmt.Fprintf(os.Stdout, "%s: dashboard https://%s/ (live over Server-Sent Events, %s, Ctrl-C stops it)\n",
 		prog, listener.Addr(), terminal)
-	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+	// ServeTLS takes the pair from TLSConfig when both file names are empty.
+	err = srv.ServeTLS(listener, "", "")
+	if err != nil && err != http.ErrServerClosed {
 		return fail(1, "dashboard: "+err.Error())
 	}
 	return 0
@@ -1663,6 +1680,13 @@ stopped and a replay button for the recording each one left. A session is
 recorded while it runs (see .supd-casts), so replay is the only way to see
 what a stopped pane showed; it plays in the same panel, with pause and a
 seekable progress bar.
+
+The page is served over HTTPS with a certificate signed in this process:
+.supd-tls.crt and .supd-tls.key are written to the root the first time and
+reused afterwards, renewed when they expire or stop naming an address this
+machine has. There is no plaintext mode. It is self-signed, so a browser asks
+once, and installing the .crt as a user certificate is what removes the
+prompt. A name from a real chain still belongs to a proxy in front.
 
 --auth puts the whole page behind USER:PASS and turns on the terminal: each
 row gets a button that attaches to that session's tmux window through a pty

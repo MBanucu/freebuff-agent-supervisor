@@ -38,8 +38,10 @@ The first run carries this checkout's path, `0.0.0.0:8766` and
 - **Stop** runs `pkill -f 'supd .*dashboard --addr <addr>( |$)'` through the
   same service, so it kills only the dashboard at this app's address and leaves
   one started by hand on another port alone.
-- **Open** opens `http://<addr>/` in the default browser. With `Auth` set, the
-  browser asks for those credentials, and the dashboard's terminal and
+- **Open** opens `https://<addr>/` in the default browser. The certificate is
+  the one `supd` signs itself, so the browser asks once; installing the root's
+  `.supd-tls.crt` as a user certificate removes that prompt. With `Auth` set,
+  the browser asks for those credentials, and the dashboard's terminal and
   new-session form are on; without it the page is read-only.
 
 The credentials are stored in the app's private `SharedPreferences` and are

@@ -19,6 +19,8 @@ Add a fragment, never a line here.
 ### Changed
 
 - `supd dashboard` listens on `0.0.0.0:8766` by default (#713): a dashboard started on the phone answers another machine over the same address the phone uses, instead of needing an `adb forward`, a relay on the device or a reverse tunnel, and `--addr 127.0.0.1:8766` keeps it on this machine. The Android launcher carries the same default.
+
+- `supd dashboard` serves the page over HTTPS and only over HTTPS, with a certificate the process signs itself and keeps in the root (#715): `.supd-tls.crt` and `.supd-tls.key` (key 0600) are reused across restarts, so a browser is asked once, and are re-signed when they are missing, unreadable, close to expiry or stop naming an address the machine has. The certificate covers localhost, the hostname and every interface address, and is signed as a CA as well as a leaf, so importing it as a user certificate on the phone removes the prompt; a real name and chain still belong to a proxy in front.
 <!-- changelog:end -->
 
 ## [0.2.0] - 2026-12-06
