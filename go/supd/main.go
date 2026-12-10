@@ -186,7 +186,7 @@ usage:
   %s notifications
   %s mcp [--as NAME]            (stdio; tools for models, subscribe and send)
   %s attach NAME
-  %s dashboard [--addr 127.0.0.1:8766]
+  %s dashboard [--addr 0.0.0.0:8766]
   %s adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
   %s resume NAME
   %s stop NAME
@@ -259,10 +259,11 @@ The pairs are kept in .supd.subscriptions and survive a restart. mcp serves the
 same subscription and send over stdio to an agent's MCP client, so an agent can
 subscribe and message another one without a shell (#655).
 
-dashboard serves a page on loopback: every session with the badge wait says
-about its pane, each live pane's text, a form that starts a session with the
-same start this CLI sends, and rows whose directory and model follow the
-session as it changes (#645). It is a client, not a daemon route:
+dashboard serves a page on every interface (0.0.0.0:8766 by default; --addr
+moves it, and 127.0.0.1:8766 keeps it on this machine): every session with the
+badge wait says about its pane, each live pane's text, a form that starts a
+session with the same start this CLI sends, and rows whose directory and model
+follow the session as it changes (#645). It is a client, not a daemon route:
 it serves the page at once and then streams updates over Server-Sent Events,
 capturing a pane only when the daemon says its pane changed (#616, #622). With
 --auth USER:PASS the page asks for those credentials and every row gets a

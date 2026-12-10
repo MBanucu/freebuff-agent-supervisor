@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- The dashboard is served on the phone's own loopback address. -->
+    <!-- The dashboard is served on the address the form carries. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Termux exports RunCommandService behind this permission. -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />

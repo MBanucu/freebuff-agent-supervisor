@@ -25,7 +25,7 @@ import java.util.ArrayList;
  * the tmux panes, and another app cannot reach either. This activity therefore
  * does exactly one thing — it asks Termux's exported RunCommandService to run
  * {@code supd dashboard} in the background, then opens the page that process
- * serves on loopback. It keeps no supervisor state of its own.
+ * serves. It keeps no supervisor state of its own.
  */
 public final class MainActivity extends Activity {
 
@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
     private static final String PREFS = "dashboard";
     private static final String DEFAULT_ROOT =
             "/data/data/com.termux/files/home/projects/freebuff-agent-supervisor";
-    private static final String DEFAULT_ADDR = "127.0.0.1:8766";
+    private static final String DEFAULT_ADDR = "0.0.0.0:8766";
     private static final int PERMISSION_REQUEST = 1;
 
     private EditText rootField;

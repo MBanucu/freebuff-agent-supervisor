@@ -2,8 +2,8 @@
 
 A small launcher for the dashboard on the phone. It is not a second
 supervisor: it asks Termux to run `supd dashboard` in the background through
-Termux's `RUN_COMMAND` service, then opens the loopback page in the phone's
-browser. The daemon still owns every session and every rule.
+Termux's `RUN_COMMAND` service, then opens the page in the phone's browser.
+The daemon still owns every session and every rule.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ SDK (`ANDROID_HOME` also works).
 
 ## Use
 
-The first run carries this checkout's path, `127.0.0.1:8766` and
+The first run carries this checkout's path, `0.0.0.0:8766` and
 `<root>/go/bin/supd` as defaults. All four fields are editable and remembered.
 
 - **Start** asks Termux to run
@@ -44,5 +44,5 @@ The first run carries this checkout's path, `127.0.0.1:8766` and
 
 The credentials are stored in the app's private `SharedPreferences` and are
 passed to the Termux command as argv, which is the same exposure the `dashboard`
-verb already has (#674). The listener stays on loopback; this app adds no route
+verb already has (#674). The listener is the one `supd` binds; this app adds no route
 and no state.
