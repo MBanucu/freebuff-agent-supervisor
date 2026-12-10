@@ -21,6 +21,8 @@ Add a fragment, never a line here.
 - `supd dashboard` listens on `0.0.0.0:8766` by default (#713): a dashboard started on the phone answers another machine over the same address the phone uses, instead of needing an `adb forward`, a relay on the device or a reverse tunnel, and `--addr 127.0.0.1:8766` keeps it on this machine. The Android launcher carries the same default.
 
 - `supd dashboard` serves the page over HTTPS and only over HTTPS, with a certificate the process signs itself and keeps in the root (#715): `.supd-tls.crt` and `.supd-tls.key` (key 0600) are reused across restarts, so a browser is asked once, and are re-signed when they are missing, unreadable, close to expiry or stop naming an address the machine has. The certificate covers localhost, the hostname and every interface address, and is signed as a CA as well as a leaf, so importing it as a user certificate on the phone removes the prompt; a real name and chain still belong to a proxy in front.
+
+- `supd dashboard` sends a plain `http://` request on its port to the same URL over `https://` with a `308` (#717): the port tells a TLS handshake from a plaintext request by its first byte, so an old link opens the encrypted page instead of Go's `400 Client sent an HTTP request to an HTTPS server`. Nothing is served without TLS, and a `Host` the redirect cannot safely echo gets no redirect at all.
 <!-- changelog:end -->
 
 ## [0.2.0] - 2026-12-06

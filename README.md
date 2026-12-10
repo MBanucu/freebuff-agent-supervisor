@@ -88,7 +88,8 @@ opening it to a network that is not yours. The certificate is signed by the
 process itself and kept in the root (`.supd-tls.crt`, `.supd-tls.key`): a
 browser asks once, and importing that file as a user certificate on the phone
 removes the prompt; a real name and a real chain still belong to a proxy in
-front. There is no plaintext mode. It lists every session with name, directory,
+front. There is no plaintext mode: a plain `http://` request on that port is
+answered with a redirect to the same address over https. It lists every session with name, directory,
 model, liveness, state, age and a `working` / `idle` / `not-live` badge, shows
 each live pane's text collapsed and escaped, and then updates the page over
 Server-Sent Events: a lifecycle

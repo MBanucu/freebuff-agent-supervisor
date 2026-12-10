@@ -193,7 +193,9 @@ process signs itself and keeps in the root, so a tether or a LAN gets an
 encrypted hop without a second program (#715). That certificate is a
 self-signed prompt a browser remembers and, at most, a user certificate on the
 phone; it is not an identity, and it does not replace the proxy below for a
-name a browser already trusts. There is no plaintext mode to fall back to.
+name a browser already trusts. There is no plaintext mode to fall back to: a
+request that arrives without TLS is answered with a redirect to the same URL
+over https, so an old link lands on the encrypted page rather than on an error.
 
 A reverse proxy still belongs in front for a name a browser already trusts: it
 terminates TLS for that name on the same host and forwards to the dashboard on
