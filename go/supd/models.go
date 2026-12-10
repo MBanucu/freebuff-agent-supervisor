@@ -147,13 +147,13 @@ func fetchAccount(token string) (map[string]int, []string, error) {
 	return body.Freebucks.Prices, pools, nil
 }
 
-// collectModels joins the catalog to the account's prices. A failed session
-// read is not an empty catalog: the rows still list, with price unknown.
-func collectModels() ([]modelReport, error) {
-	path := accountCredentialsPath()
+// catalogModels reads the picker rows with the account token. It is the one
+// read choosing a model needs: a key and the display name the picker draws,
+// not the price `models` joins on.
+func catalogModels() ([]catalogRow, error) {
 	token := accountToken()
 	if token == "" {
-		return nil, fmt.Errorf("%w in %s; log in with the Freebuff client", errNoAccountToken, path)
+		return nil, fmt.Errorf("%w in %s; log in with the Freebuff client", errNoAccountToken, accountCredentialsPath())
 	}
 	rows, err := fetchCatalog(endpointURL("SUPD_CATALOG_URL", catalogEndpoint), token)
 	if err != nil {
@@ -162,7 +162,75 @@ func collectModels() ([]modelReport, error) {
 		}
 		return nil, err
 	}
-	prices, pools, _ := fetchAccount(token)
+	return rows, nil
+}
+
+// chooseModel turns a launch's model choice into the display name the picker
+// draws (#673). The key is the catalog's identity, so it is resolved, and an
+// absent key refused, before any pane exists; the name is the compatibility
+// spelling and is taken as written. A launch that names neither runs the
+// default: the row the catalog recommends, else the row the client's settings
+// hold, else defaultModel. A catalog that cannot be read leaves the default as
+// that constant rather than failing a start that asked for no choice.
+func chooseModel(key, name string) (string, error) {
+	if key != "" && name != "" {
+		return "", errors.New("--model and --model-key both name the model; pass one. Nothing was created.")
+	}
+	if name != "" {
+		return name, nil
+	}
+	rows, err := catalogModels()
+	if key != "" {
+		if err != nil {
+			return "", fmt.Errorf("model key %q cannot be checked against the catalog: %v. Nothing was created.", key, err)
+		}
+		for _, row := range rows {
+			if row.Key == key && row.DisplayName != "" {
+				return row.DisplayName, nil
+			}
+		}
+		return "", fmt.Errorf("no catalog row has model key %q; run `models` for the keys. Nothing was created.", key)
+	}
+	if err != nil {
+		return defaultModel, nil
+	}
+	return defaultModelName(rows), nil
+}
+
+// defaultModelName is the model a launch runs when it names none.
+func defaultModelName(rows []catalogRow) string {
+	for _, row := range rows {
+		if row.Placement.Recommended && row.DisplayName != "" {
+			return row.DisplayName
+		}
+	}
+	if key, ok := heldModelKey(); ok {
+		for _, row := range rows {
+			if row.Key == key && row.DisplayName != "" {
+				return row.DisplayName
+			}
+		}
+	}
+	return defaultModel
+}
+
+// heldModelKey is the key the client's settings.json already holds, if any.
+func heldModelKey() (string, bool) {
+	snap, err := snapshotModelKey()
+	if err != nil || !snap.had || snap.key == "" {
+		return "", false
+	}
+	return snap.key, true
+}
+
+// collectModels joins the catalog to the account's prices. A failed session
+// read is not an empty catalog: the rows still list, with price unknown.
+func collectModels() ([]modelReport, error) {
+	rows, err := catalogModels()
+	if err != nil {
+		return nil, err
+	}
+	prices, pools, _ := fetchAccount(accountToken())
 	reports := make([]modelReport, 0, len(rows))
 	for _, row := range rows {
 		report := modelReport{

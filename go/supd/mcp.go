@@ -271,9 +271,10 @@ func mcpTools() []map[string]any {
 			"name": "spawn",
 			"description": "Start a new Freebuff session in DIR, in its own tmux pane, and return " +
 				"the name it runs under. The session is recorded before the tool answers. name is " +
-				"optional: without it the daemon takes its next free codename. model defaults to the " +
-				"daemon's default; text, when given, is typed into the new session before the tool " +
-				"returns.",
+				"optional: without it the daemon takes its next free codename. modelKey names a " +
+				"catalog row by the key `models` lists and is the stable spelling; model takes a " +
+				"display name. Omit both for the daemon's default; text, when given, is typed into " +
+				"the new session before the tool returns.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -285,9 +286,13 @@ func mcpTools() []map[string]any {
 						"type":        "string",
 						"description": "the session name; omit to take the daemon's next codename",
 					},
+					"modelKey": map[string]any{
+						"type":        "string",
+						"description": "the catalog key of the model, as `models` lists it; omit for the daemon's default",
+					},
 					"model": map[string]any{
 						"type":        "string",
-						"description": "the model name; omit for the daemon's default",
+						"description": "the model display name; modelKey is the stable spelling",
 					},
 					"text": map[string]any{
 						"type":        "string",
@@ -408,6 +413,9 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		argv := []string{"--dir", dir}
 		if name := arg("name"); name != "" {
 			argv = append(argv, "--name", name)
+		}
+		if modelKey := arg("modelKey"); modelKey != "" {
+			argv = append(argv, "--model-key", modelKey)
 		}
 		if model := arg("model"); model != "" {
 			argv = append(argv, "--model", model)

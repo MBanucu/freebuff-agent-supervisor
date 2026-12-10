@@ -209,3 +209,59 @@ func TestMCPModelsToolReturnsTheCatalog(t *testing.T) {
 		t.Fatalf("models tool answered %q", text)
 	}
 }
+
+// TestChooseModelResolvesTheCatalogKey is #673: the key is the identity, so a
+// launch's key becomes the display name the picker draws, an absent key is
+// refused instead of becoming a name the picker searches for, and the default
+// is the catalog's recommended row rather than a hardcoded name.
+func TestChooseModelResolvesTheCatalogKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"rows": []map[string]any{
+			{"key": "m-fast", "displayName": "DeepSeek V4.1 Flash Fast",
+				"placement": map[string]any{"recommended": true}},
+			{"key": "m-luna", "displayName": "GPT-6 Luna"},
+		}})
+	}))
+	defer srv.Close()
+	t.Setenv("SUPD_CATALOG_URL", srv.URL)
+
+	cfg := t.TempDir()
+	t.Setenv("FREEBUFF_CONFIG_DIR", cfg)
+	if err := os.WriteFile(filepath.Join(cfg, "credentials.json"),
+		[]byte(`{"default":{"authToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := chooseModel("m-luna", "")
+	if err != nil || name != "GPT-6 Luna" {
+		t.Fatalf("chooseModel(m-luna) = %q, %v; want GPT-6 Luna", name, err)
+	}
+	if name, err := chooseModel("", "GPT-6 Luna"); err != nil || name != "GPT-6 Luna" {
+		t.Fatalf("chooseModel(name) = %q, %v; want the name as written", name, err)
+	}
+	if name, err := chooseModel("", ""); err != nil || name != "DeepSeek V4.1 Flash Fast" {
+		t.Fatalf("chooseModel(default) = %q, %v; want the recommended row", name, err)
+	}
+	if _, err := chooseModel("m-ghost", ""); err == nil ||
+		!strings.Contains(err.Error(), `"m-ghost"`) || !strings.Contains(err.Error(), "Nothing was created") {
+		t.Fatalf("an absent key was not refused: %v", err)
+	}
+	if _, err := chooseModel("m-luna", "GPT-6 Luna"); err == nil {
+		t.Fatal("two spellings of the same choice were accepted")
+	}
+
+	rows := []catalogRow{
+		{Key: "m-fast", DisplayName: "DeepSeek V4.1 Flash Fast"},
+		{Key: "m-luna", DisplayName: "GPT-6 Luna"},
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "settings.json"),
+		[]byte(`{"freebuffModelKey":"m-luna"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultModelName(rows); got != "GPT-6 Luna" {
+		t.Fatalf("defaultModelName without a recommended row = %q, want the client's key", got)
+	}
+	if got := defaultModelName(nil); got != defaultModel {
+		t.Fatalf("defaultModelName without a catalog = %q, want %q", got, defaultModel)
+	}
+}

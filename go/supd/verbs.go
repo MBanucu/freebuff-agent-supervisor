@@ -20,10 +20,15 @@ import (
 // spaces launches and records what it saw (#600).
 
 func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
-	name, dir, model, text, errLines, code := parseSession("start", args)
+	req, errLines, code := parseSession("start", args)
 	if code != 0 {
 		return nil, errLines, code
 	}
+	model, err := chooseModel(req.modelKey, req.model)
+	if err != nil {
+		return nil, []string{"start: " + err.Error()}, 1
+	}
+	name, dir, text := req.name, req.dir, req.text
 	d.mu.Lock()
 	if name == "" {
 		// A caller with nothing to say gets the codename the daemon was
@@ -55,15 +60,19 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 // the row before it answers and returns the name it chose, so the caller never
 // has to guess what the daemon called the session.
 func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
-	name, dir, model, text, errLines, code := parseSession("launch", args)
+	req, errLines, code := parseSession("launch", args)
 	if code != 0 {
 		return nil, errLines, code
 	}
-	d.mu.Lock()
-	if dir == "" {
-		d.mu.Unlock()
+	if req.dir == "" {
 		return nil, []string{"launch: --dir is required"}, 2
 	}
+	model, err := chooseModel(req.modelKey, req.model)
+	if err != nil {
+		return nil, []string{"launch: " + err.Error()}, 1
+	}
+	name, dir, text := req.name, req.dir, req.text
+	d.mu.Lock()
 	if name == "" {
 		// The name is chosen before a refusal can need one: a refusal is
 		// recorded against the session it would have started.
@@ -87,51 +96,62 @@ func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
 	return d.startSession("launch", name, dir, model, text)
 }
 
-// parseSession reads the argv start and launch share: --dir DIR, --model NAME,
-// --name NAME, and one positional NAME (start's spelling). Both verbs accept
-// either spelling so a caller can name a session without losing the name it
-// chose.
-func parseSession(verb string, args []string) (name, dir, model, text string, errLines []string, code int) {
+// sessionArgs is the argv start and launch share: --dir DIR, --model NAME,
+// --model-key KEY, --name NAME, and one positional NAME (start's spelling).
+// Both verbs accept either spelling so a caller can name a session without
+// losing the name it chose.
+type sessionArgs struct {
+	name     string
+	dir      string
+	model    string
+	modelKey string
+	text     string
+}
+
+func parseSession(verb string, args []string) (sessionArgs, []string, int) {
+	var req sessionArgs
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--dir", "--model", "--name", "--text":
+		case "--dir", "--model", "--model-key", "--name", "--text":
 			flag := args[i]
 			if i+1 >= len(args) || args[i+1] == "" {
-				return "", "", "", "", []string{verb + ": " + flag + " needs a value"}, 2
+				return sessionArgs{}, []string{verb + ": " + flag + " needs a value"}, 2
 			}
 			value := args[i+1]
 			i++
 			switch flag {
 			case "--dir":
-				dir = value
+				req.dir = value
 			case "--model":
-				model = value
+				req.model = value
+			case "--model-key":
+				req.modelKey = value
 			case "--name":
-				name = value
+				req.name = value
 			case "--text":
-				text = value
+				req.text = value
 			}
 		default:
 			if strings.HasPrefix(args[i], "-") {
-				return "", "", "", "", []string{verb + ": unknown option: " + args[i]}, 2
+				return sessionArgs{}, []string{verb + ": unknown option: " + args[i]}, 2
 			}
-			if name != "" {
-				return "", "", "", "", []string{verb + ": one NAME"}, 2
+			if req.name != "" {
+				return sessionArgs{}, []string{verb + ": one NAME"}, 2
 			}
-			name = args[i]
+			req.name = args[i]
 		}
 	}
-	if dir == "" && verb == "start" {
-		return "", "", "", "", []string{"start: --dir is required"}, 2
+	if req.dir == "" && verb == "start" {
+		return sessionArgs{}, []string{"start: --dir is required"}, 2
 	}
-	return name, dir, model, text, nil, 0
+	return req, nil, 0
 }
 
-// defaultModel is the model a session runs when `--model` is left out. A
-// session needs no choice of its own: the client's picker ends up somewhere,
-// and "the one the phone had selected" is not a thing a caller can read back.
-// Naming one default makes a start reproducible and keeps `--model` for the
-// callers that care.
+// defaultModel is the model a session runs when it names none and the catalog
+// cannot be read. A session needs no choice of its own: the client's picker
+// ends up somewhere, and "the one the phone had selected" is not a thing a
+// caller can read back. The catalog's recommended row is the real default
+// (#673); this is the last resort that keeps a start working offline.
 const defaultModel = "DeepSeek V4.1 Flash Efficient"
 
 // reserveStart is the only part of a launch that holds d.mu: it validates the
