@@ -208,7 +208,19 @@ func (j *journal) rotate() {
 	if err != nil {
 		return
 	}
-	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	body := keepNewestLines(string(raw), journalKeep)
+	if err := writeAtomic(j.path, []byte(body), 0o600); err != nil {
+		return
+	}
+	j.size = int64(len(body))
+}
+
+// keepNewestLines returns the whole lines of raw, oldest first, that fit in
+// limit bytes; at least the newest line is kept even when it alone is larger.
+// The journal and the daemon log both keep their newest entries this way, so a
+// rotation cannot leave either file truncated mid-line.
+func keepNewestLines(raw string, limit int) string {
+	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
 	keep := make([]string, 0, len(lines))
 	size := 0
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -216,7 +228,7 @@ func (j *journal) rotate() {
 		if line == "" {
 			continue
 		}
-		if size+len(line)+1 > journalKeep && len(keep) > 0 {
+		if size+len(line)+1 > limit && len(keep) > 0 {
 			break
 		}
 		keep = append(keep, line)
@@ -228,8 +240,5 @@ func (j *journal) rotate() {
 		b.WriteString(keep[i])
 		b.WriteString("\n")
 	}
-	if err := writeAtomic(j.path, []byte(b.String()), 0o600); err != nil {
-		return
-	}
-	j.size = int64(b.Len())
+	return b.String()
 }
