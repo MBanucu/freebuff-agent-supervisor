@@ -23,7 +23,7 @@ import (
 func TestTerminalIsOffWithoutAuth(t *testing.T) {
 	handler := dashboardHandler(options{})
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/term?session=live", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "https://127.0.0.1:8766/term?session=live", nil))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status is %d, want 403", rec.Code)
 	}
@@ -38,14 +38,14 @@ func TestDashboardAsksForThePassword(t *testing.T) {
 	handler := dashboardHandler(options{auth: "phone:secret"})
 	for _, target := range []string{"/", "/term?session=live", "/xterm.js"} {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest("GET", target, nil))
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "https://127.0.0.1:8766"+target, nil))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s answered %d without credentials, want 401", target, rec.Code)
 		}
 		if got := rec.Header().Get("WWW-Authenticate"); !strings.HasPrefix(got, "Basic ") {
 			t.Errorf("%s does not offer basic auth: %q", target, got)
 		}
-		req := httptest.NewRequest("GET", target, nil)
+		req := httptest.NewRequest("GET", "https://127.0.0.1:8766"+target, nil)
 		req.SetBasicAuth("phone", "secret")
 		rec = httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -68,7 +68,7 @@ func TestDashboardAsksForThePassword(t *testing.T) {
 func TestDashboardServesTheTerminalBuild(t *testing.T) {
 	handler := dashboardHandler(options{})
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/xterm.js", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "https://127.0.0.1:8766/xterm.js", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("xterm.js answered %d, want 200", rec.Code)
 	}
@@ -93,7 +93,7 @@ func TestDashboardServesTheAsciinemaPlayer(t *testing.T) {
 		{"/asciinema-player.css", "text/css", "asciinema-player"},
 	} {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest("GET", asset.target, nil))
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "https://127.0.0.1:8766"+asset.target, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s answered %d, want 200", asset.target, rec.Code)
 		}
@@ -257,7 +257,7 @@ func TestTerminalRejectsAnUnknownSession(t *testing.T) {
 	t.Setenv("FAKE_TMUX_DIR", dir)
 	t.Setenv("SUPD_FAKE_TMUX", "1")
 	handler := dashboardHandler(options{auth: "phone:secret"})
-	req := httptest.NewRequest("GET", "/term?session=missing", nil)
+	req := httptest.NewRequest("GET", "https://127.0.0.1:8766/term?session=missing", nil)
 	req.SetBasicAuth("phone", "secret")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

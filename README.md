@@ -42,7 +42,7 @@ one's pid and exits 0.
 | `models [--json]` | list the picker's catalog from the account, with price and free status, without a session |
 | `mcp [--as NAME]` | serve `spawn`, `models`, `subscribe` and `send` as MCP tools over stdio |
 | `attach NAME` | run `tmux attach` for the pane, refusing one that is gone |
-| `dashboard [--addr 0.0.0.0:8766] [--auth USER:PASS]` | serve a read-only browser view of the sessions and their panes over HTTPS |
+| `dashboard [--addr 127.0.0.1:8766] [--auth-file FILE] [--allow-remote]` | serve a read-only browser view of the sessions and their panes over HTTPS |
 | `resume NAME` | bring the pane back in the stored directory, consuming a slot and the launch gap |
 | `stop NAME` | kill the pane and record `stopped` |
 | `sessions [--json]` | the store plus one `tmux list-sessions` |
@@ -81,10 +81,12 @@ if the at-rest composer is there, or `timeout=yes` after `--timeout` (#614,
 idle times out. Nothing parses a result file, infers a finished turn or keeps a
 turn log: `state` is what the daemon recorded and the pane is the evidence.
 
-`dashboard [--addr 0.0.0.0:8766]` serves a read-only page over HTTPS on every
-interface, so another machine that can route to this one reaches the same page;
-pass `--addr 127.0.0.1:8766` to keep it on this machine, and `--auth` before
-opening it to a network that is not yours. The certificate is signed by the
+`dashboard [--addr 127.0.0.1:8766]` serves a read-only page over HTTPS on this
+machine; an `--addr` beyond loopback needs `--allow-remote`, because it exposes
+the page, the terminal and `POST /session` to everything that can route to it.
+Credentials come from `--auth-file FILE` or `SUPD_DASHBOARD_AUTH`, so the
+password stays out of argv; `--auth USER:PASS` still works and warns. The
+certificate is signed by the
 process itself and kept in the root (`.supd-tls.crt`, `.supd-tls.key`): a
 browser asks once, and importing that file as a user certificate on the phone
 removes the prompt; a real name and a real chain still belong to a proxy in

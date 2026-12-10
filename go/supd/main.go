@@ -53,6 +53,10 @@ type options struct {
 	// read-only and refuses to open a terminal, because a terminal types into a
 	// live session.
 	auth string
+	// allowRemote is --allow-remote (#674): the listener was deliberately put
+	// beyond loopback, so a request whose Host is the tunnel or proxy's own
+	// name is served, as long as a write's Origin agrees with that Host.
+	allowRemote bool
 }
 
 func main() {
@@ -186,7 +190,7 @@ usage:
   %s notifications
   %s mcp [--as NAME]            (stdio; tools for models, subscribe and send)
   %s attach NAME
-  %s dashboard [--addr 0.0.0.0:8766]
+  %s dashboard [--addr 127.0.0.1:8766] [--auth-file FILE] [--allow-remote]
   %s adopt SESSION [--name NAME] [--dir DIR] [--model NAME]
   %s resume NAME
   %s stop NAME
@@ -259,15 +263,18 @@ The pairs are kept in .supd.subscriptions and survive a restart. mcp serves the
 same subscription and send over stdio to an agent's MCP client, so an agent can
 subscribe and message another one without a shell (#655).
 
-dashboard serves a page on every interface (0.0.0.0:8766 by default; --addr
-moves it, and 127.0.0.1:8766 keeps it on this machine): every session with the
-badge wait says about its pane, each live pane's text, a form that starts a
-session with the same start this CLI sends, and rows whose directory and model
-follow the session as it changes (#645). It is a client, not a daemon route:
-it serves the page at once and then streams updates over Server-Sent Events,
-capturing a pane only when the daemon says its pane changed (#616, #622). With
---auth USER:PASS the page asks for those credentials and every row gets a
-terminal, which attaches that session's tmux window over a pty (#593).
+dashboard serves a page on this machine (127.0.0.1:8766 by default): every
+session with the badge wait says about its pane, each live pane's text, a form
+that starts a session with the same start this CLI sends, and rows whose
+directory and model follow the session as it changes (#645). It is a client,
+not a daemon route: it serves the page at once and then streams updates over
+Server-Sent Events, capturing a pane only when the daemon says its pane changed
+(#616, #622). An --addr beyond loopback is refused unless --allow-remote is
+given, because it exposes the page, the terminal and POST /session to that
+network (#674). Credentials come from --auth-file FILE or SUPD_DASHBOARD_AUTH,
+which keep the password out of argv; --auth USER:PASS still works and warns.
+With credentials the page asks for them and every row gets a terminal, which
+attaches that session's tmux window over a pty (#593).
 
 adopt brings a tmux session this daemon did not start under supervision: the
 tmux session is renamed to fb-NAME if it is called something else, its working

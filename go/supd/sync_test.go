@@ -167,14 +167,14 @@ func TestDashboardStartsASession(t *testing.T) {
 
 	openHandler := dashboardHandler(options{root: sb.root, socket: sb.sock})
 	rec := httptest.NewRecorder()
-	openHandler.ServeHTTP(rec, httptest.NewRequest("POST", "/session", strings.NewReader(body)))
+	openHandler.ServeHTTP(rec, httptest.NewRequest("POST", "https://127.0.0.1:8766/session", strings.NewReader(body)))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("spawning without --auth answered %d, want 403", rec.Code)
 	}
 
 	handler := dashboardHandler(options{root: sb.root, socket: sb.sock, auth: "phone:secret"})
 	post := func(payload string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/session", strings.NewReader(payload))
+		req := httptest.NewRequest("POST", "https://127.0.0.1:8766/session", strings.NewReader(payload))
 		req.SetBasicAuth("phone", "secret")
 		out := httptest.NewRecorder()
 		handler.ServeHTTP(out, req)

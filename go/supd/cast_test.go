@@ -216,7 +216,7 @@ func TestASessionIsRecordedAndArchived(t *testing.T) {
 	// The page plays what the session drew, from the daemon itself.
 	handler := dashboardHandler(options{root: sb.root, socket: sb.sock, auth: "phone:secret"})
 	get := func(where string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", where, nil)
+		req := httptest.NewRequest("GET", "https://127.0.0.1:8766"+where, nil)
 		req.SetBasicAuth("phone", "secret")
 		out := httptest.NewRecorder()
 		handler.ServeHTTP(out, req)
@@ -304,7 +304,7 @@ func TestALiveSessionServesItsRecording(t *testing.T) {
 		t.Fatalf("the live row has no recording: %+v", before.Sessions)
 	}
 	handler := dashboardHandler(options{root: sb.root, socket: sb.sock, auth: "phone:secret"})
-	req := httptest.NewRequest("GET", "/cast?session=running", nil)
+	req := httptest.NewRequest("GET", "https://127.0.0.1:8766/cast?session=running", nil)
 	req.SetBasicAuth("phone", "secret")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
