@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/subtle"
 	"crypto/tls"
@@ -1656,11 +1657,104 @@ func runDashboard(opts options, args []string) int {
 	fmt.Fprintf(os.Stdout, "%s: dashboard https://%s/ (live over Server-Sent Events, %s, Ctrl-C stops it)\n",
 		prog, listener.Addr(), terminal)
 	// ServeTLS takes the pair from TLSConfig when both file names are empty.
-	err = srv.ServeTLS(listener, "", "")
+	// The listener answers a plaintext request with a redirect instead of
+	// handing it here (#717), so nothing is ever served without TLS.
+	err = srv.ServeTLS(dashboardTLSListener{Listener: listener}, "", "")
 	if err != nil && err != http.ErrServerClosed {
 		return fail(1, "dashboard: "+err.Error())
 	}
 	return 0
+}
+
+// dashboardTLSRecord is the first byte of a TLS handshake record: a client that
+// means to encrypt its request sends it, and nothing else does.
+const dashboardTLSRecord = 0x16
+
+// dashboardReadWait bounds how long a connection may stay silent, or a
+// plaintext request may take, so a scanner that opens the port and says
+// nothing neither holds the accept loop nor keeps a descriptor.
+const dashboardReadWait = 5 * time.Second
+
+// dashboardTLSListener is one port with two answers (#717). A TLS handshake
+// goes to the page as it always did. Anything else is plain HTTP, and the
+// listener answers it itself with a redirect to the same URL over https, so an
+// old http:// link lands on the encrypted page instead of Go's "client sent an
+// HTTP request to an HTTPS server".
+type dashboardTLSListener struct {
+	net.Listener
+}
+
+func (l dashboardTLSListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		reader := bufio.NewReader(conn)
+		conn.SetReadDeadline(time.Now().Add(dashboardReadWait))
+		first, err := reader.Peek(1)
+		if err != nil || first[0] != dashboardTLSRecord {
+			// The redirect answers a request, so it runs beside the accept
+			// loop: one slow plaintext client must not hold the page.
+			go redirectPlainDashboardRequest(conn, reader)
+			continue
+		}
+		conn.SetReadDeadline(time.Time{})
+		return &bufferedConn{Conn: conn, reader: reader}, nil
+	}
+}
+
+// bufferedConn is a connection whose first byte Accept read to tell a handshake
+// from a plaintext request.
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
+}
+
+// redirectPlainDashboardRequest answers the one plaintext request on the port
+// with a 308 to the same URL over https and closes the connection. It reads the
+// request only to learn the host and the path: nothing is served, and no body
+// is read.
+func redirectPlainDashboardRequest(conn net.Conn, reader *bufio.Reader) {
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(dashboardReadWait))
+	req, err := http.ReadRequest(reader)
+	if err != nil {
+		return
+	}
+	if !plainDashboardHost(req.Host) {
+		return
+	}
+	target := "https://" + req.Host + req.URL.RequestURI()
+	body := "redirecting to " + target + "\n"
+	conn.SetWriteDeadline(time.Now().Add(dashboardReadWait))
+	fmt.Fprintf(conn, "HTTP/1.1 308 Permanent Redirect\r\n"+
+		"Location: %s\r\n"+
+		"Content-Type: text/plain; charset=utf-8\r\n"+
+		"Content-Length: %d\r\n"+
+		"Connection: close\r\n\r\n%s", target, len(body), body)
+}
+
+// plainDashboardHost reports whether the Host header can be echoed in a
+// Location. A redirect is a header write, so an arbitrary value would let a
+// caller put their own bytes there.
+func plainDashboardHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '-', r == ':', r == '[', r == ']':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 const dashboardUsage = `dashboard: a browser view of this machine's sessions
@@ -1684,9 +1778,11 @@ seekable progress bar.
 The page is served over HTTPS with a certificate signed in this process:
 .supd-tls.crt and .supd-tls.key are written to the root the first time and
 reused afterwards, renewed when they expire or stop naming an address this
-machine has. There is no plaintext mode. It is self-signed, so a browser asks
-once, and installing the .crt as a user certificate is what removes the
-prompt. A name from a real chain still belongs to a proxy in front.
+machine has. Nothing is served in plaintext: a request that arrives without
+TLS is answered with a redirect to the same URL over https (#717). The
+certificate is self-signed, so a browser asks once, and installing the .crt as
+a user certificate is what removes the prompt. A name from a real chain still
+belongs to a proxy in front.
 
 --auth puts the whole page behind USER:PASS and turns on the terminal: each
 row gets a button that attaches to that session's tmux window through a pty

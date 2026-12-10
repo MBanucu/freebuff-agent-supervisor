@@ -424,6 +424,40 @@ func TestDashboardIsReadOnlyAndNeedsADaemon(t *testing.T) {
 	}
 }
 
+// TestDashboardRedirectsPlainHTTP: the port tells a handshake from a plaintext
+// request by its first byte, and the plaintext one is only a redirect to the
+// same URL over https (#717).
+func TestDashboardRedirectsPlainHTTP(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	base := startDashboard(t, sb)
+	addr := strings.TrimPrefix(base, "https://")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+
+	resp, err := client.Get("http://" + addr + "/events?since=7")
+	if err != nil {
+		t.Fatalf("GET http://%s/events: %v", addr, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPermanentRedirect {
+		t.Fatalf("plain GET answered %d, want 308", resp.StatusCode)
+	}
+	if got, want := resp.Header.Get("Location"), base+"/events?since=7"; got != want {
+		t.Fatalf("Location = %q, want %q", got, want)
+	}
+
+	post, err := client.Post("http://"+addr+"/session", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST http://%s/session: %v", addr, err)
+	}
+	post.Body.Close()
+	if post.StatusCode != http.StatusPermanentRedirect {
+		t.Fatalf("plain POST answered %d, want 308", post.StatusCode)
+	}
+}
+
 // dashboardDOMShim models the two browser behaviours #627 is about: replacing
 // a region's innerHTML creates new <details> elements, so every one of them is
 // closed afterwards, and querySelectorAll("details[open]") is how the page

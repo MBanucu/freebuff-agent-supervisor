@@ -267,6 +267,8 @@ supd status [--json]
   reused across restarts and re-signed when it expires or stops naming an
   address the machine has. A self-signed certificate is a prompt a browser
   remembers, not an identity; a real name still belongs to a proxy in front.
+  A plain `http://` request on the port is answered with a redirect to the
+  same URL over https (#717); nothing is served without TLS.
   It is a client, not a route:
   the page is served immediately from one `status` request and one `tail`
   request per live pane, then the browser holds one `EventSource` to
