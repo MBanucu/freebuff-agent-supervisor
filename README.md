@@ -134,6 +134,7 @@ with them.
 ```text
 go/supd/          the daemon, the store, the journal, the socket client and the tests
 go/supd/README.md the verbs, the state files, the protocol and the HTTP surface
+android/          an optional Android launcher that starts `supd dashboard` in Termux
 docs/             development notes and vendor context
 changelog.d/      one fragment per pull request
 ```

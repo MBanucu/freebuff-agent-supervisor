@@ -1,0 +1,48 @@
+# supd dashboard for Android
+
+A small launcher for the dashboard on the phone. It is not a second
+supervisor: it asks Termux to run `supd dashboard` in the background through
+Termux's `RUN_COMMAND` service, then opens the loopback page in the phone's
+browser. The daemon still owns every session and every rule.
+
+## Requirements
+
+- Termux with `tmux`, the Freebuff client and a built `supd` binary
+  (`cd go && CGO_ENABLED=0 go build -o bin/supd ./supd`).
+- `allow-external-apps=true` in `~/.termux/termux.properties`, then
+  `termux-reload-settings`.
+- The `com.termux.permission.RUN_COMMAND` permission granted to this app. The
+  app asks for it the first time Start is tapped; the Android app settings
+  screen can also grant it by hand.
+- `pkill`, for the Stop button (`pkg install procps`).
+
+## Build and install
+
+```bash
+cd android
+gradle assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android/local.properties` is not committed; point `sdk.dir` at the Android
+SDK (`ANDROID_HOME` also works).
+
+## Use
+
+The first run carries this checkout's path, `127.0.0.1:8766` and
+`<root>/go/bin/supd` as defaults. All four fields are editable and remembered.
+
+- **Start** asks Termux to run
+  `supd --root <root> dashboard --addr <addr> [--auth USER:PASS]` in the
+  background. If the address already answers, it says so and starts nothing.
+- **Stop** runs `pkill -f 'supd .*dashboard --addr <addr>( |$)'` through the
+  same service, so it kills only the dashboard at this app's address and leaves
+  one started by hand on another port alone.
+- **Open** opens `http://<addr>/` in the default browser. With `Auth` set, the
+  browser asks for those credentials, and the dashboard's terminal and
+  new-session form are on; without it the page is read-only.
+
+The credentials are stored in the app's private `SharedPreferences` and are
+passed to the Termux command as argv, which is the same exposure the `dashboard`
+verb already has (#674). The listener stays on loopback; this app adds no route
+and no state.
