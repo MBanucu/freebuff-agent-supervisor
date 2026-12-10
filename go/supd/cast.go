@@ -616,13 +616,12 @@ func (d *daemon) archive(name, reason string) {
 	if reason != "" {
 		sess.Reason = reason
 	}
-	err := d.store.save()
+	err := d.commit(name, prev, "stopped", reason)
 	d.mu.Unlock()
 	if err != nil {
-		d.log("supd: archive name=%s: cannot write the store: %v", name, err)
+		d.log("supd: archive name=%s: %v", name, err)
 		return
 	}
-	d.journal.append(name, prev, "stopped", reason)
 	if d.outbox != nil {
 		d.outbox.dropSession(name)
 	}

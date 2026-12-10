@@ -9,7 +9,10 @@ import (
 
 func TestStoreRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), storeName)
-	s := loadStore(path)
+	s, err := loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(s.names()) != 0 {
 		t.Fatalf("a missing store read %d sessions", len(s.names()))
 	}
@@ -41,7 +44,10 @@ func TestStoreRoundTrip(t *testing.T) {
 		}
 	}
 
-	back := loadStore(path)
+	back, err := loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := back.names(); len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "c" {
 		t.Fatalf("names %v, want [a b c]", got)
 	}
@@ -85,7 +91,10 @@ func TestStoreReadsAHandWrittenFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := loadStore(path)
+	s, err := loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	one, ok := s.get("exp-1")
 	if !ok {
 		t.Fatal("exp-1 is missing")

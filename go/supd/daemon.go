@@ -96,10 +96,16 @@ func runDaemon(opts options) int {
 	defer lock.release()
 
 	kind := lockKind(pidPath)
+	state, err := loadStore(filepath.Join(opts.root, storeName))
+	if err != nil {
+		// The file is left exactly where it is: refusing to start is better
+		// than overwriting rows this daemon does not understand (#672).
+		return fail(1, "cannot read the store: "+err.Error())
+	}
 	d := &daemon{
 		opts:    opts,
 		tmux:    tmuxBin(),
-		store:   loadStore(filepath.Join(opts.root, storeName)),
+		store:   state,
 		journal: openJournal(filepath.Join(opts.root, eventsName)),
 		refusal: loadRefusal(filepath.Join(opts.root, refusalName)),
 		pid:     os.Getpid(),
@@ -127,11 +133,15 @@ func runDaemon(opts options) int {
 	if err := writeLockInfo(pidPath, info); err != nil {
 		return fail(1, "cannot write the pid file: "+err.Error())
 	}
+	// The journal is replayed before tmux is read: a transition the previous
+	// daemon journaled but could not snapshot is restored first, so rebuild
+	// classifies the repaired row rather than the stale one (#672).
+	reconciled := d.reconcile()
 	recovered := d.rebuild()
 	// A subscription outlives the daemon, so the pairs a previous process left
 	// are armed again for the sessions that are still live (#655).
 	d.notifier.restore()
-	d.log("supd: recovered=%d", recovered)
+	d.log("supd: reconciled=%d recovered=%d", reconciled, recovered)
 	if err := d.store.save(); err != nil {
 		d.log("supd: cannot write the store: %v", err)
 	}
@@ -242,6 +252,7 @@ func (d *daemon) rebuild() int {
 	live := d.liveNames()
 	dropped := false
 	changed := false
+	var transitions []transition
 	fresh := make(map[string]*session)
 	for _, name := range d.store.names() {
 		old, ok := d.store.get(name)
@@ -270,10 +281,14 @@ func (d *daemon) rebuild() int {
 			// was stopped and this is the first look since): the row becomes
 			// an archive, which is what keeps it out of the live list while
 			// keeping its directory and its recording (#647).
-			if row.State != "stopped" || !row.Archived {
-				changed = true
-			}
 			row.State, row.Archived = "stopped", true
+		}
+		// A recovered row is a transition like any other, so it is journaled
+		// before the snapshot that holds it (#672).
+		if row.State != old.State || row.Archived != old.Archived {
+			changed = true
+			transitions = append(transitions, transition{
+				name: name, from: old.State, to: row.State, reason: "recovered"})
 		}
 		fresh[name] = &row
 	}
@@ -284,8 +299,14 @@ func (d *daemon) rebuild() int {
 		fresh[name] = &session{Name: name, Tmux: "fb-" + name, State: "started"}
 	}
 	d.store.sessions = fresh
-	if dropped || changed {
-		d.store.save()
+	if changed {
+		if err := d.commitAll(transitions); err != nil {
+			d.log("supd: rebuild: %v", err)
+		}
+	} else if dropped {
+		if err := d.store.save(); err != nil {
+			d.log("supd: rebuild: cannot write the store: %v", err)
+		}
 	}
 	// Every live session is recorded, including the ones this daemon found
 	// already running: a replay is only possible if the recording exists
@@ -492,21 +513,29 @@ func loadRefusal(path string) *refusal {
 // `status --json` reports and what the next start or resume of that session
 // reads. A sentence the budget wrote is the daemon's own, so `refusalKind`
 // reads it as the concurrent limit it is rather than as something the vendor
-// said.
+// said. The refusal is journaled, not snapshotted: a start that was refused
+// has no row, and a session that was refused keeps the state it had.
 func (d *daemon) recordRefusal(name, sentence string) {
 	sentence = oneLine(sentence)
+	d.writeRefusalLedger(name, sentence)
+	from := "unknown"
+	if sess, ok := d.store.get(name); ok && sess.State != "" {
+		from = sess.State
+	}
+	d.recordEvent(name, from, "refused", sentence)
+	d.log("supd: refused session=%s sentence=%s", name, sentence)
+}
+
+// writeRefusalLedger records the last refusal in the root ledger. It writes no
+// store and no journal line, so a caller that also changes a row commits that
+// change exactly once.
+func (d *daemon) writeRefusalLedger(name, sentence string) {
 	stamp := isoUTC(now())
 	d.refusal = &refusal{Session: name, Sentence: sentence, At: stamp}
 	body := fmt.Sprintf("session=%s\nat=%s\nsentence=%s\n", name, stamp, sentence)
 	if err := writeAtomic(filepath.Join(d.opts.root, refusalName), []byte(body), 0o600); err != nil {
 		d.log("supd: cannot write the refusal ledger: %v", err)
 	}
-	from := "unknown"
-	if sess, ok := d.store.get(name); ok && sess.State != "" {
-		from = sess.State
-	}
-	d.journal.append(name, from, "refused", sentence)
-	d.log("supd: refused session=%s sentence=%s", name, sentence)
 }
 
 // clearRefusal is what `stop` does to a refusal: it is the only thing that

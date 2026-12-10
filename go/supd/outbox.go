@@ -127,7 +127,7 @@ func (o *outbox) afterPaste(name, tmuxName string) {
 		return
 	}
 	o.d.clearRefusal(name)
-	o.d.journal.append(name, "", "sent", "queued")
+	o.d.recordEvent(name, "", "sent", "queued")
 	o.d.log("supd: queued send delivered name=%s", name)
 }
 

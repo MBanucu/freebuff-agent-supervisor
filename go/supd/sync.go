@@ -150,13 +150,13 @@ func (d *daemon) syncPane(tmuxName string) {
 	if len(changed) == 0 {
 		return
 	}
-	if err := d.store.save(); err != nil {
-		d.log("supd: sync name=%s: cannot write the store: %v", name, err)
-		return
-	}
 	// The state did not move, so the event carries it unchanged and says what
 	// did move in its reason: a reader refreshing its rows on any journal
-	// event picks the new directory and model up.
-	d.journal.append(name, sess.State, sess.State, strings.Join(changed, " "))
+	// event picks the new directory and model up. It is journaled before the
+	// snapshot like every other transition (#672).
+	if err := d.commit(name, sess.State, sess.State, strings.Join(changed, " ")); err != nil {
+		d.log("supd: sync name=%s: %v", name, err)
+		return
+	}
 	d.log("supd: sync name=%s %s", name, strings.Join(changed, " "))
 }

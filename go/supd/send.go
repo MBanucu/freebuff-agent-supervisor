@@ -243,12 +243,16 @@ func (d *daemon) retryReleasedAfterPaste(tmuxName string) error {
 // markRefused records a vendor refusal and stops the pane that showed it. The
 // caller holds d.mu.
 func (d *daemon) markRefused(name, tmuxName, sentence string) {
-	d.recordRefusal(name, sentence)
+	from := "unknown"
 	if sess, ok := d.store.get(name); ok {
+		from = sess.State
 		sess.State = "refused"
-		d.store.save()
 	}
-	d.journal.append(name, "", "refused", sentence)
+	d.writeRefusalLedger(name, oneLine(sentence))
+	if err := d.commit(name, from, "refused", sentence); err != nil {
+		d.log("supd: refused name=%s: %v", name, err)
+	}
+	d.log("supd: refused session=%s sentence=%s", name, sentence)
 	exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
 }
 
@@ -417,7 +421,7 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 		return nil, errLines, code
 	}
 	d.mu.Lock()
-	d.journal.append(name, "", "sent", "")
+	d.recordEvent(name, "", "sent", "")
 	d.mu.Unlock()
 	if jsonOut {
 		return answer(true, false, false, ""), nil, 0
