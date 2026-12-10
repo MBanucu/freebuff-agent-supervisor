@@ -153,7 +153,9 @@ func pasteExact(tmux, tmuxName, text string) error {
 // deliver waits, types and settles the one look after the paste: a refusal or
 // a released client. dropOnTimeout is for a start: a pane that never accepted
 // text leaves no session behind, while a refused one keeps its row so `status`
-// can explain it.
+// can explain it. The composer wait runs without d.mu, and each record it writes
+// takes the lock for itself, so a launch waiting on a slow client does not hold
+// every reader (#670).
 func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) ([]string, []string, int) {
 	if _, err := d.waitComposer(tmuxName); err != nil {
 		// A start that never typed anything leaves no pane behind (#600).
@@ -162,14 +164,20 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 		// reports itself and the pane keeps running (#642).
 		if dropOnTimeout {
 			exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		}
+		d.mu.Lock()
+		if dropOnTimeout {
 			d.store.drop(name)
 			d.store.save()
 		}
 		d.recordRefusal(name, err.Error())
+		d.mu.Unlock()
 		return nil, []string{verb + ": " + err.Error()}, 1
 	}
 	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
+		d.mu.Lock()
 		d.recordRefusal(name, err.Error())
+		d.mu.Unlock()
 		return nil, []string{verb + ": " + err.Error()}, 1
 	}
 	return d.settlePaste(verb, name, tmuxName)
@@ -181,12 +189,15 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 // screen when the send was decided, and the client draws its retry dialog when
 // it refuses the turn. The client has already saved the message, so the
 // repair is one Enter and no second paste; an Enter that does not start the
-// session is a failure, not a `sent=yes`.
+// session is a failure, not a `sent=yes`. It takes d.mu itself for the records
+// it writes, so the caller must not hold it.
 func (d *daemon) settlePaste(verb, name, tmuxName string) ([]string, []string, int) {
 	time.Sleep(200 * time.Millisecond)
 	text := paneText(d.tmux, tmuxName)
 	if sentence := refusalInPane(text); sentence != "" {
+		d.mu.Lock()
 		d.markRefused(name, tmuxName, sentence)
+		d.mu.Unlock()
 		return nil, []string{verb + ": refused: " + sentence}, 1
 	}
 	if paneStateOf(text) == stateReleased {
@@ -194,11 +205,15 @@ func (d *daemon) settlePaste(verb, name, tmuxName string) ([]string, []string, i
 			return nil, []string{verb + ": " + err.Error()}, 1
 		}
 		if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
+			d.mu.Lock()
 			d.markRefused(name, tmuxName, sentence)
+			d.mu.Unlock()
 			return nil, []string{verb + ": refused: " + sentence}, 1
 		}
 	}
+	d.mu.Lock()
 	d.clearRefusal(name)
+	d.mu.Unlock()
 	return nil, nil, 0
 }
 
@@ -235,17 +250,6 @@ func (d *daemon) markRefused(name, tmuxName, sentence string) {
 	}
 	d.journal.append(name, "", "refused", sentence)
 	exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
-}
-
-// deliverForce is the third choice (#661): paste into the pane now, whether it
-// is at its composer or in the middle of a turn. The caller owns the
-// consequence — the text lands in whatever the pane shows — and the same
-// post-paste settlement as a normal send still applies. The caller holds d.mu.
-func (d *daemon) deliverForce(verb, name, tmuxName, text string) ([]string, []string, int) {
-	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
-		return nil, []string{verb + ": " + err.Error()}, 1
-	}
-	return d.settlePaste(verb, name, tmuxName)
 }
 
 func refusalInPane(text string) string {
@@ -384,17 +388,27 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 			return refuse(1, err.Error(), false)
 		}
 	}
+	// The composer check and the paste are one step under the lock, so two
+	// sends to the same session cannot interleave their text. The settlement
+	// sleeps and retries, so it runs without the lock (#670).
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if mode != "force" && paneStateOf(paneText(d.tmux, tmuxName)) != stateComposer {
+		d.mu.Unlock()
 		return refuse(1, "session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)", false)
 	}
-	if _, errLines, code := d.deliverForce("send", name, tmuxName, text); code != 0 {
+	pasteErr := pasteExact(d.tmux, tmuxName, text)
+	d.mu.Unlock()
+	if pasteErr != nil {
+		return nil, []string{"send: " + pasteErr.Error()}, 1
+	}
+	if _, errLines, code := d.settlePaste("send", name, tmuxName); code != 0 {
 		if jsonOut {
+			d.mu.Lock()
 			reason, refused := "", false
 			if d.refusal != nil && d.refusal.Session == name {
 				reason, refused = d.refusal.Sentence, true
 			}
+			d.mu.Unlock()
 			if reason == "" && len(errLines) > 0 {
 				reason = strings.TrimPrefix(errLines[0], "send: ")
 			}
@@ -402,7 +416,9 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 		}
 		return nil, errLines, code
 	}
+	d.mu.Lock()
 	d.journal.append(name, "", "sent", "")
+	d.mu.Unlock()
 	if jsonOut {
 		return answer(true, false, false, ""), nil, 0
 	}

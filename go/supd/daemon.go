@@ -26,7 +26,11 @@ type daemon struct {
 	journal *journal
 	refusal *refusal
 	mu      sync.Mutex
-	logFile *os.File
+	// launchMu serialises the launches themselves, never the reads: the
+	// picker moves the one global settings.json key, so two launches must
+	// not drive it at once (#134, #670).
+	launchMu sync.Mutex
+	logFile  *os.File
 	// logMu serialises the log's writes and its rotation, and logSize is the
 	// size the open file already has, so the cap is checked without a stat per
 	// line (#676).
@@ -256,7 +260,9 @@ func (d *daemon) rebuild() int {
 			continue
 		}
 		if live[name] {
-			if row.State == "" || row.State == "stopped" {
+			// A reservation a crash persisted is a session now: its pane is
+			// proof the launch got as far as tmux (#670).
+			if row.State == "" || row.State == "stopped" || row.State == "starting" {
 				row.State = "started"
 			}
 		} else if row.State != "refused" {

@@ -116,6 +116,12 @@ func fakeTmux(args []string) int {
 		os.WriteFile(sessions, []byte(body), 0o600)
 		return 0
 	case "list-sessions":
+		// A reader's one liveness read is recorded, so a test can prove a
+		// status read runs it once and not once per row (#670).
+		if record, err := os.OpenFile(filepath.Join(dir, "listsessions"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			fmt.Fprintln(record, "list-sessions")
+			record.Close()
+		}
 		for _, name := range tmuxSessions(sessions) {
 			fmt.Println(name)
 		}
@@ -228,6 +234,18 @@ func fakeTmux(args []string) int {
 			fmt.Println(pane)
 			return 0
 		}
+		// A blank-pane file draws nothing at all, which is a client that has
+		// not painted yet: a launch gives it the composer wait, and removing
+		// the file lets the same pane draw (#670).
+		if _, err := os.Stat(filepath.Join(dir, "blank-pane")); err == nil {
+			return 0
+		}
+		// A never-ready file holds the client on a screen that is not the
+		// composer, and removing it lets the same pane draw (#670).
+		if _, err := os.Stat(filepath.Join(dir, "never-ready")); err == nil {
+			fmt.Println("starting the client")
+			return 0
+		}
 		if os.Getenv("FAKE_TMUX_NEVER_READY") == "1" {
 			fmt.Println("starting the client")
 			return 0
@@ -283,7 +301,7 @@ func fakeTmux(args []string) int {
 		// the client's picker would have written. Other tests record keys
 		// exactly as before.
 		if os.Getenv("FAKE_TMUX_PICKER_MODELS") != "" {
-			fakePickerKey(dir, args[len(args)-1])
+			fakePickerKey(dir, target, args[len(args)-1])
 		}
 		file, err := os.OpenFile(filepath.Join(dir, "keys"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -310,9 +328,13 @@ func fakeTmux(args []string) int {
 
 // fakePickerKey is the picker behind FAKE_TMUX_PICKER_MODELS. The selected
 // row and the open flag live in files, so the driver's capture between keys
-// sees the same state a client would draw.
-func fakePickerKey(dir, key string) {
+// sees the same state a client would draw. FAKE_TMUX_PANE_DIR gives each
+// session its own pane, so two launches can drive two pickers at once (#670).
+func fakePickerKey(dir, target, key string) {
 	pane := os.Getenv("FAKE_TMUX_PANE_FILE")
+	if panes := os.Getenv("FAKE_TMUX_PANE_DIR"); panes != "" {
+		pane = filepath.Join(panes, target)
+	}
 	raw := os.Getenv("FAKE_TMUX_PICKER_MODELS")
 	if pane == "" || raw == "" {
 		return
