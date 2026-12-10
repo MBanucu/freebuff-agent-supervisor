@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -59,8 +60,9 @@ type dashboardView struct {
 	// start that names nothing takes exactly this one.
 	Suggested string
 	// Models is the account catalog the new-session form offers, with its
-	// prices. Empty when the account could not be read, in which case the
-	// form falls back to the freeform box and ModelsErr says why.
+	// prices, as this dashboard last read it. Empty before the first read and
+	// when no read has ever succeeded, in which case the form falls back to
+	// the freeform box and ModelsErr says why (#671).
 	Models       []dashboardModel
 	ModelsErr    string
 	DefaultModel string
@@ -102,6 +104,10 @@ type dashboardUpdate struct {
 	Archived string `json:"archived"`
 	Panes    string `json:"panes"`
 	Now      string `json:"now"`
+	// Models is the new-session form's model field, sent only by the frame
+	// the catalog read ends (#671): every other frame leaves the field the
+	// reader is typing in alone.
+	Models string `json:"models,omitempty"`
 }
 
 func dashboardNow() string {
@@ -142,11 +148,13 @@ func dashboardRows(opts options) (dashboardView, error) {
 		return doc.Sessions[i].Name < doc.Sessions[j].Name
 	})
 	for _, sess := range doc.Sessions {
-		view.Rows = append(view.Rows, dashboardRow{
+		row := dashboardRow{
 			sessionJSON: sess,
 			AgeText:     dashboardAge(sess.Age),
 			Anchor:      "pane-" + sess.Name,
-		})
+		}
+		row.fillUncaptured()
+		view.Rows = append(view.Rows, row)
 	}
 	sort.Slice(doc.Archived, func(i, j int) bool {
 		return doc.Archived[i].Name < doc.Archived[j].Name
@@ -161,25 +169,35 @@ func dashboardRows(opts options) (dashboardView, error) {
 	return view, nil
 }
 
-// buildDashboard is the page's own read: every row, and one capture per live
-// pane. A pane that went away between the two reads is reported as unknown
-// rather than as idle or working: the capture is what failed.
-func buildDashboard(opts options) dashboardView {
+// fillUncaptured is what a row says before its pane has been read: a session
+// that is not live has no pane, and a live one's badge is unknown until a
+// capture says otherwise. A failed capture stays unknown rather than blocking
+// the render (#671).
+func (row *dashboardRow) fillUncaptured() {
+	if !row.Live {
+		row.Badge = "not-live"
+		row.Pane = "no pane: the session is not live"
+		return
+	}
+	row.Badge = "unknown"
+	row.Pane = "(the pane has not been captured yet)"
+}
+
+// dashboardFirstPaint is the page's own read (#671): one status snapshot and
+// the catalog this dashboard already holds. It captures no pane and calls no
+// account endpoint, so the table is written as soon as the daemon answers;
+// the panes and the catalog arrive over the page's event stream afterwards.
+func dashboardFirstPaint(opts options) dashboardView {
 	view, err := dashboardRows(opts)
 	view.DefaultModel = defaultModel
-	view.Models, view.ModelsErr = dashboardModels()
+	models, modelsErr, fresh := dashboardCatalog.snapshot()
+	view.Models, view.ModelsErr = models, modelsErr
+	if !fresh {
+		// The account read runs beside the render, not inside it.
+		dashboardCatalog.start()
+	}
 	if err != nil {
 		view.Err = err.Error()
-		return view
-	}
-	for i := range view.Rows {
-		row := &view.Rows[i]
-		if !row.Live {
-			row.Badge = "not-live"
-			row.Pane = "no pane: the session is not live"
-			continue
-		}
-		row.Badge, row.Pane = dashboardCapture(opts, row.Name)
 	}
 	return view
 }
@@ -211,6 +229,67 @@ func dashboardModels() ([]dashboardModel, string) {
 		models = append(models, dashboardModel{Name: report.Name, Label: label})
 	}
 	return models, ""
+}
+
+// dashboardCatalogTTL is how long a catalog read is served before the account
+// is asked again. A stale catalog is served while a fresh one is read, and a
+// failed read leaves the last known catalog in place (#671).
+const dashboardCatalogTTL = 5 * time.Minute
+
+// dashboardCatalog is the account catalog as this dashboard last read it,
+// shared by every page and stream. It is what keeps the first paint free of
+// account calls: a render only reads what this already holds.
+var dashboardCatalog = &catalogCache{}
+
+type catalogCache struct {
+	mu      sync.Mutex
+	models  []dashboardModel
+	errText string
+	readAt  time.Time
+	// inflight is the account read a render started, if any. A second reader
+	// joins it instead of asking the account twice.
+	inflight chan struct{}
+}
+
+// snapshot is what a render may use: the last known catalog, why the account
+// could not be read, and whether a read has finished recently enough to serve.
+func (c *catalogCache) snapshot() (models []dashboardModel, errText string, fresh bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fresh = !c.readAt.IsZero() && time.Since(c.readAt) < dashboardCatalogTTL
+	return c.models, c.errText, fresh
+}
+
+// start reads the account in the background and reports the read's end on the
+// returned channel. A read already in flight is joined, and a fresh catalog
+// starts nothing.
+func (c *catalogCache) start() (<-chan struct{}, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inflight != nil {
+		return c.inflight, true
+	}
+	if !c.readAt.IsZero() && time.Since(c.readAt) < dashboardCatalogTTL {
+		return nil, false
+	}
+	done := make(chan struct{})
+	c.inflight = done
+	go func() {
+		models, errText := dashboardModels()
+		c.mu.Lock()
+		if errText == "" {
+			c.models, c.errText = models, ""
+		} else {
+			// A failed read keeps the catalog the account gave last; the
+			// form still offers it and the note says it is stale.
+			c.errText = errText
+		}
+		c.readAt = time.Now()
+		c.inflight = nil
+		c.mu.Unlock()
+		close(done)
+	}()
+	return done, true
 }
 
 // dashboardCapture reads one pane and answers its badge and text.
@@ -287,18 +366,24 @@ func newDashboardState(opts options) *dashboardState {
 	return &dashboardState{opts: opts, panes: make(map[string]dashboardPane)}
 }
 
-// seed is the state at connect time: the rows and one capture per live pane,
-// the same reads the page was served from, so the first frame does not replace
-// a captured row with an uncaptured one.
+// seed is the state at connect time: the same one status read the page was
+// served from, and no capture. The panes are filled in after the first frame,
+// so a slow pane never delays the table (#671).
 func (s *dashboardState) seed() {
-	view := buildDashboard(s.opts)
-	s.view = view
-	s.panes = make(map[string]dashboardPane, len(view.Rows))
+	s.view = dashboardFirstPaint(s.opts)
+	s.panes = make(map[string]dashboardPane)
+}
+
+// livePaneNames is the panes the first paint left uncaptured: one read each is
+// what fills their badges in after the page is usable.
+func livePaneNames(view dashboardView) []string {
+	names := make([]string, 0, len(view.Rows))
 	for _, row := range view.Rows {
 		if row.Live {
-			s.panes[row.Name] = dashboardPane{Text: row.Pane, Badge: row.Badge}
+			names = append(names, row.Name)
 		}
 	}
+	return names
 }
 
 // observe rereads the rows. It is what a lifecycle event buys: the store's
@@ -321,14 +406,12 @@ func (s *dashboardState) foldPanes() {
 	for i := range s.view.Rows {
 		row := &s.view.Rows[i]
 		if !row.Live {
-			row.Badge = "not-live"
-			row.Pane = "no pane: the session is not live"
+			row.fillUncaptured()
 			continue
 		}
 		pane, ok := s.panes[row.Name]
 		if !ok {
-			row.Badge = "unknown"
-			row.Pane = "(the pane has not been captured yet)"
+			row.fillUncaptured()
 			continue
 		}
 		kept[row.Name] = pane
@@ -382,11 +465,33 @@ func renderDashboardUpdate(view dashboardView) (dashboardUpdate, error) {
 	return upd, nil
 }
 
+// renderCatalogUpdate is the one frame that also carries the new-session
+// form's model field, so a catalog that arrives after the first paint reaches
+// the open page (#671).
+func renderCatalogUpdate(view dashboardView) (dashboardUpdate, error) {
+	upd, err := renderDashboardUpdate(view)
+	if err != nil {
+		return dashboardUpdate{}, err
+	}
+	var body bytes.Buffer
+	if err := dashboardTemplates.ExecuteTemplate(&body, "modelfield", view); err != nil {
+		return dashboardUpdate{}, err
+	}
+	upd.Models = body.String()
+	return upd, nil
+}
+
 // dashboardFeed is what one SSE connection reads: the daemon's watch stream,
 // the browser's own disconnect, and the two reads an update needs.
 type dashboardFeed struct {
-	Life    <-chan journalEvent
-	Pane    <-chan PaneEvent
+	Life <-chan journalEvent
+	Pane <-chan PaneEvent
+	// Fill names the panes the first paint left uncaptured; one is read per
+	// frame, so the badges appear without a pane event (#671).
+	Fill <-chan string
+	// Catalog is closed when the account read the page started is over. Its
+	// one frame carries the new-session form's model field.
+	Catalog <-chan struct{}
 	Done    <-chan struct{}
 	End     func() (string, int)
 	Stop    <-chan struct{}
@@ -398,26 +503,40 @@ type dashboardFeed struct {
 // pumpDashboard turns events into frames. A lifecycle event refreshes the
 // rows, a pane event captures that one pane and folds it in, and nothing is
 // emitted between events; each event is its own frame, so a reader sees them
-// in the order the daemon had them.
+// in the order the daemon had them. The panes and the catalog the first paint
+// could not wait for arrive first, each as its own frame.
 func pumpDashboard(state *dashboardState, feed dashboardFeed) error {
+	emit := func(upd dashboardUpdate, err error) error {
+		if err != nil {
+			return err
+		}
+		return feed.Emit(upd)
+	}
 	for {
 		select {
-		case <-feed.Life:
-			feed.Refresh()
-			upd, err := state.render()
-			if err != nil {
+		case name, ok := <-feed.Fill:
+			if !ok {
+				feed.Fill = nil
+				continue
+			}
+			feed.Capture(name)
+			if err := emit(state.render()); err != nil {
 				return err
 			}
-			if err := feed.Emit(upd); err != nil {
+		case <-feed.Catalog:
+			feed.Catalog = nil
+			state.view.Models, state.view.ModelsErr, _ = dashboardCatalog.snapshot()
+			if err := emit(renderCatalogUpdate(state.view)); err != nil {
+				return err
+			}
+		case <-feed.Life:
+			feed.Refresh()
+			if err := emit(state.render()); err != nil {
 				return err
 			}
 		case ev := <-feed.Pane:
 			feed.Capture(ev.Session)
-			upd, err := state.render()
-			if err != nil {
-				return err
-			}
-			if err := feed.Emit(upd); err != nil {
+			if err := emit(state.render()); err != nil {
 				return err
 			}
 		case <-feed.Done:
@@ -465,6 +584,11 @@ var dashboardTemplates = template.Must(template.New("dashboard").Parse(`{{define
 <pre>{{.Pane}}</pre>
 </details>
 {{end}}{{end}}
+{{define "modelfield"}}<label>model {{if .Models}}<select name="model">
+<option value="">client default ({{.DefaultModel}})</option>
+{{range .Models}}<option value="{{.Name}}">{{.Label}}</option>
+{{end}}</select>{{else}}<input name="model" size="26" placeholder="{{.DefaultModel}}">{{end}}</label>
+{{if .ModelsErr}}<p class="note">models unavailable ({{.ModelsErr}}){{if .Models}}; showing the catalog this dashboard read last{{else}}; type a name instead{{end}}.</p>{{else if not .Models}}<p class="note">the model catalog is still loading; type a name instead.</p>{{end}}{{end}}
 <!doctype html>
 <html lang="en">
 <head>
@@ -507,6 +631,7 @@ summary{cursor:pointer;font-weight:600}
 }
 #spawn{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;background:#fff;border:1px solid #e2e2de;border-radius:.35rem;padding:.5rem .6rem;margin:.5rem 0}
 #spawn label{display:inline-flex;align-items:center;gap:.35rem;color:#444}
+#modelfield{display:contents}
 #spawn input{font:inherit;padding:.15rem .35rem;border:1px solid #c8c8c2;border-radius:.25rem}
 #spawn button{font:inherit;padding:.15rem .6rem;border:1px solid #c8c8c2;border-radius:.25rem;background:#efefeb;cursor:pointer}
 #spawnmsg.error{color:#7a1e14}
@@ -549,19 +674,15 @@ summary{cursor:pointer;font-weight:600}
 <body>
 <h1>supd sessions</h1>
 <div id="summary">{{template "summary" .}}</div>
-<p>This page reads the daemon's <code>status</code> and <code>tail</code> when its events say so, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a live row offers <code>replay</code> for what it has drawn so far — click it again to catch up — and a stopped one moves to the archive with its recording, where replay plays all of it in the terminal panel.</p>
+<p>This page reads the daemon's <code>status</code> once, then the panes and the account catalog over its event stream, and it writes nothing without <code>--auth USER:PASS</code>: starting a session and the terminal both need it. A row's directory and model follow the session itself — the pane's own working directory, and the model its status line shows — so a <code>cd</code> or a <code>/model</code> reaches this table without a reload. Every session is recorded while it runs, so a live row offers <code>replay</code> for what it has drawn so far — click it again to catch up — and a stopped one moves to the archive with its recording, where replay plays all of it in the terminal panel.</p>
 <p class="prefs"><label><input type="checkbox" id="termignoretop"> <span>terminal: ignore size</span></label> <span class="note">leave a session at the size it already has, instead of re-wrapping it for everyone when the terminal opens.</span></p>
 <h2>New session</h2>
 <form id="spawn">
 <label>name <input name="name" pattern="[A-Za-z0-9_-]+" size="14" value="{{.Suggested}}" placeholder="leave empty for a codename"></label>
 <label>dir <input name="dir" required size="30" value="{{.Root}}"></label>
-<label>model {{if .Models}}<select name="model">
-<option value="">client default ({{.DefaultModel}})</option>
-{{range .Models}}<option value="{{.Name}}">{{.Label}}</option>
-{{end}}</select>{{else}}<input name="model" size="26" placeholder="{{.DefaultModel}}">{{end}}</label>
+<span id="modelfield">{{template "modelfield" .}}</span>
 <button type="submit">start</button>
 </form>
-{{if .ModelsErr}}<p class="note">models unavailable ({{.ModelsErr}}); type a name instead.</p>{{end}}
 <p id="spawnmsg" class="note"></p>
 <table>
 <thead><tr><th>name</th><th>dir</th><th>model</th><th>live</th><th>state</th><th>age</th><th>badge</th><th>term</th><th>replay</th></tr></thead>
@@ -590,6 +711,7 @@ summary{cursor:pointer;font-weight:600}
   var rows = document.getElementById("rows");
   var panes = document.getElementById("panes");
   var archivedList = document.getElementById("archived");
+  var modelField = document.getElementById("modelfield");
   var source = new EventSource("/events");
   // Events arrive at ~11 Hz while a turn runs (#630). Applying every one
   // replaces the panes under the reader's finger, so taps are lost. Apply the
@@ -605,6 +727,9 @@ summary{cursor:pointer;font-weight:600}
   function apply(next) {
     summary.innerHTML = next.summary;
     rows.innerHTML = next.rows;
+    // The catalog frame is the only one that carries the form's model field,
+    // so a frame never wipes a name the reader is typing (#671).
+    if (next.models && modelField) modelField.innerHTML = next.models;
     // Replacing the panes region makes the browser forget which details were
     // open (#627). The ids are stable, so remember them across the replace and
     // put them back: a pane the reader opened stays open, and one they closed
@@ -1514,11 +1639,13 @@ func allowGet(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// serveDashboardPage renders the complete page from the reads the page has
-// always made, so a browser sees the sessions before any event arrives.
+// serveDashboardPage renders the complete page from one status snapshot (#671).
+// No pane is captured and no account endpoint is called before the HTML is
+// written: a browser sees the sessions immediately, and the panes and the
+// catalog arrive over the page's event stream.
 func serveDashboardPage(w http.ResponseWriter, opts options) {
 	var body bytes.Buffer
-	if err := dashboardTemplates.ExecuteTemplate(&body, "dashboard", buildDashboard(opts)); err != nil {
+	if err := dashboardTemplates.ExecuteTemplate(&body, "dashboard", dashboardFirstPaint(opts)); err != nil {
 		http.Error(w, "cannot render the page: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1546,10 +1673,20 @@ func serveDashboardEvents(w http.ResponseWriter, r *http.Request, opts options) 
 
 	state := newDashboardState(opts)
 	state.seed()
-	first, err := state.render()
+	// The first frame is the same one status read the page was served from,
+	// with the catalog field so a page that painted before the account
+	// answered gets the catalog even if it arrived in between (#671).
+	first, err := renderCatalogUpdate(state.view)
 	if err != nil {
 		http.Error(w, "cannot render the page: "+err.Error(), http.StatusInternalServerError)
 		return
+	}
+	// A read in flight, or one this stream starts, ends with a frame that
+	// carries the form's field: a stale catalog is replaced and its note is
+	// cleared, not left on screen (#671).
+	catalogDone, catalogRead := dashboardCatalog.start()
+	if !catalogRead {
+		catalogDone = nil
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1572,9 +1709,21 @@ func serveDashboardEvents(w http.ResponseWriter, r *http.Request, opts options) 
 		return
 	}
 
+	// The first paint left every live pane uncaptured; one read each fills
+	// them in, in the order the table lists them, without a pane event and
+	// without holding the table back.
+	panes := livePaneNames(state.view)
+	fill := make(chan string, len(panes))
+	for _, name := range panes {
+		fill <- name
+	}
+	close(fill)
+
 	feed := dashboardFeed{
 		Life:    stream.Events(),
 		Pane:    stream.Panes(),
+		Fill:    fill,
+		Catalog: catalogDone,
 		Done:    stream.Done(),
 		End:     stream.End,
 		Stop:    r.Context().Done(),
@@ -1764,10 +1913,12 @@ usage:
 
 The page lists every session with its directory, model, liveness, state, age
 and a working / idle / not-live badge, and shows each live pane's text
-collapsed. It reads the daemon's status and tail requests, then subscribes
-once: lifecycle events update the rows and a pane event captures that one
-pane, and the page is updated over Server-Sent Events, so there is no refresh
-timer on the page or in the daemon.
+collapsed. It renders from one status read, then subscribes once: the live
+panes are read after the table appears, lifecycle events update the rows and a
+pane event captures that one pane, and the page is updated over Server-Sent
+Events, so there is no refresh timer on the page or in the daemon. The account
+catalog for the new-session form is read in the background and cached, so a
+slow or offline account never delays the page (#671).
 
 Below the table is the archive: sessions that stopped, with the time they
 stopped and a replay button for the recording each one left. A session is
