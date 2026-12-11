@@ -14,7 +14,9 @@ cd go
 CGO_ENABLED=0 go build -o supd ./supd
 ```
 
-`supd` is one static binary. `go test ./...` is the gate.
+`supd` is one static binary. `go test ./...` is the gate. Nix is optional:
+`nix build` and `nix run` do the same through the flake, and `nix develop`
+provides the toolchain — see [`docs/development.md`](docs/development.md#nix-optional).
 
 ## Run
 

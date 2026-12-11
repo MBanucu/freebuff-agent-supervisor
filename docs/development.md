@@ -21,6 +21,7 @@ agent.
 | `go/supd/lookpath.go` | resolution without `exec.LookPath` (Android seccomp, #572). |
 | `go/supd/*_test.go` | the store, lock, exec guard and the round-trip suite with the fake tmux. |
 | `go/supd/README.md` | the verbs, the state files, the protocol and the HTTP surface. |
+| `flake.nix` | the optional Nix package and dev shell, pinned by `flake.lock`; the plain Go build stays the contract. |
 | `scripts/changelog.sh` | renders `changelog.d/` into `CHANGELOG.md`'s Unreleased region. |
 | `docs/` | this guide, the runtime note, vendor context and ADRs. |
 | `changelog.d/` | one fragment per behaviour change, named for its issue. |
@@ -41,6 +42,38 @@ go test ./...
 CI runs `go test ./...` in the `deviceless` job and `gofmt`/`go vet` in the
 `gui` job (a required check name kept from the deleted dashboard). Both answer
 `merge_group`.
+
+A host without a C compiler fails `go test ./...` with `cgo: C compiler "gcc"
+not found`, because `net` pulls in cgo; `CGO_ENABLED=0 go test ./...` is the
+same suite without it. The Nix dev shell below provides gcc, so the commands
+above run there unchanged.
+
+## Nix (optional)
+
+Nix is not required: a checkout with Go, gcc, tmux and node runs the build and
+the checks above without it. `flake.nix` packages the same tree and pins its
+inputs in `flake.lock`:
+
+```bash
+nix develop                  # go, gcc, tmux, node; then `cd go` for the checks
+nix build                    # ./result/bin/supd
+nix run                      # start the daemon
+nix flake check              # build the package and run its suite
+```
+
+`nix build` compiles with `CGO_ENABLED=0`, so the binary is static, and its
+check runs the same suite as the `deviceless` job with a `freebuff` stub on
+`PATH`. The dev shell adds that stub only when the host has no client, because
+the suite resolves `freebuff` but never launches it; the real client stays an
+external prerequisite ([`runtime.md`](runtime.md)). On NixOS that prerequisite
+is the one thing the flake cannot supply: the npm launcher downloads a client
+linked against glibc, with `/lib64/ld-linux-x86-64.so.2` as its interpreter,
+so a host without `programs.nix-ld` (or an FHS wrapper around the client)
+cannot exec it even though `supd` itself is static. Point `FREEBUFF_BIN` at
+the wrapper when the client is not on `PATH`. CI's `nix` job runs
+`nix flake check --no-write-lock-file` and the three checks inside
+`nix develop`, so a stale lockfile or a shell missing a tool fails a pull
+request.
 
 ## Adding a verb
 
