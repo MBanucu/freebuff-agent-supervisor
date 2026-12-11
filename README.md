@@ -56,7 +56,9 @@ pane that is gone reads `stopped`.
 states it (`0`, the default, means it was not stated). At the limit a start is
 refused with the sentence in `.supd.refusal`, and nothing is created.
 `--launch-gap N` (default 600 s, `FREEBUFF_LAUNCH_GAP`, `0` disables) refuses a
-launch too soon after the last proven one.
+launch too soon after the last proven one. The number is a precaution against a
+wave being read as one script, not a measured vendor threshold: no launch-spacing
+rule has been observed, and launches 172 s apart have been accepted (#533).
 
 `--http ADDR` (default `127.0.0.1:0`) serves read-only `GET /status` and
 `GET /events?since=CURSOR`; every other path is 404 and every other method 405.
