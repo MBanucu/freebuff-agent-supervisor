@@ -1,12 +1,10 @@
 package io.github.mbanucu.supd;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.Button;
@@ -74,7 +72,7 @@ public final class MainActivity extends Activity {
         findViewById(R.id.start).setOnClickListener(view -> startDashboard());
         findViewById(R.id.restart).setOnClickListener(view -> restartDashboard());
         findViewById(R.id.stop).setOnClickListener(view -> stopDashboard());
-        findViewById(R.id.open).setOnClickListener(view -> openDashboard());
+        findViewById(R.id.view).setOnClickListener(view -> openDashboard());
     }
 
     private void loadPrefs() {
@@ -157,14 +155,19 @@ public final class MainActivity extends Activity {
         }).start();
     }
 
+    /**
+     * openDashboard shows the served page inside the app. The address's port
+     * travels with it, but the in-app page always connects over loopback: a
+     * dashboard bound only to a LAN interface does not answer there, and the
+     * activity says so.
+     */
     private void openDashboard() {
         String addr = normalizeAddr(text(addrField));
         addrField.setText(addr);
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + addr + "/")));
-        } catch (ActivityNotFoundException e) {
-            status("No browser is installed to open https://" + addr + "/.");
-        }
+        Intent intent = new Intent(this, DashboardActivity.class);
+        intent.putExtra(DashboardActivity.EXTRA_ADDR, addr);
+        intent.putExtra(DashboardActivity.EXTRA_AUTH, text(authField));
+        startActivity(intent);
     }
 
     /**

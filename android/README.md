@@ -2,7 +2,7 @@
 
 A small launcher for the dashboard on the phone. It is not a second
 supervisor: it asks Termux to run `supd dashboard` in the background through
-Termux's `RUN_COMMAND` service, then opens the page in the phone's browser.
+Termux's `RUN_COMMAND` service, then shows the page inside the app.
 The daemon still owns every session and every rule.
 
 ## Requirements
@@ -27,6 +27,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 `android/local.properties` is not committed; point `sdk.dir` at the Android
 SDK (`ANDROID_HOME` also works).
 
+The app is GPL-3.0-or-later, the same licence as its terminal view
+(`io.github.mbanucu:android-accessible-terminal`); its WebSocket is
+`com.squareup.okhttp3:okhttp` (Apache-2.0). Both come from Maven Central;
+Gradle fetches them and the app carries no other dependency.
+
 ## Use
 
 The first run carries this checkout's path, `0.0.0.0:8766` and
@@ -48,11 +53,20 @@ The first run carries this checkout's path, `0.0.0.0:8766` and
 - **Stop** runs `pkill -f 'supd .*dashboard --addr <addr>( |$)'` through the
   same service, so it kills only the dashboard at this app's address and leaves
   one started by hand on another port alone.
-- **Open** opens `https://<addr>/` in the default browser. The certificate is
-  the one `supd` signs itself, so the browser asks once; installing the root's
-  `.supd-tls.crt` as a user certificate removes that prompt. With `Auth` set,
-  the browser asks for those credentials, and the dashboard's terminal and
-  new-session form are on; without it the page is read-only.
+- **View** opens the page inside the app at `https://127.0.0.1:<port>/`, where
+  `<port>` is the Address field's port. A WebView has no certificate prompt, so
+  the app accepts the certificate `supd` signs itself only on loopback: that
+  traffic never leaves the phone, and the certificate covers `127.0.0.1`. A
+  dashboard bound only to a LAN interface is not reachable this way. With
+  `Auth` set, the app answers the page's Basic-auth prompt, and the terminal
+  and new-session form are on; without it the page is read-only.
+- **terminal** on a session row opens a native terminal view from
+  `android-accessible-terminal` instead of the page's xterm.js, so a screen
+  reader can read the grid and type into it. The app opens the daemon's own
+  `/term` WebSocket over loopback, with the same Basic credentials the page
+  uses: the WebView's certificate exception does not cover a WebSocket, so
+  the socket trusts the certificate only for `127.0.0.1`. **Close** releases
+  the attach and returns to the sessions.
 
 The credentials are stored in the app's private `SharedPreferences` and are
 passed to the Termux command as argv, which is the same exposure the `dashboard`
