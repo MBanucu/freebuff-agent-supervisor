@@ -52,7 +52,12 @@ const dashboardAuthEnv = "SUPD_DASHBOARD_AUTH"
 // dashboardView is one render: the machine's slots and one row per session,
 // each with the badge its pane last earned.
 type dashboardView struct {
-	Root          string
+	Root string
+	// DefaultDir is what the new-session form's dir box opens with: the
+	// directory of the most recently started session, so a second start
+	// lands where the last one ran (#592). It is the root until this daemon
+	// has started a session.
+	DefaultDir    string
 	Count         int
 	ArchivedCount int
 	SlotsLine     string
@@ -156,6 +161,7 @@ func dashboardRows(opts options) (dashboardView, error) {
 	view.ArchivedCount = doc.ArchivedCount
 	view.Suggested = doc.Suggested
 	view.SlotsLine = dashboardSlots(doc.Slots)
+	view.DefaultDir = defaultSessionDir(doc.Sessions, opts.root)
 	sort.Slice(doc.Sessions, func(i, j int) bool {
 		return doc.Sessions[i].Name < doc.Sessions[j].Name
 	})
@@ -179,6 +185,26 @@ func dashboardRows(opts options) (dashboardView, error) {
 		})
 	}
 	return view, nil
+}
+
+// defaultSessionDir is the directory the new-session form opens with (#592).
+// A status row carries an age, not a start time: a live row's age counts from
+// the start or resume that created its pane, so the smallest age is the most
+// recent start. Archived rows are not in this list because their age counts
+// from the stop, which says when the session ended rather than when it began.
+// The root is the answer for a machine that has not started a session.
+func defaultSessionDir(rows []sessionJSON, root string) string {
+	dir, newest := root, int64(0)
+	found := false
+	for _, row := range rows {
+		if row.Age == nil || row.Dir == "" {
+			continue
+		}
+		if age := *row.Age; !found || age < newest {
+			dir, newest, found = row.Dir, age, true
+		}
+	}
+	return dir
 }
 
 // fillUncaptured is what a row says before its pane has been read: a session
@@ -712,7 +738,7 @@ summary{cursor:pointer;font-weight:600}
 <h2>New session</h2>
 <form id="spawn">
 <label>name <input name="name" pattern="[A-Za-z0-9_-]+" size="14" value="{{.Suggested}}" placeholder="leave empty for a codename"></label>
-<label>dir <input name="dir" required size="30" value="{{.Root}}"></label>
+<label>dir <input name="dir" required size="30" value="{{.DefaultDir}}"></label>
 <span id="modelfield">{{template "modelfield" .}}</span>
 <button type="submit">start</button>
 </form>
