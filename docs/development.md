@@ -80,6 +80,31 @@ is not on `PATH`; `FREEBUFF_LAUNCHER` names a launcher other than
 `nix develop`, so a stale lockfile or a shell missing a tool fails a pull
 request.
 
+### The NixOS module
+
+`nixosModules.default` runs the daemon as a user unit, not a system one: it
+needs the account's tmux server, its `~/.config/manicode` credentials and the
+files the sessions work in.
+
+```nix
+{
+  imports = [ inputs.supd.nixosModules.default ];
+  services.supd = {
+    enable = true;
+    user = "alice";
+    root = "/home/alice/projects/freebuff-agent-supervisor";
+  };
+}
+```
+
+The unit carries `ConditionUser=`, so it stays idle for every other account,
+and `users.users.alice.linger = true` starts it at boot instead of at the
+first login. `FREEBUFF_BIN` defaults to the flake's FHS wrapper and
+`FREEBUFF_TMUX` to `pkgs.tmux`; both are options. The unit's `PATH` carries
+`/run/current-system` and the user profile, because a user manager's `PATH` is
+not a login shell's and the pane inherits it. `Stop` uses `KillMode=process`,
+so restarting the daemon leaves the tmux server and its panes alone.
+
 ## Adding a verb
 
 1. Add the function in `verbs.go` (or its own file if it grows), returning

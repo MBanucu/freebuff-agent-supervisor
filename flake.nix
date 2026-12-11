@@ -14,8 +14,15 @@
       # one. The stub keeps that path honest on a host without the client,
       # exactly like the deviceless CI job's stub (#575).
       freebuffStub = pkgs: pkgs.writeShellScriptBin "freebuff" "exit 0";
+
+      supdModule = import ./nix/module.nix { inherit self; };
     in
     {
+      nixosModules = {
+        default = supdModule;
+        supd = supdModule;
+      };
+
       packages = perSystem (pkgs: system: {
         supd = pkgs.buildGoModule {
           pname = "supd";
