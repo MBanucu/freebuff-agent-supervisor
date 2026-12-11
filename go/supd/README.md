@@ -12,7 +12,6 @@ in #606, and this daemon answers for the verbs below and nothing else.
 ## Build and run
 
 ```bash
-./go/build.sh                              # the spike's fbgo, unchanged
 cd go && CGO_ENABLED=0 go build -o supd ./supd
 ./supd --root . --max-sessions 3           # the daemon (the default is 0: unset)
 ./supd --root . status --json

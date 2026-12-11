@@ -18,6 +18,8 @@
 .supervisor-launch
 # The daemon's build output, from `cd go && go build -o bin/supd ./supd`.
 go/bin/
+# The `nix build` output symlink.
+/result
 # The Android launcher's Gradle output and its machine-local SDK path.
 android/.gradle/
 android/build/

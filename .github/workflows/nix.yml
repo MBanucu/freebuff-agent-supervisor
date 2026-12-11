@@ -1,0 +1,44 @@
+name: nix
+
+# Nix is optional for users, but the flake is not a second implementation: this
+# job builds the same binary and runs the same three checks, so a broken
+# package, a shell missing a tool or a flake.nix that no longer matches
+# flake.lock fails a pull request (#575).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A required workflow that does not listen for a merge-queue build never
+  # reports, and the queue would hold every merge until its timeout (ADR 0003).
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    name: nix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # --no-write-lock-file turns a lockfile that no longer matches
+      # flake.nix into a failure instead of a silent rewrite.
+      - name: Flake check and package
+        run: nix flake check --no-write-lock-file
+
+      - name: Checks in the development shell
+        run: |
+          nix develop --command bash -euo pipefail -c '
+            cd go
+            test -z "$(gofmt -l .)"
+            go vet ./...
+            go test ./...
+          '
