@@ -74,9 +74,67 @@
         };
       });
 
-      checks = perSystem (pkgs: system: {
-        supd = self.packages.${system}.supd;
-        freebuff-fhs = self.packages.${system}.freebuff-fhs;
-      });
+      checks = perSystem (pkgs: system:
+        let
+          supd = self.packages.${system}.supd;
+          fakeFreebuff = pkgs.writeShellScriptBin "freebuff" "exit 0";
+        in
+        {
+          supd = supd;
+          freebuff-fhs = self.packages.${system}.freebuff-fhs;
+
+          # The module is a user unit, so a fake client and a root are enough:
+          # the test only proves the unit starts, that FREEBUFF_BIN is the one
+          # configured, and that status answers over the socket (#575).
+          nixos-module = pkgs.testers.nixosTest {
+            name = "supd-nixos-module";
+            nodes.machine = {
+              imports = [ supdModule ];
+              system.stateVersion = "26.05";
+
+              users.users.alice = {
+                isNormalUser = true;
+                uid = 1000;
+                home = "/home/alice";
+              };
+              systemd.tmpfiles.rules = [
+                "d /home/alice/supd-root 0755 alice users -"
+              ];
+              environment.systemPackages = [ supd ];
+
+              services.supd = {
+                enable = true;
+                user = "alice";
+                root = "/home/alice/supd-root";
+                freebuff = "${fakeFreebuff}/bin/freebuff";
+              };
+            };
+            testScript = ''
+              import json
+
+              start_all()
+              machine.wait_for_unit("multi-user.target")
+              machine.wait_for_unit("supd.service", user="alice")
+              machine.wait_for_file("/home/alice/supd-root/.supd.sock")
+
+              # Lingering is what starts the user unit at boot rather than at
+              # the first login.
+              machine.succeed("test -e /var/lib/systemd/linger/alice")
+
+              out = machine.succeed(
+                  "su - alice -c '${supd}/bin/supd --root /home/alice/supd-root status --json'"
+              )
+              doc = json.loads(out)
+              assert doc["pid"] > 0, doc
+              assert doc["count"] == 0, doc
+              assert doc["socket"] == "/home/alice/supd-root/.supd.sock", doc
+
+              # FREEBUFF_BIN is the configured client, not an inherited one.
+              machine.succeed(
+                  f"grep -a -q 'FREEBUFF_BIN=${fakeFreebuff}/bin/freebuff' /proc/{doc['pid']}/environ"
+              )
+            '';
+          };
+        });
     };
 }

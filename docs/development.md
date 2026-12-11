@@ -78,7 +78,9 @@ is not on `PATH`; `FREEBUFF_LAUNCHER` names a launcher other than
 `~/.local/bin/freebuff`. CI's `nix` job runs
 `nix flake check --no-write-lock-file` and the three checks inside
 `nix develop`, so a stale lockfile or a shell missing a tool fails a pull
-request.
+request. `nix flake check` also boots a NixOS VM: `checks.<system>.nixos-module`
+starts `services.supd` for a test user with a stub `freebuff`, waits for the
+unit and the socket, and reads `status --json` as that user.
 
 ### The NixOS module
 
