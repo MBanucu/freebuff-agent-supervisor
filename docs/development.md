@@ -84,7 +84,11 @@ unit and the socket, and reads `status --json` as that user. The same test
 enables the dashboard with an `authFile` and checks that the page answers 401
 without it and 200 with it, that `/term=?session=missing` is 404 (the route is
 on) behind the credentials, that `POST /session` with an empty body reaches
-the route as 400, and that `openFirewall` added the port.
+the route as 400, and that `openFirewall` added the port. A second node serves
+the same page from a systemd credential, runs the same checks, and asserts the
+credential lands 0400, owned by the account, under
+`/run/user/1000/credentials` while the password is in neither the unit text
+nor the store.
 
 ### The NixOS module
 
@@ -118,18 +122,23 @@ so restarting the daemon leaves the tmux server and its panes alone.
 services.supd.dashboard = {
   enable = true;
   addr = "0.0.0.0:8766";
-  allowRemote = true;                       # only a non-loopback addr needs it
-  authFile = "/run/secrets/supd-dashboard"; # USER:PASS, keeps it out of argv
-  openFirewall = true;                      # add addr's port to the firewall
+  allowRemote = true;                         # only a non-loopback addr needs it
+  credential = "/run/secrets/supd-dashboard"; # USER:PASS, as a systemd credential
+  openFirewall = true;                        # add addr's port to the firewall
 };
 ```
 
 It defaults to `127.0.0.1:8766` and no auth, which is read-only. `openFirewall`
 adds the port at the end of `addr` to `networking.firewall.allowedTCPPorts`;
-without it, opening the port is the operator's rule. With `authFile` set, every
-route asks for those credentials, and that is what switches the terminal and
-the new-session form on. The dashboard signs its own certificate in the root
-and fetches nothing from the network.
+without it, opening the port is the operator's rule. The password comes from
+one of two mutually exclusive options. `credential` names a file outside the
+store that systemd loads with `LoadCredential=`, so the user manager copies it
+into its per-unit runtime directory (`/run/user/<uid>/credentials/<unit>`,
+0400 and owned by the account) and the unit passes it as
+`--auth-file %d/supd-dashboard-auth`; `authFile` instead passes a path the
+daemon opens itself. Either one makes every route ask for those credentials,
+and that is what switches the terminal and the new-session form on. The dashboard signs its own certificate in the root and
+fetches nothing from the network.
 
 ## Adding a verb
 

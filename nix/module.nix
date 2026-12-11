@@ -138,7 +138,22 @@ in
         default = null;
         description = ''
           A file holding `USER:PASS`, passed as `--auth-file`, so the password
-          stays out of the unit. Without it the page is read-only.
+          stays out of the unit. Without it the page is read-only. Mutually
+          exclusive with `credential`.
+        '';
+      };
+
+      credential = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        example = "/run/secrets/supd-dashboard";
+        description = ''
+          A file holding `USER:PASS` that systemd loads as the unit's
+          `supd-dashboard-auth` credential, so the password lives in the user
+          manager's runtime credentials directory and the daemon reads it from
+          `%d/supd-dashboard-auth`. Point it at a runtime path such as
+          `/run/secrets/...`, not the world-readable store. Mutually exclusive
+          with `authFile`.
         '';
       };
 
@@ -169,6 +184,10 @@ in
       {
         assertion = !cfg.dashboard.enable || cfg.enable;
         message = "services.supd.dashboard needs services.supd.enable.";
+      }
+      {
+        assertion = cfg.dashboard.authFile == null || cfg.dashboard.credential == null;
+        message = "services.supd.dashboard.authFile and .credential both set the password; pick one.";
       }
       {
         assertion =
@@ -233,11 +252,18 @@ in
           ++ lib.optionals (cfg.socket != null) [ "--socket" cfg.socket ]
           ++ [ "dashboard" "--addr" cfg.dashboard.addr ]
           ++ lib.optionals (cfg.dashboard.authFile != null) [ "--auth-file" cfg.dashboard.authFile ]
+          ++ lib.optionals (cfg.dashboard.credential != null) [
+            "--auth-file" "%d/supd-dashboard-auth"
+          ]
           ++ lib.optionals cfg.dashboard.allowRemote [ "--allow-remote" ]
           ++ cfg.dashboard.extraArgs
         );
         Restart = "on-failure";
         RestartSec = 5;
+      } // lib.optionalAttrs (cfg.dashboard.credential != null) {
+        # The source is copied into the user manager's per-unit runtime
+        # directory, 0400 and owned by the account, before the unit starts.
+        LoadCredential = "supd-dashboard-auth:${cfg.dashboard.credential}";
       };
       environment = unitEnvironment;
     };
