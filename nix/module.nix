@@ -14,6 +14,11 @@ let
   # not a patched store copy, is what runs without programs.nix-ld.
   defaultFreebuff = "${self.packages.${system}.freebuff-fhs}/bin/freebuff";
 
+  # The dashboard's port is the last colon-separated field of `addr`, for
+  # 0.0.0.0:8766 and [::1]:8766 alike.
+  dashboardPort = lib.toInt (lib.last (lib.splitString ":" cfg.dashboard.addr));
+  dashboardAddrPort = lib.last (lib.splitString ":" cfg.dashboard.addr);
+
   # Shared by the daemon and the dashboard: both are clients of the same
   # account, tmux server and root.
   unitEnvironment = {
@@ -143,6 +148,8 @@ in
         description = "Pass `--allow-remote`, which a non-loopback `addr` requires.";
       };
 
+      openFirewall = mkEnableOption "the dashboard's port in networking.firewall";
+
       extraArgs = mkOption {
         type = types.listOf types.str;
         default = [ ];
@@ -163,7 +170,20 @@ in
         assertion = !cfg.dashboard.enable || cfg.enable;
         message = "services.supd.dashboard needs services.supd.enable.";
       }
+      {
+        assertion =
+          !(cfg.dashboard.enable && cfg.dashboard.openFirewall)
+          || (
+            builtins.match "[0-9]+" dashboardAddrPort != null
+            && dashboardPort >= 1
+            && dashboardPort <= 65535
+          );
+        message = "services.supd.dashboard.addr must end in a port between 1 and 65535 when openFirewall is on.";
+      }
     ];
+
+    networking.firewall.allowedTCPPorts =
+      lib.mkIf (cfg.dashboard.enable && cfg.dashboard.openFirewall) [ dashboardPort ];
 
     users.users.${cfg.user}.linger = lib.mkDefault true;
 

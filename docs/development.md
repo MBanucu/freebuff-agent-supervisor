@@ -116,11 +116,13 @@ services.supd.dashboard = {
   addr = "0.0.0.0:8766";
   allowRemote = true;                       # only a non-loopback addr needs it
   authFile = "/run/secrets/supd-dashboard"; # USER:PASS, keeps it out of argv
+  openFirewall = true;                      # add addr's port to the firewall
 };
 ```
 
-It defaults to `127.0.0.1:8766` and no auth, which is read-only. Opening the
-port is `networking.firewall`'s job, not the module's; the dashboard signs its
+It defaults to `127.0.0.1:8766` and no auth, which is read-only. `openFirewall`
+adds the port at the end of `addr` to `networking.firewall.allowedTCPPorts`;
+without it, opening the port is the operator's rule. The dashboard signs its
 own certificate in the root and fetches nothing from the network.
 
 ## Adding a verb

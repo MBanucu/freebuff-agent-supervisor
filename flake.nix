@@ -100,7 +100,7 @@
               systemd.tmpfiles.rules = [
                 "d /home/alice/supd-root 0755 alice users -"
               ];
-              environment.systemPackages = [ supd ];
+              environment.systemPackages = [ supd pkgs.curl pkgs.nftables ];
 
               services.supd = {
                 enable = true;
@@ -111,6 +111,7 @@
                 dashboard = {
                   enable = true;
                   addr = "127.0.0.1:8766";
+                  openFirewall = true;
                 };
               };
             };
@@ -144,6 +145,8 @@
               machine.wait_for_unit("supd-dashboard.service", user="alice")
               machine.wait_for_open_port(8766)
               machine.succeed("${pkgs.curl}/bin/curl -kfsS https://127.0.0.1:8766/ > /dev/null")
+              # openFirewall put the configured port in the firewall rules.
+              machine.succeed("nft list ruleset | grep -q 8766")
             '';
           };
         });
