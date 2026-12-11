@@ -80,7 +80,11 @@ is not on `PATH`; `FREEBUFF_LAUNCHER` names a launcher other than
 `nix develop`, so a stale lockfile or a shell missing a tool fails a pull
 request. `nix flake check` also boots a NixOS VM: `checks.<system>.nixos-module`
 starts `services.supd` for a test user with a stub `freebuff`, waits for the
-unit and the socket, and reads `status --json` as that user.
+unit and the socket, and reads `status --json` as that user. The same test
+enables the dashboard with an `authFile` and checks that the page answers 401
+without it and 200 with it, that `/term=?session=missing` is 404 (the route is
+on) behind the credentials, that `POST /session` with an empty body reaches
+the route as 400, and that `openFirewall` added the port.
 
 ### The NixOS module
 
@@ -122,8 +126,10 @@ services.supd.dashboard = {
 
 It defaults to `127.0.0.1:8766` and no auth, which is read-only. `openFirewall`
 adds the port at the end of `addr` to `networking.firewall.allowedTCPPorts`;
-without it, opening the port is the operator's rule. The dashboard signs its
-own certificate in the root and fetches nothing from the network.
+without it, opening the port is the operator's rule. With `authFile` set, every
+route asks for those credentials, and that is what switches the terminal and
+the new-session form on. The dashboard signs its own certificate in the root
+and fetches nothing from the network.
 
 ## Adding a verb
 

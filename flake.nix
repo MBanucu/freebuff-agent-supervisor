@@ -101,6 +101,7 @@
                 "d /home/alice/supd-root 0755 alice users -"
               ];
               environment.systemPackages = [ supd pkgs.curl pkgs.nftables ];
+              environment.etc."supd-dashboard-auth".text = "alice:s3cret\n";
 
               services.supd = {
                 enable = true;
@@ -111,6 +112,7 @@
                 dashboard = {
                   enable = true;
                   addr = "127.0.0.1:8766";
+                  authFile = "/etc/supd-dashboard-auth";
                   openFirewall = true;
                 };
               };
@@ -144,7 +146,39 @@
               # its read-only page over the certificate it signs itself.
               machine.wait_for_unit("supd-dashboard.service", user="alice")
               machine.wait_for_open_port(8766)
-              machine.succeed("${pkgs.curl}/bin/curl -kfsS https://127.0.0.1:8766/ > /dev/null")
+
+              # authFile gates every route, the page included.
+              status = machine.succeed(
+                  "${pkgs.curl}/bin/curl -k -s -o /dev/null -w '%{http_code}' https://127.0.0.1:8766/"
+              ).strip()
+              assert status == "401", status
+              machine.succeed(
+                  "${pkgs.curl}/bin/curl -kfsS -u alice:s3cret https://127.0.0.1:8766/ > /dev/null"
+              )
+
+              # With the credentials, the terminal route is on: an unknown
+              # session is a 404 from the route, not a 403 refusal.
+              status = machine.succeed(
+                  "${pkgs.curl}/bin/curl -k -s -o /dev/null -w '%{http_code}' https://127.0.0.1:8766/term?session=missing"
+              ).strip()
+              assert status == "401", status
+              status = machine.succeed(
+                  "${pkgs.curl}/bin/curl -k -s -u alice:s3cret -o /dev/null -w '%{http_code}' https://127.0.0.1:8766/term?session=missing"
+              ).strip()
+              assert status == "404", status
+
+              # The session form is on too: an empty body reaches the route and
+              # is refused for what it lacks (400), not for credentials (401)
+              # and not because the dashboard is read-only (403).
+              status = machine.succeed(
+                  "${pkgs.curl}/bin/curl -k -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' https://127.0.0.1:8766/session"
+              ).strip()
+              assert status == "401", status
+              status = machine.succeed(
+                  "${pkgs.curl}/bin/curl -k -s -u alice:s3cret -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' https://127.0.0.1:8766/session"
+              ).strip()
+              assert status == "400", status
+
               # openFirewall put the configured port in the firewall rules.
               machine.succeed("nft list ruleset | grep -q 8766")
             '';
