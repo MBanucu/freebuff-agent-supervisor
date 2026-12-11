@@ -14,7 +14,7 @@ The daemon still owns every session and every rule.
 - The `com.termux.permission.RUN_COMMAND` permission granted to this app. The
   app asks for it the first time Start is tapped; the Android app settings
   screen can also grant it by hand.
-- `pkill`, for the Stop button (`pkg install procps`).
+- `pkill`, for the Stop and Restart buttons (`pkg install procps`).
 
 ## Build and install
 
@@ -39,6 +39,12 @@ The first run carries this checkout's path, `0.0.0.0:8766` and
   a daemon taking over the root is still binding its port (#728).
   `--allow-remote` is added for an address beyond loopback,
   which `supd` refuses otherwise (#674). If the address already answers, it says so and starts nothing.
+- **Restart** is Start for a dashboard that is already serving (#731): rebuild
+  `go/bin/supd`, tap Restart, and the page is served by that binary instead of
+  the process the old one left running. It stops the dashboard at this app's
+  address with the Stop button's `pkill`, waits until the port stops answering,
+  and then runs the Start sequence; if the address keeps answering, it says so
+  rather than reporting a restart that did not happen.
 - **Stop** runs `pkill -f 'supd .*dashboard --addr <addr>( |$)'` through the
   same service, so it kills only the dashboard at this app's address and leaves
   one started by hand on another port alone.
