@@ -45,6 +45,8 @@ public final class MainActivity extends Activity {
             "/data/data/com.termux/files/home/projects/freebuff-agent-supervisor";
     private static final String DEFAULT_ADDR = "0.0.0.0:8766";
     private static final int PERMISSION_REQUEST = 1;
+    private static final int DASHBOARD_ATTEMPTS = 3;
+    private static final int DASHBOARD_WAIT_TICKS = 12;
 
     private EditText rootField;
     private EditText binaryField;
@@ -120,20 +122,35 @@ public final class MainActivity extends Activity {
                 status("Already serving at " + url + " (not started again).");
                 return;
             }
-            Intent intent = runCommand(command, argsFor(root, addr, auth), root);
+            // The dashboard only reads a socket that is already there, and a
+            // reboot kills the daemon without starting it again (#728). A live
+            // daemon answers `already running` and exits, so this asks for one
+            // and never starts a second.
             try {
-                startService(intent);
+                startService(runCommand(command, new String[]{"--root", root}, root));
             } catch (RuntimeException e) {
                 status("Termux did not accept the command: " + e.getMessage());
                 return;
             }
-            if (reachableEventually(addr)) {
-                status("Serving at " + url + "\n\nStart came from " + command + ".");
-            } else {
-                status("Termux accepted the command, but " + url + " did not answer.\n\n"
-                        + "Check that the root is the daemon's root, that " + command
-                        + " exists, and that Termux has allow-external-apps=true.");
+            // A daemon taking over the root may still be binding, so the
+            // dashboard is asked again rather than once. A failed attempt
+            // exits at once, before the port is touched.
+            for (int attempt = 0; attempt < DASHBOARD_ATTEMPTS; attempt++) {
+                try {
+                    startService(runCommand(command, argsFor(root, addr, auth), root));
+                } catch (RuntimeException e) {
+                    status("Termux did not accept the command: " + e.getMessage());
+                    return;
+                }
+                if (reachableWithin(addr, DASHBOARD_WAIT_TICKS)) {
+                    status("Serving at " + url + "\n\nStart came from " + command + ".");
+                    return;
+                }
             }
+            status("Termux accepted the command, but " + url + " did not answer.\n\n"
+                    + "The page needs the daemon: start it with " + command + " --root " + root
+                    + " (it prints `already running` when one is up). Check that this is the"
+                    + " daemon's root and that Termux has allow-external-apps=true.");
         }).start();
     }
 
@@ -244,8 +261,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean reachableEventually(String addr) {
-        for (int i = 0; i < 40; i++) {
+    private boolean reachableWithin(String addr, int ticks) {
+        for (int i = 0; i < ticks; i++) {
             if (reachable(addr, 700)) {
                 return true;
             }

@@ -1183,10 +1183,17 @@ func TestDashboardPageCannotBeFramedOrGrown(t *testing.T) {
 		t.Fatalf("X-Frame-Options = %q, want DENY", got)
 	}
 	policy := rec.Header().Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"} {
+	for _, want := range []string{"default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'",
+		// The asciinema player's terminal is a WebAssembly module, and a
+		// script-src without this keyword has the browser refuse it, so
+		// that replay would stay blank.
+		"'wasm-unsafe-eval'"} {
 		if !strings.Contains(policy, want) {
 			t.Fatalf("the policy does not carry %q: %q", want, policy)
 		}
+	}
+	if strings.Contains(policy, "'unsafe-eval'") {
+		t.Fatalf("the policy allows JavaScript eval, which the page does not need: %q", policy)
 	}
 }
 

@@ -385,6 +385,14 @@ another session;
 `"force"` types into it mid-turn). Delivery stays in the daemon; the MCP server only arms the pair or
 queues the message.
 
+A spawn with `notify: true` also arms the idle line for the caller before it
+answers — the same pair `notify --as AS --session NAME` writes, named against
+the session the daemon answered with — so a turn that ends as soon as the
+child starts is not missed. Without the flag, or with `false`, a spawn arms
+nothing. With no resolved subscriber the call refuses before anything is
+created; an arming that fails still answers the session's name with
+`notify=failed reason=…` and leaves the pane running.
+
 `.agents/mcp.json` is read from the project root, its parent and the home
 directory by the Freebuff CLI:
 

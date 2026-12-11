@@ -1870,8 +1870,12 @@ func serveDashboardEvents(w http.ResponseWriter, r *http.Request, opts options) 
 // dashboardCSP is the page's whole allowance. It names no host: everything the
 // page loads is served by this process, and the WebSocket and event stream are
 // the same origin. frame-ancestors repeats X-Frame-Options for a browser that
-// reads only one of them.
-const dashboardCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; " +
+// reads only one of them. 'wasm-unsafe-eval' is there for the vendored
+// asciinema player alone: its terminal is a WebAssembly module, and without the
+// keyword the browser refuses to compile it, so that replay stays blank. The
+// keyword permits wasm compilation and nothing else, so eval and new Function
+// remain blocked.
+const dashboardCSP = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
 	"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 

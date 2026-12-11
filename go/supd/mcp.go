@@ -45,6 +45,12 @@ import (
 
 const mcpProtocol = "2024-11-05"
 
+// noSubscriber is the one refusal the tools make when the server has no
+// identity: subscribe has no chat to deliver to, and a spawn that would arm a
+// pair has nowhere to send the line. Both name the same fix.
+const noSubscriber = "this MCP server has no subscriber; start it with --as NAME " +
+	"(or set SUPD_SESSION) so the notification has a chat to arrive in"
+
 func runMCP(opts options, args []string) int {
 	as := ""
 	for i := 0; i < len(args); i++ {
@@ -274,7 +280,8 @@ func mcpTools() []map[string]any {
 				"optional: without it the daemon takes its next free codename. modelKey names a " +
 				"catalog row by the key `models` lists and is the stable spelling; model takes a " +
 				"display name. Omit both for the daemon's default; text, when given, is typed into " +
-				"the new session before the tool returns.",
+				"the new session before the tool returns. notify arms this session's idle line for " +
+				"this server's subscriber before the answer, so a turn that ends at once is not missed.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -297,6 +304,10 @@ func mcpTools() []map[string]any {
 					"text": map[string]any{
 						"type":        "string",
 						"description": "an initial message to type into the new session",
+					},
+					"notify": map[string]any{
+						"type":        "boolean",
+						"description": "arm this session's idle line for this server's subscriber before the tool returns; false by default",
 					},
 				},
 				"required": []string{"dir"},
@@ -377,6 +388,23 @@ func mcpTools() []map[string]any {
 	}
 }
 
+// answerSession reads the session= field a start answers with. A start that
+// names nothing runs under the daemon's codename, so the caller learns the name
+// from the answer instead of guessing it.
+func answerSession(text string) string {
+	for _, field := range strings.Fields(text) {
+		if strings.HasPrefix(field, "session=") {
+			return strings.TrimPrefix(field, "session=")
+		}
+	}
+	return ""
+}
+
+// singleLine keeps a daemon sentence on the answer's one line.
+func singleLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
 // mcpCall maps one tool to one daemon request. The daemon's stdout/stderr
 // lines become the tool's text, and its non-zero code becomes isError: an
 // agent reads the same sentence a person would see in a shell.
@@ -410,6 +438,12 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		if dir == "" {
 			return "spawn: dir is required (the directory the new session runs in)", true
 		}
+		notify, _ := args["notify"].(bool)
+		if notify && as == "" {
+			// Nothing is created: a session that nobody could be told about
+			// is not what the caller asked for.
+			return "spawn: " + noSubscriber, true
+		}
 		argv := []string{"--dir", dir}
 		if name := arg("name"); name != "" {
 			argv = append(argv, "--name", name)
@@ -423,15 +457,30 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		if text := arg("text"); text != "" {
 			argv = append(argv, "--text", text)
 		}
-		return run("start", argv...)
+		text, isError := run("start", argv...)
+		if isError || !notify {
+			return text, isError
+		}
+		// The daemon may have picked the codename, so the pair is armed
+		// against the name in the answer rather than the one in the request.
+		session := answerSession(text)
+		if session == "" {
+			return text + " notify=failed reason=the start answer names no session", false
+		}
+		armed, armFailed := run("notify", "--as", as, "--session", session)
+		if armFailed {
+			// The pane is live and the caller keeps its name; only the watch
+			// is missing, so this is an answer, not an error.
+			return text + " notify=failed reason=" + singleLine(armed), false
+		}
+		return text + " " + armed, false
 	case "subscribe":
 		target := arg("session")
 		if target == "" {
 			return "subscribe: session is required", true
 		}
 		if as == "" {
-			return "subscribe: this MCP server has no subscriber; start it with --as NAME " +
-				"(or set SUPD_SESSION) so the notification has a chat to arrive in", true
+			return "subscribe: " + noSubscriber, true
 		}
 		return run("notify", "--as", as, "--session", target)
 	case "unsubscribe":
