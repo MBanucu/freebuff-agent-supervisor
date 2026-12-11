@@ -13,6 +13,28 @@ let
   # The npm launcher downloads a glibc client into $HOME, so the FHS wrapper,
   # not a patched store copy, is what runs without programs.nix-ld.
   defaultFreebuff = "${self.packages.${system}.freebuff-fhs}/bin/freebuff";
+
+  # Shared by the daemon and the dashboard: both are clients of the same
+  # account, tmux server and root.
+  unitEnvironment = {
+    FREEBUFF_BIN = cfg.freebuff;
+    FREEBUFF_TMUX = cfg.tmux;
+    # A user manager's PATH is not a login shell's, and a pane inherits this
+    # one; carry the system and user profiles so the agent's tools are on it,
+    # then the minimal default path the unit would otherwise have.
+    PATH = lib.mkForce (lib.concatStringsSep ":" [
+      "${config.system.path}/bin"
+      "${config.users.users.${cfg.user}.home}/.nix-profile/bin"
+      "/etc/profiles/per-user/${cfg.user}/bin"
+      (lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.findutils
+        pkgs.gnugrep
+        pkgs.gnused
+        config.systemd.package
+      ])
+    ]);
+  } // cfg.environment;
 in
 {
   options.services.supd = {
@@ -93,6 +115,40 @@ in
       default = { };
       description = "Extra environment variables for the daemon and the panes it starts.";
     };
+
+    dashboard = {
+      enable = mkEnableOption "the read-only supd dashboard alongside the daemon";
+
+      addr = mkOption {
+        type = types.str;
+        default = "127.0.0.1:8766";
+        description = ''
+          The address the dashboard serves on. The default stays on loopback;
+          a public address needs `allowRemote` and a firewall rule of its own.
+        '';
+      };
+
+      authFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = ''
+          A file holding `USER:PASS`, passed as `--auth-file`, so the password
+          stays out of the unit. Without it the page is read-only.
+        '';
+      };
+
+      allowRemote = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Pass `--allow-remote`, which a non-loopback `addr` requires.";
+      };
+
+      extraArgs = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Extra arguments appended to the dashboard's command line.";
+      };
+    };
   };
 
   config = mkIf cfg.enable {
@@ -102,6 +158,10 @@ in
           builtins.hasAttr cfg.user config.users.users
           && config.users.users.${cfg.user}.uid != null;
         message = "services.supd.user must name a declared user with a uid.";
+      }
+      {
+        assertion = !cfg.dashboard.enable || cfg.enable;
+        message = "services.supd.dashboard needs services.supd.enable.";
       }
     ];
 
@@ -131,25 +191,35 @@ in
         # into the same cgroup.
         KillMode = "process";
       };
-      environment = {
-        FREEBUFF_BIN = cfg.freebuff;
-        FREEBUFF_TMUX = cfg.tmux;
-        # A user manager's PATH is not a login shell's, and a pane inherits
-        # this one; carry the system and user profiles so the agent's tools are
-        # on it, then the minimal default path the unit would otherwise have.
-        PATH = lib.mkForce (lib.concatStringsSep ":" [
-          "${config.system.path}/bin"
-          "${config.users.users.${cfg.user}.home}/.nix-profile/bin"
-          "/etc/profiles/per-user/${cfg.user}/bin"
-          (lib.makeBinPath [
-            pkgs.coreutils
-            pkgs.findutils
-            pkgs.gnugrep
-            pkgs.gnused
-            config.systemd.package
-          ])
-        ]);
-      } // cfg.environment;
+      environment = unitEnvironment;
+    };
+
+    systemd.user.services.supd-dashboard = mkIf cfg.dashboard.enable {
+      description = "supd dashboard";
+      wantedBy = [ "default.target" ];
+      # The dashboard is a client: it reads the daemon over the socket, so it
+      # starts after it and keeps restarting with it.
+      wants = [ "supd.service" ];
+      after = [ "supd.service" ];
+      unitConfig = {
+        ConditionUser = cfg.user;
+        AssertPathExists = cfg.root;
+      };
+      serviceConfig = {
+        Type = "simple";
+        WorkingDirectory = cfg.root;
+        ExecStart = "${cfg.package}/bin/supd " + lib.escapeShellArgs (
+          [ "--root" cfg.root ]
+          ++ lib.optionals (cfg.socket != null) [ "--socket" cfg.socket ]
+          ++ [ "dashboard" "--addr" cfg.dashboard.addr ]
+          ++ lib.optionals (cfg.dashboard.authFile != null) [ "--auth-file" cfg.dashboard.authFile ]
+          ++ lib.optionals cfg.dashboard.allowRemote [ "--allow-remote" ]
+          ++ cfg.dashboard.extraArgs
+        );
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+      environment = unitEnvironment;
     };
   };
 }

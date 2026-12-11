@@ -107,6 +107,11 @@
                 user = "alice";
                 root = "/home/alice/supd-root";
                 freebuff = "${fakeFreebuff}/bin/freebuff";
+
+                dashboard = {
+                  enable = true;
+                  addr = "127.0.0.1:8766";
+                };
               };
             };
             testScript = ''
@@ -133,6 +138,12 @@
               machine.succeed(
                   f"grep -a -q 'FREEBUFF_BIN=${fakeFreebuff}/bin/freebuff' /proc/{doc['pid']}/environ"
               )
+
+              # The dashboard is a second unit, after the daemon, and serves
+              # its read-only page over the certificate it signs itself.
+              machine.wait_for_unit("supd-dashboard.service", user="alice")
+              machine.wait_for_open_port(8766)
+              machine.succeed("${pkgs.curl}/bin/curl -kfsS https://127.0.0.1:8766/ > /dev/null")
             '';
           };
         });

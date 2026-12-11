@@ -107,6 +107,22 @@ first login. `FREEBUFF_BIN` defaults to the flake's FHS wrapper and
 not a login shell's and the pane inherits it. `Stop` uses `KillMode=process`,
 so restarting the daemon leaves the tmux server and its panes alone.
 
+`services.supd.dashboard` starts the read-only page as its own user unit,
+`supd-dashboard.service`, `After` and `Wants` the daemon:
+
+```nix
+services.supd.dashboard = {
+  enable = true;
+  addr = "0.0.0.0:8766";
+  allowRemote = true;                       # only a non-loopback addr needs it
+  authFile = "/run/secrets/supd-dashboard"; # USER:PASS, keeps it out of argv
+};
+```
+
+It defaults to `127.0.0.1:8766` and no auth, which is read-only. Opening the
+port is `networking.firewall`'s job, not the module's; the dashboard signs its
+own certificate in the root and fetches nothing from the network.
+
 ## Adding a verb
 
 1. Add the function in `verbs.go` (or its own file if it grows), returning
