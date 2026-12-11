@@ -225,6 +225,48 @@ func TestDashboardPrefillsACodename(t *testing.T) {
 	}
 }
 
+// TestDefaultSessionDir is #592's choice over fixture rows: the newest start
+// wins, a row with no age is skipped, and a store with no rows answers the
+// root.
+func TestDefaultSessionDir(t *testing.T) {
+	old, recent := int64(600), int64(3)
+	rows := []sessionJSON{
+		{Name: "alpha", Dir: "/work/old", Age: &old},
+		{Name: "beta", Dir: "/work/recent", Age: &recent},
+		{Name: "unknown", Dir: "/work/unknown"},
+	}
+	if got := defaultSessionDir(rows, "/root"); got != "/work/recent" {
+		t.Fatalf("defaultSessionDir = %q, want /work/recent", got)
+	}
+	if got := defaultSessionDir(nil, "/root"); got != "/root" {
+		t.Fatalf("defaultSessionDir with no rows = %q, want the root", got)
+	}
+}
+
+// TestDashboardDirDefaultsToTheNewestStart is #592 end to end: a fresh root
+// offers the daemon's root, and after a start elsewhere a fresh page offers
+// that directory instead. The value comes from the store, so it is the same
+// for every browser and survives a restart.
+func TestDashboardDirDefaultsToTheNewestStart(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	base := startDashboard(t, sb)
+
+	body := dashboardBody(t, base+"/")
+	if want := `name="dir" required size="30" value="` + sb.root + `"`; !strings.Contains(body, want) {
+		t.Fatalf("a root with no sessions does not offer itself in the dir box (%q):\n%s", want, body)
+	}
+
+	dir := newPlainDir(t)
+	if _, errOut, code := sb.run("start", "alpha", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start alpha: code=%d stderr=%s", code, errOut)
+	}
+	body = dashboardBody(t, base+"/")
+	if want := `name="dir" required size="30" value="` + dir + `"`; !strings.Contains(body, want) {
+		t.Fatalf("the dir box does not offer %q after a start there (%q):\n%s", dir, want, body)
+	}
+}
+
 // TestDashboardBadgeTracksThePane uses the fake tmux's busy file: the same
 // session reads working while the pane is working and idle once it rests. The
 // badge follows the pane events the stream already carries (#671), not a
