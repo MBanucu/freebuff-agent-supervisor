@@ -241,6 +241,155 @@ func TestMCPSpawnStartsASession(t *testing.T) {
 	}
 }
 
+// TestMCPSpawnNotifyArmsThePair is #719: the call that creates the child also
+// arms the idle pair, so a turn that ends before a second call lands is not
+// missed.
+func TestMCPSpawnNotifyArmsThePair(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "parent")
+	dir := filepath.Join(sb.root, "spawn-notified")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dir + `","name":"child","notify":true}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"subscriptions","arguments":{}}}`,
+	}, "\n") + "\n"
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "parent")
+	if code != 0 {
+		t.Fatalf("mcp spawn notify: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	if frames[1].Result["isError"] == true {
+		t.Fatalf("spawn with notify = %#v", frames[1].Result)
+	}
+	text := toolText(t, frames[1])
+	if !strings.Contains(text, "session=child") ||
+		!strings.Contains(text, "notify=on subscriber=parent session=child") {
+		t.Fatalf("spawn with notify answered %q", text)
+	}
+	if list := toolText(t, frames[2]); !strings.Contains(list, "subscriber=parent session=child") {
+		t.Fatalf("the pair was not armed by the spawn: %q", list)
+	}
+	if !sb.haveSession("fb-child") {
+		t.Fatal("spawn did not leave fb-child live")
+	}
+}
+
+// TestMCPSpawnWithoutNotifyArmsNothing: the flag absent and the flag false are
+// exactly the spawn of before, and neither writes a pair.
+func TestMCPSpawnWithoutNotifyArmsNothing(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "parent")
+	dirs := []string{filepath.Join(sb.root, "spawn-default"), filepath.Join(sb.root, "spawn-false")}
+	for _, dir := range dirs {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dirs[0] + `","name":"default-child"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dirs[1] + `","name":"false-child","notify":false}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"subscriptions","arguments":{}}}`,
+	}, "\n") + "\n"
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "parent")
+	if code != 0 {
+		t.Fatalf("mcp spawn: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	for _, id := range []int{1, 2} {
+		if frames[id].Result["isError"] == true {
+			t.Fatalf("spawn %d = %#v", id, frames[id].Result)
+		}
+		if text := toolText(t, frames[id]); strings.Contains(text, "notify=") {
+			t.Fatalf("spawn %d armed something: %q", id, text)
+		}
+	}
+	if list := toolText(t, frames[3]); strings.Contains(list, "subscriber=") {
+		t.Fatalf("a spawn without notify wrote a pair: %q", list)
+	}
+	if !sb.haveSession("fb-default-child") || !sb.haveSession("fb-false-child") {
+		t.Fatal("the spawns did not leave their sessions live")
+	}
+	if lines, _, code := sb.run("notifications"); code != 0 || strings.TrimSpace(lines) != "" {
+		t.Fatalf("notifications = %q code=%d, want nothing", lines, code)
+	}
+}
+
+// TestMCPSpawnNotifyWithoutASubscriberCreatesNothing: with no identity there is
+// no chat for the line to arrive in, so the call names the missing --as and
+// starts nothing.
+func TestMCPSpawnNotifyWithoutASubscriberCreatesNothing(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "spawn-unarmed")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dir + `","name":"child","notify":true}}}` + "\n"
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	if frames[1].Result["isError"] != true {
+		t.Fatalf("a notify spawn without an identity = %#v", frames[1].Result)
+	}
+	text := toolText(t, frames[1])
+	if !strings.Contains(text, "no subscriber") || !strings.Contains(text, "--as NAME") {
+		t.Fatalf("the refusal does not name the fix: %q", text)
+	}
+	if lines := sb.launches(); len(lines) != 0 {
+		t.Fatalf("the refused spawn started a pane: %#v", lines)
+	}
+	if sb.haveSession("fb-child") {
+		t.Fatal("the refused spawn left fb-child live")
+	}
+}
+
+// TestMCPSpawnNotifyArmFailureKeepsTheSession: the start committed, so a failed
+// arming is reported as the session's name plus the reason and the pane is
+// left running.
+func TestMCPSpawnNotifyArmFailureKeepsTheSession(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	dir := filepath.Join(sb.root, "spawn-arm-failed")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spawn","arguments":{"dir":"` + dir + `","name":"child","notify":true}}}` + "\n"
+	// ghost is a name with no live pane: the identity resolves from --as, so
+	// the spawn goes ahead and only the arming fails.
+	out, errOut, code := sb.runStdin(input, 30*time.Second, "mcp", "--as", "ghost")
+	if code != 0 {
+		t.Fatalf("mcp: code=%d stderr=%s", code, errOut)
+	}
+	frames := mcpFrames(t, out)
+	if frames[1].Result["isError"] == true {
+		t.Fatalf("an arm failure was answered as an error: %#v", frames[1].Result)
+	}
+	text := toolText(t, frames[1])
+	if !strings.Contains(text, "session=child") || !strings.Contains(text, "notify=failed reason=") ||
+		!strings.Contains(text, "unknown session: ghost") {
+		t.Fatalf("the arm failure answered %q", text)
+	}
+	if !sb.haveSession("fb-child") {
+		t.Fatal("the arm failure took the session down")
+	}
+	if _, errOut, code := sb.run("tail", "child"); code != 0 {
+		t.Fatalf("the pane is gone after an arm failure: code=%d stderr=%s", code, errOut)
+	}
+	if lines, _, code := sb.run("notifications"); code != 0 || strings.Contains(lines, "ghost") {
+		t.Fatalf("notifications = %q code=%d, want no pair", lines, code)
+	}
+}
+
 // TestMCPSendQueuesWhenTheTargetIsBusy is #659's MCP half: mode=queue answers
 // at once with a queue position instead of holding the request open until the
 // target's turn ends, which is what outlived the MCP client's timeout before.
