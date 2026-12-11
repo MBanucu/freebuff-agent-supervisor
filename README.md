@@ -150,3 +150,18 @@ android/          an optional Android launcher that starts `supd dashboard` in T
 docs/             development notes and vendor context
 changelog.d/      one fragment per pull request
 ```
+
+## License
+
+freebuff-agent-supervisor is free software: you can redistribute it and/or
+modify it under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your option)
+any later version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+it. If not, see <https://www.gnu.org/licenses/>; the canonical text is in
+[LICENSE](LICENSE).

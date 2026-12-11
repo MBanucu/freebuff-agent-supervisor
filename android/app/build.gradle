@@ -25,3 +25,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // The native terminal view that publishes its grid to accessibility
+    // services; the page's xterm.js publishes nothing. GPL-3.0-or-later.
+    implementation "io.github.mbanucu:android-accessible-terminal:0.6.3"
+    // The terminal's WebSocket, with the certificate decided per connection;
+    // a WebView's exception does not reach its WebSocket. Apache-2.0.
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+}

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">supd dashboard</string>
-    <string name="intro">Starts the read-only dashboard from this phone. The app asks Termux to run <b>supd dashboard</b> in the background; it does not run a second supervisor.</string>
+    <string name="intro">Starts the dashboard from this phone and shows it in the app. The app asks Termux to run <b>supd dashboard</b> in the background; it does not run a second supervisor.</string>
     <string name="root_label">Daemon root</string>
     <string name="root_hint">the directory that holds .supd.sock</string>
     <string name="binary_label">supd binary (leave empty for &lt;root&gt;/go/bin/supd)</string>
@@ -13,7 +13,10 @@
     <string name="start">Start</string>
     <string name="restart">Restart</string>
     <string name="stop">Stop</string>
-    <string name="open">Open</string>
+    <string name="view">View</string>
+    <string name="dashboard_title">Dashboard</string>
+    <string name="reload">Reload</string>
+    <string name="close">Close</string>
     <string name="status_idle">Not started from here.</string>
     <string name="hint">Start needs Termux with <b>allow-external-apps=true</b> (in <b>~/.termux/termux.properties</b>) and the RUN_COMMAND permission. Without <b>Auth</b>, the page is read-only: the in-page terminal and the new-session form stay off.</string>
 </resources>
