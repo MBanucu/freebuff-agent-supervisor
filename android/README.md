@@ -32,9 +32,12 @@ SDK (`ANDROID_HOME` also works).
 The first run carries this checkout's path, `0.0.0.0:8766` and
 `<root>/go/bin/supd` as defaults. All four fields are editable and remembered.
 
-- **Start** asks Termux to run
+- **Start** first asks Termux to run `supd --root <root>` and then
   `supd --root <root> dashboard --addr <addr> [--allow-remote] [--auth USER:PASS]`
-  in the background; `--allow-remote` is added for an address beyond loopback,
+  in the background. A live daemon answers `already running` and exits, so the
+  extra call never starts a second one, and the dashboard is asked again while
+  a daemon taking over the root is still binding its port (#728).
+  `--allow-remote` is added for an address beyond loopback,
   which `supd` refuses otherwise (#674). If the address already answers, it says so and starts nothing.
 - **Stop** runs `pkill -f 'supd .*dashboard --addr <addr>( |$)'` through the
   same service, so it kills only the dashboard at this app's address and leaves
@@ -49,3 +52,22 @@ The credentials are stored in the app's private `SharedPreferences` and are
 passed to the Termux command as argv, which is the same exposure the `dashboard`
 verb already has (#674). The listener is the one `supd` binds; this app adds no route
 and no state.
+
+## After a reboot
+
+Android kills both the daemon and its tmux server, and leaves the previous
+boot's `.supd.pid` and `.supd.sock` behind. **Start** brings the daemon back
+(the new daemon takes those files over itself), but nothing answers before an
+app opens. To have the daemon up without tapping Start, add a Termux:Boot
+script beside the one that starts sshd:
+
+```sh
+# ~/.termux/boot/start-supd
+#!/data/data/com.termux/files/usr/bin/sh
+exec /data/data/com.termux/files/home/projects/freebuff-agent-supervisor/go/bin/supd \
+  --root /data/data/com.termux/files/home/projects/freebuff-agent-supervisor
+```
+
+`chmod +x ~/.termux/boot/start-supd` once. The daemon is the thing that must
+survive; the HTTPS listener belongs to the `dashboard` verb and stays with
+**Start**, so its port is bound when a viewer is ready for it.
