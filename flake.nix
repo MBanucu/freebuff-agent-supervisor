@@ -32,6 +32,25 @@
           };
         };
         default = self.packages.${system}.supd;
+
+        # The npm launcher downloads a glibc client into $HOME and keeps it up
+        # to date, so it cannot be patched into the store. This FHS environment
+        # supplies the /lib64 loader and node the client expects, which is what
+        # programs.nix-ld would otherwise do. /home, /etc and the caller's PATH
+        # stay visible, so credentials and the agent's own tools work (#575).
+        freebuff-fhs = pkgs.buildFHSEnv {
+          name = "freebuff";
+          targetPkgs = p: [ p.nodejs p.coreutils p.bashInteractive ];
+          runScript = "${pkgs.writeShellScript "freebuff-fhs-run" ''
+            launcher="''${FREEBUFF_LAUNCHER:-$HOME/.local/bin/freebuff}"
+            if [ ! -x "$launcher" ]; then
+              printf 'freebuff-fhs: no launcher at %s; install the npm package or set FREEBUFF_LAUNCHER\n' "$launcher" >&2
+              exit 127
+            fi
+            exec "$launcher" "$@"
+          ''}";
+          meta.mainProgram = "freebuff";
+        };
       });
 
       devShells = perSystem (pkgs: _: {
@@ -50,6 +69,7 @@
 
       checks = perSystem (pkgs: system: {
         supd = self.packages.${system}.supd;
+        freebuff-fhs = self.packages.${system}.freebuff-fhs;
       });
     };
 }

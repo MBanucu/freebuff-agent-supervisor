@@ -68,9 +68,14 @@ the suite resolves `freebuff` but never launches it; the real client stays an
 external prerequisite ([`runtime.md`](runtime.md)). On NixOS that prerequisite
 is the one thing the flake cannot supply: the npm launcher downloads a client
 linked against glibc, with `/lib64/ld-linux-x86-64.so.2` as its interpreter,
-so a host without `programs.nix-ld` (or an FHS wrapper around the client)
-cannot exec it even though `supd` itself is static. Point `FREEBUFF_BIN` at
-the wrapper when the client is not on `PATH`. CI's `nix` job runs
+so a host without `programs.nix-ld` cannot exec it even though `supd` itself
+is static. `nix run .#freebuff-fhs -- --version` runs the client in an FHS
+environment instead: it supplies the `/lib64` loader and node, and leaves
+`/home`, `/etc` and the caller's `PATH` in place, so the npm launcher, its
+credentials and the agent's own tools keep working. Point `FREEBUFF_BIN` at
+`$(nix build --print-out-paths .#freebuff-fhs)/bin/freebuff` when the client
+is not on `PATH`; `FREEBUFF_LAUNCHER` names a launcher other than
+`~/.local/bin/freebuff`. CI's `nix` job runs
 `nix flake check --no-write-lock-file` and the three checks inside
 `nix develop`, so a stale lockfile or a shell missing a tool fails a pull
 request.
