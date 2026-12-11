@@ -17,9 +17,10 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.Optional;
 
 /**
- * Starts the browser dashboard on the phone.
+ * Starts, stops and restarts the browser dashboard on the phone.
  *
  * <p>The supervisor is a Termux program: its daemon owns the Unix socket and
  * the tmux panes, and another app cannot reach either. This activity therefore
@@ -47,6 +48,9 @@ public final class MainActivity extends Activity {
     private static final int PERMISSION_REQUEST = 1;
     private static final int DASHBOARD_ATTEMPTS = 3;
     private static final int DASHBOARD_WAIT_TICKS = 12;
+    // A killed dashboard releases its listener within a tick or two; a restart
+    // waits this long for the port before it calls the old one still alive.
+    private static final int STOP_WAIT_TICKS = 20;
 
     private EditText rootField;
     private EditText binaryField;
@@ -68,6 +72,7 @@ public final class MainActivity extends Activity {
         loadPrefs();
 
         findViewById(R.id.start).setOnClickListener(view -> startDashboard());
+        findViewById(R.id.restart).setOnClickListener(view -> restartDashboard());
         findViewById(R.id.stop).setOnClickListener(view -> stopDashboard());
         findViewById(R.id.open).setOnClickListener(view -> openDashboard());
     }
@@ -90,89 +95,53 @@ public final class MainActivity extends Activity {
     }
 
     private void startDashboard() {
-        String root = text(rootField);
-        if (root.isEmpty()) {
-            status("Enter the daemon root: the directory that holds .supd.sock.");
+        Optional<Dashboard> dashboard = readDashboard();
+        if (!dashboard.isPresent() || !termuxReady("Start")) {
             return;
         }
-        String binary = text(binaryField);
-        if (binary.isEmpty()) {
-            binary = root.endsWith("/") ? root + "go/bin/supd" : root + "/go/bin/supd";
-        }
-        String addr = normalizeAddr(text(addrField));
-        String auth = text(authField);
-        addrField.setText(addr);
-        savePrefs(root, text(binaryField), addr, auth);
-
-        if (!termuxInstalled()) {
-            status("Termux is not installed. This launcher needs Termux, its tmux and the supd binary.");
-            return;
-        }
-        if (!hasRunCommandPermission()) {
-            requestPermissions(new String[]{RUN_COMMAND_PERMISSION}, PERMISSION_REQUEST);
-            status("Grant the Termux RUN_COMMAND permission, then tap Start again.");
-            return;
-        }
-
-        final String command = binary;
-        final String url = "https://" + addr + "/";
-        status("Asking Termux to serve " + url + "\u2026");
+        Dashboard target = dashboard.get();
+        status("Asking Termux to serve " + target.url + "\u2026");
         new Thread(() -> {
-            if (reachable(addr, 700)) {
-                status("Already serving at " + url + " (not started again).");
+            if (reachable(target.addr, 700)) {
+                status("Already serving at " + target.url + " (not started again).");
                 return;
             }
-            // The dashboard only reads a socket that is already there, and a
-            // reboot kills the daemon without starting it again (#728). A live
-            // daemon answers `already running` and exits, so this asks for one
-            // and never starts a second.
-            try {
-                startService(runCommand(command, new String[]{"--root", root}, root));
-            } catch (RuntimeException e) {
-                status("Termux did not accept the command: " + e.getMessage());
+            launch(target);
+        }).start();
+    }
+
+    /**
+     * Restart is the second half of a rebuild: the binary on disk changed, the
+     * running process did not. It stops the dashboard at this app's address
+     * only, waits for that port to close, then runs the Start sequence, so the
+     * page is served by the binary the Binary field names (#731).
+     */
+    private void restartDashboard() {
+        Optional<Dashboard> dashboard = readDashboard();
+        if (!dashboard.isPresent() || !termuxReady("Restart")) {
+            return;
+        }
+        Dashboard target = dashboard.get();
+        status("Restarting the dashboard at " + target.url + "\u2026");
+        new Thread(() -> {
+            if (!stopAt(target)) {
                 return;
             }
-            // A daemon taking over the root may still be binding, so the
-            // dashboard is asked again rather than once. A failed attempt
-            // exits at once, before the port is touched.
-            for (int attempt = 0; attempt < DASHBOARD_ATTEMPTS; attempt++) {
-                try {
-                    startService(runCommand(command, argsFor(root, addr, auth), root));
-                } catch (RuntimeException e) {
-                    status("Termux did not accept the command: " + e.getMessage());
-                    return;
-                }
-                if (reachableWithin(addr, DASHBOARD_WAIT_TICKS)) {
-                    status("Serving at " + url + "\n\nStart came from " + command + ".");
-                    return;
-                }
+            if (!waitForStop(target.addr)) {
+                status("The dashboard at " + target.url + " still answers, so it was not restarted.");
+                return;
             }
-            status("Termux accepted the command, but " + url + " did not answer.\n\n"
-                    + "The page needs the daemon: start it with " + command + " --root " + root
-                    + " (it prints `already running` when one is up). Check that this is the"
-                    + " daemon's root and that Termux has allow-external-apps=true.");
+            launch(target);
         }).start();
     }
 
     private void stopDashboard() {
-        if (!termuxInstalled()) {
-            status("Termux is not installed.");
+        Optional<Dashboard> dashboard = readDashboard();
+        if (!dashboard.isPresent() || !termuxReady("Stop")) {
             return;
         }
-        if (!hasRunCommandPermission()) {
-            requestPermissions(new String[]{RUN_COMMAND_PERMISSION}, PERMISSION_REQUEST);
-            status("Grant the Termux RUN_COMMAND permission, then tap Stop again.");
-            return;
-        }
-        String addr = normalizeAddr(text(addrField));
-        // Match the address, not every dashboard on the phone: a second one
-        // started from a shell must not die with this button.
-        Intent intent = runCommand(TERMUX_PREFIX + "/bin/pkill",
-                new String[]{"-f", "supd .*dashboard --addr " + addr + "( |$)"}, text(rootField));
-        try {
-            startService(intent);
-        } catch (RuntimeException e) {
-            status("Termux did not accept the command: " + e.getMessage());
+        Dashboard target = dashboard.get();
+        if (!stopAt(target)) {
             return;
         }
         status("Asked Termux to stop the dashboard.");
@@ -182,9 +151,9 @@ public final class MainActivity extends Activity {
             } catch (InterruptedException e) {
                 return;
             }
-            status(reachable(addr, 700)
-                    ? "Still answering at https://" + addr + "/."
-                    : "Stopped: https://" + addr + "/ no longer answers.");
+            status(reachable(target.addr, 700)
+                    ? "Still answering at " + target.url + "."
+                    : "Stopped: " + target.url + " no longer answers.");
         }).start();
     }
 
@@ -198,6 +167,149 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * readDashboard is the four fields as the buttons use them. The binary
+     * field is saved as typed, empty included, so a later edit of the root
+     * still moves the default binary with it.
+     */
+    private Optional<Dashboard> readDashboard() {
+        String root = text(rootField);
+        if (root.isEmpty()) {
+            status("Enter the daemon root: the directory that holds .supd.sock.");
+            return Optional.empty();
+        }
+        String binary = text(binaryField);
+        if (binary.isEmpty()) {
+            binary = root.endsWith("/") ? root + "go/bin/supd" : root + "/go/bin/supd";
+        }
+        String addr = normalizeAddr(text(addrField));
+        String auth = text(authField);
+        addrField.setText(addr);
+        savePrefs(root, text(binaryField), addr, auth);
+        return Optional.of(new Dashboard(root, binary, addr, auth));
+    }
+
+    private boolean termuxReady(String verb) {
+        if (!termuxInstalled()) {
+            status("Termux is not installed. This launcher needs Termux, its tmux and the supd binary.");
+            return false;
+        }
+        if (!hasRunCommandPermission()) {
+            requestPermissions(new String[]{RUN_COMMAND_PERMISSION}, PERMISSION_REQUEST);
+            status("Grant the Termux RUN_COMMAND permission, then tap " + verb + " again.");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * launch asks Termux for the daemon first: the dashboard only reads a
+     * socket that is already there, and a reboot kills the daemon without
+     * starting it again (#728). A live daemon answers `already running` and
+     * exits, so this asks for one and never starts a second. A daemon taking
+     * over the root may still be binding, so the dashboard is asked again
+     * rather than once; a failed attempt exits at once, before the port is
+     * touched.
+     */
+    private void launch(Dashboard dashboard) {
+        try {
+            startService(runCommand(dashboard.binary,
+                    new String[]{"--root", dashboard.root}, dashboard.root));
+        } catch (RuntimeException e) {
+            status("Termux did not accept the command: " + e.getMessage());
+            return;
+        }
+        for (int attempt = 0; attempt < DASHBOARD_ATTEMPTS; attempt++) {
+            try {
+                startService(runCommand(dashboard.binary, dashboard.serveArgs(), dashboard.root));
+            } catch (RuntimeException e) {
+                status("Termux did not accept the command: " + e.getMessage());
+                return;
+            }
+            if (reachableWithin(dashboard.addr, DASHBOARD_WAIT_TICKS)) {
+                status("Serving at " + dashboard.url + "\n\nStarted from " + dashboard.binary + ".");
+                return;
+            }
+        }
+        status("Termux accepted the command, but " + dashboard.url + " did not answer.\n\n"
+                + "The page needs the daemon: start it with " + dashboard.binary + " --root " + dashboard.root
+                + " (it prints `already running` when one is up). Check that this is the"
+                + " daemon's root and that Termux has allow-external-apps=true.");
+    }
+
+    /**
+     * stopAt matches the address, not every dashboard on the phone: a second
+     * one started from a shell must not die with these buttons. It answers
+     * whether Termux accepted the command.
+     */
+    private boolean stopAt(Dashboard dashboard) {
+        Intent intent = runCommand(TERMUX_PREFIX + "/bin/pkill",
+                new String[]{"-f", "supd .*dashboard --addr " + dashboard.addr + "( |$)"},
+                dashboard.root);
+        try {
+            startService(intent);
+            return true;
+        } catch (RuntimeException e) {
+            status("Termux did not accept the command: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** waitForStop gives the killed process time to release its listener. */
+    private boolean waitForStop(String addr) {
+        for (int tick = 0; tick < STOP_WAIT_TICKS; tick++) {
+            if (!reachable(addr, 250)) {
+                return true;
+            }
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return !reachable(addr, 250);
+    }
+
+    /**
+     * Dashboard is the four fields resolved for one tap: the binary the
+     * default filled in, the address without its scheme, and the URL the
+     * status text names.
+     */
+    private static final class Dashboard {
+        final String root;
+        final String binary;
+        final String addr;
+        final String auth;
+        final String url;
+
+        Dashboard(String root, String binary, String addr, String auth) {
+            this.root = root;
+            this.binary = binary;
+            this.addr = addr;
+            this.auth = auth;
+            this.url = "https://" + addr + "/";
+        }
+
+        // --allow-remote is only for an address beyond loopback, which supd
+        // refuses to expose otherwise (#674).
+        String[] serveArgs() {
+            ArrayList<String> args = new ArrayList<>();
+            args.add("--root");
+            args.add(root);
+            args.add("dashboard");
+            args.add("--addr");
+            args.add(addr);
+            if (!loopbackAddr(addr)) {
+                args.add("--allow-remote");
+            }
+            if (!auth.isEmpty()) {
+                args.add("--auth");
+                args.add(auth);
+            }
+            return args.toArray(new String[0]);
+        }
+    }
+
     // The form's default is 0.0.0.0:8766, which supd refuses without
     // --allow-remote because it exposes the page, the terminal and POST
     // /session to the network (#674).
@@ -207,23 +319,6 @@ public final class MainActivity extends Activity {
         if (colon > 0) host = addr.substring(0, colon);
         host = host.replace("[", "").replace("]", "");
         return host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1");
-    }
-
-    private String[] argsFor(String root, String addr, String auth) {
-        ArrayList<String> args = new ArrayList<>();
-        args.add("--root");
-        args.add(root);
-        args.add("dashboard");
-        args.add("--addr");
-        args.add(addr);
-        if (!loopbackAddr(addr)) {
-            args.add("--allow-remote");
-        }
-        if (!auth.isEmpty()) {
-            args.add("--auth");
-            args.add(auth);
-        }
-        return args.toArray(new String[0]);
     }
 
     private Intent runCommand(String path, String[] args, String workdir) {

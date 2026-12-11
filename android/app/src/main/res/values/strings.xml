@@ -11,6 +11,7 @@
     <string name="auth_label">Auth (optional)</string>
     <string name="auth_hint">USER:PASS</string>
     <string name="start">Start</string>
+    <string name="restart">Restart</string>
     <string name="stop">Stop</string>
     <string name="open">Open</string>
     <string name="status_idle">Not started from here.</string>
