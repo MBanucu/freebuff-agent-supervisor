@@ -57,6 +57,7 @@ func fakeTmux(args []string) int {
 	if dir == "" || len(args) == 0 {
 		return 1
 	}
+	fakeTmuxBlock(args[0])
 	sessions := filepath.Join(dir, "sessions")
 	flagValue := func(name string) string {
 		for i := 1; i < len(args); i++ {
@@ -325,6 +326,32 @@ func fakeTmux(args []string) int {
 		return 0
 	}
 	return 0
+}
+
+// fakeTmuxBlock holds one subcommand inside tmux until the test releases it:
+// the fake writes the handshake file named by FAKE_TMUX_BLOCK_FILE and waits
+// for a matching `.release` file. A test uses it to prove that status answers
+// while a verb is waiting on tmux (#747).
+func fakeTmuxBlock(op string) {
+	if os.Getenv("FAKE_TMUX_BLOCK_ON") != op {
+		return
+	}
+	handshake := os.Getenv("FAKE_TMUX_BLOCK_FILE")
+	if handshake == "" {
+		return
+	}
+	os.WriteFile(handshake, nil, 0o600)
+	release := handshake + ".release"
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(release); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // fakePickerKey is the picker behind FAKE_TMUX_PICKER_MODELS. The selected

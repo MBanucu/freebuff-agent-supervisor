@@ -153,6 +153,150 @@ func TestStatusAnswersWhileStartWaitsForTheComposer(t *testing.T) {
 	}
 }
 
+// blockTmux makes the fake tmux hold one subcommand until the returned
+// release runs. The handshake file appears once the verb is inside tmux, which
+// is when a test can read status and know the verb is waiting there.
+func (sb *sandbox) blockTmux(op string) (handshake string, release func()) {
+	sb.t.Helper()
+	handshake = filepath.Join(sb.tmuxDir, "block-"+op)
+	sb.t.Setenv("FAKE_TMUX_BLOCK_ON", op)
+	sb.t.Setenv("FAKE_TMUX_BLOCK_FILE", handshake)
+	release = func() { os.WriteFile(handshake+".release", nil, 0o600) }
+	sb.t.Cleanup(release)
+	return handshake, release
+}
+
+func awaitBlocked(t *testing.T, handshake string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(handshake); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the fake tmux never reached %s", filepath.Base(handshake))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// statusAnswersWithin is the read every launch-lock test is about: a status
+// request has to answer while a verb is still inside tmux.
+func statusAnswersWithin(t *testing.T, sb *sandbox) wire.Status {
+	t.Helper()
+	begin := time.Now()
+	doc := sb.status()
+	if elapsed := time.Since(begin); elapsed > time.Second {
+		t.Fatalf("status took %s while a verb waited on tmux", elapsed)
+	}
+	return doc
+}
+
+// TestStatusAnswersWhileResumeWaitsOnTmux is #747's resume case: the fake tmux
+// holds the pane creation, and status still answers from the daemon's store.
+func TestStatusAnswersWhileResumeWaitsOnTmux(t *testing.T) {
+	sb := newSandbox(t)
+	first := sb.startDaemon(0)
+	dir := newPlainDir(t)
+	if _, errOut, code := sb.run("start", "slow-1", "--dir", dir, "--model", "m-1"); code != 0 {
+		t.Fatalf("start slow-1: code=%d stderr=%s", code, errOut)
+	}
+	if _, errOut, code := sb.run("stop", "slow-1"); code != 0 {
+		t.Fatalf("stop slow-1: code=%d stderr=%s", code, errOut)
+	}
+	sb.stopDaemon(first)
+
+	handshake, release := sb.blockTmux("new-session")
+	sb.startDaemon(0)
+
+	resumed := sb.runAsync("resume", "slow-1")
+	awaitBlocked(t, handshake)
+
+	doc := statusAnswersWithin(t, sb)
+	if doc.Slots.Used != 1 {
+		t.Fatalf("the resume reservation is not counted: slots=%+v", doc.Slots)
+	}
+
+	release()
+	res := awaitResult(t, resumed, 30*time.Second)
+	if res.code != 0 {
+		t.Fatalf("resume: code=%d stderr=%s", res.code, res.errOut)
+	}
+	if !sb.haveSession("fb-slow-1") {
+		t.Fatal("the resume left no tmux session")
+	}
+	doc = sb.status()
+	if doc.Count != 1 || doc.Sessions[0].Starting || !doc.Sessions[0].Live {
+		t.Fatalf("the committed resume reads %+v", doc.Sessions)
+	}
+}
+
+// TestStatusAnswersWhileStopWaitsOnTmux is #747's stop case: the fake tmux
+// holds the kill, and status answers while the pane is still there.
+func TestStatusAnswersWhileStopWaitsOnTmux(t *testing.T) {
+	sb := newSandbox(t)
+	first := sb.startDaemon(0)
+	if _, errOut, code := sb.run("start", "slow-1", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
+		t.Fatalf("start slow-1: code=%d stderr=%s", code, errOut)
+	}
+	sb.stopDaemon(first)
+
+	handshake, release := sb.blockTmux("kill-session")
+	sb.startDaemon(0)
+
+	stopped := sb.runAsync("stop", "slow-1")
+	awaitBlocked(t, handshake)
+
+	doc := statusAnswersWithin(t, sb)
+	if len(doc.Sessions) != 1 || doc.Sessions[0].Name != "slow-1" || !doc.Sessions[0].Live {
+		t.Fatalf("the live row before the kill reads %+v", doc.Sessions)
+	}
+
+	release()
+	res := awaitResult(t, stopped, 30*time.Second)
+	if res.code != 0 {
+		t.Fatalf("stop: code=%d stderr=%s", res.code, res.errOut)
+	}
+	if sb.haveSession("fb-slow-1") {
+		t.Fatal("the stop left its pane live")
+	}
+	doc = sb.status()
+	if doc.Count != 0 || len(doc.Archived) != 1 || doc.Archived[0].Name != "slow-1" {
+		t.Fatalf("the archived stop reads %+v / %+v", doc.Sessions, doc.Archived)
+	}
+}
+
+// TestStatusAnswersWhileAdoptWaitsOnTmux is #747's adopt case: the fake tmux
+// holds the rename, and status answers before the adopted row exists.
+func TestStatusAnswersWhileAdoptWaitsOnTmux(t *testing.T) {
+	sb := newSandbox(t)
+	if err := os.WriteFile(filepath.Join(sb.tmuxDir, "sessions"), []byte("phone\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handshake, release := sb.blockTmux("rename-session")
+	sb.startDaemon(0)
+
+	adopted := sb.runAsync("adopt", "phone")
+	awaitBlocked(t, handshake)
+
+	if doc := statusAnswersWithin(t, sb); doc.Count != 0 {
+		t.Fatalf("status shows a row before the adopt committed: %+v", doc.Sessions)
+	}
+
+	release()
+	res := awaitResult(t, adopted, 30*time.Second)
+	if res.code != 0 {
+		t.Fatalf("adopt: code=%d stderr=%s", res.code, res.errOut)
+	}
+	if !sb.haveSession("fb-phone") {
+		t.Fatal("the adopted session was not renamed to fb-phone")
+	}
+	doc := sb.status()
+	if doc.Count != 1 || doc.Sessions[0].Name != "phone" || !doc.Sessions[0].Live {
+		t.Fatalf("the committed adopt reads %+v", doc.Sessions)
+	}
+}
+
 // TestStartingReservationHoldsItsSlot is the acceptance's one-winner case: two
 // simultaneous starts at one slot produce one launch, and the loser is refused
 // before it spends a pane, because the reservation already counts.
