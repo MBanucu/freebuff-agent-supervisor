@@ -9,7 +9,6 @@ import (
 	"math"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -258,7 +257,7 @@ func (d *daemon) startSession(verb, name, dir, model, text string) wire.Result {
 		d.store.drop(name)
 		saveErr := d.store.save()
 		d.mu.Unlock()
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		tmuxCall(d.tmux).KillSession(tmuxName)
 		if saveErr != nil {
 			return wire.Result{Err: []string{verb + ": " + name + " was stopped while it was starting, and the store could not be cleaned: " + saveErr.Error()}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
 		}
@@ -284,7 +283,7 @@ func (d *daemon) startSession(verb, name, dir, model, text string) wire.Result {
 		// The pane is live but no reader can be answered for it: end it rather
 		// than leave a session the store cannot describe. A restart still has
 		// the journal's event to explain what happened (#672).
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		tmuxCall(d.tmux).KillSession(tmuxName)
 		return refuse(saveErr.Error())
 	}
 	d.log("supd: %s name=%s dir=%s model=%s", verb, name, abs, model)
@@ -312,12 +311,11 @@ func (d *daemon) launchPane(tmuxName, dir, model string) error {
 	// because tmux runs it through the user's shell.
 	cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
 		shellQuote(fb), shellQuote(dir))
-	if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName,
-		"-c", dir, cmd).Run(); err != nil {
+	if err := tmuxCall(d.tmux).NewSession(tmuxName, dir, cmd); err != nil {
 		return fmt.Errorf("tmux new-session failed: %v", err)
 	}
-	if !execOK(d.tmux, "has-session", "-t", tmuxName) {
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+	if !tmuxCall(d.tmux).HasSession(tmuxName) {
+		tmuxCall(d.tmux).KillSession(tmuxName)
 		return fmt.Errorf("tmux did not keep %s; nothing was created", tmuxName)
 	}
 	// The model is the client's, not the argv's (#599). A pane that has not
@@ -329,7 +327,7 @@ func (d *daemon) launchPane(tmuxName, dir, model string) error {
 		d.waitComposerFor(tmuxName, pickerWait)
 	}
 	if err := d.ensureModel(tmuxName, model); err != nil {
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		tmuxCall(d.tmux).KillSession(tmuxName)
 		return fmt.Errorf("could not choose model %q: %v. Stopped it; nothing was created", model, err)
 	}
 	return nil
@@ -427,7 +425,7 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 		return wire.Result{Err: []string{"resume: " + name + " has no directory recorded; start it again"}, Code: 1, Kind: wire.KindFailed}
 	}
 	tmuxName := "fb-" + name
-	live := d.tmux != "" && execOK(d.tmux, "has-session", "-t", tmuxName)
+	live := d.tmux != "" && tmuxCall(d.tmux).HasSession(tmuxName)
 	// A resume that brings a pane back consumes a slot exactly as start does,
 	// so it is counted and spaced the same way (#573).
 	if !live {
@@ -450,9 +448,8 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 		}
 		cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
 			shellQuote(fb), shellQuote(sess.Dir))
-		if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName,
-			"-c", sess.Dir, cmd).Run(); err != nil {
-			return wire.Result{Err: []string{"resume: tmux new-session failed: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
+		if err := tmuxCall(d.tmux).NewSession(tmuxName, sess.Dir, cmd); err != nil {
+			return wire.Result{Err: []string{"resume: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 	}
 	prevState := sess.State
@@ -517,7 +514,7 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 	if d.tmux == "" {
 		return wire.Result{Err: []string{"adopt: no tmux found (set FREEBUFF_TMUX)"}, Code: 1, Kind: wire.KindFailed}
 	}
-	if !execOK(d.tmux, "has-session", "-t", src) {
+	if !tmuxCall(d.tmux).HasSession(src) {
 		return wire.Result{Err: []string{"adopt: no tmux session named " + src}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	// Adopting adds a live session, so it is counted like a start (#573).
@@ -533,20 +530,19 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 	target := "fb-" + name
 	renamed := false
 	if target != src {
-		if execOK(d.tmux, "has-session", "-t", target) {
+		if tmuxCall(d.tmux).HasSession(target) {
 			return wire.Result{Err: []string{"adopt: " + target + " already exists; adopt under another --name"}, Code: 1, Kind: wire.KindBadRequest}
 		}
-		if err := exec.Command(d.tmux, "rename-session", "-t", src, target).Run(); err != nil {
-			return wire.Result{Err: []string{"adopt: tmux rename-session failed: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
+		if err := tmuxCall(d.tmux).RenameSession(src, target); err != nil {
+			return wire.Result{Err: []string{"adopt: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 		renamed = true
 	}
 	if dir == "" {
 		// The pane knows the directory it was started in, and that is the one
 		// a later `resume` would use.
-		if out, err := exec.Command(d.tmux, "display-message", "-p", "-t", target,
-			"#{pane_current_path}").Output(); err == nil {
-			dir = strings.TrimSpace(string(out))
+		if out, err := tmuxCall(d.tmux).DisplayMessage(target, "#{pane_current_path}"); err == nil {
+			dir = strings.TrimSpace(out)
 		}
 	}
 	prev := ""
@@ -588,12 +584,12 @@ func (d *daemon) cmdStop(args []string) wire.Result {
 	defer d.mu.Unlock()
 	tmuxName := "fb-" + name
 	_, known := d.store.get(name)
-	live := d.tmux != "" && execOK(d.tmux, "has-session", "-t", tmuxName)
+	live := d.tmux != "" && tmuxCall(d.tmux).HasSession(tmuxName)
 	if !known && !live {
 		return wire.Result{Err: []string{"stop: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	if live {
-		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+		tmuxCall(d.tmux).KillSession(tmuxName)
 	}
 	prevState := "unknown"
 	sess, ok := d.store.get(name)
@@ -677,11 +673,11 @@ func (d *daemon) cmdTail(args []string) wire.Result {
 	if res.Code != 0 {
 		return res
 	}
-	out, err := exec.Command(tmux, "capture-pane", "-p", "-t", tmuxName).Output()
+	out, err := tmuxCall(tmux).CapturePane(tmuxName)
 	if err != nil {
 		return wire.Result{Err: []string{"tail: cannot capture the pane: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
-	text := strings.TrimSuffix(string(out), "\n")
+	text := strings.TrimSuffix(out, "\n")
 	if text == "" {
 		return wire.Result{}
 	}
@@ -1042,7 +1038,7 @@ func (d *daemon) paneOf(verb, name string) (tmux, tmuxName string, res wire.Resu
 	if tmuxName == "" {
 		tmuxName = "fb-" + name
 	}
-	if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
+	if tmux == "" || !tmuxCall(tmux).HasSession(tmuxName) {
 		return "", "", wire.Result{Err: []string{verb + ": session is not live: " + name}, Code: 1, Kind: wire.KindNotLive}
 	}
 	return tmux, tmuxName, wire.Result{}

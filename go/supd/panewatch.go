@@ -45,7 +45,6 @@ import (
 	"fmt"
 	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -193,7 +192,7 @@ func startPaneWatchWith(root, session string, rec recorderFunc) (<-chan wire.Pan
 // is already waiting for the reader by the time the reader appears; the read
 // is the one blocking operation and happens in its own goroutine.
 func (w *paneWatch) start() error {
-	if err := runTmux(w.tmux, "has-session", "-t", w.session); err != nil {
+	if !tmuxCall(w.tmux).HasSession(w.session) {
 		return fmt.Errorf("pane watch: session %s is not live", w.session)
 	}
 
@@ -208,7 +207,7 @@ func (w *paneWatch) start() error {
 		w.dir, w.fifo = "", ""
 		return fmt.Errorf("pane watch: create fifo: %v", err)
 	}
-	if err := runTmux(w.tmux, "pipe-pane", "-t", w.session, w.command()); err != nil {
+	if err := tmuxCall(w.tmux).PipePane(w.session, w.command()); err != nil {
 		os.RemoveAll(dir)
 		w.dir, w.fifo = "", ""
 		return fmt.Errorf("pane watch: %v", err)
@@ -335,11 +334,11 @@ func paneScreen(text string) string {
 // A capture that fails is not a change: the screen is read again after the
 // next chunk.
 func (w *paneWatch) capture() (string, bool) {
-	out, err := exec.Command(w.tmux, "capture-pane", "-p", "-t", w.session).Output()
+	out, err := tmuxCall(w.tmux).CapturePane(w.session)
 	if err != nil {
 		return "", false
 	}
-	return paneScreen(string(out)), true
+	return paneScreen(out), true
 }
 
 // debounce is the compare side: a chunk arms one capture, the capture's text
@@ -466,7 +465,7 @@ func (w *paneWatch) close() {
 
 		close(w.done)
 		if w.piped {
-			runTmuxQuiet(w.tmux, "pipe-pane", "-t", w.session)
+			tmuxCall(w.tmux).PipePane(w.session, "")
 		}
 		w.fileMu.Lock()
 		file := w.file
@@ -499,19 +498,4 @@ func (w *paneWatch) close() {
 		close(w.events)
 		w.sendMu.Unlock()
 	})
-}
-
-func runTmux(tmux string, args ...string) error {
-	out, err := exec.Command(tmux, args...).CombinedOutput()
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("tmux %s: %s", args[0], msg)
-		}
-		return fmt.Errorf("tmux %s: %v", args[0], err)
-	}
-	return nil
-}
-
-func runTmuxQuiet(tmux string, args ...string) {
-	_ = exec.Command(tmux, args...).Run()
 }

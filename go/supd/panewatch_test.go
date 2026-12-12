@@ -465,10 +465,12 @@ func TestPaneWatcherPipesInsteadOfAlerts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"pipe-pane"`) {
+	// The argv itself lives in internal/tmux (#743), so the file is checked
+	// for the two operations it asks for rather than for their spelling.
+	if !strings.Contains(string(raw), ".PipePane(") {
 		t.Error("panewatch.go does not open a pipe-pane")
 	}
-	if !strings.Contains(string(raw), `"capture-pane"`) {
+	if !strings.Contains(string(raw), ".CapturePane(") {
 		t.Error("panewatch.go never captures the pane to compare its text (#633)")
 	}
 	if !strings.Contains(string(raw), "var paneSettle") {

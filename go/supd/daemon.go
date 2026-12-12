@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/tmux"
 	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -333,12 +333,12 @@ func (d *daemon) liveNames() map[string]bool {
 	if d.tmux == "" {
 		return names
 	}
-	out, err := exec.Command(d.tmux, "list-sessions", "-F", "#{session_name}").Output()
+	listed, err := tmuxCall(d.tmux).ListSessions()
 	if err != nil {
 		return names
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "fb-"); ok && name != "" {
+	for _, have := range listed {
+		if name, ok := strings.CutPrefix(have, "fb-"); ok && name != "" {
 			names[name] = true
 		}
 	}
@@ -460,8 +460,11 @@ func tmuxBin() string {
 	return path
 }
 
-func execOK(name string, args ...string) bool {
-	return exec.Command(name, args...).Run() == nil
+// tmuxCall is the adapter for one resolved tmux path. Resolution stays in
+// tmuxBin (#572); the adapter only ever runs the path it is handed, so no call
+// site spells an argv of its own (#743).
+func tmuxCall(bin string) tmux.Tmux {
+	return tmux.Tmux{Bin: bin}
 }
 
 // loadRefusal reads the root ledger; a ledger with no sentence is no refusal,

@@ -347,7 +347,7 @@ func (n *notifier) deliver(sub *notifySub) {
 				if subStopped(sub) {
 					return
 				}
-				if n.d.tmux == "" || !execOK(n.d.tmux, "has-session", "-t", sub.subTmux) {
+				if n.d.tmux == "" || !tmuxCall(n.d.tmux).HasSession(sub.subTmux) {
 					n.remove(sub.subscriber, sub.target)
 					return
 				}

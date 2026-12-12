@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -95,7 +94,7 @@ func (d *daemon) waitComposerFor(tmuxName string, wait time.Duration) (string, e
 			return text, nil
 		case stateReleased:
 			if presses < releasedPressMax && (pressed.IsZero() || time.Since(pressed) >= releasedRetryGap) {
-				if err := exec.Command(d.tmux, "send-keys", "-t", tmuxName, "Enter").Run(); err == nil {
+				if err := tmuxCall(d.tmux).SendKeys(tmuxName, "Enter"); err == nil {
 					presses++
 					pressed = time.Now()
 					d.log("supd: composer name=%s released, pressed Enter to retry", tmuxName)
@@ -124,31 +123,26 @@ func readyWait() time.Duration {
 	return 90 * time.Second
 }
 
-func paneText(tmux, tmuxName string) string {
-	out, err := exec.Command(tmux, "capture-pane", "-p", "-t", tmuxName).Output()
+func paneText(bin, tmuxName string) string {
+	out, err := tmuxCall(bin).CapturePane(tmuxName)
 	if err != nil {
 		return ""
 	}
-	return string(out)
+	return out
 }
 
 // pasteExact hands the bytes to tmux through a buffer and pastes it with
 // bracketed paste, so newlines, quotes and leading dashes arrive unchanged.
-func pasteExact(tmux, tmuxName, text string) error {
+func pasteExact(bin, tmuxName, text string) error {
+	adapter := tmuxCall(bin)
 	buf := "supd-" + tmuxName
-	load := exec.Command(tmux, "load-buffer", "-b", buf, "-")
-	load.Stdin = strings.NewReader(text)
-	if out, err := load.CombinedOutput(); err != nil {
-		return fmt.Errorf("tmux load-buffer failed: %v: %s", err, strings.TrimSpace(string(out)))
+	if err := adapter.LoadBuffer(buf, text); err != nil {
+		return err
 	}
-	if out, err := exec.Command(tmux, "paste-buffer", "-d", "-p", "-b", buf,
-		"-t", tmuxName).CombinedOutput(); err != nil {
-		return fmt.Errorf("tmux paste-buffer failed: %v: %s", err, strings.TrimSpace(string(out)))
+	if err := adapter.PasteBuffer(buf, tmuxName); err != nil {
+		return err
 	}
-	if out, err := exec.Command(tmux, "send-keys", "-t", tmuxName, "Enter").CombinedOutput(); err != nil {
-		return fmt.Errorf("tmux send-keys failed: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return adapter.SendKeys(tmuxName, "Enter")
 }
 
 // deliver waits, types and settles the one look after the paste: a refusal or
@@ -164,7 +158,7 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 		// one, or a session whose client is slow to draw — so a timeout
 		// reports itself and the pane keeps running (#642).
 		if dropOnTimeout {
-			exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+			tmuxCall(d.tmux).KillSession(tmuxName)
 		}
 		d.mu.Lock()
 		if dropOnTimeout {
@@ -224,7 +218,7 @@ func (d *daemon) settlePaste(verb, name, tmuxName string) wire.Result {
 // message. A dialog that survives the retry is reported instead of being
 // mistaken for a delivered message.
 func (d *daemon) retryReleasedAfterPaste(tmuxName string) error {
-	if err := exec.Command(d.tmux, "send-keys", "-t", tmuxName, "Enter").Run(); err != nil {
+	if err := tmuxCall(d.tmux).SendKeys(tmuxName, "Enter"); err != nil {
 		return fmt.Errorf("released: cannot press Enter to retry: %v", err)
 	}
 	deadline := time.Now().Add(releasedRetryWait)
@@ -254,7 +248,7 @@ func (d *daemon) markRefused(name, tmuxName, sentence string) {
 		d.log("supd: refused name=%s: %v", name, err)
 	}
 	d.log("supd: refused session=%s sentence=%s", name, sentence)
-	exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
+	tmuxCall(d.tmux).KillSession(tmuxName)
 }
 
 func refusalInPane(text string) string {
@@ -356,7 +350,7 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 		if tmuxName == "" {
 			tmuxName = "fb-" + name
 		}
-		if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
+		if tmux == "" || !tmuxCall(tmux).HasSession(tmuxName) {
 			return refuse(wire.KindNotLive, 1, "session is not live: "+name, false)
 		}
 		ahead := d.outbox.enqueue(name, tmuxName, text)
@@ -383,7 +377,7 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 	if tmuxName == "" {
 		tmuxName = "fb-" + name
 	}
-	if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
+	if tmux == "" || !tmuxCall(tmux).HasSession(tmuxName) {
 		return refuse(wire.KindNotLive, 1, "session is not live: "+name, false)
 	}
 	// A released client is recoverable, not busy: press its retry key and
