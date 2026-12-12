@@ -1,0 +1,6 @@
+╭──────────────────────────────────────────────╮
+│  ▍Enter a coding task or / for commands      │
+╰──────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash Efficient · /data/data/com.termux/files/usr/tmp/tmp.4IFAyrHjmv ·
+ /model to change · Chat: New chat
+ ← for history · ? for help
