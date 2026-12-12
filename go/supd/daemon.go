@@ -52,6 +52,10 @@ type daemon struct {
 	// outbox is what `send --queue` waits in (#659): messages that answer now
 	// and are typed when their pane is next at the composer.
 	outbox *outbox
+	// sender is the one place text reaches a pane (#746): a send, a queued
+	// message and an idle line share its composer wait, paste and settle, and
+	// one lock per pane serialises them.
+	sender *sender
 	// casts are the recordings in progress, one per recorded session (#647).
 	// recordMu serialises opening and closing them, so a start and a stop
 	// that race cannot leave two writers on one file.
@@ -116,6 +120,7 @@ func runDaemon(opts options) int {
 	d.panes = newPaneStream(d)
 	d.notifier = newNotifier(d, filepath.Join(opts.root, subscriptionsName))
 	d.outbox = newOutbox(d)
+	d.sender = newSender(d)
 	// A log that cannot be written still gets a daemon: the log is the
 	// evidence, and a read-only root is not a reason to refuse to serve.
 	if err := d.openLog(); err != nil {

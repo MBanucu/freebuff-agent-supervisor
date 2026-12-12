@@ -332,6 +332,10 @@ func (n *notifier) watch(sub *notifySub) {
 // watched session, not a task for the subscriber: it does not wait for the
 // subscriber's composer, and a subscriber in a turn receives it in the middle
 // of that turn instead of losing it to a timeout.
+//
+// The outcome policy is SendForce's and only SendForce's: a vendor refusal is
+// logged and nothing else — no refusal ledger, no stopped pane — while a
+// released client is retried by the sender, as it is for a send (#677).
 func (n *notifier) deliver(sub *notifySub) {
 	for {
 		select {
@@ -339,7 +343,7 @@ func (n *notifier) deliver(sub *notifySub) {
 			if subStopped(sub) {
 				return
 			}
-			if err := pasteExact(n.d.tmux, sub.subTmux, line); err != nil {
+			if res := n.d.sender.send(SendForce, sub.subscriber, sub.subTmux, line); res.Code != 0 {
 				if subStopped(sub) {
 					return
 				}
@@ -347,29 +351,14 @@ func (n *notifier) deliver(sub *notifySub) {
 					n.remove(sub.subscriber, sub.target)
 					return
 				}
-				n.d.log("supd: notify subscriber=%s session=%s: %v",
-					sub.subscriber, sub.target, err)
+				n.d.log("supd: notify subscriber=%s session=%s: %s",
+					sub.subscriber, sub.target, res.Err[0])
 				continue
 			}
-			n.settle(sub)
 			n.d.log("supd: notified subscriber=%s session=%s", sub.subscriber, sub.target)
 		case <-sub.stop:
 			return
 		}
-	}
-}
-
-// settle is the one look after the paste that a send also makes: a client
-// released by the force-paste has already saved the line, so the dialog's own
-// retry key is what starts the turn (#677). A notification never records a
-// refusal or stops a session — it is a note from a watcher, not a task.
-func (n *notifier) settle(sub *notifySub) {
-	time.Sleep(200 * time.Millisecond)
-	if ReadScreen(paneText(n.d.tmux, sub.subTmux)).State != StateReleased {
-		return
-	}
-	if err := n.d.retryReleasedAfterPaste(sub.subTmux); err != nil {
-		n.d.log("supd: notify subscriber=%s session=%s: %v", sub.subscriber, sub.target, err)
 	}
 }
 

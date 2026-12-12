@@ -4,194 +4,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"freebuff-agent-supervisor/go/internal/wire"
-	"os"
-	"strconv"
 	"strings"
-	"time"
 )
 
-// Typing into a session. The caller supplies the text; this file waits until
-// the client's composer is on screen, pastes the string as one bracketed
-// paste, presses Enter, and reads the pane once for a vendor refusal. It
-// composes nothing: no prefix, no task, no template (#602).
+// `send` and a start's --text, as verbs. When and how the text reaches the
+// pane is the sender's (#746); this file decides which verbs ask for it and
+// how their answer reads.
 
-const composerPoll = 250 * time.Millisecond
-
-// releasedRetryGap spaces the Enters pressed into a released client. The
-// dialog prints its own retry key, and pressing it on every poll would hammer
-// a modal that is not moving.
-const (
-	releasedRetryGap = 8 * time.Second
-	releasedPressMax = 3
-)
-
-// releasedRetryWait bounds the post-paste retry. The client saves the message
-// before it draws the released dialog, so one Enter is enough to let it start
-// the session; this is how long the dialog gets to leave the screen before the
-// send says the message did not land. A test may shorten it.
-var releasedRetryWait = 5 * time.Second
-
-// waitComposer polls the pane until the client shows its input composer, and
-// returns its last capture when the deadline passes instead of typing into a
-// client that is not taking input.
-func (d *daemon) waitComposer(tmuxName string) (string, error) {
-	return d.waitComposerFor(tmuxName, readyWait())
-}
-
-// waitComposerFor is the small state machine behind every typed message. A
-// released client is not a busier client: it has drawn "This session was
-// released" and its own retry key, so the machine presses Enter (spaced and
-// capped) and keeps waiting for the composer, rather than reporting a timeout
-// and dropping the text. Any other screen is waited on untouched.
-func (d *daemon) waitComposerFor(tmuxName string, wait time.Duration) (string, error) {
-	deadline := time.Now().Add(wait)
-	presses := 0
-	var pressed time.Time
-	for {
-		text := paneText(d.tmux, tmuxName)
-		switch ReadScreen(text).State {
-		case StateComposer:
-			return text, nil
-		case StateReleased:
-			if presses < releasedPressMax && (pressed.IsZero() || time.Since(pressed) >= releasedRetryGap) {
-				if err := tmuxCall(d.tmux).SendKeys(tmuxName, "Enter"); err == nil {
-					presses++
-					pressed = time.Now()
-					d.log("supd: composer name=%s released, pressed Enter to retry", tmuxName)
-				}
-			}
-		}
-		if !time.Now().Before(deadline) {
-			last := strings.TrimSpace(text)
-			if len(last) > 400 {
-				last = last[len(last)-400:]
-			}
-			return text, fmt.Errorf(
-				"ready-timeout: the composer did not appear within %s; last pane lines: %q",
-				wait, last)
-		}
-		time.Sleep(composerPoll)
-	}
-}
-
-func readyWait() time.Duration {
-	if v := os.Getenv("SUPD_READY_TIMEOUT_MS"); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
-			return time.Duration(ms) * time.Millisecond
-		}
-	}
-	return 90 * time.Second
-}
-
-func paneText(bin, tmuxName string) string {
-	out, err := tmuxCall(bin).CapturePane(tmuxName)
-	if err != nil {
-		return ""
-	}
-	return out
-}
-
-// pasteExact hands the bytes to tmux through a buffer and pastes it with
-// bracketed paste, so newlines, quotes and leading dashes arrive unchanged.
-func pasteExact(bin, tmuxName, text string) error {
-	adapter := tmuxCall(bin)
-	buf := "supd-" + tmuxName
-	if err := adapter.LoadBuffer(buf, text); err != nil {
-		return err
-	}
-	if err := adapter.PasteBuffer(buf, tmuxName); err != nil {
-		return err
-	}
-	return adapter.SendKeys(tmuxName, "Enter")
-}
-
-// deliver waits, types and settles the one look after the paste: a refusal or
-// a released client. dropOnTimeout is for a start: a pane that never accepted
-// text leaves no session behind, while a refused one keeps its row so `status`
-// can explain it. The composer wait runs without d.mu, and each record it writes
-// takes the lock for itself, so a launch waiting on a slow client does not hold
-// every reader (#670).
-func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) wire.Result {
-	if _, err := d.waitComposer(tmuxName); err != nil {
-		// A start that never typed anything leaves no pane behind (#600).
-		// A send is a message to a session that already exists — an adopted
-		// one, or a session whose client is slow to draw — so a timeout
-		// reports itself and the pane keeps running (#642).
-		if dropOnTimeout {
-			tmuxCall(d.tmux).KillSession(tmuxName)
-		}
+// startText types a start's --text after its pane is committed. A pane that
+// never accepted the text leaves no session behind, while a refused one keeps
+// its row so `status` can explain it: a start that never typed anything is not
+// a session (#600), but a refusal is.
+func (d *daemon) startText(verb, name, tmuxName, text string) wire.Result {
+	if _, err := d.sender.waitComposer(tmuxName, readyWait()); err != nil {
+		tmuxCall(d.tmux).KillSession(tmuxName)
 		d.mu.Lock()
-		if dropOnTimeout {
-			d.store.drop(name)
-			d.store.save()
-		}
+		d.store.drop(name)
+		d.store.save()
 		d.recordRefusal(name, err.Error())
 		d.mu.Unlock()
-		return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindTimeout}
+		return withVerb(verb, wire.Result{Err: []string{err.Error()}, Code: 1, Kind: wire.KindTimeout})
 	}
-	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
+	res := d.sender.send(SendNow, name, tmuxName, text)
+	if res.Code != 0 && res.Kind != wire.KindVendorRefusal {
 		d.mu.Lock()
-		d.recordRefusal(name, err.Error())
+		d.recordRefusal(name, res.Err[0])
 		d.mu.Unlock()
-		return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
-	return d.settlePaste(verb, name, tmuxName)
-}
-
-// settlePaste is the one look after a paste. A vendor refusal stops the
-// session; a released client is the other answer that means the text did not
-// land. The release can appear only after the paste: the composer was on
-// screen when the send was decided, and the client draws its retry dialog when
-// it refuses the turn. The client has already saved the message, so the
-// repair is one Enter and no second paste; an Enter that does not start the
-// session is a failure, not a `sent=yes`. It takes d.mu itself for the records
-// it writes, so the caller must not hold it.
-func (d *daemon) settlePaste(verb, name, tmuxName string) wire.Result {
-	time.Sleep(200 * time.Millisecond)
-	text := paneText(d.tmux, tmuxName)
-	if screen := ReadScreen(text); screen.Refusal != "" {
-		d.mu.Lock()
-		d.markRefused(name, tmuxName, screen.Refusal)
-		d.mu.Unlock()
-		return wire.Result{Err: []string{verb + ": refused: " + screen.Refusal}, Code: 1, Kind: wire.KindVendorRefusal}
-	} else if screen.State == StateReleased {
-		if err := d.retryReleasedAfterPaste(tmuxName); err != nil {
-			return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindFailed}
-		}
-		if screen := ReadScreen(paneText(d.tmux, tmuxName)); screen.Refusal != "" {
-			d.mu.Lock()
-			d.markRefused(name, tmuxName, screen.Refusal)
-			d.mu.Unlock()
-			return wire.Result{Err: []string{verb + ": refused: " + screen.Refusal}, Code: 1, Kind: wire.KindVendorRefusal}
-		}
-	}
-	d.mu.Lock()
-	d.clearRefusal(name)
-	d.mu.Unlock()
-	return wire.Result{}
-}
-
-// retryReleasedAfterPaste presses the dialog's own retry key once and waits
-// for the released screen to go away. It never pastes the text again: the
-// client saved it, and Enter is what starts the session with that saved
-// message. A dialog that survives the retry is reported instead of being
-// mistaken for a delivered message.
-func (d *daemon) retryReleasedAfterPaste(tmuxName string) error {
-	if err := tmuxCall(d.tmux).SendKeys(tmuxName, "Enter"); err != nil {
-		return fmt.Errorf("released: cannot press Enter to retry: %v", err)
-	}
-	deadline := time.Now().Add(releasedRetryWait)
-	for {
-		time.Sleep(composerPoll)
-		text := paneText(d.tmux, tmuxName)
-		if text != "" && ReadScreen(text).State != StateReleased {
-			d.log("supd: delivery name=%s released after paste, sent Enter to retry", tmuxName)
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("released: pressed Enter to retry, but the client still shows the released dialog after %s; the message was not sent", releasedRetryWait)
-		}
-	}
+	return withVerb(verb, res)
 }
 
 // markRefused records a vendor refusal and stops the pane that showed it. The
@@ -229,17 +69,17 @@ type sendJSON struct {
 // (#659, #661). All options go before NAME so a TEXT can never be mistaken
 // for one.
 func (d *daemon) cmdSend(args []string) wire.Result {
-	jsonOut, mode := false, "now"
+	jsonOut, mode := false, SendNow
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch args[0] {
 		case "--json":
 			jsonOut = true
 		case "--queue":
-			mode = "queue"
+			mode = SendQueue
 		case "--force":
-			mode = "force"
+			mode = SendForce
 		case "--now":
-			mode = "now"
+			mode = SendNow
 		default:
 			return wire.Result{Err: []string{"send: unknown option: " + args[0]}, Code: 2, Kind: wire.KindBadRequest}
 		}
@@ -274,7 +114,7 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 
 	// A queued message never holds the daemon lock while it waits: the queue
 	// answers now and a worker delivers it later from outside this request.
-	if mode == "queue" {
+	if mode == SendQueue {
 		d.mu.Lock()
 		sess, ok := d.store.get(name)
 		tmux := d.tmux
@@ -317,26 +157,15 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 		return refuse(wire.KindNotLive, 1, "session is not live: "+name, false)
 	}
 	// A released client is recoverable, not busy: press its retry key and
-	// wait for the composer before deciding the message can be typed.
-	if mode != "force" && ReadScreen(paneText(tmux, tmuxName)).State == StateReleased {
-		if _, err := d.waitComposerFor(tmuxName, readyWait()); err != nil {
+	// wait for the composer before the sender decides the message can be
+	// typed. The wait runs outside the pane lock.
+	if mode != SendForce && ReadScreen(paneText(tmux, tmuxName)).State == StateReleased {
+		if _, err := d.sender.waitComposer(tmuxName, readyWait()); err != nil {
 			return refuse(wire.KindTimeout, 1, err.Error(), false)
 		}
 	}
-	// The composer check and the paste are one step under the lock, so two
-	// sends to the same session cannot interleave their text. The settlement
-	// sleeps and retries, so it runs without the lock (#670).
-	d.mu.Lock()
-	if mode != "force" && ReadScreen(paneText(d.tmux, tmuxName)).State != StateComposer {
-		d.mu.Unlock()
-		return refuse(wire.KindFailed, 1, "session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)", false)
-	}
-	pasteErr := pasteExact(d.tmux, tmuxName, text)
-	d.mu.Unlock()
-	if pasteErr != nil {
-		return wire.Result{Err: []string{"send: " + pasteErr.Error()}, Code: 1, Kind: wire.KindFailed}
-	}
-	if res := d.settlePaste("send", name, tmuxName); res.Code != 0 {
+	res := d.sender.send(mode, name, tmuxName, text)
+	if res.Code != 0 {
 		if jsonOut {
 			d.mu.Lock()
 			reason, refused := "", false
@@ -345,15 +174,12 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 			}
 			d.mu.Unlock()
 			if reason == "" && len(res.Err) > 0 {
-				reason = strings.TrimPrefix(res.Err[0], "send: ")
+				reason = res.Err[0]
 			}
 			return wire.Result{Out: answer(false, false, refused, reason), Code: res.Code}
 		}
-		return res
+		return withVerb("send", res)
 	}
-	d.mu.Lock()
-	d.recordEvent(name, "", "sent", "")
-	d.mu.Unlock()
 	if jsonOut {
 		return wire.Result{Out: answer(true, false, false, "")}
 	}

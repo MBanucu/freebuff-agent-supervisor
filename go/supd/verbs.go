@@ -267,7 +267,7 @@ func (d *daemon) startSession(verb, name, dir, model, text string) wire.Result {
 	d.mu.Unlock()
 	sent := ""
 	if text != "" {
-		if res := d.deliver(verb, name, tmuxName, text, true); res.Code != 0 {
+		if res := d.startText(verb, name, tmuxName, text); res.Code != 0 {
 			return res.WithField("session", name)
 		}
 		sent = " sent=yes"
@@ -324,7 +324,7 @@ func (d *daemon) launchPane(tmuxName, dir, model string) error {
 	// row written, so a refused switch leaves no session booked under a model
 	// it is not running.
 	if strings.TrimSpace(paneText(d.tmux, tmuxName)) == "" {
-		d.waitComposerFor(tmuxName, pickerWait)
+		d.sender.waitComposer(tmuxName, pickerWait)
 	}
 	if err := d.ensureModel(tmuxName, model); err != nil {
 		tmuxCall(d.tmux).KillSession(tmuxName)
