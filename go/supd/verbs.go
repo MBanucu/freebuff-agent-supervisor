@@ -415,56 +415,126 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 	if code != 0 {
 		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
+
+	// The row and the directory are the decision, taken under the lock. The
+	// liveness and launch-clock reads run outside it, so a hung tmux cannot
+	// block status (#747).
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	sess, ok := d.store.get(name)
 	if !ok {
+		d.mu.Unlock()
 		return wire.Result{Err: []string{"resume: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	if sess.Dir == "" {
+		d.mu.Unlock()
 		return wire.Result{Err: []string{"resume: " + name + " has no directory recorded; start it again"}, Code: 1, Kind: wire.KindFailed}
 	}
+	dir, prevState := sess.Dir, sess.State
+	d.mu.Unlock()
+
 	tmuxName := "fb-" + name
-	live := d.tmux != "" && tmuxCall(d.tmux).HasSession(tmuxName)
+	live := d.liveNames()
+	next := nextLaunch(d.opts.root, d.opts.gap)
 	// A resume that brings a pane back consumes a slot exactly as start does,
 	// so it is counted and spaced the same way (#573).
-	if !live {
-		if d.opts.max > 0 {
-			if slots := len(d.liveNames()); slots >= d.opts.max {
-				sentence := fmt.Sprintf(
-					"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
-					slots, d.opts.max)
-				d.recordRefusal(name, sentence)
-				return wire.Result{Err: []string{"resume: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
-			}
+	if !live[name] {
+		// The row becomes the reservation: `starting` holds the name while
+		// the pane is created outside the lock, and a stop can cancel it.
+		d.mu.Lock()
+		cur, ok := d.store.get(name)
+		if !ok {
+			d.mu.Unlock()
+			return wire.Result{Err: []string{"resume: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 		}
-		if res := d.launchGate("resume", name); res.Code != 0 {
+		prevState = cur.State
+		if res := d.reserveResume(name, live, next); res.Code != 0 {
+			d.mu.Unlock()
 			return res
 		}
+		d.mu.Unlock()
+
 		fb, err := freebuffBin()
 		if err != nil {
+			d.mu.Lock()
+			d.dropResumeReservation(name, prevState)
 			d.recordRefusal(name, err.Error()+"; nothing was created.")
+			d.mu.Unlock()
 			return wire.Result{Err: []string{"resume: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 		cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
-			shellQuote(fb), shellQuote(sess.Dir))
-		if err := tmuxCall(d.tmux).NewSession(tmuxName, sess.Dir, cmd); err != nil {
+			shellQuote(fb), shellQuote(dir))
+		if err := tmuxCall(d.tmux).NewSession(tmuxName, dir, cmd); err != nil {
+			d.mu.Lock()
+			d.dropResumeReservation(name, prevState)
+			d.mu.Unlock()
 			return wire.Result{Err: []string{"resume: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 	}
-	prevState := sess.State
-	sess.Tmux, sess.State, sess.At = tmuxName, "resumed", now()
+
+	// Commit under the lock again: re-read the row, honour a stop that
+	// reached the reservation, and only then record the resume (#747).
+	d.mu.Lock()
+	cur, ok := d.store.get(name)
+	if !ok {
+		d.mu.Unlock()
+		if !live[name] {
+			tmuxCall(d.tmux).KillSession(tmuxName)
+		}
+		return wire.Result{Err: []string{"resume: " + name + " was stopped while it was resuming; nothing was created"}, Code: 1, Kind: wire.KindFailed}
+	}
+	if !live[name] && cur.cancelled {
+		d.mu.Unlock()
+		tmuxCall(d.tmux).KillSession(tmuxName)
+		return wire.Result{Err: []string{"resume: " + name + " was stopped while it was resuming; nothing was created"}, Code: 1, Kind: wire.KindFailed}
+	}
+	prevArchived, prevCast, prevTmux := cur.Archived, cur.Cast, cur.Tmux
+	cur.Tmux, cur.State, cur.At = tmuxName, "resumed", now()
 	// A resumed session is a live session again: it leaves the archive, and
 	// its new run gets its own recording rather than continuing the one the
 	// archived run left behind.
-	sess.Archived, sess.Cast = false, ""
+	cur.Archived, cur.Cast = false, ""
 	if err := d.commit(name, prevState, "resumed", ""); err != nil {
+		cur.Archived, cur.Cast, cur.Tmux = prevArchived, prevCast, prevTmux
+		cur.State = prevState
+		d.mu.Unlock()
 		return wire.Result{Err: []string{"resume: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	d.clearRefusal(name)
-	d.log("supd: resume name=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)
+	d.mu.Unlock()
+	d.log("supd: resume name=%s dir=%s tmux=%s", name, dir, tmuxName)
 	d.beginRecording(name, tmuxName)
-	return wire.Result{Out: []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)}}
+	return wire.Result{Out: []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, dir, tmuxName)}}
+}
+
+// reserveResume is resume's under-lock half: the words and the check are the
+// ones resume always used (#573), and the `starting` state is the reservation
+// that holds the name while the pane is created outside the lock (#747).
+func (d *daemon) reserveResume(name string, live map[string]bool, next *wire.Launch) wire.Result {
+	if d.opts.max > 0 {
+		if slots := len(live); slots >= d.opts.max {
+			sentence := fmt.Sprintf(
+				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
+				slots, d.opts.max)
+			d.recordRefusal(name, sentence)
+			return wire.Result{Err: []string{"resume: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
+		}
+	}
+	if res := d.launchGapRefusal("resume", name, next); res.Code != 0 {
+		return res
+	}
+	if sess, ok := d.store.get(name); ok {
+		sess.State = "starting"
+	}
+	return wire.Result{}
+}
+
+// dropResumeReservation puts the row back the way it was when a resume could
+// not create its pane. A row a stop cancelled is left alone: the stop owns it
+// by then. The caller holds d.mu.
+func (d *daemon) dropResumeReservation(name, prevState string) {
+	if sess, ok := d.store.get(name); ok && sess.State == "starting" && !sess.cancelled {
+		sess.State = prevState
+	}
 }
 
 // cmdAdopt puts a tmux session this daemon did not start under supervision
@@ -509,8 +579,9 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 	if !validName(name) {
 		return wire.Result{Err: []string{"adopt: invalid name: " + name + " (use --name)"}, Code: 2, Kind: wire.KindBadRequest}
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	// Every tmux call here runs outside the lock (#747): the check, the
+	// rename and the pane's directory read can each wait on a hung server,
+	// and status must answer through that wait.
 	if d.tmux == "" {
 		return wire.Result{Err: []string{"adopt: no tmux found (set FREEBUFF_TMUX)"}, Code: 1, Kind: wire.KindFailed}
 	}
@@ -518,15 +589,22 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 		return wire.Result{Err: []string{"adopt: no tmux session named " + src}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	// Adopting adds a live session, so it is counted like a start (#573).
+	var live map[string]bool
 	if d.opts.max > 0 {
-		if slots := len(d.liveNames()); slots >= d.opts.max {
+		live = d.liveNames()
+	}
+	d.mu.Lock()
+	if d.opts.max > 0 {
+		if slots := len(live); slots >= d.opts.max {
 			sentence := fmt.Sprintf(
 				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was adopted.",
 				slots, d.opts.max)
 			d.recordRefusal(name, sentence)
+			d.mu.Unlock()
 			return wire.Result{Err: []string{"adopt: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
 		}
 	}
+	d.mu.Unlock()
 	target := "fb-" + name
 	renamed := false
 	if target != src {
@@ -545,6 +623,9 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 			dir = strings.TrimSpace(out)
 		}
 	}
+
+	// The row is committed under the lock again, after the tmux work (#747).
+	d.mu.Lock()
 	prev := ""
 	if old, ok := d.store.get(name); ok {
 		prev = old.State
@@ -554,6 +635,7 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 		State: "started", At: now(), Adopted: true,
 	}
 	if err := d.commit(name, prev, "started", "adopted"); err != nil {
+		d.mu.Unlock()
 		// The rename is the caller's only lasting change; say what happened
 		// rather than leaving both facts to be guessed.
 		if renamed {
@@ -562,6 +644,7 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 		return wire.Result{Err: []string{"adopt: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	d.clearRefusal(name)
+	d.mu.Unlock()
 	d.log("supd: adopt name=%s tmux=%s dir=%s from=%s", name, target, dir, src)
 	d.beginRecording(name, target)
 	where := dir
@@ -580,28 +663,48 @@ func (d *daemon) cmdStop(args []string) wire.Result {
 	if code != 0 {
 		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
+	// Under the lock: name the pane, remember the row and cancel a launch
+	// that has not committed. The kill and the liveness read run outside it,
+	// so status answers through a hung tmux (#747).
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	tmuxName := "fb-" + name
-	_, known := d.store.get(name)
-	live := d.tmux != "" && tmuxCall(d.tmux).HasSession(tmuxName)
-	if !known && !live {
-		return wire.Result{Err: []string{"stop: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
-	}
-	if live {
-		tmuxCall(d.tmux).KillSession(tmuxName)
-	}
-	prevState := "unknown"
-	sess, ok := d.store.get(name)
-	if ok {
-		prevState = sess.State
+	sess, known := d.store.get(name)
+	dir := ""
+	if known {
+		dir = sess.Dir
 		if sess.State == "starting" {
 			// Stop reached a launch that has not committed yet: the launch
 			// reads this and leaves the pane it spent alone, instead of
 			// booking a session the caller already stopped (#670).
 			sess.cancelled = true
 		}
-		if sess.Adopted {
+	}
+	d.mu.Unlock()
+
+	live := d.tmux != "" && tmuxCall(d.tmux).HasSession(tmuxName)
+	if live {
+		tmuxCall(d.tmux).KillSession(tmuxName)
+	}
+	// The slot count the refusal ledger is judged by is read here, outside
+	// the lock, like every other tmux call in this verb (#747).
+	slotsAfter := 0
+	if d.opts.max > 0 {
+		slotsAfter = len(d.liveNames())
+	}
+
+	// Under the lock again: archive or drop the row and commit the stop.
+	d.mu.Lock()
+	cur, ok := d.store.get(name)
+	// A row that was here when the stop began but is gone now was dropped by
+	// the launch this stop cancelled; recreating it would resurrect it.
+	rowGone := known && !ok
+	prevState := "unknown"
+	if ok {
+		prevState = cur.State
+		if cur.State == "starting" {
+			cur.cancelled = true
+		}
+		if cur.Adopted {
 			// An adopted session is not this daemon's to resume (#643):
 			// stopping it ends it, so the row goes with the pane instead of
 			// waiting for a rebuild to notice.
@@ -610,23 +713,31 @@ func (d *daemon) cmdStop(args []string) wire.Result {
 			// A stopped session is an archive, not a row in the live list
 			// (#647): the pane is gone, and what is left is its directory,
 			// its model and its recording. `resume` still finds it.
-			sess.State, sess.At, sess.Archived = "stopped", now(), true
+			cur.State, cur.At, cur.Archived = "stopped", now(), true
 		}
-	} else {
-		sess = &session{Name: name, Tmux: tmuxName, State: "stopped", At: now()}
-		d.store.put(sess)
+	} else if !known {
+		if !live {
+			d.mu.Unlock()
+			return wire.Result{Err: []string{"stop: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
+		}
+		cur = &session{Name: name, Tmux: tmuxName, State: "stopped", At: now()}
+		d.store.put(cur)
 	}
-	if err := d.commit(name, prevState, "stopped", ""); err != nil {
-		return wire.Result{Err: []string{"stop: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
+	if !rowGone {
+		if err := d.commit(name, prevState, "stopped", ""); err != nil {
+			d.mu.Unlock()
+			return wire.Result{Err: []string{"stop: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
+		}
 	}
 	d.clearRefusal(name)
 	// A refusal this daemon derived from the account's limit is true only
 	// while the limit is reached: a stop that leaves room takes it back, and
 	// the vendor's own sentence is kept until its session is stopped.
 	if d.refusal != nil && strings.Contains(d.refusal.Sentence, concurrentSessionRefusal) &&
-		d.opts.max > 0 && len(d.liveNames()) < d.opts.max {
+		d.opts.max > 0 && slotsAfter < d.opts.max {
 		d.clearRefusal(d.refusal.Session)
 	}
+	d.mu.Unlock()
 	if d.outbox != nil {
 		d.outbox.dropSession(name)
 	}
@@ -638,7 +749,6 @@ func (d *daemon) cmdStop(args []string) wire.Result {
 	if live {
 		answer = "yes"
 	}
-	dir := sess.Dir
 	if dir == "" {
 		dir = "-"
 	}
@@ -1294,7 +1404,14 @@ func nextLaunch(root string, gap int64) *wire.Launch {
 // never promise a window the gate would not keep, and it records the refusal
 // exactly as a slot refusal is recorded (#573).
 func (d *daemon) launchGate(verb, name string) wire.Result {
-	next := nextLaunch(d.opts.root, d.opts.gap)
+	return d.launchGapRefusal(verb, name, nextLaunch(d.opts.root, d.opts.gap))
+}
+
+// launchGapRefusal is launchGate's decision for a launch clock the caller has
+// already read. A verb that must not read a file under d.mu reads the clock
+// outside it and hands the result to this function while holding the lock
+// (#747).
+func (d *daemon) launchGapRefusal(verb, name string, next *wire.Launch) wire.Result {
 	if next == nil {
 		return wire.Result{}
 	}
