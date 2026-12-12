@@ -1,0 +1,7 @@
+ the picker had chosen correctly; the  /model to change  row begins with the tail
+ of the path, and the row above has no reasoning field, so the launch refused.
+╭──────────────────────────────────────────────╮
+│  ▍Enter a coding task or / for commands      │
+╰──────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash Efficient · ~/projects · /model to change · Chat: a title
+ ← for history · ? for help

@@ -1,0 +1,7 @@
+ This session is driven by another agent
+┌──────────────────────────────────────────────────────────────────┐
+│ This session was released. Choose a model to start a new session. │
+│ Enter: retry  Esc: back to draft                                 │
+└──────────────────────────────────────────────────────────────────┘
+ DeepSeek V4.1 Flash Fast • high · ~/projects/x · /model to change · Chat: New chat
+ ← for history · ? for help
