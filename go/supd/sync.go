@@ -9,10 +9,7 @@ package main
 // is quiet: a silence event means the screen settled, which is exactly when a
 // `cd` or a `/model` has finished drawing. No timer reads a pane here.
 
-import (
-	"os/exec"
-	"strings"
-)
+import "strings"
 
 // paneModel reads the client's model off its status line. The line is
 // `MODEL[ • reasoning] · dir · /model to change · Chat: …`; the reasoning
@@ -108,16 +105,15 @@ func statusModel(line string) string {
 
 // paneCwd is where the pane's foreground process is. tmux follows `cd` for us:
 // the pane reports the directory it is in now, not the one it started in.
-func paneCwd(tmux, tmuxName string) string {
-	if tmux == "" || tmuxName == "" {
+func paneCwd(bin, tmuxName string) string {
+	if bin == "" || tmuxName == "" {
 		return ""
 	}
-	out, err := exec.Command(tmux, "display-message", "-p", "-t", tmuxName,
-		"#{pane_current_path}").Output()
+	out, err := tmuxCall(bin).DisplayMessage(tmuxName, "#{pane_current_path}")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(out)
 }
 
 // syncPane brings one session's row up to date from its pane and journals the

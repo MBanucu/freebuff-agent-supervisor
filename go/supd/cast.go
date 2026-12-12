@@ -39,9 +39,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -94,27 +92,6 @@ func lowDisk(dir string) bool {
 }
 func castDir(root string) string {
 	return filepath.Join(root, castDirName)
-}
-
-// tmuxPaneSize is the pane's content size: the cells the recorded bytes are
-// drawn into. It is not tmuxWindowSize, which answers for an attached client's
-// terminal and adds the status row; `pipe-pane` records the pane alone (#699).
-func tmuxPaneSize(tmux, tmuxName string) (cols, rows int, ok bool) {
-	out, err := exec.Command(tmux, "display-message", "-p", "-t", tmuxName,
-		"#{window_width}x#{window_height}").Output()
-	if err != nil {
-		return 0, 0, false
-	}
-	parts := strings.Split(strings.TrimSpace(string(out)), "x")
-	if len(parts) < 2 {
-		return 0, 0, false
-	}
-	cols, errCols := strconv.Atoi(parts[0])
-	rows, errRows := strconv.Atoi(parts[1])
-	if errCols != nil || errRows != nil || cols <= 0 || rows <= 0 {
-		return 0, 0, false
-	}
-	return cols, rows, true
 }
 
 // castWriter is one session's recording. write is called from the pane
@@ -484,7 +461,7 @@ func (d *daemon) beginRecording(name, tmuxName string) {
 func (d *daemon) startRecording(name, tmuxName string) {
 	d.recordMu.Lock()
 	defer d.recordMu.Unlock()
-	if d.tmux == "" || tmuxName == "" || !execOK(d.tmux, "has-session", "-t", tmuxName) {
+	if d.tmux == "" || tmuxName == "" || !tmuxCall(d.tmux).HasSession(tmuxName) {
 		return
 	}
 	d.mu.Lock()
@@ -498,8 +475,8 @@ func (d *daemon) startRecording(name, tmuxName string) {
 		return
 	}
 	cols, rows := 80, 24
-	if c, r, ok := tmuxPaneSize(d.tmux, tmuxName); ok {
-		cols, rows = c, r
+	if size, err := tmuxCall(d.tmux).PaneSize(tmuxName); err == nil {
+		cols, rows = size.Cols, size.Rows
 	}
 	w, err := openCastFor(d.opts.root, name, cols, rows, existing)
 	if err != nil {
@@ -533,9 +510,9 @@ func (d *daemon) recordChunk(w *castWriter, tmuxName string) recorderFunc {
 	return func(chunk []byte, at time.Time) {
 		if checked.IsZero() || at.Sub(checked) >= castSizeEvery {
 			checked = at
-			if c, r, ok := tmuxPaneSize(d.tmux, tmuxName); ok && (c != cols || r != rows) {
-				cols, rows = c, r
-				w.resize(c, r, at)
+			if size, err := tmuxCall(d.tmux).PaneSize(tmuxName); err == nil && (size.Cols != cols || size.Rows != rows) {
+				cols, rows = size.Cols, size.Rows
+				w.resize(cols, rows, at)
 			}
 		}
 		w.write(chunk, at)
@@ -578,7 +555,7 @@ func (d *daemon) sessionEnded(name string) {
 	if tmux == "" {
 		tmux = "fb-" + name
 	}
-	if d.tmux == "" || execOK(d.tmux, "has-session", "-t", tmux) {
+	if d.tmux == "" || tmuxCall(d.tmux).HasSession(tmux) {
 		return
 	}
 	d.archive(name, "the pane is gone")

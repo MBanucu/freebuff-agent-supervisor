@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,10 +61,10 @@ func (d *daemon) ensureModel(tmuxName, want string) error {
 // that scrolls is followed rather than counted.
 func (d *daemon) drivePicker(tmuxName, want string) error {
 	key := func(k string) {
-		exec.Command(d.tmux, "send-keys", "-t", tmuxName, k).Run()
+		tmuxCall(d.tmux).SendKeys(tmuxName, k)
 	}
 	sendLiteral := func(s string) {
-		exec.Command(d.tmux, "send-keys", "-t", tmuxName, "-l", s).Run()
+		tmuxCall(d.tmux).SendLiteral(tmuxName, s)
 	}
 
 	sendLiteral("/model")

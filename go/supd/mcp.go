@@ -38,7 +38,6 @@ import (
 	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -158,11 +157,11 @@ func mcpIdentity(explicit string) string {
 	if tmux == "" || pane == "" {
 		return ""
 	}
-	out, err := exec.Command(tmux, "display-message", "-p", "-t", pane, "#{session_name}").Output()
+	out, err := tmuxCall(tmux).DisplayMessage(pane, "#{session_name}")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimPrefix(strings.TrimSpace(string(out)), "fb-")
+	return strings.TrimPrefix(strings.TrimSpace(out), "fb-")
 }
 
 type rpcRequest struct {

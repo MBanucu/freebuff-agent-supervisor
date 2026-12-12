@@ -108,7 +108,7 @@ func (o *outbox) awaitComposer(name, tmuxName string) bool {
 		_, known := o.d.store.get(name)
 		tmux := o.d.tmux
 		o.d.mu.Unlock()
-		if !known || tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
+		if !known || tmux == "" || !tmuxCall(tmux).HasSession(tmuxName) {
 			return false
 		}
 		if _, err := o.d.waitComposerFor(tmuxName, 30*time.Second); err == nil {

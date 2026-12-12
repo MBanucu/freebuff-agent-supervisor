@@ -318,7 +318,10 @@ func runAttach(opts options, args []string) int {
 	if tmux == "" {
 		return fail(1, "no tmux found (set FREEBUFF_TMUX)")
 	}
-	cmd := exec.Command(tmux, "attach", "-t", tmuxName)
+	cmd, err := tmuxCall(tmux).Attach(tmuxName)
+	if err != nil {
+		return fail(1, err.Error())
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError

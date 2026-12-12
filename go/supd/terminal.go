@@ -11,7 +11,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,7 +63,7 @@ func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options
 		return
 	}
 	tmuxName := "fb-" + name
-	if err := exec.Command(tmux, "has-session", "-t", tmuxName).Run(); err != nil {
+	if !tmuxCall(tmux).HasSession(tmuxName) {
 		http.Error(w, "terminal: no session named "+name, http.StatusNotFound)
 		return
 	}
@@ -97,12 +96,16 @@ func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options
 	if err := resizePTY(master, cols, rows); err == nil {
 		ws.write(wsText, mustJSON(termFrame{Type: "size", Cols: cols, Rows: rows, Fixed: fixed}))
 	}
-	args := []string{"attach-session"}
+	attach := tmuxCall(tmux).AttachSession
 	if keepSize {
-		args = append(args, "-f", "ignore-size")
+		attach = tmuxCall(tmux).AttachSessionKeepSize
 	}
-	args = append(args, "-t", tmuxName)
-	cmd := exec.Command(tmux, args...)
+	cmd, err := attach(tmuxName)
+	if err != nil {
+		slave.Close()
+		ws.closeWith(1011)
+		return
+	}
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
@@ -190,12 +193,11 @@ func serveDashboardTerminal(w http.ResponseWriter, r *http.Request, opts options
 // that ignores its own size draws at (#636). A session mid-resize or a tmux
 // without the format answers nothing, and the terminal falls back to its own.
 func tmuxWindowSize(tmux, tmuxName string) (cols, rows int, ok bool) {
-	out, err := exec.Command(tmux, "display-message", "-p", "-t", tmuxName,
-		"#{window_width}x#{window_height}x#{status}").Output()
+	out, err := tmuxCall(tmux).DisplayMessage(tmuxName, "#{window_width}x#{window_height}x#{status}")
 	if err != nil {
 		return 0, 0, false
 	}
-	parts := strings.Split(strings.TrimSpace(string(out)), "x")
+	parts := strings.Split(strings.TrimSpace(out), "x")
 	if len(parts) != 3 {
 		return 0, 0, false
 	}
