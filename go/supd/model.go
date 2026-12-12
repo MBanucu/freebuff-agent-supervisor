@@ -35,7 +35,7 @@ func (d *daemon) ensureModel(tmuxName, want string) error {
 	text := paneText(d.tmux, tmuxName)
 	// A picker is only driven from a resting composer: a released dialog, a
 	// busy turn or a test pane is not a place to spend keystrokes.
-	if paneModel(text) == "" || paneStateOf(text) != stateComposer {
+	if paneModel(text) == "" || ReadScreen(text).State != StateComposer {
 		return nil
 	}
 	current := paneModel(text)

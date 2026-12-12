@@ -623,7 +623,7 @@ func (d *daemon) cmdStop(args []string) wire.Result {
 	// A refusal this daemon derived from the account's limit is true only
 	// while the limit is reached: a stop that leaves room takes it back, and
 	// the vendor's own sentence is kept until its session is stopped.
-	if d.refusal != nil && strings.Contains(d.refusal.Sentence, "concurrent-session limit") &&
+	if d.refusal != nil && strings.Contains(d.refusal.Sentence, concurrentSessionRefusal) &&
 		d.opts.max > 0 && len(d.liveNames()) < d.opts.max {
 		d.clearRefusal(d.refusal.Session)
 	}

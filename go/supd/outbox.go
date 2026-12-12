@@ -122,8 +122,8 @@ func (o *outbox) awaitComposer(name, tmuxName string) bool {
 func (o *outbox) afterPaste(name, tmuxName string) {
 	o.d.mu.Lock()
 	defer o.d.mu.Unlock()
-	if sentence := refusalInPane(paneText(o.d.tmux, tmuxName)); sentence != "" {
-		o.d.markRefused(name, tmuxName, sentence)
+	if screen := ReadScreen(paneText(o.d.tmux, tmuxName)); screen.Refusal != "" {
+		o.d.markRefused(name, tmuxName, screen.Refusal)
 		return
 	}
 	o.d.clearRefusal(name)

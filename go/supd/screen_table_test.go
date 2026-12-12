@@ -3,14 +3,13 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
 type screenVerdict struct {
 	name     string
 	file     string
-	state    paneState
+	state    PaneState
 	idle     bool
 	busy     bool
 	badge    string
@@ -20,25 +19,15 @@ type screenVerdict struct {
 	selected string
 }
 
-// screenVerdicts is the one table that says what every screen predicate thinks
-// about a captured screen (#744). Five predicates read the same pane text and
-// disagree, and no test stated their verdicts side by side, so any merge of
-// them would be unverifiable.
+// screenVerdicts is the one table that says what the screen classifier thinks
+// about a captured screen (#744, #745). It used to pin five independent
+// predicates side by side; now every row is one ReadScreen verdict, with idle
+// and busy derived from State and badge from paneBadge.
 //
-// The predicates are paneStateOf (send.go), paneIdle and paneBusy (wait.go),
-// paneBadge (dashboard.go), refusalInPane (send.go), paneModel (sync.go) and
-// pickerOpen / pickerSelectedName (model.go).
-//
-// This table pins today's verdicts, not the verdicts they should have. It
-// changes no production code. The disagreements it records are:
-//
-//   - "Thinking" alone: paneStateOf reads stateBusy, because send.go knows the
-//     word, but paneBusy reads false, because wait.go only knows "Add to the
-//     current task" and "working...". paneBadge therefore answers "unknown"
-//     for a screen that shows a turn in flight (busy-thinking-only.txt).
-//   - notify.go compensates for the first disagreement by OR-ing paneBusy with
-//     paneStateOf == stateBusy on an activity event (#679); a single screen
-//     predicate would not need that.
+// The one verdict the merge intentionally changed is "busy screen with only
+// Thinking": paneStateOf read stateBusy, paneBusy read false, and paneBadge
+// answered "unknown". One classifier reads the same screen as StateBusy, so
+// the busy flag and the badge follow the state (#745).
 //
 // Two verdicts are surprising but true today, and are pinned rather than
 // fixed: paneModel answers nothing on the released dialog (the dialog's box
@@ -48,8 +37,9 @@ type screenVerdict struct {
 // block, so the fallback walk crosses the box and reaches the heading).
 //
 // A refusal screen is neither a composer, an idle screen nor a busy screen:
-// the state predicates answer stateUnknown and paneBadge answers "unknown", so
-// the refusal itself is the only thing that stops the session.
+// ReadScreen answers StateUnknown, so the refusal itself is the only thing
+// that stops the session. A released dialog that quotes a refusal keeps
+// StateReleased and carries the sentence.
 //
 // The screens under testdata/screens are small, verbatim-shaped captures: the
 // composer, busy and released screens from the fake client in
@@ -60,7 +50,7 @@ var screenVerdicts = []screenVerdict{
 	{
 		name:  "composer",
 		file:  "composer.txt",
-		state: stateComposer,
+		state: StateComposer,
 		idle:  true,
 		badge: "idle",
 		model: "DeepSeek V4.1 Flash Fast",
@@ -68,7 +58,7 @@ var screenVerdicts = []screenVerdict{
 	{
 		name:  "composer typing a message",
 		file:  "composer-typing.txt",
-		state: stateComposer,
+		state: StateComposer,
 		idle:  true,
 		badge: "idle",
 		model: "Solar Mini 4.5",
@@ -76,7 +66,7 @@ var screenVerdicts = []screenVerdict{
 	{
 		name:  "busy turn",
 		file:  "busy-working.txt",
-		state: stateBusy,
+		state: StateBusy,
 		busy:  true,
 		badge: "working",
 		model: "DeepSeek V4.1 Flash Fast",
@@ -84,86 +74,87 @@ var screenVerdicts = []screenVerdict{
 	{
 		name:  "busy screen with only Thinking",
 		file:  "busy-thinking-only.txt",
-		state: stateBusy,
-		badge: "unknown",
+		state: StateBusy,
+		busy:  true,
+		badge: "working",
 	},
 	{
 		name:  "released dialog",
 		file:  "released.txt",
-		state: stateReleased,
+		state: StateReleased,
 		badge: "unknown",
 	},
 	{
 		name:    "released dialog quoting the concurrent-session limit",
 		file:    "released-refusal-concurrent.txt",
-		state:   stateReleased,
+		state:   StateReleased,
 		badge:   "unknown",
 		refusal: "concurrent-session limit: 1 live session",
 	},
 	{
 		name:    "released dialog quoting prompt_policy_refused",
 		file:    "released-refusal-prompt-policy.txt",
-		state:   stateReleased,
+		state:   StateReleased,
 		badge:   "unknown",
 		refusal: "prompt_policy_refused: this prompt names another account",
 	},
 	{
 		name:    "released dialog quoting a session driven by another agent",
 		file:    "released-refusal-driven-by-another-agent.txt",
-		state:   stateReleased,
+		state:   StateReleased,
 		badge:   "unknown",
 		refusal: "This session is driven by another agent",
 	},
 	{
 		name:    "released dialog quoting scripted or automated",
 		file:    "released-refusal-scripted.txt",
-		state:   stateReleased,
+		state:   StateReleased,
 		badge:   "unknown",
 		refusal: "scripted or automated clients are not allowed",
 	},
 	{
 		name:    "released dialog quoting the hours limit",
 		file:    "released-refusal-hours.txt",
-		state:   stateReleased,
+		state:   StateReleased,
 		badge:   "unknown",
 		refusal: "hours limit reached: try again in 3h",
 	},
 	{
 		name:    "released dialog quoting the usage limit",
 		file:    "released-refusal-usage.txt",
-		state:   stateReleased,
+		state:   StateReleased,
 		badge:   "unknown",
 		refusal: "usage limit reached: try again later",
 	},
 	{
 		name:    "refusal screen with no dialog",
 		file:    "refusal-bare-usage.txt",
-		state:   stateUnknown,
+		state:   StateUnknown,
 		badge:   "unknown",
 		refusal: "usage limit reached: try again later",
 	},
 	{
 		name:  "budget sentence",
 		file:  "refusal-budget.txt",
-		state: stateUnknown,
+		state: StateUnknown,
 		badge: "unknown",
 	},
 	{
 		name:  "in use elsewhere sentence",
 		file:  "refusal-in-use-elsewhere.txt",
-		state: stateUnknown,
+		state: StateUnknown,
 		badge: "unknown",
 	},
 	{
 		name:  "session limit sentence",
 		file:  "refusal-session-limit.txt",
-		state: stateUnknown,
+		state: StateUnknown,
 		badge: "unknown",
 	},
 	{
 		name:     "model picker",
 		file:     "picker.txt",
-		state:    stateUnknown,
+		state:    StateUnknown,
 		badge:    "unknown",
 		model:    "POWERFUL",
 		picker:   true,
@@ -172,7 +163,7 @@ var screenVerdicts = []screenVerdict{
 	{
 		name:  "status line wrapped inside the directory",
 		file:  "status-wrapped-directory.txt",
-		state: stateComposer,
+		state: StateComposer,
 		idle:  true,
 		badge: "idle",
 		model: "DeepSeek V4.1 Flash Efficient",
@@ -180,38 +171,38 @@ var screenVerdicts = []screenVerdict{
 	{
 		name:  "status line below a prose mention",
 		file:  "status-prose-mention.txt",
-		state: stateComposer,
+		state: StateComposer,
 		idle:  true,
 		badge: "idle",
 		model: "DeepSeek V4.1 Flash Efficient",
 	},
 }
 
-// TestScreenVerdicts asks every predicate about every fixture and compares the
+// TestScreenVerdicts asks ReadScreen about every fixture and compares the
 // answer with the table.
 func TestScreenVerdicts(t *testing.T) {
 	for _, want := range screenVerdicts {
 		t.Run(want.name, func(t *testing.T) {
 			text := readScreen(t, want.file)
-			lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+			screen := ReadScreen(text)
 
-			if got := paneStateOf(text); got != want.state {
-				t.Errorf("paneStateOf = %s, want %s", paneStateName(got), paneStateName(want.state))
+			if screen.State != want.state {
+				t.Errorf("ReadScreen.State = %s, want %s", paneStateName(screen.State), paneStateName(want.state))
 			}
-			if got := paneIdle(lines); got != want.idle {
-				t.Errorf("paneIdle = %v, want %v", got, want.idle)
+			if got := screen.State == StateComposer; got != want.idle {
+				t.Errorf("idle = %v, want %v", got, want.idle)
 			}
-			if got := paneBusy(lines); got != want.busy {
-				t.Errorf("paneBusy = %v, want %v", got, want.busy)
+			if got := screen.State == StateBusy; got != want.busy {
+				t.Errorf("busy = %v, want %v", got, want.busy)
 			}
-			if got := paneBadge(true, lines); got != want.badge {
-				t.Errorf("paneBadge(true) = %q, want %q", got, want.badge)
+			if got := paneBadge(screen.State); got != want.badge {
+				t.Errorf("paneBadge = %q, want %q", got, want.badge)
 			}
-			if got := refusalInPane(text); got != want.refusal {
-				t.Errorf("refusalInPane = %q, want %q", got, want.refusal)
+			if screen.Refusal != want.refusal {
+				t.Errorf("Refusal = %q, want %q", screen.Refusal, want.refusal)
 			}
-			if got := paneModel(text); got != want.model {
-				t.Errorf("paneModel = %q, want %q", got, want.model)
+			if screen.Model != want.model {
+				t.Errorf("Model = %q, want %q", screen.Model, want.model)
 			}
 			if got := pickerOpen(text); got != want.picker {
 				t.Errorf("pickerOpen = %v, want %v", got, want.picker)
@@ -253,14 +244,14 @@ func readScreen(t *testing.T, name string) string {
 	return string(raw)
 }
 
-func paneStateName(state paneState) string {
+func paneStateName(state PaneState) string {
 	switch state {
-	case stateComposer:
-		return "stateComposer"
-	case stateBusy:
-		return "stateBusy"
-	case stateReleased:
-		return "stateReleased"
+	case StateComposer:
+		return "StateComposer"
+	case StateBusy:
+		return "StateBusy"
+	case StateReleased:
+		return "StateReleased"
 	}
-	return "stateUnknown"
+	return "StateUnknown"
 }

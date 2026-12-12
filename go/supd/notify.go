@@ -294,9 +294,7 @@ func (n *notifier) watch(sub *notifySub) {
 				if turnSeen {
 					continue
 				}
-				text := paneText(n.d.tmux, sub.targetTmux)
-				lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-				if paneBusy(lines) || paneStateOf(text) == stateBusy {
+				if ReadScreen(paneText(n.d.tmux, sub.targetTmux)).State == StateBusy {
 					turnSeen = true
 				}
 				continue
@@ -304,9 +302,7 @@ func (n *notifier) watch(sub *notifySub) {
 			if ev.Kind != paneKindSilence {
 				continue
 			}
-			text := paneText(n.d.tmux, sub.targetTmux)
-			lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-			if !paneIdle(lines) {
+			if ReadScreen(paneText(n.d.tmux, sub.targetTmux)).State != StateComposer {
 				idle = false
 				continue
 			}
@@ -369,7 +365,7 @@ func (n *notifier) deliver(sub *notifySub) {
 // refusal or stops a session — it is a note from a watcher, not a task.
 func (n *notifier) settle(sub *notifySub) {
 	time.Sleep(200 * time.Millisecond)
-	if paneStateOf(paneText(n.d.tmux, sub.subTmux)) != stateReleased {
+	if ReadScreen(paneText(n.d.tmux, sub.subTmux)).State != StateReleased {
 		return
 	}
 	if err := n.d.retryReleasedAfterPaste(sub.subTmux); err != nil {

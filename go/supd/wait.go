@@ -98,7 +98,7 @@ func waitPane(name string, timeout time.Duration, stream paneEvents,
 	// that cannot be read leaves the wait unarmed: the stream or the deadline
 	// answers, as before.
 	armed := false
-	if lines, _, code := capture(); code == 0 && paneBusy(lines) {
+	if lines, _, code := capture(); code == 0 && ReadScreen(strings.Join(lines, "\n")).State == StateBusy {
 		armed = true
 	}
 	for {
@@ -116,7 +116,7 @@ func waitPane(name string, timeout time.Duration, stream paneEvents,
 					printLines(errs, errOut)
 					return code
 				}
-				if !paneIdle(lines) {
+				if ReadScreen(strings.Join(lines, "\n")).State != StateComposer {
 					// Quiet is not the same as at rest: the pane may be
 					// showing a prompt. Stay armed and read again on the
 					// next silence.
@@ -145,32 +145,6 @@ func waitPane(name string, timeout time.Duration, stream paneEvents,
 func waitCapture(opts options, name string) ([]string, []string, int) {
 	result := request(opts, "tail", []string{name})
 	return result.Out, result.Err, result.Code
-}
-
-// paneIdle recognizes the client's at-rest composer. The same markers #602
-// waits for before typing.
-func paneIdle(lines []string) bool {
-	tail := lastLines(lines, paneTail)
-	for _, line := range tail {
-		if strings.Contains(line, "Enter a coding task") ||
-			strings.Contains(line, "Type your message") {
-			return true
-		}
-	}
-	return false
-}
-
-// paneBusy recognizes a turn in progress. The composer changes to "Add to the
-// current task" and the status line shows `working...`; either is enough.
-func paneBusy(lines []string) bool {
-	tail := lastLines(lines, paneTail)
-	for _, line := range tail {
-		if strings.Contains(line, "Add to the current task") ||
-			strings.Contains(line, "working...") {
-			return true
-		}
-	}
-	return false
 }
 
 func lastLines(lines []string, n int) []string {
