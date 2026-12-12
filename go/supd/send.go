@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"os/exec"
 	"strconv"
@@ -156,7 +157,7 @@ func pasteExact(tmux, tmuxName, text string) error {
 // can explain it. The composer wait runs without d.mu, and each record it writes
 // takes the lock for itself, so a launch waiting on a slow client does not hold
 // every reader (#670).
-func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) ([]string, []string, int) {
+func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) wire.Result {
 	if _, err := d.waitComposer(tmuxName); err != nil {
 		// A start that never typed anything leaves no pane behind (#600).
 		// A send is a message to a session that already exists — an adopted
@@ -172,13 +173,13 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 		}
 		d.recordRefusal(name, err.Error())
 		d.mu.Unlock()
-		return nil, []string{verb + ": " + err.Error()}, 1
+		return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindTimeout}
 	}
 	if err := pasteExact(d.tmux, tmuxName, text); err != nil {
 		d.mu.Lock()
 		d.recordRefusal(name, err.Error())
 		d.mu.Unlock()
-		return nil, []string{verb + ": " + err.Error()}, 1
+		return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	return d.settlePaste(verb, name, tmuxName)
 }
@@ -191,30 +192,30 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 // repair is one Enter and no second paste; an Enter that does not start the
 // session is a failure, not a `sent=yes`. It takes d.mu itself for the records
 // it writes, so the caller must not hold it.
-func (d *daemon) settlePaste(verb, name, tmuxName string) ([]string, []string, int) {
+func (d *daemon) settlePaste(verb, name, tmuxName string) wire.Result {
 	time.Sleep(200 * time.Millisecond)
 	text := paneText(d.tmux, tmuxName)
 	if sentence := refusalInPane(text); sentence != "" {
 		d.mu.Lock()
 		d.markRefused(name, tmuxName, sentence)
 		d.mu.Unlock()
-		return nil, []string{verb + ": refused: " + sentence}, 1
+		return wire.Result{Err: []string{verb + ": refused: " + sentence}, Code: 1, Kind: wire.KindVendorRefusal}
 	}
 	if paneStateOf(text) == stateReleased {
 		if err := d.retryReleasedAfterPaste(tmuxName); err != nil {
-			return nil, []string{verb + ": " + err.Error()}, 1
+			return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 		if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
 			d.mu.Lock()
 			d.markRefused(name, tmuxName, sentence)
 			d.mu.Unlock()
-			return nil, []string{verb + ": refused: " + sentence}, 1
+			return wire.Result{Err: []string{verb + ": refused: " + sentence}, Code: 1, Kind: wire.KindVendorRefusal}
 		}
 	}
 	d.mu.Lock()
 	d.clearRefusal(name)
 	d.mu.Unlock()
-	return nil, nil, 0
+	return wire.Result{}
 }
 
 // retryReleasedAfterPaste presses the dialog's own retry key once and waits
@@ -297,7 +298,7 @@ type sendJSON struct {
 // next at its composer, and --force types into the pane now even mid-turn
 // (#659, #661). All options go before NAME so a TEXT can never be mistaken
 // for one.
-func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
+func (d *daemon) cmdSend(args []string) wire.Result {
 	jsonOut, mode := false, "now"
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch args[0] {
@@ -310,22 +311,22 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 		case "--now":
 			mode = "now"
 		default:
-			return nil, []string{"send: unknown option: " + args[0]}, 2
+			return wire.Result{Err: []string{"send: unknown option: " + args[0]}, Code: 2, Kind: wire.KindBadRequest}
 		}
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return nil, []string{"send: NAME and TEXT are required"}, 2
+		return wire.Result{Err: []string{"send: NAME and TEXT are required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if len(args) < 2 {
-		return nil, []string{"send: TEXT is required"}, 2
+		return wire.Result{Err: []string{"send: TEXT is required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if len(args) > 2 {
-		return nil, []string{"send: one TEXT argument (quote text with spaces)"}, 2
+		return wire.Result{Err: []string{"send: one TEXT argument (quote text with spaces)"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	name, text := args[0], args[1]
 	if !validName(name) {
-		return nil, []string{"send: invalid name"}, 2
+		return wire.Result{Err: []string{"send: invalid name"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	answer := func(sent, queued, refused bool, reason string) []string {
 		body, err := json.Marshal(sendJSON{Session: name, Sent: sent, Queued: queued, Refused: refused, Reason: reason})
@@ -334,11 +335,11 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 		}
 		return []string{string(body)}
 	}
-	refuse := func(code int, reason string, refused bool) ([]string, []string, int) {
+	refuse := func(kind wire.Kind, code int, reason string, refused bool) wire.Result {
 		if jsonOut {
-			return answer(false, false, refused, reason), nil, code
+			return wire.Result{Out: answer(false, false, refused, reason), Code: code, Kind: kind}
 		}
-		return nil, []string{"send: " + reason}, code
+		return wire.Result{Err: []string{"send: " + reason}, Code: code, Kind: kind}
 	}
 
 	// A queued message never holds the daemon lock while it waits: the queue
@@ -349,24 +350,24 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 		tmux := d.tmux
 		d.mu.Unlock()
 		if !ok {
-			return refuse(1, "unknown session: "+name, false)
+			return refuse(wire.KindUnknownSession, 1, "unknown session: "+name, false)
 		}
 		tmuxName := sess.Tmux
 		if tmuxName == "" {
 			tmuxName = "fb-" + name
 		}
 		if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
-			return refuse(1, "session is not live: "+name, false)
+			return refuse(wire.KindNotLive, 1, "session is not live: "+name, false)
 		}
 		ahead := d.outbox.enqueue(name, tmuxName, text)
 		if ahead < 0 {
-			return refuse(1, "the daemon is stopping; nothing was queued", false)
+			return refuse(wire.KindFailed, 1, "the daemon is stopping; nothing was queued", false)
 		}
 		d.log("supd: send queued name=%s ahead=%d", name, ahead)
 		if jsonOut {
-			return answer(false, true, false, ""), nil, 0
+			return wire.Result{Out: answer(false, true, false, "")}
 		}
-		return []string{fmt.Sprintf("queued=yes session=%s ahead=%d", name, ahead)}, nil, 0
+		return wire.Result{Out: []string{fmt.Sprintf("queued=yes session=%s ahead=%d", name, ahead)}}
 	}
 
 	// Resolve and prove liveness without the lock: the released recovery
@@ -376,20 +377,20 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	tmux := d.tmux
 	d.mu.Unlock()
 	if !ok {
-		return refuse(1, "unknown session: "+name, false)
+		return refuse(wire.KindUnknownSession, 1, "unknown session: "+name, false)
 	}
 	tmuxName := sess.Tmux
 	if tmuxName == "" {
 		tmuxName = "fb-" + name
 	}
 	if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
-		return refuse(1, "session is not live: "+name, false)
+		return refuse(wire.KindNotLive, 1, "session is not live: "+name, false)
 	}
 	// A released client is recoverable, not busy: press its retry key and
 	// wait for the composer before deciding the message can be typed.
 	if mode != "force" && paneStateOf(paneText(tmux, tmuxName)) == stateReleased {
 		if _, err := d.waitComposerFor(tmuxName, readyWait()); err != nil {
-			return refuse(1, err.Error(), false)
+			return refuse(wire.KindTimeout, 1, err.Error(), false)
 		}
 	}
 	// The composer check and the paste are one step under the lock, so two
@@ -398,14 +399,14 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 	d.mu.Lock()
 	if mode != "force" && paneStateOf(paneText(d.tmux, tmuxName)) != stateComposer {
 		d.mu.Unlock()
-		return refuse(1, "session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)", false)
+		return refuse(wire.KindFailed, 1, "session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)", false)
 	}
 	pasteErr := pasteExact(d.tmux, tmuxName, text)
 	d.mu.Unlock()
 	if pasteErr != nil {
-		return nil, []string{"send: " + pasteErr.Error()}, 1
+		return wire.Result{Err: []string{"send: " + pasteErr.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
-	if _, errLines, code := d.settlePaste("send", name, tmuxName); code != 0 {
+	if res := d.settlePaste("send", name, tmuxName); res.Code != 0 {
 		if jsonOut {
 			d.mu.Lock()
 			reason, refused := "", false
@@ -413,18 +414,18 @@ func (d *daemon) cmdSend(args []string) ([]string, []string, int) {
 				reason, refused = d.refusal.Sentence, true
 			}
 			d.mu.Unlock()
-			if reason == "" && len(errLines) > 0 {
-				reason = strings.TrimPrefix(errLines[0], "send: ")
+			if reason == "" && len(res.Err) > 0 {
+				reason = strings.TrimPrefix(res.Err[0], "send: ")
 			}
-			return answer(false, false, refused, reason), nil, code
+			return wire.Result{Out: answer(false, false, refused, reason), Code: res.Code}
 		}
-		return nil, errLines, code
+		return res
 	}
 	d.mu.Lock()
 	d.recordEvent(name, "", "sent", "")
 	d.mu.Unlock()
 	if jsonOut {
-		return answer(true, false, false, ""), nil, 0
+		return wire.Result{Out: answer(true, false, false, "")}
 	}
-	return []string{"sent=yes session=" + name}, nil, 0
+	return wire.Result{Out: []string{"sent=yes session=" + name}}
 }

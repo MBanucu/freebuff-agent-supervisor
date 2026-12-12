@@ -2,6 +2,13 @@
 // the client writes and the daemon reads, the answer frames both sides speak,
 // and the JSON documents the daemon serves and every client decodes.
 //
+// A one-shot answer is O lines for stdout, X lines for stderr, one K frame and
+// the R exit code. The K frame is `K <json>`: {"kind":"slot-limit","fields":
+// {"session":"name"}}. Kind names why a verb answered non-zero and Fields
+// carries data the caller would otherwise parse back out of a sentence; both
+// are omitted when empty, and a parser that knows only O/X/R ignores the
+// unknown K prefix. The sentence lines are unchanged.
+//
 // It has no third-party dependency and no behaviour of its own: a verb body,
 // the daemon and the dashboard stay in the supd command, and this package only
 // names the bytes they exchange.
@@ -26,15 +33,71 @@ const Version = "supd/2"
 const VersionLegacy = "supd/1"
 
 // The answer frames. O and X carry a line for the caller's stdout and stderr,
-// H is a stream's header, P one pane event, and R the exit code that ends a
-// one-shot answer.
+// K is the typed result before R, H is a stream's header, P one pane event,
+// and R the exit code that ends a one-shot answer.
 const (
 	O = 'O'
 	X = 'X'
+	K = 'K'
 	R = 'R'
 	H = 'H'
 	P = 'P'
 )
+
+// Kind names why a verb answered non-zero, so a consumer can branch on the
+// answer instead of on the words the daemon printed for a person. The zero
+// Kind is a successful answer.
+type Kind string
+
+const (
+	// KindSlotLimit is a start, launch, resume or adopt the vendor's
+	// concurrent-session count refused.
+	KindSlotLimit Kind = "slot-limit"
+	// KindLaunchGap is a start, launch or resume held by the wave's spacing.
+	KindLaunchGap Kind = "launch-gap"
+	// KindUnknownSession is a name no row in the store answers for.
+	KindUnknownSession Kind = "unknown-session"
+	// KindNotLive is a session whose row exists but whose pane is gone or
+	// whose composer is not taking a message.
+	KindNotLive Kind = "not-live"
+	// KindBadRequest is a request whose own arguments cannot be used.
+	KindBadRequest Kind = "bad-request"
+	// KindVendorRefusal is a sentence the client printed in its pane.
+	KindVendorRefusal Kind = "vendor-refusal"
+	// KindTimeout is a wait the client's pane did not answer in time.
+	KindTimeout Kind = "timeout"
+	// KindFailed is anything else that stopped a verb.
+	KindFailed Kind = "failed"
+)
+
+// Result is one verb's answer: the exit code, the lines for the caller's
+// stdout and stderr, the kind of a non-zero answer, and the data a caller
+// would otherwise have to read back out of a sentence. The sentence lines are
+// the CLI contract and stay unchanged whatever the Kind says.
+type Result struct {
+	Code   int
+	Out    []string
+	Err    []string
+	Kind   Kind
+	Fields map[string]string
+}
+
+// WithField returns the result carrying one named value, for a verb that
+// answers with data the caller reads instead of parsing.
+func (r Result) WithField(key, value string) Result {
+	if r.Fields == nil {
+		r.Fields = make(map[string]string, 1)
+	}
+	r.Fields[key] = value
+	return r
+}
+
+// kindPayload is the K frame's JSON body. Fields is a flat map because the
+// frame carries a verb's few named values, not a schema of its own.
+type kindPayload struct {
+	Kind   Kind              `json:"kind,omitempty"`
+	Fields map[string]string `json:"fields,omitempty"`
+}
 
 const (
 	// maxArgs bounds one request's argument count.
@@ -130,6 +193,24 @@ func WriteEvent(w io.Writer, kind byte, value any) error {
 		return err
 	}
 	return WriteLine(w, kind, string(body))
+}
+
+// WriteKind writes the K frame that precedes R: the result's kind and fields
+// as JSON. It writes an empty object for a successful answer, so every one-shot
+// answer has the same frame order and a reader never has to guess whether to
+// expect one.
+func WriteKind(w io.Writer, result Result) error {
+	return WriteEvent(w, K, kindPayload{Kind: result.Kind, Fields: result.Fields})
+}
+
+// ParseKind decodes a K frame's payload. An unknown or empty kind is reported
+// as the zero Kind, so a newer daemon does not make an older client fail.
+func ParseKind(text string) (Kind, map[string]string, error) {
+	var payload kindPayload
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		return "", nil, err
+	}
+	return payload.Kind, payload.Fields, nil
 }
 
 // WriteEnd writes the exit code frame that ends a one-shot answer.

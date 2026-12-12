@@ -20,14 +20,14 @@ import (
 // `start` and `launch` run the client there, and the daemon counts slots,
 // spaces launches and records what it saw (#600).
 
-func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
+func (d *daemon) cmdStart(args []string) wire.Result {
 	req, errLines, code := parseSession("start", args)
 	if code != 0 {
-		return nil, errLines, code
+		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
 	model, err := chooseModel(req.modelKey, req.model)
 	if err != nil {
-		return nil, []string{"start: " + err.Error()}, 1
+		return wire.Result{Err: []string{"start: " + err.Error()}, Code: 1, Kind: wire.KindBadRequest}
 	}
 	name, dir, text := req.name, req.dir, req.text
 	d.mu.Lock()
@@ -37,21 +37,21 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 		name = d.takeSuggestionLocked(d.liveNames())
 		if name == "" {
 			d.mu.Unlock()
-			return nil, []string{"start: no free name to suggest; pass one"}, 1
+			return wire.Result{Err: []string{"start: no free name to suggest; pass one"}, Code: 1, Kind: wire.KindFailed}
 		}
 	} else if !validName(name) {
 		d.mu.Unlock()
-		return nil, []string{"start: invalid name"}, 2
+		return wire.Result{Err: []string{"start: invalid name"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if _, ok := d.store.get(name); ok {
 		d.mu.Unlock()
-		return nil, []string{fmt.Sprintf(
-			"start: session %s already exists in the store; resume or stop it", name)}, 1
+		return wire.Result{Err: []string{fmt.Sprintf(
+			"start: session %s already exists in the store; resume or stop it", name)}, Code: 1, Kind: wire.KindBadRequest}.WithField("session", name)
 	}
-	out, errLines, code := d.reserveStart("start", name, dir, model)
+	res := d.reserveStart("start", name, dir, model)
 	d.mu.Unlock()
-	if code != 0 {
-		return out, errLines, code
+	if res.Code != 0 {
+		return res
 	}
 	return d.startSession("start", name, dir, model, text)
 }
@@ -60,17 +60,17 @@ func (d *daemon) cmdStart(args []string) ([]string, []string, int) {
 // directory suggests `plain-<basename>`, numbered until it is free. It records
 // the row before it answers and returns the name it chose, so the caller never
 // has to guess what the daemon called the session.
-func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
+func (d *daemon) cmdLaunch(args []string) wire.Result {
 	req, errLines, code := parseSession("launch", args)
 	if code != 0 {
-		return nil, errLines, code
+		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
 	if req.dir == "" {
-		return nil, []string{"launch: --dir is required"}, 2
+		return wire.Result{Err: []string{"launch: --dir is required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	model, err := chooseModel(req.modelKey, req.model)
 	if err != nil {
-		return nil, []string{"launch: " + err.Error()}, 1
+		return wire.Result{Err: []string{"launch: " + err.Error()}, Code: 1, Kind: wire.KindBadRequest}
 	}
 	name, dir, text := req.name, req.dir, req.text
 	d.mu.Lock()
@@ -81,18 +81,18 @@ func (d *daemon) cmdLaunch(args []string) ([]string, []string, int) {
 	} else {
 		if !validName(name) {
 			d.mu.Unlock()
-			return nil, []string{"launch: invalid name"}, 2
+			return wire.Result{Err: []string{"launch: invalid name"}, Code: 2, Kind: wire.KindBadRequest}
 		}
 		if _, ok := d.store.get(name); ok {
 			d.mu.Unlock()
-			return nil, []string{fmt.Sprintf(
-				"launch: session %s already exists in the store; resume or stop it", name)}, 1
+			return wire.Result{Err: []string{fmt.Sprintf(
+				"launch: session %s already exists in the store; resume or stop it", name)}, Code: 1, Kind: wire.KindBadRequest}.WithField("session", name)
 		}
 	}
-	out, errLines, code := d.reserveStart("launch", name, dir, model)
+	res := d.reserveStart("launch", name, dir, model)
 	d.mu.Unlock()
-	if code != 0 {
-		return out, errLines, code
+	if res.Code != 0 {
+		return res
 	}
 	return d.startSession("launch", name, dir, model, text)
 }
@@ -160,16 +160,16 @@ const defaultModel = "DeepSeek V4.1 Flash Efficient"
 // row is the reservation — it holds the name, the directory, the model and the
 // slot — so a second launch can take neither the same name nor the last slot.
 // The caller releases the lock before any tmux or picker work (#670).
-func (d *daemon) reserveStart(verb, name, dir, model string) ([]string, []string, int) {
+func (d *daemon) reserveStart(verb, name, dir, model string) wire.Result {
 	if model == "" {
 		model = defaultModel
 	}
-	refuse := func(sentence string) ([]string, []string, int) {
+	refuse := func(kind wire.Kind, sentence string) wire.Result {
 		d.recordRefusal(name, sentence)
-		return nil, []string{verb + ": " + sentence}, 1
+		return wire.Result{Err: []string{verb + ": " + sentence}, Code: 1, Kind: kind}.WithField("session", name)
 	}
 	if !validModel(model) {
-		return refuse(fmt.Sprintf(
+		return refuse(wire.KindBadRequest, fmt.Sprintf(
 			"model %q rejected by the client; name a one-line model from `models`. Nothing was created.", model))
 	}
 	abs, err := filepath.Abs(dir)
@@ -177,22 +177,22 @@ func (d *daemon) reserveStart(verb, name, dir, model string) ([]string, []string
 		abs = dir
 	}
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
-		return refuse(fmt.Sprintf("%s is not an existing directory; nothing was created.", dir))
+		return refuse(wire.KindBadRequest, fmt.Sprintf("%s is not an existing directory; nothing was created.", dir))
 	}
 	if d.opts.max > 0 {
 		live := d.liveNames()
 		if used := len(live) + d.startingCountLocked(live); used >= d.opts.max {
-			return refuse(fmt.Sprintf(
+			return refuse(wire.KindSlotLimit, fmt.Sprintf(
 				"concurrent-session limit: %d fb-* session(s) counted (live or starting) (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
 				used, d.opts.max))
 		}
 	}
-	if out, errLines, code := d.launchGate(verb, name); code != 0 {
-		return out, errLines, code
+	if res := d.launchGate(verb, name); res.Code != 0 {
+		return res
 	}
 	d.store.put(&session{Name: name, Dir: abs, Tmux: "fb-" + name,
 		Model: model, State: "starting", At: now()})
-	return nil, nil, 0
+	return wire.Result{}
 }
 
 // startingCountLocked is the launches already in flight. A reservation whose
@@ -220,7 +220,7 @@ func (d *daemon) dropReservation(name string) {
 // tmux start, the composer wait and the picker can take half a minute, and a
 // reader must not wait on them (#670). The model, the directory, the slots and
 // the gap were settled under the lock.
-func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []string, int) {
+func (d *daemon) startSession(verb, name, dir, model, text string) wire.Result {
 	if model == "" {
 		model = defaultModel
 	}
@@ -228,12 +228,12 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 	if err != nil {
 		abs = dir
 	}
-	refuse := func(sentence string) ([]string, []string, int) {
+	refuse := func(sentence string) wire.Result {
 		d.mu.Lock()
 		d.dropReservation(name)
 		d.recordRefusal(name, sentence)
 		d.mu.Unlock()
-		return nil, []string{verb + ": " + sentence}, 1
+		return wire.Result{Err: []string{verb + ": " + sentence}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
 	}
 	if d.tmux == "" {
 		return refuse("no tmux found (set FREEBUFF_TMUX); nothing was created.")
@@ -260,16 +260,16 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 		d.mu.Unlock()
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
 		if saveErr != nil {
-			return nil, []string{verb + ": " + name + " was stopped while it was starting, and the store could not be cleaned: " + saveErr.Error()}, 1
+			return wire.Result{Err: []string{verb + ": " + name + " was stopped while it was starting, and the store could not be cleaned: " + saveErr.Error()}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
 		}
-		return nil, []string{verb + ": " + name + " was stopped while it was starting; nothing was created"}, 1
+		return wire.Result{Err: []string{verb + ": " + name + " was stopped while it was starting; nothing was created"}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
 	}
 	d.store.put(sess)
 	d.mu.Unlock()
 	sent := ""
 	if text != "" {
-		if out, errLines, code := d.deliver(verb, name, tmuxName, text, true); code != 0 {
-			return out, errLines, code
+		if res := d.deliver(verb, name, tmuxName, text, true); res.Code != 0 {
+			return res.WithField("session", name)
 		}
 		sent = " sent=yes"
 	}
@@ -291,8 +291,8 @@ func (d *daemon) startSession(verb, name, dir, model, text string) ([]string, []
 	// The pane is recorded from here on, so the session can be replayed once
 	// it is archived (#647).
 	d.beginRecording(name, tmuxName)
-	return []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s%s",
-		name, abs, model, tmuxName, sent)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("session=%s dir=%s model=%s tmux=%s%s",
+		name, abs, model, tmuxName, sent)}}.WithField("session", name)
 }
 
 // launchPane spends one pane and lands it on the model: tmux starts the
@@ -412,19 +412,19 @@ func shellQuote(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
-func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
+func (d *daemon) cmdResume(args []string) wire.Result {
 	name, errLines, code := oneName("resume", args)
 	if code != 0 {
-		return nil, errLines, code
+		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	sess, ok := d.store.get(name)
 	if !ok {
-		return nil, []string{"resume: unknown session: " + name}, 1
+		return wire.Result{Err: []string{"resume: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	if sess.Dir == "" {
-		return nil, []string{"resume: " + name + " has no directory recorded; start it again"}, 1
+		return wire.Result{Err: []string{"resume: " + name + " has no directory recorded; start it again"}, Code: 1, Kind: wire.KindFailed}
 	}
 	tmuxName := "fb-" + name
 	live := d.tmux != "" && execOK(d.tmux, "has-session", "-t", tmuxName)
@@ -437,22 +437,22 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 					"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
 					slots, d.opts.max)
 				d.recordRefusal(name, sentence)
-				return nil, []string{"resume: " + sentence}, 1
+				return wire.Result{Err: []string{"resume: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
 			}
 		}
-		if out, errLines, code := d.launchGate("resume", name); code != 0 {
-			return out, errLines, code
+		if res := d.launchGate("resume", name); res.Code != 0 {
+			return res
 		}
 		fb, err := freebuffBin()
 		if err != nil {
 			d.recordRefusal(name, err.Error()+"; nothing was created.")
-			return nil, []string{"resume: " + err.Error()}, 1
+			return wire.Result{Err: []string{"resume: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 		cmd := fmt.Sprintf("TERM=xterm-256color %s --cwd %s",
 			shellQuote(fb), shellQuote(sess.Dir))
 		if err := exec.Command(d.tmux, "new-session", "-d", "-s", tmuxName,
 			"-c", sess.Dir, cmd).Run(); err != nil {
-			return nil, []string{"resume: tmux new-session failed: " + err.Error()}, 1
+			return wire.Result{Err: []string{"resume: tmux new-session failed: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 	}
 	prevState := sess.State
@@ -462,12 +462,12 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 	// archived run left behind.
 	sess.Archived, sess.Cast = false, ""
 	if err := d.commit(name, prevState, "resumed", ""); err != nil {
-		return nil, []string{"resume: " + err.Error()}, 1
+		return wire.Result{Err: []string{"resume: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	d.clearRefusal(name)
 	d.log("supd: resume name=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)
 	d.beginRecording(name, tmuxName)
-	return []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, sess.Dir, tmuxName)}}
 }
 
 // cmdAdopt puts a tmux session this daemon did not start under supervision
@@ -477,13 +477,13 @@ func (d *daemon) cmdResume(args []string) ([]string, []string, int) {
 // from the pane itself, and the row is written. A Freebuff running outside
 // tmux cannot be adopted: there is no way to take over a process in another
 // terminal, so nothing pretends to.
-func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
+func (d *daemon) cmdAdopt(args []string) wire.Result {
 	src, name, dir, model := "", "", "", ""
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--name" || args[i] == "--dir" || args[i] == "--model":
 			if i+1 >= len(args) {
-				return nil, []string{"adopt: " + args[i] + " needs a value"}, 2
+				return wire.Result{Err: []string{"adopt: " + args[i] + " needs a value"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			switch args[i] {
 			case "--name":
@@ -495,30 +495,30 @@ func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
 			}
 			i++
 		case strings.HasPrefix(args[i], "-"):
-			return nil, []string{"adopt: unknown option: " + args[i]}, 2
+			return wire.Result{Err: []string{"adopt: unknown option: " + args[i]}, Code: 2, Kind: wire.KindBadRequest}
 		default:
 			if src != "" {
-				return nil, []string{"adopt: one tmux session at a time"}, 2
+				return wire.Result{Err: []string{"adopt: one tmux session at a time"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return nil, []string{"adopt: name the tmux session to adopt (adopt SESSION [--name NAME])"}, 2
+		return wire.Result{Err: []string{"adopt: name the tmux session to adopt (adopt SESSION [--name NAME])"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if name == "" {
 		name = strings.TrimPrefix(src, "fb-")
 	}
 	if !validName(name) {
-		return nil, []string{"adopt: invalid name: " + name + " (use --name)"}, 2
+		return wire.Result{Err: []string{"adopt: invalid name: " + name + " (use --name)"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.tmux == "" {
-		return nil, []string{"adopt: no tmux found (set FREEBUFF_TMUX)"}, 1
+		return wire.Result{Err: []string{"adopt: no tmux found (set FREEBUFF_TMUX)"}, Code: 1, Kind: wire.KindFailed}
 	}
 	if !execOK(d.tmux, "has-session", "-t", src) {
-		return nil, []string{"adopt: no tmux session named " + src}, 1
+		return wire.Result{Err: []string{"adopt: no tmux session named " + src}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	// Adopting adds a live session, so it is counted like a start (#573).
 	if d.opts.max > 0 {
@@ -527,17 +527,17 @@ func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
 				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was adopted.",
 				slots, d.opts.max)
 			d.recordRefusal(name, sentence)
-			return nil, []string{"adopt: " + sentence}, 1
+			return wire.Result{Err: []string{"adopt: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
 		}
 	}
 	target := "fb-" + name
 	renamed := false
 	if target != src {
 		if execOK(d.tmux, "has-session", "-t", target) {
-			return nil, []string{"adopt: " + target + " already exists; adopt under another --name"}, 1
+			return wire.Result{Err: []string{"adopt: " + target + " already exists; adopt under another --name"}, Code: 1, Kind: wire.KindBadRequest}
 		}
 		if err := exec.Command(d.tmux, "rename-session", "-t", src, target).Run(); err != nil {
-			return nil, []string{"adopt: tmux rename-session failed: " + err.Error()}, 1
+			return wire.Result{Err: []string{"adopt: tmux rename-session failed: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
 		renamed = true
 	}
@@ -561,9 +561,9 @@ func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
 		// The rename is the caller's only lasting change; say what happened
 		// rather than leaving both facts to be guessed.
 		if renamed {
-			return nil, []string{"adopt: tmux " + src + " is now " + target + ", but " + err.Error()}, 1
+			return wire.Result{Err: []string{"adopt: tmux " + src + " is now " + target + ", but " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
-		return nil, []string{"adopt: " + err.Error()}, 1
+		return wire.Result{Err: []string{"adopt: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	d.clearRefusal(name)
 	d.log("supd: adopt name=%s tmux=%s dir=%s from=%s", name, target, dir, src)
@@ -576,13 +576,13 @@ func (d *daemon) cmdAdopt(args []string) ([]string, []string, int) {
 	if target == src {
 		from = "(already " + target + ")"
 	}
-	return []string{fmt.Sprintf("adopted=%s tmux=%s dir=%s model=%s from=%s", name, target, where, modelOrDash(model), from)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("adopted=%s tmux=%s dir=%s model=%s from=%s", name, target, where, modelOrDash(model), from)}}
 }
 
-func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
+func (d *daemon) cmdStop(args []string) wire.Result {
 	name, errLines, code := oneName("stop", args)
 	if code != 0 {
-		return nil, errLines, code
+		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -590,7 +590,7 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	_, known := d.store.get(name)
 	live := d.tmux != "" && execOK(d.tmux, "has-session", "-t", tmuxName)
 	if !known && !live {
-		return nil, []string{"stop: unknown session: " + name}, 1
+		return wire.Result{Err: []string{"stop: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	if live {
 		exec.Command(d.tmux, "kill-session", "-t", tmuxName).Run()
@@ -621,7 +621,7 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 		d.store.put(sess)
 	}
 	if err := d.commit(name, prevState, "stopped", ""); err != nil {
-		return nil, []string{"stop: " + err.Error()}, 1
+		return wire.Result{Err: []string{"stop: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	d.clearRefusal(name)
 	// A refusal this daemon derived from the account's limit is true only
@@ -646,46 +646,46 @@ func (d *daemon) cmdStop(args []string) ([]string, []string, int) {
 	if dir == "" {
 		dir = "-"
 	}
-	return []string{fmt.Sprintf("stop=%s live=%s dir=%s", name, answer, dir)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("stop=%s live=%s dir=%s", name, answer, dir)}}
 }
 
 // cmdTail prints the pane's recent lines and nothing the daemon did not see:
 // the capture is the evidence, so there is no result to read (#603). The
 // daemon answers one capture; --follow is the caller repeating this read,
 // which is what makes an interrupt (or a pane that is gone) end it.
-func (d *daemon) cmdTail(args []string) ([]string, []string, int) {
+func (d *daemon) cmdTail(args []string) wire.Result {
 	name := ""
 	for _, arg := range args {
 		if arg == "--follow" {
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {
-			return nil, []string{"tail: unknown option: " + arg}, 2
+			return wire.Result{Err: []string{"tail: unknown option: " + arg}, Code: 2, Kind: wire.KindBadRequest}
 		}
 		if name != "" {
-			return nil, []string{"tail: one NAME"}, 2
+			return wire.Result{Err: []string{"tail: one NAME"}, Code: 2, Kind: wire.KindBadRequest}
 		}
 		name = arg
 	}
 	if name == "" {
-		return nil, []string{"tail: NAME is required"}, 2
+		return wire.Result{Err: []string{"tail: NAME is required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if !validName(name) {
-		return nil, []string{"tail: invalid name"}, 2
+		return wire.Result{Err: []string{"tail: invalid name"}, Code: 2, Kind: wire.KindBadRequest}
 	}
-	tmux, tmuxName, errLines, code := d.paneOf("tail", name)
-	if code != 0 {
-		return nil, errLines, code
+	tmux, tmuxName, res := d.paneOf("tail", name)
+	if res.Code != 0 {
+		return res
 	}
 	out, err := exec.Command(tmux, "capture-pane", "-p", "-t", tmuxName).Output()
 	if err != nil {
-		return nil, []string{"tail: cannot capture the pane: " + err.Error()}, 1
+		return wire.Result{Err: []string{"tail: cannot capture the pane: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	text := strings.TrimSuffix(string(out), "\n")
 	if text == "" {
-		return nil, nil, 0
+		return wire.Result{}
 	}
-	return strings.Split(text, "\n"), nil, 0
+	return wire.Result{Out: strings.Split(text, "\n")}
 }
 
 // cmdSnapshot prints the screen a session's recording had at one second
@@ -694,7 +694,7 @@ func (d *daemon) cmdTail(args []string) ([]string, []string, int) {
 // own screen: the CLI, an MCP tool and the dashboard all get the same rows.
 // `--at` is optional and means the end of the recording when it is left out; a
 // cast still being written is read as far as it stands.
-func (d *daemon) cmdSnapshot(args []string) ([]string, []string, int) {
+func (d *daemon) cmdSnapshot(args []string) wire.Result {
 	name := ""
 	at := math.Inf(1)
 	asJSON := false
@@ -702,11 +702,11 @@ func (d *daemon) cmdSnapshot(args []string) ([]string, []string, int) {
 		switch arg := args[i]; arg {
 		case "--at":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return nil, []string{"snapshot: --at needs a number of seconds"}, 2
+				return wire.Result{Err: []string{"snapshot: --at needs a number of seconds"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			seconds, err := strconv.ParseFloat(args[i+1], 64)
 			if err != nil || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
-				return nil, []string{"snapshot: --at must be seconds (0 or more)"}, 2
+				return wire.Result{Err: []string{"snapshot: --at must be seconds (0 or more)"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			at = seconds
 			i++
@@ -714,19 +714,19 @@ func (d *daemon) cmdSnapshot(args []string) ([]string, []string, int) {
 			asJSON = true
 		default:
 			if strings.HasPrefix(arg, "-") {
-				return nil, []string{"snapshot: unknown option: " + arg}, 2
+				return wire.Result{Err: []string{"snapshot: unknown option: " + arg}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			if name != "" {
-				return nil, []string{"snapshot: one NAME"}, 2
+				return wire.Result{Err: []string{"snapshot: one NAME"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			name = arg
 		}
 	}
 	if name == "" {
-		return nil, []string{"snapshot: NAME is required"}, 2
+		return wire.Result{Err: []string{"snapshot: NAME is required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if !validName(name) {
-		return nil, []string{"snapshot: invalid name"}, 2
+		return wire.Result{Err: []string{"snapshot: invalid name"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	d.mu.Lock()
 	sess, known := d.store.get(name)
@@ -736,15 +736,15 @@ func (d *daemon) cmdSnapshot(args []string) ([]string, []string, int) {
 	}
 	d.mu.Unlock()
 	if !known {
-		return nil, []string{"snapshot: no session named " + name}, 1
+		return wire.Result{Err: []string{"snapshot: no session named " + name}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	path, ok := castFile(d.opts.root, cast)
 	if !ok {
-		return nil, []string{"snapshot: " + name + " has no recording"}, 1
+		return wire.Result{Err: []string{"snapshot: " + name + " has no recording"}, Code: 1, Kind: wire.KindNotLive}
 	}
 	snap, err := snapshotCast(path, at)
 	if err != nil {
-		return nil, []string{"snapshot: " + name + ": " + err.Error()}, 1
+		return wire.Result{Err: []string{"snapshot: " + name + ": " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 	}
 	if asJSON {
 		doc, err := json.Marshal(struct {
@@ -755,11 +755,11 @@ func (d *daemon) cmdSnapshot(args []string) ([]string, []string, int) {
 			Screen  []string `json:"screen"`
 		}{Session: name, At: snap.At, Cols: snap.Cols, Rows: snap.Rows, Screen: snap.Lines})
 		if err != nil {
-			return nil, []string{"snapshot: cannot encode the screen: " + err.Error()}, 1
+			return wire.Result{Err: []string{"snapshot: cannot encode the screen: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
-		return []string{string(doc)}, nil, 0
+		return wire.Result{Out: []string{string(doc)}}
 	}
-	return snap.Lines, nil, 0
+	return wire.Result{Out: snap.Lines}
 }
 
 // subscribeWriteTimeout bounds one write to a subscriber. A peer that stopped
@@ -911,11 +911,10 @@ func (d *daemon) cmdWatch(conn net.Conn, reader *bufio.Reader, args []string) {
 	}
 	tmuxName := ""
 	if only != "" {
-		var errLines []string
-		var code int
-		_, tmuxName, errLines, code = d.paneOf("watch", only)
-		if code != 0 {
-			writeSubscribeEnd(conn, code, errLines[0])
+		var res wire.Result
+		_, tmuxName, res = d.paneOf("watch", only)
+		if res.Code != 0 {
+			writeSubscribeEnd(conn, res.Code, res.Err[0])
 			return
 		}
 	}
@@ -1014,22 +1013,22 @@ func writePaneEvent(conn net.Conn, ev wire.PaneEvent) bool {
 // cmdAttach proves the pane is there and names it. The caller's own process is
 // what becomes `tmux attach`: the daemon keeps serving every other session
 // instead of being replaced by one terminal (#603).
-func (d *daemon) cmdAttach(args []string) ([]string, []string, int) {
+func (d *daemon) cmdAttach(args []string) wire.Result {
 	name, errLines, code := oneName("attach", args)
 	if code != 0 {
-		return nil, errLines, code
+		return wire.Result{Err: errLines, Code: code, Kind: wire.KindBadRequest}
 	}
-	_, tmuxName, errLines, code := d.paneOf("attach", name)
-	if code != 0 {
-		return nil, errLines, code
+	_, tmuxName, res := d.paneOf("attach", name)
+	if res.Code != 0 {
+		return res
 	}
-	return []string{fmt.Sprintf("attach=yes session=%s tmux=%s", name, tmuxName)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("attach=yes session=%s tmux=%s", name, tmuxName)}}
 }
 
 // paneOf resolves a live session to the tmux binary and the pane's name, with
 // the one answer every reading verb gives: a name the store does not hold is
 // unknown, and a row whose pane is gone is not live.
-func (d *daemon) paneOf(verb, name string) (tmux, tmuxName string, errLines []string, code int) {
+func (d *daemon) paneOf(verb, name string) (tmux, tmuxName string, res wire.Result) {
 	d.mu.Lock()
 	sess, ok := d.store.get(name)
 	tmux = d.tmux
@@ -1038,20 +1037,20 @@ func (d *daemon) paneOf(verb, name string) (tmux, tmuxName string, errLines []st
 	}
 	d.mu.Unlock()
 	if !ok {
-		return "", "", []string{verb + ": unknown session: " + name}, 1
+		return "", "", wire.Result{Err: []string{verb + ": unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	if tmuxName == "" {
 		tmuxName = "fb-" + name
 	}
 	if tmux == "" || !execOK(tmux, "has-session", "-t", tmuxName) {
-		return "", "", []string{verb + ": session is not live: " + name}, 1
+		return "", "", wire.Result{Err: []string{verb + ": session is not live: " + name}, Code: 1, Kind: wire.KindNotLive}
 	}
-	return tmux, tmuxName, nil, 0
+	return tmux, tmuxName, wire.Result{}
 }
 
 // cmdSessions is the one read a script makes: the store in memory plus one
 // `tmux list-sessions`, never a process per session.
-func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
+func (d *daemon) cmdSessions(args []string) wire.Result {
 	jsonOut, all := false, false
 	for _, arg := range args {
 		switch arg {
@@ -1062,7 +1061,7 @@ func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
 			// (#647); a caller asking for the machine's history says so.
 			all = true
 		default:
-			return nil, []string{"sessions: unknown option: " + arg}, 2
+			return wire.Result{Err: []string{"sessions: unknown option: " + arg}, Code: 2, Kind: wire.KindBadRequest}
 		}
 	}
 	live := d.liveNames()
@@ -1075,22 +1074,22 @@ func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
 	if jsonOut {
 		body, err := json.MarshalIndent(wire.SessionsDoc{Count: len(rows), Sessions: rows}, "", "  ")
 		if err != nil {
-			return nil, []string{"sessions: cannot render json: " + err.Error()}, 1
+			return wire.Result{Err: []string{"sessions: cannot render json: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
-		return strings.Split(string(body), "\n"), nil, 0
+		return wire.Result{Out: strings.Split(string(body), "\n")}
 	}
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
 		lines = append(lines, sessionLine(row))
 	}
-	return lines, nil, 0
+	return wire.Result{Out: lines}
 }
 
-func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
+func (d *daemon) cmdStatus(args []string) wire.Result {
 	jsonOut := false
 	for _, arg := range args {
 		if arg != "--json" {
-			return nil, []string{"status: unknown option: " + arg}, 2
+			return wire.Result{Err: []string{"status: unknown option: " + arg}, Code: 2, Kind: wire.KindBadRequest}
 		}
 		jsonOut = true
 	}
@@ -1098,9 +1097,9 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 	if jsonOut {
 		body, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
-			return nil, []string{"status: cannot render json: " + err.Error()}, 1
+			return wire.Result{Err: []string{"status: cannot render json: " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
-		return strings.Split(string(body), "\n"), nil, 0
+		return wire.Result{Out: strings.Split(string(body), "\n")}
 	}
 	lines := []string{
 		fmt.Sprintf("daemon=up pid=%d uptime=%ds socket=%s http=%s store=%s",
@@ -1122,7 +1121,7 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 	} else {
 		lines = append(lines, "launch=none")
 	}
-	return lines, nil, 0
+	return wire.Result{Out: lines}
 }
 
 // rows is one list for every reader: the store, the caller's one liveness read,
@@ -1298,16 +1297,16 @@ func nextLaunch(root string, gap int64) *wire.Launch {
 // wave's spacing. It reads the same record nextLaunch reads, so status can
 // never promise a window the gate would not keep, and it records the refusal
 // exactly as a slot refusal is recorded (#573).
-func (d *daemon) launchGate(verb, name string) ([]string, []string, int) {
+func (d *daemon) launchGate(verb, name string) wire.Result {
 	next := nextLaunch(d.opts.root, d.opts.gap)
 	if next == nil {
-		return nil, nil, 0
+		return wire.Result{}
 	}
 	sentence := fmt.Sprintf(
 		"launch-gap: the last proven launch was inside the %ds spacing launches are held to (--launch-gap), a precaution against a wave reading as one script -- no threshold was measured (#533); wait %ds until %s. Nothing was created.",
 		d.opts.gap, next.Seconds, next.At)
 	d.recordRefusal(name, sentence)
-	return nil, []string{verb + ": " + sentence}, 1
+	return wire.Result{Err: []string{verb + ": " + sentence}, Code: 1, Kind: wire.KindLaunchGap}.WithField("session", name)
 }
 
 func launchGapDefault() int64 {
