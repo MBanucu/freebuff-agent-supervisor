@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,11 +112,11 @@ func TestTailFollowPrintsOnlyNewLinesOnEvents(t *testing.T) {
 	result := make(chan int, 1)
 	go func() { result <- followTail(stream, capture, pages[0], out, errOut) }()
 
-	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
+	stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
 	if got := <-out.ch; got != "two\n" {
 		t.Fatalf("after one alert the follower printed %q, want only the new line", got)
 	}
-	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+	stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
 	if got := <-out.ch; got != "two\nthree\n" {
 		t.Fatalf("after the second alert the follower printed %q, want only the new line", got)
 	}

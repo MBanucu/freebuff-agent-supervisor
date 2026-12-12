@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ import (
 // timer, which is the point — wait and `tail --follow` must be woken by an
 // event or by their own deadline, never by asking the pane again.
 type fakePaneEvents struct {
-	panes chan PaneEvent
+	panes chan wire.PaneEvent
 	done  chan struct{}
 	once  sync.Once
 	end   string
@@ -22,12 +23,12 @@ type fakePaneEvents struct {
 }
 
 func newFakePaneEvents() *fakePaneEvents {
-	return &fakePaneEvents{panes: make(chan PaneEvent, 16), done: make(chan struct{})}
+	return &fakePaneEvents{panes: make(chan wire.PaneEvent, 16), done: make(chan struct{})}
 }
 
-func (f *fakePaneEvents) Panes() <-chan PaneEvent { return f.panes }
-func (f *fakePaneEvents) Done() <-chan struct{}   { return f.done }
-func (f *fakePaneEvents) End() (string, int)      { return f.end, f.code }
+func (f *fakePaneEvents) Panes() <-chan wire.PaneEvent { return f.panes }
+func (f *fakePaneEvents) Done() <-chan struct{}        { return f.done }
+func (f *fakePaneEvents) End() (string, int)           { return f.end, f.code }
 
 // finish ends the fake stream the way the daemon ends a real one.
 func (f *fakePaneEvents) finish(sentence string, code int) {
@@ -66,8 +67,8 @@ func TestWaitWakesOnActivityThenSilence(t *testing.T) {
 		captures++
 		return idlePane, nil, 0
 	}
-	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
-	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+	stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
+	stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
 
 	var out, errOut bytes.Buffer
 	if code := waitPane("hello", 5*time.Second, stream, capture, &out, &errOut); code != 0 {
@@ -144,7 +145,7 @@ func TestWaitIgnoresSilenceBeforeActivity(t *testing.T) {
 		captures++
 		return idlePane, nil, 0
 	}
-	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+	stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
 
 	var out, errOut bytes.Buffer
 	if code := waitPane("hello", 60*time.Millisecond, stream, capture, &out, &errOut); code != 1 {
@@ -168,7 +169,7 @@ func TestWaitArmsFromTheInitialPane(t *testing.T) {
 		captures++
 		return page, nil, 0
 	}
-	stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+	stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
 
 	var out, errOut bytes.Buffer
 	if code := waitPane("hello", 5*time.Second, stream, capture, &out, &errOut); code != 0 {
@@ -197,8 +198,8 @@ func TestWaitReadsAgainWhenTheScreenIsNotAtRest(t *testing.T) {
 		return page, nil, 0
 	}
 	for i := 0; i < 2; i++ {
-		stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
-		stream.panes <- PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
+		stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindActivity}
+		stream.panes <- wire.PaneEvent{Session: "fb-hello", Kind: paneKindSilence}
 	}
 
 	var out, errOut bytes.Buffer

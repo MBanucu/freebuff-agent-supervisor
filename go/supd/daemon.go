@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net"
 	"net/http"
@@ -231,7 +232,7 @@ func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			since = parsed
 		}
 		events, cursor := readJournal(d.journal.path, since)
-		doc = eventsDoc{Cursor: cursor, Events: events}
+		doc = wire.EventsDoc{Cursor: cursor, Events: events}
 	}
 	body, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -383,12 +384,12 @@ func (d *daemon) handle(conn net.Conn) {
 	conn.SetWriteDeadline(time.Now().Add(answerWriteTimeout))
 	writer := bufio.NewWriter(conn)
 	for _, line := range out {
-		fmt.Fprintf(writer, "O %s\n", oneLine(line))
+		wire.WriteLine(writer, wire.O, oneLine(line))
 	}
 	for _, line := range errLines {
-		fmt.Fprintf(writer, "X %s\n", oneLine(line))
+		wire.WriteLine(writer, wire.X, oneLine(line))
 	}
-	fmt.Fprintf(writer, "R %d\n", code)
+	wire.WriteEnd(writer, code)
 	writer.Flush()
 }
 
@@ -397,46 +398,15 @@ func (d *daemon) handle(conn net.Conn) {
 // when the frame is malformed and reports false when there is no complete
 // request to dispatch (#740).
 func readRequest(reader *bufio.Reader, answer io.Writer) ([]string, bool) {
-	head, err := reader.ReadString('\n')
+	req, err := wire.ReadRequest(reader)
 	if err != nil {
-		return nil, false
-	}
-	fields := strings.Fields(strings.TrimSuffix(head, "\n"))
-	if len(fields) != 2 || (fields[0] != "supd/1" && fields[0] != "supd/2") {
-		fmt.Fprintf(answer, "X %s: bad request\nR 2\n", prog)
-		return nil, false
-	}
-	n, err := strconv.Atoi(fields[1])
-	if err != nil || n < 1 || n > 64 {
-		fmt.Fprintf(answer, "X %s: bad request\nR 2\n", prog)
-		return nil, false
-	}
-	args := make([]string, n)
-	for i := 0; i < n; i++ {
-		if fields[0] == "supd/2" {
-			size, err := reader.ReadString('\n')
-			if err != nil {
-				return nil, false
-			}
-			length, err := strconv.Atoi(strings.TrimSuffix(size, "\n"))
-			if err != nil || length < 0 || length > 1<<20 {
-				fmt.Fprintf(answer, "X %s: bad request\nR 2\n", prog)
-				return nil, false
-			}
-			buf := make([]byte, length)
-			if _, err := io.ReadFull(reader, buf); err != nil {
-				return nil, false
-			}
-			args[i] = string(buf)
-			continue
+		if errors.Is(err, wire.ErrMalformed) {
+			wire.WriteLine(answer, wire.X, prog+": bad request")
+			wire.WriteEnd(answer, 2)
 		}
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return nil, false
-		}
-		args[i] = strings.TrimSuffix(line, "\n")
+		return nil, false
 	}
-	return args, true
+	return append([]string{req.Verb}, req.Args...), true
 }
 
 func (d *daemon) dispatch(args []string) ([]string, []string, int) {

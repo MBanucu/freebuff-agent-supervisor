@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"net"
 	"strings"
 	"sync"
@@ -21,7 +21,7 @@ import (
 // the end of the stream, and why it ended. `watchStream` is the real one; a
 // test supplies its own channels instead of a socket and tmux.
 type paneEvents interface {
-	Panes() <-chan PaneEvent
+	Panes() <-chan wire.PaneEvent
 	Done() <-chan struct{}
 	End() (string, int)
 }
@@ -33,8 +33,8 @@ type paneCapture func() (lines []string, errs []string, code int)
 // watchStream is one live `watch` connection.
 type watchStream struct {
 	conn  net.Conn
-	panes chan PaneEvent
-	life  chan journalEvent
+	panes chan wire.PaneEvent
+	life  chan wire.JournalEvent
 	stop  chan struct{}
 	once  sync.Once
 	mu    sync.Mutex
@@ -56,18 +56,14 @@ func openWatchStream(opts options, only string) (*watchStream, error) {
 		argv = append(argv, "--session", only)
 	}
 	conn.SetWriteDeadline(time.Now().Add(streamHeaderDeadline))
-	fmt.Fprintf(conn, "supd/2 %d\n", len(argv))
-	for _, arg := range argv {
-		fmt.Fprintf(conn, "%d\n", len(arg))
-		io.WriteString(conn, arg)
-	}
+	wire.WriteRequest(conn, wire.Request{Verb: argv[0], Args: argv[1:]})
 	// A watch has no total deadline: an idle pane is a normal watch, not a
 	// stall. Only the header is bounded, and read clears that bound (#675).
 	conn.SetReadDeadline(time.Now().Add(streamHeaderDeadline))
 	st := &watchStream{
 		conn:  conn,
-		panes: make(chan PaneEvent, 32),
-		life:  make(chan journalEvent, 32),
+		panes: make(chan wire.PaneEvent, 32),
+		life:  make(chan wire.JournalEvent, 32),
 		stop:  make(chan struct{}),
 		code:  -1,
 	}
@@ -75,9 +71,9 @@ func openWatchStream(opts options, only string) (*watchStream, error) {
 	return st, nil
 }
 
-func (st *watchStream) Panes() <-chan PaneEvent     { return st.panes }
-func (st *watchStream) Events() <-chan journalEvent { return st.life }
-func (st *watchStream) Done() <-chan struct{}       { return st.stop }
+func (st *watchStream) Panes() <-chan wire.PaneEvent     { return st.panes }
+func (st *watchStream) Events() <-chan wire.JournalEvent { return st.life }
+func (st *watchStream) Done() <-chan struct{}            { return st.stop }
 
 // End is why the stream stopped: the daemon's sentence, if it gave one, and
 // its exit code. A connection that ends without an answer is a failure, the
@@ -113,8 +109,8 @@ func (st *watchStream) read() {
 			continue
 		}
 		switch line[0] {
-		case 'P':
-			var ev PaneEvent
+		case wire.P:
+			var ev wire.PaneEvent
 			if err := json.Unmarshal([]byte(line[2:]), &ev); err != nil {
 				continue
 			}
@@ -123,8 +119,8 @@ func (st *watchStream) read() {
 			case <-st.stop:
 				return
 			}
-		case 'O':
-			var ev journalEvent
+		case wire.O:
+			var ev wire.JournalEvent
 			if err := json.Unmarshal([]byte(line[2:]), &ev); err != nil {
 				continue
 			}
@@ -133,11 +129,11 @@ func (st *watchStream) read() {
 			case <-st.stop:
 				return
 			}
-		case 'X':
+		case wire.X:
 			st.mu.Lock()
 			st.end = line[2:]
 			st.mu.Unlock()
-		case 'R':
+		case wire.R:
 			if isNum(line[2:]) {
 				st.mu.Lock()
 				st.code = atoi(line[2:])

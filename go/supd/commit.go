@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"time"
 )
 
@@ -73,7 +74,7 @@ func transitionMovesRow(to string) bool {
 // rotation can drop its transitions, and the store is then all there is.
 func (d *daemon) reconcile() int {
 	events, _ := readJournal(d.journal.path, 0)
-	newest := make(map[string]journalEvent)
+	newest := make(map[string]wire.JournalEvent)
 	for _, ev := range events {
 		if transitionMovesRow(ev.To) {
 			newest[ev.Session] = ev

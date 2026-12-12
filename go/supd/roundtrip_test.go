@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net/http"
 	"os"
@@ -789,13 +790,13 @@ func (sb *sandbox) haveSession(name string) bool {
 	return false
 }
 
-func (sb *sandbox) status() statusDoc {
+func (sb *sandbox) status() wire.Status {
 	sb.t.Helper()
 	out, errOut, code := sb.run("status", "--json")
 	if code != 0 {
 		sb.t.Fatalf("status --json: code=%d stderr=%s", code, errOut)
 	}
-	var doc statusDoc
+	var doc wire.Status
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		sb.t.Fatalf("status --json: %v\n%s", err, out)
 	}
@@ -972,7 +973,7 @@ func TestHTTPStatusReadOnly(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /status answered %d: %s", resp.StatusCode, body)
 	}
-	var viaHTTP statusDoc
+	var viaHTTP wire.Status
 	if err := json.Unmarshal(body, &viaHTTP); err != nil {
 		t.Fatalf("the listener's body is not status JSON: %v\n%s", err, body)
 	}
@@ -1156,7 +1157,7 @@ func TestEventsJournal(t *testing.T) {
 	}
 	base := "http://" + doc.HTTP
 
-	getEvents := func(since string) (eventsDoc, int) {
+	getEvents := func(since string) (wire.EventsDoc, int) {
 		t.Helper()
 		url := base + "/events"
 		if since != "" {
@@ -1172,9 +1173,9 @@ func TestEventsJournal(t *testing.T) {
 			t.Fatalf("read %s: %v", url, err)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return eventsDoc{}, resp.StatusCode
+			return wire.EventsDoc{}, resp.StatusCode
 		}
-		var out eventsDoc
+		var out wire.EventsDoc
 		if err := json.Unmarshal(body, &out); err != nil {
 			t.Fatalf("%s is not events JSON: %v\n%s", url, err, body)
 		}
@@ -1437,7 +1438,7 @@ func TestStartWithoutAModelRunsTheDefault(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
 	}
-	var doc sessionsDoc
+	var doc wire.SessionsDoc
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatalf("sessions --json: %v\n%s", err, raw)
 	}
@@ -1509,7 +1510,7 @@ func TestLaunchPlainSessionRoundTrip(t *testing.T) {
 			t.Fatalf("a plain session's json carries %s:\n%s", field, raw)
 		}
 	}
-	var doc sessionsDoc
+	var doc wire.SessionsDoc
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatalf("sessions --json: %v\n%s", err, raw)
 	}

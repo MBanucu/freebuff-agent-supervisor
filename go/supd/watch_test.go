@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net"
 	"os"
@@ -87,26 +88,26 @@ func (w *watchFrames) next() streamFrame {
 	return streamFrame{}
 }
 
-func (w *watchFrames) paneEvent() PaneEvent {
+func (w *watchFrames) paneEvent() wire.PaneEvent {
 	w.t.Helper()
 	frame := w.next()
 	if frame.Kind != 'P' {
 		w.t.Fatalf("frame %c %q, want a pane event", frame.Kind, frame.Payload)
 	}
-	var ev PaneEvent
+	var ev wire.PaneEvent
 	if err := json.Unmarshal([]byte(frame.Payload), &ev); err != nil {
-		w.t.Fatalf("pane frame is not PaneEvent JSON: %v (%s)", err, frame.Payload)
+		w.t.Fatalf("pane frame is not wire.PaneEvent JSON: %v (%s)", err, frame.Payload)
 	}
 	return ev
 }
 
-func (w *watchFrames) journalEvent() journalEvent {
+func (w *watchFrames) journalEvent() wire.JournalEvent {
 	w.t.Helper()
 	frame := w.next()
 	if frame.Kind != 'O' {
 		w.t.Fatalf("frame %c %q, want a journal event", frame.Kind, frame.Payload)
 	}
-	var ev journalEvent
+	var ev wire.JournalEvent
 	if err := json.Unmarshal([]byte(frame.Payload), &ev); err != nil {
 		w.t.Fatalf("journal frame is not journal JSON: %v (%s)", err, frame.Payload)
 	}

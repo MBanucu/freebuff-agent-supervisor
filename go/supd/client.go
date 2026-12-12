@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net"
 	"os"
@@ -72,15 +73,7 @@ func request(opts options, verb string, args []string) (out, errs []string, code
 	// never answers ends the verb instead of hanging it. A start that times out
 	// is reported, never retried: its pane may already exist (#675).
 	conn.SetDeadline(time.Now().Add(deadline))
-	fmt.Fprintf(conn, "supd/2 %d\n", len(args)+1)
-	writeArg := func(arg string) {
-		fmt.Fprintf(conn, "%d\n", len(arg))
-		io.WriteString(conn, arg)
-	}
-	writeArg(verb)
-	for _, arg := range args {
-		writeArg(arg)
-	}
+	wire.WriteRequest(conn, wire.Request{Verb: verb, Args: args})
 	code = -1
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -90,11 +83,11 @@ func request(opts options, verb string, args []string) (out, errs []string, code
 			continue
 		}
 		switch line[0] {
-		case 'O':
+		case wire.O:
 			out = append(out, line[2:])
-		case 'X':
+		case wire.X:
 			errs = append(errs, line[2:])
-		case 'R':
+		case wire.R:
 			if value := line[2:]; isNum(value) {
 				code = atoi(value)
 			}
@@ -159,11 +152,7 @@ func runSubscribe(opts options, args []string) int {
 		argv = append(argv, "--since", since)
 	}
 	conn.SetWriteDeadline(time.Now().Add(streamHeaderDeadline))
-	fmt.Fprintf(conn, "supd/2 %d\n", len(argv))
-	for _, arg := range argv {
-		fmt.Fprintf(conn, "%d\n", len(arg))
-		io.WriteString(conn, arg)
-	}
+	wire.WriteRequest(conn, wire.Request{Verb: argv[0], Args: argv[1:]})
 	// Only the header is bounded: a live subscription stays open for as long
 	// as the journal is quiet, so a total deadline would end a working stream.
 	conn.SetReadDeadline(time.Now().Add(streamHeaderDeadline))
@@ -180,11 +169,11 @@ func runSubscribe(opts options, args []string) int {
 			continue
 		}
 		switch line[0] {
-		case 'O':
+		case wire.O:
 			fmt.Fprintln(os.Stdout, line[2:])
-		case 'X':
+		case wire.X:
 			fmt.Fprintln(os.Stderr, line[2:])
-		case 'R':
+		case wire.R:
 			if value := line[2:]; isNum(value) {
 				return atoi(value)
 			}

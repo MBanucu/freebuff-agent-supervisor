@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -245,7 +246,7 @@ func TestStartUnknownModelKeyIsRefusedBeforeTmux(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
 	}
-	var doc sessionsDoc
+	var doc wire.SessionsDoc
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatalf("sessions --json: %v\n%s", err, raw)
 	}

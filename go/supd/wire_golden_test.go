@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,10 +17,10 @@ import (
 
 // wireStatusDoc is a fully populated status document with fixed values, so the
 // golden fixture pins every JSON name the dashboard and MCP read (#740).
-func wireStatusDoc() statusDoc {
+func wireStatusDoc() wire.Status {
 	age := int64(3600)
 	free := 2
-	return statusDoc{
+	return wire.Status{
 		PID:           4242,
 		ArchivedCount: 1,
 		Uptime:        3600,
@@ -27,8 +28,8 @@ func wireStatusDoc() statusDoc {
 		HTTP:          "127.0.0.1:8766",
 		Store:         "/home/freebuff/.supd.json",
 		Count:         1,
-		Slots:         slotsJSON{Used: 3, Free: &free, Max: 5},
-		Sessions: []sessionJSON{{
+		Slots:         wire.Slots{Used: 3, Free: &free, Max: 5},
+		Sessions: []wire.Session{{
 			Name:   "agent-603",
 			Dir:    "/home/freebuff/src/app",
 			Model:  "m-model-1",
@@ -38,7 +39,7 @@ func wireStatusDoc() statusDoc {
 			Age:    &age,
 			Reason: "",
 		}},
-		Archived: []sessionJSON{{
+		Archived: []wire.Session{{
 			Name:     "agent-602",
 			Dir:      "/home/freebuff/src/old",
 			Tmux:     "fb-agent-602",
@@ -47,12 +48,12 @@ func wireStatusDoc() statusDoc {
 			Archived: true,
 			Cast:     "agent-602/recording.cast",
 		}},
-		Refusal: &refusalJSON{
+		Refusal: &wire.Refusal{
 			Session:  "agent-604",
 			Sentence: "concurrent-session limit: 5 fb-* session(s) live (--max-sessions 5); stop one, or raise --max-sessions. Nothing was created.",
 			At:       "2026-12-12T09:30:00Z",
 		},
-		NextLaunch: &launchJSON{At: "2026-12-12T09:41:00Z", Seconds: 480},
+		NextLaunch: &wire.Launch{At: "2026-12-12T09:41:00Z", Seconds: 480},
 		Suggested:  "agent-605",
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"os"
 	"os/exec"
@@ -102,7 +103,7 @@ func mcpIdentityFromDir(opts options) string {
 	if code != 0 {
 		return ""
 	}
-	var doc sessionsDoc
+	var doc wire.SessionsDoc
 	if err := json.Unmarshal([]byte(strings.Join(out, "\n")), &doc); err != nil {
 		return ""
 	}
