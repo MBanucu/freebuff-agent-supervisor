@@ -359,44 +359,9 @@ func (d *daemon) handle(conn net.Conn) {
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(requestReadTimeout))
 	reader := bufio.NewReader(conn)
-	head, err := reader.ReadString('\n')
-	if err != nil {
+	args, ok := readRequest(reader, conn)
+	if !ok {
 		return
-	}
-	fields := strings.Fields(strings.TrimSuffix(head, "\n"))
-	if len(fields) != 2 || (fields[0] != "supd/1" && fields[0] != "supd/2") {
-		fmt.Fprintf(conn, "X %s: bad request\nR 2\n", prog)
-		return
-	}
-	n, err := strconv.Atoi(fields[1])
-	if err != nil || n < 1 || n > 64 {
-		fmt.Fprintf(conn, "X %s: bad request\nR 2\n", prog)
-		return
-	}
-	args := make([]string, n)
-	for i := 0; i < n; i++ {
-		if fields[0] == "supd/2" {
-			size, err := reader.ReadString('\n')
-			if err != nil {
-				return
-			}
-			length, err := strconv.Atoi(strings.TrimSuffix(size, "\n"))
-			if err != nil || length < 0 || length > 1<<20 {
-				fmt.Fprintf(conn, "X %s: bad request\nR 2\n", prog)
-				return
-			}
-			buf := make([]byte, length)
-			if _, err := io.ReadFull(reader, buf); err != nil {
-				return
-			}
-			args[i] = string(buf)
-			continue
-		}
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return
-		}
-		args[i] = strings.TrimSuffix(line, "\n")
 	}
 	// The request is complete. Its answer can take minutes (a send waits for
 	// the client's composer), so no total deadline covers it: a stream keeps
@@ -425,6 +390,53 @@ func (d *daemon) handle(conn net.Conn) {
 	}
 	fmt.Fprintf(writer, "R %d\n", code)
 	writer.Flush()
+}
+
+// readRequest reads one request: the supd/2 header and its length-prefixed
+// arguments, or supd/1's one line per argument. It writes the refusal itself
+// when the frame is malformed and reports false when there is no complete
+// request to dispatch (#740).
+func readRequest(reader *bufio.Reader, answer io.Writer) ([]string, bool) {
+	head, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, false
+	}
+	fields := strings.Fields(strings.TrimSuffix(head, "\n"))
+	if len(fields) != 2 || (fields[0] != "supd/1" && fields[0] != "supd/2") {
+		fmt.Fprintf(answer, "X %s: bad request\nR 2\n", prog)
+		return nil, false
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil || n < 1 || n > 64 {
+		fmt.Fprintf(answer, "X %s: bad request\nR 2\n", prog)
+		return nil, false
+	}
+	args := make([]string, n)
+	for i := 0; i < n; i++ {
+		if fields[0] == "supd/2" {
+			size, err := reader.ReadString('\n')
+			if err != nil {
+				return nil, false
+			}
+			length, err := strconv.Atoi(strings.TrimSuffix(size, "\n"))
+			if err != nil || length < 0 || length > 1<<20 {
+				fmt.Fprintf(answer, "X %s: bad request\nR 2\n", prog)
+				return nil, false
+			}
+			buf := make([]byte, length)
+			if _, err := io.ReadFull(reader, buf); err != nil {
+				return nil, false
+			}
+			args[i] = string(buf)
+			continue
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, false
+		}
+		args[i] = strings.TrimSuffix(line, "\n")
+	}
+	return args, true
 }
 
 func (d *daemon) dispatch(args []string) ([]string, []string, int) {
