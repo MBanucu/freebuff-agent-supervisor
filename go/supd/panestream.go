@@ -1,6 +1,10 @@
 package main
 
-import "sync"
+import (
+	"sync"
+
+	"freebuff-agent-supervisor/go/internal/wire"
+)
 
 // The daemon's pane feed (#622). #621 watches a pane through tmux's pipe and
 // returns activity and silence events (#629); #620 streams the journal on one
@@ -12,7 +16,7 @@ import "sync"
 //
 // The stream carries both kinds of event a reader needs: the journal's
 // lifecycle frames (`O`, exactly #620's schema) and pane frames (`P`, one
-// PaneEvent). `watch --session NAME` carries that pane's events; `watch`
+// wire.PaneEvent). `watch --session NAME` carries that pane's events; `watch`
 // carries every live pane and every lifecycle event, which is what the
 // dashboard renders. Nothing polls: a feed starts when a reader arrives, a
 // lifecycle event is what starts or drops a feed, and a feed stops when its
@@ -29,7 +33,7 @@ type paneReader struct {
 	// only is the store name of the one session this reader asked for, or ""
 	// for every live session.
 	only string
-	ch   chan PaneEvent
+	ch   chan wire.PaneEvent
 	// dead is closed when the one pane this reader asked for is gone. A
 	// reader of every pane has no dead channel to wait on: sessions come and
 	// go, and the stream itself is not over.
@@ -91,7 +95,7 @@ func newPaneStream(d *daemon) *paneStream {
 func (s *paneStream) attach(only string) *paneReader {
 	r := &paneReader{
 		only: only,
-		ch:   make(chan PaneEvent, paneReaderQueue),
+		ch:   make(chan wire.PaneEvent, paneReaderQueue),
 		dead: make(chan struct{}),
 	}
 	s.mu.Lock()
@@ -318,7 +322,7 @@ func (s *paneStream) start(name, tmuxName string) {
 // broadcast hands one event to every reader of the feed without waiting. A
 // full queue loses that event and nothing else: the reader captures the pane
 // on the next event, so the screen it is behind is refreshed anyway.
-func (s *paneStream) broadcast(name string, feed *paneFeed, ev PaneEvent) {
+func (s *paneStream) broadcast(name string, feed *paneFeed, ev wire.PaneEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.feeds[name] != feed {

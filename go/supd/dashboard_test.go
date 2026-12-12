@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net"
 	"net/http"
@@ -230,7 +231,7 @@ func TestDashboardPrefillsACodename(t *testing.T) {
 // root.
 func TestDefaultSessionDir(t *testing.T) {
 	old, recent := int64(600), int64(3)
-	rows := []sessionJSON{
+	rows := []wire.Session{
 		{Name: "alpha", Dir: "/work/old", Age: &old},
 		{Name: "beta", Dir: "/work/recent", Age: &recent},
 		{Name: "unknown", Dir: "/work/unknown"},
@@ -661,9 +662,9 @@ func TestDashboardKeepsAnOpenPaneAcrossAnUpdate(t *testing.T) {
 	view := dashboardView{
 		Count: 2, SlotsLine: "2 used", Now: "12:00:00 UTC",
 		Rows: []dashboardRow{
-			{sessionJSON: sessionJSON{Name: "hello", Live: true, State: "started"},
+			{Session: wire.Session{Name: "hello", Live: true, State: "started"},
 				Badge: "working", AgeText: "3s", Pane: "working...", Anchor: "pane-hello"},
-			{sessionJSON: sessionJSON{Name: "beta", Live: true, State: "started"},
+			{Session: wire.Session{Name: "beta", Live: true, State: "started"},
 				Badge: "idle", AgeText: "5s", Pane: "idle", Anchor: "pane-beta"},
 		},
 	}
@@ -716,10 +717,10 @@ func TestDashboardKeepsAnOpenPaneAcrossAnUpdate(t *testing.T) {
 func TestDashboardLiveRowOffersItsRecording(t *testing.T) {
 	view := dashboardView{
 		Rows: []dashboardRow{
-			{sessionJSON: sessionJSON{Name: "alpha", Live: true, State: "started",
+			{Session: wire.Session{Name: "alpha", Live: true, State: "started",
 				Cast: filepath.Join(castDirName, "alpha-1.cast")},
 				Badge: "idle", AgeText: "3s"},
-			{sessionJSON: sessionJSON{Name: "beta", Live: true, State: "started"},
+			{Session: wire.Session{Name: "beta", Live: true, State: "started"},
 				Badge: "idle", AgeText: "5s"},
 		},
 	}
@@ -884,7 +885,7 @@ func TestDashboardStartsTheModelTheCatalogKeyNames(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("sessions --json: code=%d stderr=%s", code, errOut)
 	}
-	var doc sessionsDoc
+	var doc wire.SessionsDoc
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatalf("sessions --json: %v\n%s", err, raw)
 	}

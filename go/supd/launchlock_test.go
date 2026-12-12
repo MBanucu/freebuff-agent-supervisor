@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net/http"
 	"os"
@@ -69,7 +70,7 @@ func (sb *sandbox) holdComposer() (release func()) {
 
 // awaitStarting polls status until the launch's reservation is visible. It is
 // the read the acceptance is about: it has to answer while `start` waits.
-func awaitStarting(t *testing.T, sb *sandbox, name string, within time.Duration) statusDoc {
+func awaitStarting(t *testing.T, sb *sandbox, name string, within time.Duration) wire.Status {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for {
@@ -243,7 +244,7 @@ func TestTwoLaunchesKeepTheModelKey(t *testing.T) {
 	if got := strings.Count(string(keys), "\t/model\n"); got != 2 {
 		t.Fatalf("the picker was driven %d time(s), want 2:\n%s", got, keys)
 	}
-	var doc statusDoc
+	var doc wire.Status
 	out, errOut, code := sb.run("status", "--json")
 	if code != 0 {
 		t.Fatalf("status --json: code=%d stderr=%s", code, errOut)
@@ -287,7 +288,7 @@ func TestStopDuringStartingLaunchLeavesNoRow(t *testing.T) {
 		}
 	}
 	doc := sb.status()
-	for _, rows := range [][]sessionJSON{doc.Sessions, doc.Archived} {
+	for _, rows := range [][]wire.Session{doc.Sessions, doc.Archived} {
 		for _, row := range rows {
 			if row.Name == "slow-1" {
 				t.Fatalf("a stopped launch still reads %+v", row)

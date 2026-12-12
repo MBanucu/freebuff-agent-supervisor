@@ -1,6 +1,7 @@
 package main
 
 import (
+	"freebuff-agent-supervisor/go/internal/wire"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -123,7 +124,7 @@ func (sb *watchSandbox) output() *os.File {
 	return openFIFO(sb.t, sb.awaitPipe())
 }
 
-func nextEvent(t *testing.T, events <-chan PaneEvent, wait time.Duration) PaneEvent {
+func nextEvent(t *testing.T, events <-chan wire.PaneEvent, wait time.Duration) wire.PaneEvent {
 	t.Helper()
 	select {
 	case ev, ok := <-events:
@@ -134,7 +135,7 @@ func nextEvent(t *testing.T, events <-chan PaneEvent, wait time.Duration) PaneEv
 	case <-time.After(wait):
 		t.Fatalf("no pane event within %s", wait)
 	}
-	return PaneEvent{}
+	return wire.PaneEvent{}
 }
 
 // TestPaneWatchChangesAreActivityAndDebounces is the source's contract after

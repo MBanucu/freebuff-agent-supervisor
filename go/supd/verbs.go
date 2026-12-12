@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"math"
 	"net"
@@ -810,7 +811,7 @@ func (d *daemon) cmdSubscribe(conn net.Conn, reader *bufio.Reader, args []string
 	// H is the header that says the subscription is live. It is not an
 	// event: the client prints only O frames, so stdout stays one JSON event
 	// per line.
-	if !writeSubscribeLine(conn, fmt.Sprintf("H since=%d", since)) {
+	if !writeSubscribeLine(conn, wire.H, fmt.Sprintf("since=%d", since)) {
 		return
 	}
 	// One scan from zero answers both the replay and the dedupe floor: an
@@ -861,23 +862,20 @@ func subscribeDropped(last int64) string {
 		subscriberQueue, last)
 }
 
-func writeSubscribeLine(conn net.Conn, line string) bool {
+func writeSubscribeLine(conn net.Conn, kind byte, text string) bool {
 	conn.SetWriteDeadline(time.Now().Add(subscribeWriteTimeout))
-	_, err := fmt.Fprintf(conn, "%s\n", line)
-	return err == nil
+	return wire.WriteLine(conn, kind, text) == nil
 }
 
-func writeSubscribeEvent(conn net.Conn, ev journalEvent) bool {
-	body, err := json.Marshal(ev)
-	if err != nil {
-		return false
-	}
-	return writeSubscribeLine(conn, "O "+string(body))
+func writeSubscribeEvent(conn net.Conn, ev wire.JournalEvent) bool {
+	conn.SetWriteDeadline(time.Now().Add(subscribeWriteTimeout))
+	return wire.WriteEvent(conn, wire.O, ev) == nil
 }
 
 func writeSubscribeEnd(conn net.Conn, code int, sentence string) {
 	conn.SetWriteDeadline(time.Now().Add(subscribeWriteTimeout))
-	fmt.Fprintf(conn, "X %s\nR %d\n", oneLine(sentence), code)
+	wire.WriteLine(conn, wire.X, oneLine(sentence))
+	wire.WriteEnd(conn, code)
 }
 
 // cmdWatch is the one stream that carries pane alerts (#622). It is handled by
@@ -937,7 +935,7 @@ func (d *daemon) cmdWatch(conn net.Conn, reader *bufio.Reader, args []string) {
 		close(gone)
 	}()
 
-	if !writeSubscribeLine(conn, fmt.Sprintf("H panes=%s", paneLabel(only))) {
+	if !writeSubscribeLine(conn, wire.H, "panes="+paneLabel(only)) {
 		return
 	}
 	if only != "" {
@@ -1008,12 +1006,9 @@ func livenessEvent(to string) bool {
 	return false
 }
 
-func writePaneEvent(conn net.Conn, ev PaneEvent) bool {
-	body, err := json.Marshal(ev)
-	if err != nil {
-		return false
-	}
-	return writeSubscribeLine(conn, "P "+string(body))
+func writePaneEvent(conn net.Conn, ev wire.PaneEvent) bool {
+	conn.SetWriteDeadline(time.Now().Add(subscribeWriteTimeout))
+	return wire.WriteEvent(conn, wire.P, ev) == nil
 }
 
 // cmdAttach proves the pane is there and names it. The caller's own process is
@@ -1078,7 +1073,7 @@ func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
 		rows = listSessions(rows, false)
 	}
 	if jsonOut {
-		body, err := json.MarshalIndent(sessionsDoc{Count: len(rows), Sessions: rows}, "", "  ")
+		body, err := json.MarshalIndent(wire.SessionsDoc{Count: len(rows), Sessions: rows}, "", "  ")
 		if err != nil {
 			return nil, []string{"sessions: cannot render json: " + err.Error()}, 1
 		}
@@ -1086,7 +1081,7 @@ func (d *daemon) cmdSessions(args []string) ([]string, []string, int) {
 	}
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
-		lines = append(lines, row.line())
+		lines = append(lines, sessionLine(row))
 	}
 	return lines, nil, 0
 }
@@ -1113,7 +1108,7 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 		slotsLine(doc.Slots),
 	}
 	for _, row := range doc.Sessions {
-		lines = append(lines, row.line())
+		lines = append(lines, sessionLine(row))
 	}
 	if doc.Refusal != nil {
 		lines = append(lines, fmt.Sprintf("refusal session=%s at=%s sentence=%s",
@@ -1136,10 +1131,10 @@ func (d *daemon) cmdStatus(args []string) ([]string, []string, int) {
 // refusal sentence the daemon holds for that session, which `sessions` leaves
 // out so the fast read stays one process. The caller passes in the live panes,
 // so no read runs tmux under d.mu (#670).
-func (d *daemon) rows(live map[string]bool, withReason bool) []sessionJSON {
+func (d *daemon) rows(live map[string]bool, withReason bool) []wire.Session {
 	nowSec := now()
 	names := d.store.names()
-	rows := make([]sessionJSON, 0, len(names))
+	rows := make([]wire.Session, 0, len(names))
 	for _, name := range names {
 		sess := d.store.sessions[name]
 		state := sess.State
@@ -1171,7 +1166,7 @@ func (d *daemon) rows(live map[string]bool, withReason bool) []sessionJSON {
 		if withReason && d.refusal != nil && d.refusal.Session == name {
 			reason = d.refusal.Sentence
 		}
-		rows = append(rows, sessionJSON{
+		rows = append(rows, wire.Session{
 			Name:     name,
 			Dir:      sess.Dir,
 			Tmux:     sess.Tmux,
@@ -1188,29 +1183,7 @@ func (d *daemon) rows(live map[string]bool, withReason bool) []sessionJSON {
 	return rows
 }
 
-// sessionJSON is the row both readers see: a name, the directory it runs in,
-// the model it was started with and the last state the daemon recorded. A
-// session is exactly those fields (#600).
-type sessionJSON struct {
-	Name   string `json:"name"`
-	Dir    string `json:"dir,omitempty"`
-	Model  string `json:"model,omitempty"`
-	Tmux   string `json:"tmux"`
-	Live   bool   `json:"live"`
-	State  string `json:"state"`
-	Age    *int64 `json:"age"`
-	Reason string `json:"reason"`
-	// Archived marks a row whose session is over (#647). It is kept for its
-	// directory and its recording, not listed as a session; Cast is the
-	// recording that makes it replayable, relative to the root.
-	Archived bool   `json:"archived,omitempty"`
-	Cast     string `json:"cast,omitempty"`
-	// Starting marks a launch in flight: the row is a reservation holding a
-	// name and a slot, and its pane may not exist yet (#670).
-	Starting bool `json:"starting,omitempty"`
-}
-
-func (r sessionJSON) line() string {
+func sessionLine(r wire.Session) string {
 	live, reason, dir := "no", r.Reason, r.Dir
 	if r.Live {
 		live = "yes"
@@ -1229,53 +1202,9 @@ func (r sessionJSON) line() string {
 		r.Name, dir, modelOrDash(r.Model), live, r.State, age, reason)
 }
 
-type sessionsDoc struct {
-	Count    int           `json:"count"`
-	Sessions []sessionJSON `json:"sessions"`
-}
-
-type slotsJSON struct {
-	Used int  `json:"used"`
-	Free *int `json:"free"`
-	Max  int  `json:"max"`
-}
-
-type refusalJSON struct {
-	Session  string `json:"session"`
-	Sentence string `json:"sentence"`
-	At       string `json:"at"`
-}
-
-type launchJSON struct {
-	At      string `json:"at"`
-	Seconds int64  `json:"seconds"`
-}
-
-// statusDoc is one object for the whole machine: the daemon, one row per
-// session, the slots the vendor counts, the last refusal and the wave's next
-// allowed launch. A read that had to shell out per session would not answer
-// this in one object at any number of sessions.
-type statusDoc struct {
-	PID           int           `json:"pid"`
-	ArchivedCount int           `json:"archived_count"`
-	Uptime        int64         `json:"uptime"`
-	Socket        string        `json:"socket"`
-	HTTP          string        `json:"http,omitempty"`
-	Store         string        `json:"store"`
-	Count         int           `json:"count"`
-	Slots         slotsJSON     `json:"slots"`
-	Sessions      []sessionJSON `json:"sessions"`
-	Archived      []sessionJSON `json:"archived"`
-	Refusal       *refusalJSON  `json:"refusal"`
-	NextLaunch    *launchJSON   `json:"next_launch"`
-	// Suggested is the codename a start that names nothing would take, so a
-	// client can offer it as the prefill (#653).
-	Suggested string `json:"suggested"`
-}
-
 // statusDoc is the one document both `status --json` and the HTTP listener
 // serve (#580), so the two cannot drift.
-func (d *daemon) statusDoc() statusDoc {
+func (d *daemon) statusDoc() wire.Status {
 	// One `tmux list-sessions`, taken before the lock: rows and the offered
 	// codename read the same snapshot, and the read costs one process and no
 	// waiting on a launch (#670).
@@ -1288,7 +1217,7 @@ func (d *daemon) statusDoc() statusDoc {
 	suggested := d.suggestLocked(live)
 	d.mu.Unlock()
 
-	doc := statusDoc{
+	doc := wire.Status{
 		PID:       d.pid,
 		Uptime:    now() - d.started.Unix(),
 		Socket:    d.opts.socket,
@@ -1312,13 +1241,13 @@ func (d *daemon) statusDoc() statusDoc {
 		doc.Slots.Free = &free
 	}
 	if refusal != nil {
-		doc.Refusal = &refusalJSON{Session: refusal.Session, Sentence: refusal.Sentence, At: refusal.At}
+		doc.Refusal = &wire.Refusal{Session: refusal.Session, Sentence: refusal.Sentence, At: refusal.At}
 	}
 	doc.NextLaunch = nextLaunch(d.opts.root, d.opts.gap)
 	return doc
 }
 
-func slotsLine(s slotsJSON) string {
+func slotsLine(s wire.Slots) string {
 	free := "-"
 	if s.Free != nil {
 		free = strconv.Itoa(*s.Free)
@@ -1330,7 +1259,7 @@ func slotsLine(s slotsJSON) string {
 // resume and send all move. It is the .supervisor-launch record the artifact
 // already writes; a disabled gap, a record from another day and an age past
 // the gap are all no wait.
-func nextLaunch(root string, gap int64) *launchJSON {
+func nextLaunch(root string, gap int64) *wire.Launch {
 	raw, err := os.ReadFile(filepath.Join(root, launchName))
 	if err != nil {
 		return nil
@@ -1362,7 +1291,7 @@ func nextLaunch(root string, gap int64) *launchJSON {
 	if len(at) >= 10 && at[:10] != isoUTC(nowSec)[:10] {
 		return nil
 	}
-	return &launchJSON{At: isoUTC(epoch + gap), Seconds: gap - age}
+	return &wire.Launch{At: isoUTC(epoch + gap), Seconds: gap - age}
 }
 
 // launchGate refuses a launch (or a resume that brings a pane back) inside the
@@ -1422,8 +1351,8 @@ func modelOrDash(model string) string {
 // directory, its model and its recording, kept for a resume or a replay. It is
 // not counted, not listed, and not offered a terminal — but `sessions --all`
 // and the dashboard's archive section ask for exactly those rows.
-func listSessions(rows []sessionJSON, archived bool) []sessionJSON {
-	out := make([]sessionJSON, 0, len(rows))
+func listSessions(rows []wire.Session, archived bool) []wire.Session {
+	out := make([]wire.Session, 0, len(rows))
 	for _, row := range rows {
 		if row.Archived == archived {
 			out = append(out, row)

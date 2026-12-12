@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"strings"
 	"sync"
@@ -39,20 +40,6 @@ var (
 	errEmptyEvent = errors.New("a journal event needs a session and a state")
 )
 
-type journalEvent struct {
-	Cursor  int64  `json:"cursor"`
-	At      string `json:"at"`
-	Session string `json:"session"`
-	From    string `json:"from,omitempty"`
-	To      string `json:"to"`
-	Reason  string `json:"reason,omitempty"`
-}
-
-type eventsDoc struct {
-	Cursor int64          `json:"cursor"`
-	Events []journalEvent `json:"events"`
-}
-
 type journal struct {
 	path string
 	mu   sync.Mutex
@@ -68,7 +55,7 @@ type journal struct {
 // exactly once, when the journal drops the reader because its queue filled or
 // when the connection's handler unsubscribes it.
 type subscriber struct {
-	ch     chan journalEvent
+	ch     chan wire.JournalEvent
 	closed chan struct{}
 }
 
@@ -76,7 +63,7 @@ type subscriber struct {
 // while the handler catches up is delivered live rather than lost.
 func (j *journal) subscribe() *subscriber {
 	sub := &subscriber{
-		ch:     make(chan journalEvent, subscriberQueue),
+		ch:     make(chan wire.JournalEvent, subscriberQueue),
 		closed: make(chan struct{}),
 	}
 	if j == nil {
@@ -110,7 +97,7 @@ func (j *journal) unsubscribe(sub *subscriber) {
 // holds j.mu, so the queues see events in cursor order. A full queue is the
 // signal that its reader stopped reading: the reader is dropped here and its
 // handler ends with a final error frame.
-func (j *journal) publishLocked(ev journalEvent) {
+func (j *journal) publishLocked(ev wire.JournalEvent) {
 	for sub := range j.subs {
 		select {
 		case sub.ch <- ev:
@@ -135,18 +122,18 @@ func openJournal(path string) *journal {
 // readJournal returns the entries after since and the newest cursor the file
 // holds. The cursor never goes backwards: a caller whose cursor is ahead of
 // the file (a rotation or a rewrite) gets no events and keeps its cursor.
-func readJournal(path string, since int64) ([]journalEvent, int64) {
+func readJournal(path string, since int64) ([]wire.JournalEvent, int64) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, since
 	}
 	defer file.Close()
-	events := []journalEvent{}
+	events := []wire.JournalEvent{}
 	last := since
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), journalCap)
 	for scanner.Scan() {
-		var ev journalEvent
+		var ev wire.JournalEvent
 		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
 			// A torn line is what a killed writer leaves. It is skipped, and
 			// the cursors after it are still read.
@@ -178,7 +165,7 @@ func (j *journal) append(session, from, to, reason string) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	ev := journalEvent{
+	ev := wire.JournalEvent{
 		Cursor:  j.last + 1,
 		At:      isoUTC(now()),
 		Session: session,

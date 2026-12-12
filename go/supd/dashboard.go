@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"html/template"
 	"net"
 	"net/http"
@@ -94,7 +95,7 @@ type dashboardModel struct {
 // dashboardRow is a session row plus what the page adds: the badge, the age as
 // a reader says it, and the pane's lines.
 type dashboardRow struct {
-	sessionJSON
+	wire.Session
 	Badge   string
 	AgeText string
 	Pane    string
@@ -133,17 +134,17 @@ func dashboardNow() string {
 
 // dashboardStatus is exactly the daemon's answer to `status --json`, read
 // through the same request the CLI makes.
-func dashboardStatus(opts options) (statusDoc, error) {
+func dashboardStatus(opts options) (wire.Status, error) {
 	out, errs, code := request(opts, "status", []string{"--json"})
 	if code != 0 {
 		if len(errs) > 0 {
-			return statusDoc{}, fmt.Errorf("%s", errs[len(errs)-1])
+			return wire.Status{}, fmt.Errorf("%s", errs[len(errs)-1])
 		}
-		return statusDoc{}, fmt.Errorf("status answered %d", code)
+		return wire.Status{}, fmt.Errorf("status answered %d", code)
 	}
-	var doc statusDoc
+	var doc wire.Status
 	if err := json.Unmarshal([]byte(strings.Join(out, "\n")), &doc); err != nil {
-		return statusDoc{}, fmt.Errorf("cannot read status: %v", err)
+		return wire.Status{}, fmt.Errorf("cannot read status: %v", err)
 	}
 	return doc, nil
 }
@@ -167,9 +168,9 @@ func dashboardRows(opts options) (dashboardView, error) {
 	})
 	for _, sess := range doc.Sessions {
 		row := dashboardRow{
-			sessionJSON: sess,
-			AgeText:     dashboardAge(sess.Age),
-			Anchor:      "pane-" + sess.Name,
+			Session: sess,
+			AgeText: dashboardAge(sess.Age),
+			Anchor:  "pane-" + sess.Name,
 		}
 		row.fillUncaptured()
 		view.Rows = append(view.Rows, row)
@@ -179,9 +180,9 @@ func dashboardRows(opts options) (dashboardView, error) {
 	})
 	for _, sess := range doc.Archived {
 		view.Archived = append(view.Archived, dashboardRow{
-			sessionJSON: sess,
-			AgeText:     dashboardAge(sess.Age),
-			Anchor:      "pane-" + sess.Name,
+			Session: sess,
+			AgeText: dashboardAge(sess.Age),
+			Anchor:  "pane-" + sess.Name,
 		})
 	}
 	return view, nil
@@ -193,7 +194,7 @@ func dashboardRows(opts options) (dashboardView, error) {
 // recent start. Archived rows are not in this list because their age counts
 // from the stop, which says when the session ended rather than when it began.
 // The root is the answer for a machine that has not started a session.
-func defaultSessionDir(rows []sessionJSON, root string) string {
+func defaultSessionDir(rows []wire.Session, root string) string {
 	dir, newest := root, int64(0)
 	found := false
 	for _, row := range rows {
@@ -384,7 +385,7 @@ func paneBadge(live bool, lines []string) string {
 	return "unknown"
 }
 
-func dashboardSlots(slots slotsJSON) string {
+func dashboardSlots(slots wire.Slots) string {
 	line := fmt.Sprintf("%d used", slots.Used)
 	if slots.Max > 0 {
 		line += fmt.Sprintf(" · %d max", slots.Max)
@@ -543,8 +544,8 @@ func renderCatalogUpdate(view dashboardView) (dashboardUpdate, error) {
 // dashboardFeed is what one SSE connection reads: the daemon's watch stream,
 // the browser's own disconnect, and the two reads an update needs.
 type dashboardFeed struct {
-	Life <-chan journalEvent
-	Pane <-chan PaneEvent
+	Life <-chan wire.JournalEvent
+	Pane <-chan wire.PaneEvent
 	// Fill names the panes the first paint left uncaptured; one is read per
 	// frame, so the badges appear without a pane event (#671).
 	Fill <-chan string
@@ -1677,7 +1678,7 @@ func serveDashboardCast(w http.ResponseWriter, r *http.Request, opts options) {
 		return
 	}
 	cast := ""
-	for _, list := range [][]sessionJSON{doc.Sessions, doc.Archived} {
+	for _, list := range [][]wire.Session{doc.Sessions, doc.Archived} {
 		for _, row := range list {
 			if row.Name == name {
 				cast = row.Cast

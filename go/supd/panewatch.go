@@ -43,6 +43,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,16 +52,6 @@ import (
 	"syscall"
 	"time"
 )
-
-// PaneEvent is one transition the watcher saw for a pane. The JSON tags are the
-// `watch` stream's `P` frame (#622): the session is the tmux name, `fb-NAME`.
-type PaneEvent struct {
-	Session string `json:"session"`
-	// Kind is "activity" when the pane drew new text and "silence" when its
-	// text has not changed for the watched interval.
-	Kind string    `json:"kind"`
-	At   time.Time `json:"at"`
-}
 
 const (
 	paneKindActivity = "activity"
@@ -88,7 +79,7 @@ type paneWatch struct {
 	root    string
 	session string
 	tmux    string
-	events  chan PaneEvent
+	events  chan wire.PaneEvent
 	refs    int
 	done    chan struct{}
 	wake    chan struct{}
@@ -144,7 +135,7 @@ var paneWatches = struct {
 //
 // session is the tmux session name (the daemon's `fb-NAME`). root keeps two
 // roots apart; it is not otherwise read.
-func startPaneWatch(root, session string) (<-chan PaneEvent, func(), error) {
+func startPaneWatch(root, session string) (<-chan wire.PaneEvent, func(), error) {
 	return startPaneWatchWith(root, session, nil)
 }
 
@@ -156,7 +147,7 @@ type recorderFunc func(chunk []byte, at time.Time)
 // startPaneWatchWith is startPaneWatch for a watch that also records. A watch
 // is shared, so a recorder joins the watch that is already running when there
 // is one: a second pipe for the same pane would not be possible.
-func startPaneWatchWith(root, session string, rec recorderFunc) (<-chan PaneEvent, func(), error) {
+func startPaneWatchWith(root, session string, rec recorderFunc) (<-chan wire.PaneEvent, func(), error) {
 	if session == "" {
 		return nil, nil, errors.New("pane watch: session is required")
 	}
@@ -178,7 +169,7 @@ func startPaneWatchWith(root, session string, rec recorderFunc) (<-chan PaneEven
 		root:    root,
 		session: session,
 		tmux:    tmux,
-		events:  make(chan PaneEvent, 16),
+		events:  make(chan wire.PaneEvent, 16),
 		refs:    1,
 		done:    make(chan struct{}),
 		wake:    make(chan struct{}, 1),
@@ -400,7 +391,7 @@ func (w *paneWatch) debounce() {
 				continue
 			}
 			last = text
-			if !w.emit(PaneEvent{Session: w.session, Kind: paneKindActivity, At: time.Now()}) {
+			if !w.emit(wire.PaneEvent{Session: w.session, Kind: paneKindActivity, At: time.Now()}) {
 				return
 			}
 			if !quiet.Stop() {
@@ -411,7 +402,7 @@ func (w *paneWatch) debounce() {
 			}
 			quiet.Reset(paneSilence)
 		case <-quiet.C:
-			if !w.emit(PaneEvent{Session: w.session, Kind: paneKindSilence, At: time.Now()}) {
+			if !w.emit(wire.PaneEvent{Session: w.session, Kind: paneKindSilence, At: time.Now()}) {
 				return
 			}
 			// Silence is not a tick: it comes back only after the text
@@ -424,7 +415,7 @@ func (w *paneWatch) debounce() {
 // The read lock is held until the event is handed over or done is closed, and
 // close takes the write lock before it closes the channel, so a late reader
 // cannot send to a closed channel.
-func (w *paneWatch) emit(ev PaneEvent) bool {
+func (w *paneWatch) emit(ev wire.PaneEvent) bool {
 	w.sendMu.RLock()
 	defer w.sendMu.RUnlock()
 	if w.closed {

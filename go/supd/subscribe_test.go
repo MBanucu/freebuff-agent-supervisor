@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"io"
 	"net"
 	"net/http"
@@ -64,7 +65,7 @@ func (s *liveSubscription) header() {
 
 // event reads the next event frame and insists it is one JSON object, which is
 // the shape both `GET /events` and the handler use.
-func (s *liveSubscription) event() journalEvent {
+func (s *liveSubscription) event() wire.JournalEvent {
 	s.t.Helper()
 	s.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	for s.scanner.Scan() {
@@ -75,14 +76,14 @@ func (s *liveSubscription) event() journalEvent {
 		if len(line) < 2 || line[1] != ' ' || line[0] != 'O' {
 			s.t.Fatalf("frame is not an event: %q", line)
 		}
-		var ev journalEvent
+		var ev wire.JournalEvent
 		if err := json.Unmarshal([]byte(line[2:]), &ev); err != nil {
 			s.t.Fatalf("event frame is not journal JSON: %v (%s)", err, line)
 		}
 		return ev
 	}
 	s.t.Fatalf("no event: %v", s.scanner.Err())
-	return journalEvent{}
+	return wire.JournalEvent{}
 }
 
 // TestSubscribeTwoSubscribers is #620's first case: two readers of the same
@@ -161,7 +162,7 @@ func TestSubscribeSinceReplaysThenLives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read /events: %v", err)
 	}
-	var viaHTTP eventsDoc
+	var viaHTTP wire.EventsDoc
 	if err := json.Unmarshal(body, &viaHTTP); err != nil {
 		t.Fatalf("/events is not events JSON: %v\n%s", err, body)
 	}
@@ -223,7 +224,7 @@ func TestSubscribeClientGoneDoesNotAffectNext(t *testing.T) {
 		close(lines)
 	}()
 
-	var replayed journalEvent
+	var replayed wire.JournalEvent
 	select {
 	case line, ok := <-lines:
 		if !ok {
@@ -280,7 +281,7 @@ func TestJournalDropsSlowSubscriber(t *testing.T) {
 	// the loop is the path a full queue sees, without 260 journal writes.
 	j.mu.Lock()
 	for i := 0; i < subscriberQueue+4; i++ {
-		j.publishLocked(journalEvent{Cursor: int64(i + 1), Session: "s", To: "started"})
+		j.publishLocked(wire.JournalEvent{Cursor: int64(i + 1), Session: "s", To: "started"})
 	}
 	j.mu.Unlock()
 	select {
