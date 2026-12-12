@@ -18,6 +18,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"strings"
 	"sync"
@@ -76,99 +77,99 @@ func notificationLine(at time.Time, target string) string {
 // cmdNotify registers one subscription. Both sessions must be live now: a
 // subscription to a pane that is gone would never fire, and a subscriber with
 // no chat has nowhere to receive the line.
-func (d *daemon) cmdNotify(args []string) ([]string, []string, int) {
+func (d *daemon) cmdNotify(args []string) wire.Result {
 	as, target := "", ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--as":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return nil, []string{"notify: --as needs a session"}, 2
+				return wire.Result{Err: []string{"notify: --as needs a session"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			as = args[i+1]
 			i++
 		case "--session":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return nil, []string{"notify: --session needs a session"}, 2
+				return wire.Result{Err: []string{"notify: --session needs a session"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			target = args[i+1]
 			i++
 		default:
-			return nil, []string{"notify: unknown option: " + args[i]}, 2
+			return wire.Result{Err: []string{"notify: unknown option: " + args[i]}, Code: 2, Kind: wire.KindBadRequest}
 		}
 	}
 	if as == "" || target == "" {
-		return nil, []string{"notify: --as SUBSCRIBER and --session SESSION are required"}, 2
+		return wire.Result{Err: []string{"notify: --as SUBSCRIBER and --session SESSION are required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if !validName(as) || !validName(target) {
-		return nil, []string{"notify: invalid name"}, 2
+		return wire.Result{Err: []string{"notify: invalid name"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if as == target {
-		return nil, []string{"notify: a session cannot subscribe to itself"}, 2
+		return wire.Result{Err: []string{"notify: a session cannot subscribe to itself"}, Code: 2, Kind: wire.KindBadRequest}
 	}
-	_, subTmux, errLines, code := d.paneOf("notify", as)
-	if code != 0 {
-		return nil, errLines, code
+	_, subTmux, res := d.paneOf("notify", as)
+	if res.Code != 0 {
+		return res
 	}
-	_, targetTmux, errLines, code := d.paneOf("notify", target)
-	if code != 0 {
-		return nil, errLines, code
+	_, targetTmux, res := d.paneOf("notify", target)
+	if res.Code != 0 {
+		return res
 	}
 	if d.notifier == nil {
-		return nil, []string{"notify: the daemon has no notifier"}, 1
+		return wire.Result{Err: []string{"notify: the daemon has no notifier"}, Code: 1, Kind: wire.KindFailed}
 	}
 	d.notifier.add(as, target, subTmux, targetTmux)
-	return []string{fmt.Sprintf("notify=on subscriber=%s session=%s", as, target)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("notify=on subscriber=%s session=%s", as, target)}}
 }
 
 // cmdUnnotify removes a pair. An absent pair is not an error: a tool that
 // repeats itself after a reconnect should not fail on the second call.
-func (d *daemon) cmdUnnotify(args []string) ([]string, []string, int) {
+func (d *daemon) cmdUnnotify(args []string) wire.Result {
 	as, target := "", ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--as":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return nil, []string{"unnotify: --as needs a session"}, 2
+				return wire.Result{Err: []string{"unnotify: --as needs a session"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			as = args[i+1]
 			i++
 		case "--session":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return nil, []string{"unnotify: --session needs a session"}, 2
+				return wire.Result{Err: []string{"unnotify: --session needs a session"}, Code: 2, Kind: wire.KindBadRequest}
 			}
 			target = args[i+1]
 			i++
 		default:
-			return nil, []string{"unnotify: unknown option: " + args[i]}, 2
+			return wire.Result{Err: []string{"unnotify: unknown option: " + args[i]}, Code: 2, Kind: wire.KindBadRequest}
 		}
 	}
 	if as == "" || target == "" {
-		return nil, []string{"unnotify: --as SUBSCRIBER and --session SESSION are required"}, 2
+		return wire.Result{Err: []string{"unnotify: --as SUBSCRIBER and --session SESSION are required"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if d.notifier == nil {
-		return nil, []string{"unnotify: the daemon has no notifier"}, 1
+		return wire.Result{Err: []string{"unnotify: the daemon has no notifier"}, Code: 1, Kind: wire.KindFailed}
 	}
 	if !d.notifier.remove(as, target) {
-		return nil, []string{"unnotify: no subscription: " + as + " watches " + target}, 1
+		return wire.Result{Err: []string{"unnotify: no subscription: " + as + " watches " + target}, Code: 1, Kind: wire.KindUnknownSession}
 	}
-	return []string{fmt.Sprintf("notify=off subscriber=%s session=%s", as, target)}, nil, 0
+	return wire.Result{Out: []string{fmt.Sprintf("notify=off subscriber=%s session=%s", as, target)}}
 }
 
 // cmdNotifications lists the armed pairs, one line each, sorted by the order
 // the subscriber names were added in is not stable; the list is short and a
 // caller only needs the set.
-func (d *daemon) cmdNotifications(args []string) ([]string, []string, int) {
+func (d *daemon) cmdNotifications(args []string) wire.Result {
 	if len(args) != 0 {
-		return nil, []string{"notifications: unknown option: " + args[0]}, 2
+		return wire.Result{Err: []string{"notifications: unknown option: " + args[0]}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	if d.notifier == nil {
-		return nil, nil, 0
+		return wire.Result{}
 	}
 	var lines []string
 	for _, sub := range d.notifier.list() {
 		lines = append(lines, fmt.Sprintf("subscriber=%s session=%s event=idle", sub.subscriber, sub.target))
 	}
-	return lines, nil, 0
+	return wire.Result{Out: lines}
 }
 
 // add arms a pair, or leaves an existing one alone. A repeated subscribe is
@@ -435,12 +436,12 @@ func (n *notifier) restore() {
 	}
 	for subscriber, targets := range kept {
 		for target := range targets {
-			_, subTmux, _, code := n.d.paneOf("notify", subscriber)
-			if code != 0 {
+			_, subTmux, res := n.d.paneOf("notify", subscriber)
+			if res.Code != 0 {
 				continue
 			}
-			_, targetTmux, _, code := n.d.paneOf("notify", target)
-			if code != 0 {
+			_, targetTmux, res := n.d.paneOf("notify", target)
+			if res.Code != 0 {
 				continue
 			}
 			n.add(subscriber, target, subTmux, targetTmux)

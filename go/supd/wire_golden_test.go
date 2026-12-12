@@ -162,9 +162,9 @@ func TestWireSupd2RequestRoundTrip(t *testing.T) {
 		fmt.Fprint(conn, "O read\nR 0\n")
 	}()
 
-	out, errs, code := request(options{socket: sock}, want[0], want[1:])
-	if code != 0 || len(errs) != 0 || len(out) != 1 || out[0] != "read" {
-		t.Fatalf("the request answered code=%d out=%q errs=%q", code, out, errs)
+	result := request(options{socket: sock}, want[0], want[1:])
+	if result.Code != 0 || len(result.Err) != 0 || len(result.Out) != 1 || result.Out[0] != "read" {
+		t.Fatalf("the request answered code=%d out=%q errs=%q", result.Code, result.Out, result.Err)
 	}
 	select {
 	case got := <-received:
@@ -303,6 +303,64 @@ func TestRefusalSentencesArePinned(t *testing.T) {
 				t.Fatalf("the refusal reads %q, want %q", errOut, want)
 			}
 		})
+	}
+}
+
+// TestDaemonRefusalCarriesKindAndSession is the wire half of #742: a refused
+// start answers a K frame that names the kind and the session it would have
+// started, then the unchanged R exit code. It reads the raw socket, so no
+// client parsing stands between the daemon and the assertion.
+func TestDaemonRefusalCarriesKindAndSession(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(1)
+	if _, errOut, code := sb.run("start", "first", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
+		t.Fatalf("start first: code=%d stderr=%s", code, errOut)
+	}
+	conn, err := net.Dial("unix", sb.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := wire.WriteRequest(conn, wire.Request{Verb: "start", Args: []string{
+		"second", "--dir", newPlainDir(t), "--model", "m-1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	kind := wire.Kind("")
+	fields := map[string]string(nil)
+	sentence := ""
+	code := -1
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if len(line) < 2 || line[1] != ' ' {
+			continue
+		}
+		switch line[0] {
+		case wire.X:
+			sentence = line[2:]
+		case wire.K:
+			if parsedKind, parsedFields, err := wire.ParseKind(line[2:]); err == nil {
+				kind, fields = parsedKind, parsedFields
+			}
+		case wire.R:
+			fmt.Sscanf(line[2:], "%d", &code)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if kind != wire.KindSlotLimit {
+		t.Fatalf("the refusal's kind reads %q, want %q", kind, wire.KindSlotLimit)
+	}
+	if fields["session"] != "second" {
+		t.Fatalf("the refusal's fields read %v, want session=second", fields)
+	}
+	if code != 1 {
+		t.Fatalf("the refusal's exit code reads %d, want 1", code)
+	}
+	if !strings.Contains(sentence, "concurrent-session limit") {
+		t.Fatalf("the refusal's sentence reads %q", sentence)
 	}
 }
 

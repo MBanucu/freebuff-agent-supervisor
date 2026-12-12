@@ -135,15 +135,15 @@ func dashboardNow() string {
 // dashboardStatus is exactly the daemon's answer to `status --json`, read
 // through the same request the CLI makes.
 func dashboardStatus(opts options) (wire.Status, error) {
-	out, errs, code := request(opts, "status", []string{"--json"})
-	if code != 0 {
-		if len(errs) > 0 {
-			return wire.Status{}, fmt.Errorf("%s", errs[len(errs)-1])
+	result := request(opts, "status", []string{"--json"})
+	if result.Code != 0 {
+		if len(result.Err) > 0 {
+			return wire.Status{}, fmt.Errorf("%s", result.Err[len(result.Err)-1])
 		}
-		return wire.Status{}, fmt.Errorf("status answered %d", code)
+		return wire.Status{}, fmt.Errorf("status answered %d", result.Code)
 	}
 	var doc wire.Status
-	if err := json.Unmarshal([]byte(strings.Join(out, "\n")), &doc); err != nil {
+	if err := json.Unmarshal([]byte(strings.Join(result.Out, "\n")), &doc); err != nil {
 		return wire.Status{}, fmt.Errorf("cannot read status: %v", err)
 	}
 	return doc, nil
@@ -354,19 +354,19 @@ func (c *catalogCache) start() (<-chan struct{}, bool) {
 
 // dashboardCapture reads one pane and answers its badge and text.
 func dashboardCapture(opts options, name string) (badge, text string) {
-	lines, errs, code := request(opts, "tail", []string{name})
-	if code != 0 {
+	result := request(opts, "tail", []string{name})
+	if result.Code != 0 {
 		text = "the pane could not be read"
-		if len(errs) > 0 {
-			text = errs[len(errs)-1]
+		if len(result.Err) > 0 {
+			text = result.Err[len(result.Err)-1]
 		}
 		return "unknown", text
 	}
-	text = strings.Join(lines, "\n")
+	text = strings.Join(result.Out, "\n")
 	if text == "" {
 		text = "(the pane is empty)"
 	}
-	return paneBadge(true, lines), text
+	return paneBadge(true, result.Out), text
 }
 
 // paneBadge is the whole badge rule and nothing else: a session whose pane is
@@ -1641,9 +1641,9 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 	if body.Model != "" {
 		args = append(args, "--model", body.Model)
 	}
-	out, errs, code := request(opts, "start", args)
-	answer := map[string]any{"ok": code == 0, "code": code, "out": out, "err": errs}
-	if code == 0 {
+	result := request(opts, "start", args)
+	answer := map[string]any{"ok": result.Code == 0, "code": result.Code, "out": result.Out, "err": result.Err}
+	if result.Code == 0 {
 		// A start that named nothing took the daemon's suggestion; the answer
 		// carries the next one, so the form refills itself (#653).
 		if doc, err := dashboardStatus(opts); err == nil {
@@ -1653,7 +1653,7 @@ func serveDashboardSpawn(w http.ResponseWriter, r *http.Request, opts options) {
 		return
 	}
 	status := http.StatusConflict
-	if len(errs) > 0 && strings.Contains(errs[len(errs)-1], "concurrent-session limit") {
+	if result.Kind == wire.KindSlotLimit {
 		status = http.StatusTooManyRequests
 	}
 	writeDashboardJSON(w, status, answer)
@@ -1719,14 +1719,14 @@ func serveDashboardSnapshot(w http.ResponseWriter, r *http.Request, opts options
 		args = append(args, "--at", seconds)
 	}
 	args = append(args, name)
-	out, errs, code := request(opts, "snapshot", args)
-	if code != 0 {
+	result := request(opts, "snapshot", args)
+	if result.Code != 0 {
 		sentence := "snapshot: the daemon gave no answer"
-		if len(errs) > 0 {
-			sentence = errs[len(errs)-1]
+		if len(result.Err) > 0 {
+			sentence = result.Err[len(result.Err)-1]
 		}
 		status := http.StatusNotFound
-		if code == 2 {
+		if result.Code == 2 {
 			status = http.StatusBadRequest
 		}
 		http.Error(w, sentence, status)
@@ -1735,7 +1735,7 @@ func serveDashboardSnapshot(w http.ResponseWriter, r *http.Request, opts options
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	for _, line := range out {
+	for _, line := range result.Out {
 		fmt.Fprintln(w, line)
 	}
 }

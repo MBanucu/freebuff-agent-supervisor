@@ -143,7 +143,8 @@ func waitPane(name string, timeout time.Duration, stream paneEvents,
 }
 
 func waitCapture(opts options, name string) ([]string, []string, int) {
-	return request(opts, "tail", []string{name})
+	result := request(opts, "tail", []string{name})
+	return result.Out, result.Err, result.Code
 }
 
 // paneIdle recognizes the client's at-rest composer. The same markers #602

@@ -1143,6 +1143,30 @@ func sessionRequest(host, origin string) *http.Request {
 	return req
 }
 
+// TestDashboardSlotRefusalIs429 is the typed mapping (#742): the daemon's
+// slot-limit refusal answers 429 here, without the page matching words in the
+// sentence.
+func TestDashboardSlotRefusalIs429(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(1)
+	if _, errOut, code := sb.run("start", "first", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
+		t.Fatalf("start first: code=%d stderr=%s", code, errOut)
+	}
+	dir := newPlainDir(t)
+	req := httptest.NewRequest("POST", "https://127.0.0.1:8766/session",
+		strings.NewReader(`{"name":"second","dir":"`+dir+`"}`))
+	req.Host = "127.0.0.1:8766"
+	req.SetBasicAuth("phone", "secret")
+	rec := httptest.NewRecorder()
+	dashboardHandler(options{auth: "phone:secret", socket: sb.sock, root: sb.root}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("a slot-limit refusal answered %d, want 429: %s", rec.Code, rec.Body.String())
+	}
+	if sb.haveSession("fb-second") {
+		t.Fatal("the refused spawn left a pane behind")
+	}
+}
+
 // TestDashboardRefusesAForeignOrigin is #674's third acceptance: a WebSocket
 // upgrade from another page is 403, and so is a spawn.
 func TestDashboardRefusesAForeignOrigin(t *testing.T) {

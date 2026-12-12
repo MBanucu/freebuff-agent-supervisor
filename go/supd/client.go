@@ -21,6 +21,7 @@ import (
 //	H since=N       subscribe only: the subscription is live
 //	O <line>        a line for the caller's stdout
 //	X <line>        a line for the caller's stderr
+//	K <json>        the typed result: {"kind":...,"fields":{...}}
 //	R <exit code>   the verb's answer; the connection ends after it
 //
 // Arguments are length-prefixed so text reaches the daemon byte for byte:
@@ -61,12 +62,12 @@ func isTimeout(err error) bool {
 	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 }
 
-func request(opts options, verb string, args []string) (out, errs []string, code int) {
+func request(opts options, verb string, args []string) wire.Result {
 	deadline := verbDeadline(verb)
 	conn, err := net.DialTimeout("unix", opts.socket, dialTimeout)
 	if err != nil {
-		return nil, []string{fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
-			prog, opts.socket)}, 1
+		return wire.Result{Err: []string{fmt.Sprintf("%s is not running (no socket at %s); start it with `supd`",
+			prog, opts.socket)}, Code: 1}
 	}
 	defer conn.Close()
 	// The deadline covers the write and the answer: a daemon that accepts and
@@ -74,7 +75,7 @@ func request(opts options, verb string, args []string) (out, errs []string, code
 	// is reported, never retried: its pane may already exist (#675).
 	conn.SetDeadline(time.Now().Add(deadline))
 	wire.WriteRequest(conn, wire.Request{Verb: verb, Args: args})
-	code = -1
+	result := wire.Result{Code: -1}
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -84,34 +85,39 @@ func request(opts options, verb string, args []string) (out, errs []string, code
 		}
 		switch line[0] {
 		case wire.O:
-			out = append(out, line[2:])
+			result.Out = append(result.Out, line[2:])
 		case wire.X:
-			errs = append(errs, line[2:])
+			result.Err = append(result.Err, line[2:])
+		case wire.K:
+			if kind, fields, err := wire.ParseKind(line[2:]); err == nil {
+				result.Kind, result.Fields = kind, fields
+			}
 		case wire.R:
 			if value := line[2:]; isNum(value) {
-				code = atoi(value)
+				result.Code = atoi(value)
 			}
 		}
 	}
-	if code < 0 {
+	if result.Code < 0 {
 		if err := scanner.Err(); err != nil && isTimeout(err) {
-			return out, append(errs, fmt.Sprintf(
+			return wire.Result{Out: result.Out, Err: append(result.Err, fmt.Sprintf(
 				"%s: no answer within %s; the daemon accepted the request and stopped",
-				verb, deadline)), 1
+				verb, deadline)), Code: 1}
 		}
-		return out, append(errs, prog+": the daemon closed the connection without an answer"), 1
+		return wire.Result{Out: result.Out, Err: append(result.Err,
+			prog+": the daemon closed the connection without an answer"), Code: 1}
 	}
-	return out, errs, code
+	return result
 }
 
 // callDaemon prints one round trip's answer on the caller's streams and
 // returns its exit code: what every verb with nothing to do with the answer
 // uses.
 func callDaemon(opts options, verb string, args []string) int {
-	out, errs, code := request(opts, verb, args)
-	printLines(out, os.Stdout)
-	printLines(errs, os.Stderr)
-	return code
+	result := request(opts, verb, args)
+	printLines(result.Out, os.Stdout)
+	printLines(result.Err, os.Stderr)
+	return result.Code
 }
 
 func printLines(lines []string, w io.Writer) {
@@ -213,13 +219,13 @@ func runTail(opts options, args []string) int {
 	// The first read is the baseline every later capture is compared with, and
 	// it is the read that refuses a missing NAME or an unknown or gone pane in
 	// tail's own words before a stream is opened.
-	prev, errs, code := request(opts, "tail", rest)
-	if code != 0 {
-		printLines(errs, os.Stderr)
-		printLines(prev, os.Stdout)
-		return code
+	first := request(opts, "tail", rest)
+	if first.Code != 0 {
+		printLines(first.Err, os.Stderr)
+		printLines(first.Out, os.Stdout)
+		return first.Code
 	}
-	printLines(prev, os.Stdout)
+	printLines(first.Out, os.Stdout)
 	if len(rest) != 1 {
 		// The read above answers anything but exactly one name; a successful
 		// one therefore has exactly one.
@@ -232,8 +238,9 @@ func runTail(opts options, args []string) int {
 	}
 	defer stream.Close()
 	return followTail(stream, func() ([]string, []string, int) {
-		return request(opts, "tail", rest)
-	}, prev, os.Stdout, os.Stderr)
+		result := request(opts, "tail", rest)
+		return result.Out, result.Err, result.Code
+	}, first.Out, os.Stdout, os.Stderr)
 }
 
 // followTail prints what each wakeup brought. The capture happens on the
@@ -290,14 +297,14 @@ func sameLines(a, b []string) bool {
 // attach in this process: detaching returns the caller to its shell and the
 // daemon keeps serving every other session (#603).
 func runAttach(opts options, args []string) int {
-	out, errs, code := request(opts, "attach", args)
-	if code != 0 {
-		printLines(out, os.Stdout)
-		printLines(errs, os.Stderr)
-		return code
+	result := request(opts, "attach", args)
+	if result.Code != 0 {
+		printLines(result.Out, os.Stdout)
+		printLines(result.Err, os.Stderr)
+		return result.Code
 	}
 	tmuxName := ""
-	for _, line := range out {
+	for _, line := range result.Out {
 		for _, word := range strings.Fields(line) {
 			if value, ok := strings.CutPrefix(word, "tmux="); ok {
 				tmuxName = value

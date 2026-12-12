@@ -15,8 +15,6 @@ type screenVerdict struct {
 	busy     bool
 	badge    string
 	refusal  string
-	kindOn   string // the sentence refusalKind is asked about; empty falls back to refusal
-	kind     string
 	model    string
 	picker   bool
 	selected string
@@ -28,8 +26,8 @@ type screenVerdict struct {
 // them would be unverifiable.
 //
 // The predicates are paneStateOf (send.go), paneIdle and paneBusy (wait.go),
-// paneBadge (dashboard.go), refusalInPane (send.go), refusalKind (daemon.go),
-// paneModel (sync.go) and pickerOpen / pickerSelectedName (model.go).
+// paneBadge (dashboard.go), refusalInPane (send.go), paneModel (sync.go) and
+// pickerOpen / pickerSelectedName (model.go).
 //
 // This table pins today's verdicts, not the verdicts they should have. It
 // changes no production code. The disagreements it records are:
@@ -38,16 +36,6 @@ type screenVerdict struct {
 //     word, but paneBusy reads false, because wait.go only knows "Add to the
 //     current task" and "working...". paneBadge therefore answers "unknown"
 //     for a screen that shows a turn in flight (busy-thinking-only.txt).
-//   - "prompt_policy_refused", "driven by another agent" and "usage limit
-//     reached": refusalInPane sees the refusal and send stops the session, but
-//     refusalKind models none of them and names the sentence "unmodelled"
-//     (released-refusal-prompt-policy.txt, -driven-by-another-agent.txt,
-//     -usage.txt, refusal-bare-usage.txt).
-//   - "session limit", "in use elsewhere" and "budget": refusalKind names
-//     them, while refusalInPane does not see a refusal in the same sentence
-//     (refusal-session-limit.txt, refusal-in-use-elsewhere.txt,
-//     refusal-budget.txt). "concurrent-session limit", "scripted or automated"
-//     and "hours limit" are the three sentences both tables agree on.
 //   - notify.go compensates for the first disagreement by OR-ing paneBusy with
 //     paneStateOf == stateBusy on an activity event (#679); a single screen
 //     predicate would not need that.
@@ -111,7 +99,6 @@ var screenVerdicts = []screenVerdict{
 		state:   stateReleased,
 		badge:   "unknown",
 		refusal: "concurrent-session limit: 1 live session",
-		kind:    "concurrent",
 	},
 	{
 		name:    "released dialog quoting prompt_policy_refused",
@@ -119,7 +106,6 @@ var screenVerdicts = []screenVerdict{
 		state:   stateReleased,
 		badge:   "unknown",
 		refusal: "prompt_policy_refused: this prompt names another account",
-		kind:    "unmodelled",
 	},
 	{
 		name:    "released dialog quoting a session driven by another agent",
@@ -127,7 +113,6 @@ var screenVerdicts = []screenVerdict{
 		state:   stateReleased,
 		badge:   "unknown",
 		refusal: "This session is driven by another agent",
-		kind:    "unmodelled",
 	},
 	{
 		name:    "released dialog quoting scripted or automated",
@@ -135,7 +120,6 @@ var screenVerdicts = []screenVerdict{
 		state:   stateReleased,
 		badge:   "unknown",
 		refusal: "scripted or automated clients are not allowed",
-		kind:    "scripted",
 	},
 	{
 		name:    "released dialog quoting the hours limit",
@@ -143,7 +127,6 @@ var screenVerdicts = []screenVerdict{
 		state:   stateReleased,
 		badge:   "unknown",
 		refusal: "hours limit reached: try again in 3h",
-		kind:    "hours",
 	},
 	{
 		name:    "released dialog quoting the usage limit",
@@ -151,7 +134,6 @@ var screenVerdicts = []screenVerdict{
 		state:   stateReleased,
 		badge:   "unknown",
 		refusal: "usage limit reached: try again later",
-		kind:    "unmodelled",
 	},
 	{
 		name:    "refusal screen with no dialog",
@@ -159,31 +141,24 @@ var screenVerdicts = []screenVerdict{
 		state:   stateUnknown,
 		badge:   "unknown",
 		refusal: "usage limit reached: try again later",
-		kind:    "unmodelled",
 	},
 	{
-		name:   "budget sentence only refusalKind knows",
-		file:   "refusal-budget.txt",
-		state:  stateUnknown,
-		badge:  "unknown",
-		kindOn: "Your weekly budget is exhausted",
-		kind:   "budget",
+		name:  "budget sentence",
+		file:  "refusal-budget.txt",
+		state: stateUnknown,
+		badge: "unknown",
 	},
 	{
-		name:   "in use elsewhere sentence only refusalKind knows",
-		file:   "refusal-in-use-elsewhere.txt",
-		state:  stateUnknown,
-		badge:  "unknown",
-		kindOn: "this account is in use elsewhere",
-		kind:   "concurrent",
+		name:  "in use elsewhere sentence",
+		file:  "refusal-in-use-elsewhere.txt",
+		state: stateUnknown,
+		badge: "unknown",
 	},
 	{
-		name:   "session limit sentence only refusalKind knows",
-		file:   "refusal-session-limit.txt",
-		state:  stateUnknown,
-		badge:  "unknown",
-		kindOn: "session limit reached",
-		kind:   "concurrent",
+		name:  "session limit sentence",
+		file:  "refusal-session-limit.txt",
+		state: stateUnknown,
+		badge: "unknown",
 	},
 	{
 		name:     "model picker",
@@ -234,15 +209,6 @@ func TestScreenVerdicts(t *testing.T) {
 			}
 			if got := refusalInPane(text); got != want.refusal {
 				t.Errorf("refusalInPane = %q, want %q", got, want.refusal)
-			}
-			kindOn := want.kindOn
-			if kindOn == "" {
-				kindOn = want.refusal
-			}
-			if kindOn != "" {
-				if got := refusalKind(kindOn); got != want.kind {
-					t.Errorf("refusalKind(%q) = %q, want %q", kindOn, got, want.kind)
-				}
 			}
 			if got := paneModel(text); got != want.model {
 				t.Errorf("paneModel = %q, want %q", got, want.model)

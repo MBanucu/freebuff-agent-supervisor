@@ -99,12 +99,12 @@ func mcpIdentityFromDir(opts options) string {
 	if resolved, err := filepath.EvalSymlinks(wd); err == nil {
 		wd = resolved
 	}
-	out, _, code := request(opts, "sessions", []string{"--json"})
-	if code != 0 {
+	result := request(opts, "sessions", []string{"--json"})
+	if result.Code != 0 {
 		return ""
 	}
 	var doc wire.SessionsDoc
-	if err := json.Unmarshal([]byte(strings.Join(out, "\n")), &doc); err != nil {
+	if err := json.Unmarshal([]byte(strings.Join(result.Out, "\n")), &doc); err != nil {
 		return ""
 	}
 	name := ""
@@ -389,18 +389,6 @@ func mcpTools() []map[string]any {
 	}
 }
 
-// answerSession reads the session= field a start answers with. A start that
-// names nothing runs under the daemon's codename, so the caller learns the name
-// from the answer instead of guessing it.
-func answerSession(text string) string {
-	for _, field := range strings.Fields(text) {
-		if strings.HasPrefix(field, "session=") {
-			return strings.TrimPrefix(field, "session=")
-		}
-	}
-	return ""
-}
-
 // singleLine keeps a daemon sentence on the answer's one line.
 func singleLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
@@ -414,14 +402,22 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		value, _ := args[key].(string)
 		return strings.TrimSpace(value)
 	}
-	run := func(verb string, argv ...string) (string, bool) {
-		out, errs, code := request(opts, verb, argv)
-		lines := append(append([]string{}, out...), errs...)
+	// runResult is the daemon's typed answer, so a tool that needs a value
+	// the daemon chose reads result.Fields rather than the sentence.
+	runResult := func(verb string, argv ...string) wire.Result {
+		return request(opts, verb, argv)
+	}
+	answerText := func(verb string, result wire.Result) string {
+		lines := append(append([]string{}, result.Out...), result.Err...)
 		text := strings.Join(lines, "\n")
 		if text == "" {
-			text = fmt.Sprintf("%s exited %d", verb, code)
+			text = fmt.Sprintf("%s exited %d", verb, result.Code)
 		}
-		return text, code != 0
+		return text
+	}
+	run := func(verb string, argv ...string) (string, bool) {
+		result := runResult(verb, argv...)
+		return answerText(verb, result), result.Code != 0
 	}
 	switch name {
 	case "models":
@@ -458,13 +454,14 @@ func mcpCall(opts options, as, name string, args map[string]any) (string, bool) 
 		if text := arg("text"); text != "" {
 			argv = append(argv, "--text", text)
 		}
-		text, isError := run("start", argv...)
+		result := runResult("start", argv...)
+		text, isError := answerText("start", result), result.Code != 0
 		if isError || !notify {
 			return text, isError
 		}
 		// The daemon may have picked the codename, so the pair is armed
-		// against the name in the answer rather than the one in the request.
-		session := answerSession(text)
+		// against the name it answered with rather than the one requested.
+		session := result.Fields["session"]
 		if session == "" {
 			return text + " notify=failed reason=the start answer names no session", false
 		}

@@ -380,16 +380,17 @@ func (d *daemon) handle(conn net.Conn) {
 		d.cmdWatch(conn, reader, args[1:])
 		return
 	}
-	out, errLines, code := d.dispatch(args)
+	result := d.dispatch(args)
 	conn.SetWriteDeadline(time.Now().Add(answerWriteTimeout))
 	writer := bufio.NewWriter(conn)
-	for _, line := range out {
+	for _, line := range result.Out {
 		wire.WriteLine(writer, wire.O, oneLine(line))
 	}
-	for _, line := range errLines {
+	for _, line := range result.Err {
 		wire.WriteLine(writer, wire.X, oneLine(line))
 	}
-	wire.WriteEnd(writer, code)
+	wire.WriteKind(writer, result)
+	wire.WriteEnd(writer, result.Code)
 	writer.Flush()
 }
 
@@ -409,9 +410,9 @@ func readRequest(reader *bufio.Reader, answer io.Writer) ([]string, bool) {
 	return append([]string{req.Verb}, req.Args...), true
 }
 
-func (d *daemon) dispatch(args []string) ([]string, []string, int) {
+func (d *daemon) dispatch(args []string) wire.Result {
 	if len(args) == 0 {
-		return nil, []string{prog + ": no command"}, 2
+		return wire.Result{Err: []string{prog + ": no command"}, Code: 2, Kind: wire.KindBadRequest}
 	}
 	switch args[0] {
 	case "start":
@@ -443,7 +444,7 @@ func (d *daemon) dispatch(args []string) ([]string, []string, int) {
 	case "notifications":
 		return d.cmdNotifications(args[1:])
 	}
-	return nil, []string{prog + ": unknown command: " + args[0]}, 2
+	return wire.Result{Err: []string{prog + ": unknown command: " + args[0]}, Code: 2, Kind: wire.KindBadRequest}
 }
 
 func tmuxBin() string {
@@ -493,10 +494,10 @@ func loadRefusal(path string) *refusal {
 
 // recordRefusal keeps the sentence in the root ledger, which is what
 // `status --json` reports and what the next start or resume of that session
-// reads. A sentence the budget wrote is the daemon's own, so `refusalKind`
-// reads it as the concurrent limit it is rather than as something the vendor
-// said. The refusal is journaled, not snapshotted: a start that was refused
-// has no row, and a session that was refused keeps the state it had.
+// reads. The verb that refused the request sets the answer's Kind, so the
+// sentence is not classified a second time from its words. The refusal is
+// journaled, not snapshotted: a start that was refused has no row, and a
+// session that was refused keeps the state it had.
 func (d *daemon) recordRefusal(name, sentence string) {
 	sentence = oneLine(sentence)
 	d.writeRefusalLedger(name, sentence)
@@ -528,22 +529,4 @@ func (d *daemon) clearRefusal(name string) {
 	}
 	d.refusal = nil
 	os.Remove(filepath.Join(d.opts.root, refusalName))
-}
-
-// refusalKind is the refusal table's name for a sentence (src/15-model.sh), so
-// the log says which answer the account gave without a reader matching phrases.
-func refusalKind(sentence string) string {
-	switch {
-	case strings.Contains(sentence, "concurrent-session limit"),
-		strings.Contains(sentence, "session limit"),
-		strings.Contains(sentence, "in use elsewhere"):
-		return "concurrent"
-	case strings.Contains(sentence, "scripted or automated"):
-		return "scripted"
-	case strings.Contains(sentence, "hours"):
-		return "hours"
-	case strings.Contains(sentence, "budget"):
-		return "budget"
-	}
-	return "unmodelled"
 }
