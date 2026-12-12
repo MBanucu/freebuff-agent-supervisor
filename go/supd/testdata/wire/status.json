@@ -1,0 +1,49 @@
+{
+  "pid": 4242,
+  "archived_count": 1,
+  "uptime": 3600,
+  "socket": "/run/supd/supd.sock",
+  "http": "127.0.0.1:8766",
+  "store": "/home/freebuff/.supd.json",
+  "count": 1,
+  "slots": {
+    "used": 3,
+    "free": 2,
+    "max": 5
+  },
+  "sessions": [
+    {
+      "name": "agent-603",
+      "dir": "/home/freebuff/src/app",
+      "model": "m-model-1",
+      "tmux": "fb-agent-603",
+      "live": true,
+      "state": "working",
+      "age": 3600,
+      "reason": ""
+    }
+  ],
+  "archived": [
+    {
+      "name": "agent-602",
+      "dir": "/home/freebuff/src/old",
+      "tmux": "fb-agent-602",
+      "live": false,
+      "state": "stopped",
+      "age": null,
+      "reason": "stopped",
+      "archived": true,
+      "cast": "agent-602/recording.cast"
+    }
+  ],
+  "refusal": {
+    "session": "agent-604",
+    "sentence": "concurrent-session limit: 5 fb-* session(s) live (--max-sessions 5); stop one, or raise --max-sessions. Nothing was created.",
+    "at": "2026-12-12T09:30:00Z"
+  },
+  "next_launch": {
+    "at": "2026-12-12T09:41:00Z",
+    "seconds": 480
+  },
+  "suggested": "agent-605"
+}
