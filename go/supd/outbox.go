@@ -51,6 +51,7 @@ func (o *outbox) enqueue(name, tmuxName, text string) int {
 }
 
 // flush delivers the session's queue until it is empty or the session is gone.
+// The wait and the delivery are the sender's; this loop only keeps the order.
 func (o *outbox) flush(name, tmuxName string) {
 	for {
 		text, ok := o.next(name)
@@ -62,12 +63,9 @@ func (o *outbox) flush(name, tmuxName string) {
 			o.d.log("supd: queued send name=%s dropped: the session is not live", name)
 			return
 		}
-		if err := pasteExact(o.d.tmux, tmuxName, text); err != nil {
-			o.d.log("supd: queued send name=%s: %v", name, err)
-			continue
+		if res := o.d.sender.send(SendQueue, name, tmuxName, text); res.Code != 0 {
+			o.d.log("supd: queued send name=%s: %s", name, res.Err[0])
 		}
-		time.Sleep(200 * time.Millisecond)
-		o.afterPaste(name, tmuxName)
 	}
 }
 
@@ -111,24 +109,10 @@ func (o *outbox) awaitComposer(name, tmuxName string) bool {
 		if !known || tmux == "" || !tmuxCall(tmux).HasSession(tmuxName) {
 			return false
 		}
-		if _, err := o.d.waitComposerFor(tmuxName, 30*time.Second); err == nil {
+		if _, err := o.d.sender.waitComposer(tmuxName, 30*time.Second); err == nil {
 			return true
 		}
 	}
-}
-
-// afterPaste records the delivery and, when the paste drew a vendor sentence,
-// marks the session refused and stops it exactly as a direct send does.
-func (o *outbox) afterPaste(name, tmuxName string) {
-	o.d.mu.Lock()
-	defer o.d.mu.Unlock()
-	if screen := ReadScreen(paneText(o.d.tmux, tmuxName)); screen.Refusal != "" {
-		o.d.markRefused(name, tmuxName, screen.Refusal)
-		return
-	}
-	o.d.clearRefusal(name)
-	o.d.recordEvent(name, "", "sent", "queued")
-	o.d.log("supd: queued send delivered name=%s", name)
 }
 
 // dropSession removes what is still queued for a session that stopped.
