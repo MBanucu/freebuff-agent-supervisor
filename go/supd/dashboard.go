@@ -366,23 +366,20 @@ func dashboardCapture(opts options, name string) (badge, text string) {
 	if text == "" {
 		text = "(the pane is empty)"
 	}
-	return paneBadge(true, result.Out), text
+	return paneBadge(ReadScreen(text).State), text
 }
 
-// paneBadge is the whole badge rule and nothing else: a session whose pane is
-// gone is not live, and a live pane reuses the markers `wait` already knows,
-// in the same order — busy first, so a turn in flight is never read as idle.
-func paneBadge(live bool, lines []string) string {
-	if !live {
-		return "not-live"
-	}
-	if paneBusy(lines) {
+// paneBadge is the one State-to-badge mapping: a turn in flight is never read
+// as idle.
+func paneBadge(state PaneState) string {
+	switch state {
+	case StateBusy:
 		return "working"
-	}
-	if paneIdle(lines) {
+	case StateComposer:
 		return "idle"
+	default:
+		return "unknown"
 	}
-	return "unknown"
 }
 
 func dashboardSlots(slots wire.Slots) string {

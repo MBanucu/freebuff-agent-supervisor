@@ -18,8 +18,8 @@ import (
 const composerPoll = 250 * time.Millisecond
 
 // releasedRetryGap spaces the Enters pressed into a released client. The
-// dialog prints its own way out ("Enter: retry"), and pressing the same key on
-// every poll would hammer a modal that is not moving.
+// dialog prints its own retry key, and pressing it on every poll would hammer
+// a modal that is not moving.
 const (
 	releasedRetryGap = 8 * time.Second
 	releasedPressMax = 3
@@ -30,46 +30,6 @@ const (
 // the session; this is how long the dialog gets to leave the screen before the
 // send says the message did not land. A test may shorten it.
 var releasedRetryWait = 5 * time.Second
-
-// paneState is what the bottom of the pane shows. Only the composer accepts a
-// message; the released client is the one modal this file repairs, because the
-// client prints the key that retries it.
-type paneState int
-
-const (
-	stateUnknown paneState = iota
-	stateComposer
-	stateBusy
-	stateReleased
-)
-
-// paneStateOf reads the last lines, never the whole scrollback: a composer or
-// a dialog from an earlier screen must not decide what the client is showing
-// now (#665).
-func paneStateOf(text string) paneState {
-	tail := lastLines(strings.Split(strings.TrimSuffix(text, "\n"), "\n"), paneTail)
-	joined := strings.Join(tail, "\n")
-	for _, marker := range []string{
-		"This session was released",
-		"Choose a model to start a new session",
-		"Enter: retry",
-	} {
-		if strings.Contains(joined, marker) {
-			return stateReleased
-		}
-	}
-	for _, marker := range []string{"Enter a coding task", "Type your message"} {
-		if strings.Contains(joined, marker) {
-			return stateComposer
-		}
-	}
-	for _, marker := range []string{"Add to the current task", "working...", "Thinking"} {
-		if strings.Contains(joined, marker) {
-			return stateBusy
-		}
-	}
-	return stateUnknown
-}
 
 // waitComposer polls the pane until the client shows its input composer, and
 // returns its last capture when the deadline passes instead of typing into a
@@ -89,10 +49,10 @@ func (d *daemon) waitComposerFor(tmuxName string, wait time.Duration) (string, e
 	var pressed time.Time
 	for {
 		text := paneText(d.tmux, tmuxName)
-		switch paneStateOf(text) {
-		case stateComposer:
+		switch ReadScreen(text).State {
+		case StateComposer:
 			return text, nil
-		case stateReleased:
+		case StateReleased:
 			if presses < releasedPressMax && (pressed.IsZero() || time.Since(pressed) >= releasedRetryGap) {
 				if err := tmuxCall(d.tmux).SendKeys(tmuxName, "Enter"); err == nil {
 					presses++
@@ -189,21 +149,20 @@ func (d *daemon) deliver(verb, name, tmuxName, text string, dropOnTimeout bool) 
 func (d *daemon) settlePaste(verb, name, tmuxName string) wire.Result {
 	time.Sleep(200 * time.Millisecond)
 	text := paneText(d.tmux, tmuxName)
-	if sentence := refusalInPane(text); sentence != "" {
+	if screen := ReadScreen(text); screen.Refusal != "" {
 		d.mu.Lock()
-		d.markRefused(name, tmuxName, sentence)
+		d.markRefused(name, tmuxName, screen.Refusal)
 		d.mu.Unlock()
-		return wire.Result{Err: []string{verb + ": refused: " + sentence}, Code: 1, Kind: wire.KindVendorRefusal}
-	}
-	if paneStateOf(text) == stateReleased {
+		return wire.Result{Err: []string{verb + ": refused: " + screen.Refusal}, Code: 1, Kind: wire.KindVendorRefusal}
+	} else if screen.State == StateReleased {
 		if err := d.retryReleasedAfterPaste(tmuxName); err != nil {
 			return wire.Result{Err: []string{verb + ": " + err.Error()}, Code: 1, Kind: wire.KindFailed}
 		}
-		if sentence := refusalInPane(paneText(d.tmux, tmuxName)); sentence != "" {
+		if screen := ReadScreen(paneText(d.tmux, tmuxName)); screen.Refusal != "" {
 			d.mu.Lock()
-			d.markRefused(name, tmuxName, sentence)
+			d.markRefused(name, tmuxName, screen.Refusal)
 			d.mu.Unlock()
-			return wire.Result{Err: []string{verb + ": refused: " + sentence}, Code: 1, Kind: wire.KindVendorRefusal}
+			return wire.Result{Err: []string{verb + ": refused: " + screen.Refusal}, Code: 1, Kind: wire.KindVendorRefusal}
 		}
 	}
 	d.mu.Lock()
@@ -225,7 +184,7 @@ func (d *daemon) retryReleasedAfterPaste(tmuxName string) error {
 	for {
 		time.Sleep(composerPoll)
 		text := paneText(d.tmux, tmuxName)
-		if text != "" && paneStateOf(text) != stateReleased {
+		if text != "" && ReadScreen(text).State != StateReleased {
 			d.log("supd: delivery name=%s released after paste, sent Enter to retry", tmuxName)
 			return nil
 		}
@@ -249,29 +208,6 @@ func (d *daemon) markRefused(name, tmuxName, sentence string) {
 	}
 	d.log("supd: refused session=%s sentence=%s", name, sentence)
 	tmuxCall(d.tmux).KillSession(tmuxName)
-}
-
-func refusalInPane(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		lower := strings.ToLower(line)
-		for _, marker := range []string{
-			"concurrent-session limit",
-			"prompt_policy_refused",
-			"driven by another agent",
-			"scripted or automated",
-			"hours limit",
-			"usage limit reached",
-		} {
-			if strings.Contains(lower, marker) {
-				return line
-			}
-		}
-	}
-	return ""
 }
 
 // sendJSON is `send --json`'s one object: the session it typed into, whether
@@ -382,7 +318,7 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 	}
 	// A released client is recoverable, not busy: press its retry key and
 	// wait for the composer before deciding the message can be typed.
-	if mode != "force" && paneStateOf(paneText(tmux, tmuxName)) == stateReleased {
+	if mode != "force" && ReadScreen(paneText(tmux, tmuxName)).State == StateReleased {
 		if _, err := d.waitComposerFor(tmuxName, readyWait()); err != nil {
 			return refuse(wire.KindTimeout, 1, err.Error(), false)
 		}
@@ -391,7 +327,7 @@ func (d *daemon) cmdSend(args []string) wire.Result {
 	// sends to the same session cannot interleave their text. The settlement
 	// sleeps and retries, so it runs without the lock (#670).
 	d.mu.Lock()
-	if mode != "force" && paneStateOf(paneText(d.tmux, tmuxName)) != stateComposer {
+	if mode != "force" && ReadScreen(paneText(d.tmux, tmuxName)).State != StateComposer {
 		d.mu.Unlock()
 		return refuse(wire.KindFailed, 1, "session is busy; nothing was sent (pass --queue to deliver it when the session idles, or --force to type it into the busy pane)", false)
 	}

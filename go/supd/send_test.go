@@ -229,17 +229,17 @@ func TestSendNowRefusesABusyPane(t *testing.T) {
 	}
 }
 
-// TestPaneStateOfTheRecordedRelease reads the pane that agent-603 showed when
+// TestReadScreenTheRecordedRelease reads the pane that agent-603 showed when
 // its session was released, captured verbatim into testdata. It must read as a
 // modal, not as the composer, and the marker must not be found in old
 // scrollback when the bottom of the pane is something else.
-func TestPaneStateOfTheRecordedRelease(t *testing.T) {
+func TestReadScreenTheRecordedRelease(t *testing.T) {
 	raw, err := os.ReadFile("testdata/agent-603-released.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := paneStateOf(string(raw)); got != stateReleased {
-		t.Fatalf("the recorded release reads state=%v, want stateReleased", got)
+	if got := ReadScreen(string(raw)).State; got != StateReleased {
+		t.Fatalf("the recorded release reads state=%v, want StateReleased", got)
 	}
 	// Enter retried so fast that the turn finished before the capture: the
 	// recorded pane is the composer it returned to, which is the state the
@@ -248,20 +248,20 @@ func TestPaneStateOfTheRecordedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := paneStateOf(string(after)); got != stateComposer {
-		t.Fatalf("the recorded retry reads state=%v, want stateComposer", got)
+	if got := ReadScreen(string(after)).State; got != StateComposer {
+		t.Fatalf("the recorded retry reads state=%v, want StateComposer", got)
 	}
 	busy := " thinking...                                       \u25a0 Esc\n" +
 		"\u256d\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502   Add to the current task (/ for commands)   \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n"
-	if got := paneStateOf(busy); got != stateBusy {
-		t.Fatalf("the observed retry turn reads state=%v, want stateBusy", got)
+	if got := ReadScreen(busy).State; got != StateBusy {
+		t.Fatalf("the observed retry turn reads state=%v, want StateBusy", got)
 	}
 	idle, err := os.ReadFile("testdata/agent-603-idle.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := paneStateOf(string(idle)); got != stateComposer {
-		t.Fatalf("the recorded idle pane reads state=%v, want stateComposer", got)
+	if got := ReadScreen(string(idle)).State; got != StateComposer {
+		t.Fatalf("the recorded idle pane reads state=%v, want StateComposer", got)
 	}
 
 	// A composer far above the bottom is history, not the current screen.
@@ -269,7 +269,7 @@ func TestPaneStateOfTheRecordedRelease(t *testing.T) {
 	for i := 0; i < paneTail+2; i++ {
 		old += "working...\n"
 	}
-	if got := paneStateOf(old); got == stateComposer {
+	if got := ReadScreen(old).State; got == StateComposer {
 		t.Fatal("an old composer in scrollback made the pane look ready")
 	}
 }
