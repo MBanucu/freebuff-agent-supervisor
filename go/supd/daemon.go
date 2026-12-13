@@ -75,11 +75,24 @@ func (d *daemon) now() int64 {
 	return d.opts.now()
 }
 
-// refusal is the last refusal the daemon recorded. The sentence is the
-// vendor's when a pane showed one, and the daemon's own when its budget
-// stopped a start; either way it lives in the root ledger, because the pane it
-// came from scrolls away while the account stays penalised, so the sentence is
-// what `status --json` reports instead of a lost pane (#552).
+// refusal is the last refusal the daemon recorded, and it owns the sentence in
+// exactly one place — the root ledger (#750). A refusal is stated three ways
+// and no reader has to guess which one is true:
+//
+//   - the ledger (`d.refusal`, written to .supd.refusal) is the durable
+//     sentence: the vendor's when a pane showed one, the daemon's own when its
+//     budget stopped a verb. It outlives the daemon and is what `status --json`
+//     reports instead of a lost pane (#552).
+//   - the journal is the history: a `refused` event names the sentence once, so
+//     a reader polling events sees the refusal happen.
+//   - the row is the live state: `refused` is a state unlike the others — it is
+//     recorded against a session that may have no row at all (a refused start),
+//     and it is not a lifecycle step a restart replays (transitionMovesRow).
+//
+// recordRefusal writes the ledger and the journal and leaves the row alone;
+// markRefused is recordRefusal's pane case and moves the row as well; rows()
+// merges the ledger into the rows that have no pane to explain themselves.
+// clearRefusal is the one thing that takes a refusal back.
 type refusal struct {
 	Session  string
 	Sentence string
@@ -149,16 +162,15 @@ func runDaemon(opts options) int {
 	}
 	// The journal is replayed before tmux is read: a transition the previous
 	// daemon journaled but could not snapshot is restored first, so rebuild
-	// classifies the repaired row rather than the stale one (#672).
+	// classifies the repaired row rather than the stale one (#672). Both
+	// write the store through commit when they change a row, so a start with
+	// nothing to repair writes nothing (#750).
 	reconciled := d.reconcile()
 	recovered := d.rebuild()
 	// A subscription outlives the daemon, so the pairs a previous process left
 	// are armed again for the sessions that are still live (#655).
 	d.notifier.restore()
 	d.log("supd: reconciled=%d recovered=%d", reconciled, recovered)
-	if err := d.store.save(); err != nil {
-		d.log("supd: cannot write the store: %v", err)
-	}
 	// A killed daemon leaves its socket as a file nobody listens on. The
 	// flock, not the file, is what says no daemon is live, so it is removed
 	// before the listen rather than making the next start fail.
@@ -264,8 +276,6 @@ func (d *daemon) handleHTTP(w http.ResponseWriter, r *http.Request) {
 // it still holds a slot (#600).
 func (d *daemon) rebuild() int {
 	live := d.liveNames()
-	dropped := false
-	changed := false
 	var transitions []transition
 	fresh := make(map[string]*session)
 	for _, name := range d.store.names() {
@@ -280,8 +290,11 @@ func (d *daemon) rebuild() int {
 		if row.Adopted && !live[name] {
 			// An adopted session was never this daemon's to resume (#643):
 			// once its pane is gone the row goes with it rather than
-			// lingering as a stopped session nobody can bring back.
-			dropped = true
+			// lingering as a stopped session nobody can bring back. The
+			// removal is journaled as a drop, so the snapshot that follows
+			// it is the only thing a crash can leave behind (#750).
+			transitions = append(transitions, transition{
+				name: name, from: old.State, to: "dropped", reason: "the adopted session's pane is gone"})
 			continue
 		}
 		if live[name] {
@@ -300,7 +313,6 @@ func (d *daemon) rebuild() int {
 		// A recovered row is a transition like any other, so it is journaled
 		// before the snapshot that holds it (#672).
 		if row.State != old.State || row.Archived != old.Archived {
-			changed = true
 			transitions = append(transitions, transition{
 				name: name, from: old.State, to: row.State, reason: "recovered"})
 		}
@@ -312,15 +324,13 @@ func (d *daemon) rebuild() int {
 		}
 		fresh[name] = &session{Name: name, Tmux: "fb-" + name, State: "started"}
 	}
+	// A recovered or dropped row is a transition like any other, so it is
+	// journaled before the snapshot that follows it (#672, #750). A start that
+	// changes nothing writes nothing: a row rebuilt from a live pane the
+	// store never held is the same discovery the next start makes again.
 	d.store.sessions = fresh
-	if changed {
-		if err := d.commitAll(transitions); err != nil {
-			d.log("supd: rebuild: %v", err)
-		}
-	} else if dropped {
-		if err := d.store.save(); err != nil {
-			d.log("supd: rebuild: cannot write the store: %v", err)
-		}
+	if err := d.commitAll(transitions); err != nil {
+		d.log("supd: rebuild: %v", err)
 	}
 	// Every live session is recorded, including the ones this daemon found
 	// already running: a replay is only possible if the recording exists
@@ -508,12 +518,11 @@ func loadRefusal(path string) *refusal {
 	return r
 }
 
-// recordRefusal keeps the sentence in the root ledger, which is what
-// `status --json` reports and what the next start or resume of that session
-// reads. The verb that refused the request sets the answer's Kind, so the
-// sentence is not classified a second time from its words. The refusal is
-// journaled, not snapshotted: a start that was refused has no row, and a
-// session that was refused keeps the state it had.
+// recordRefusal states a refusal without touching a row: it writes the ledger
+// (the durable sentence) and journals the event (the history). It is what a
+// verb calls when nothing moved — a start that never spent a pane has no row,
+// and a session that was refused keeps the state it had. markRefused in send.go
+// is the pane case; the ownership itself is written down once, on refusal.
 func (d *daemon) recordRefusal(name, sentence string) {
 	sentence = oneLine(sentence)
 	d.writeRefusalLedger(name, sentence)
@@ -525,9 +534,9 @@ func (d *daemon) recordRefusal(name, sentence string) {
 	d.log("supd: refused session=%s sentence=%s", name, sentence)
 }
 
-// writeRefusalLedger records the last refusal in the root ledger. It writes no
-// store and no journal line, so a caller that also changes a row commits that
-// change exactly once.
+// writeRefusalLedger writes the durable sentence and nothing else: no store and
+// no journal line, so a caller that also changes a row commits that change
+// exactly once (see refusal for which of the three holds what).
 func (d *daemon) writeRefusalLedger(name, sentence string) {
 	stamp := isoUTC(d.now())
 	d.refusal = &refusal{Session: name, Sentence: sentence, At: stamp}

@@ -19,8 +19,17 @@ func (d *daemon) startText(verb, name, tmuxName, text string) wire.Result {
 	if _, err := d.sender.waitComposer(tmuxName, readyWait()); err != nil {
 		tmuxCall(d.tmux).KillSession(tmuxName)
 		d.mu.Lock()
-		d.store.drop(name)
-		d.store.save()
+		from := "unknown"
+		if sess, ok := d.store.get(name); ok {
+			from = sess.State
+			d.store.drop(name)
+		}
+		// A pane that never took the text leaves no session, so the row goes
+		// through the same commit as any other mutation: the drop is journaled
+		// before the snapshot stops holding the row (#750).
+		if dropErr := d.commit(name, from, "dropped", err.Error()); dropErr != nil {
+			d.log("supd: start name=%s: %v", name, dropErr)
+		}
 		d.recordRefusal(name, err.Error())
 		d.mu.Unlock()
 		return withVerb(verb, wire.Result{Err: []string{err.Error()}, Code: 1, Kind: wire.KindTimeout})
@@ -34,8 +43,10 @@ func (d *daemon) startText(verb, name, tmuxName, text string) wire.Result {
 	return withVerb(verb, res)
 }
 
-// markRefused records a vendor refusal and stops the pane that showed it. The
-// caller holds d.mu.
+// markRefused records a vendor refusal and stops the pane that showed it: the
+// ledger and the journal as recordRefusal writes them, and the row as well,
+// because this refusal is what its session now reads (see refusal in daemon.go
+// for what each place owns). The caller holds d.mu.
 func (d *daemon) markRefused(name, tmuxName, sentence string) {
 	from := "unknown"
 	if sess, ok := d.store.get(name); ok {

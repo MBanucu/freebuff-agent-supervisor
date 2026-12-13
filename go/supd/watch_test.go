@@ -88,11 +88,14 @@ func (w *watchFrames) next() streamFrame {
 	return streamFrame{}
 }
 
+// paneEvent reads the next `P` frame. A session watch carries the journal's
+// events on the same connection, so a lifecycle or metadata event that arrives
+// first is passed over rather than mistaken for a pane alert.
 func (w *watchFrames) paneEvent() wire.PaneEvent {
 	w.t.Helper()
 	frame := w.next()
-	if frame.Kind != 'P' {
-		w.t.Fatalf("frame %c %q, want a pane event", frame.Kind, frame.Payload)
+	for frame.Kind != 'P' {
+		frame = w.next()
 	}
 	var ev wire.PaneEvent
 	if err := json.Unmarshal([]byte(frame.Payload), &ev); err != nil {
@@ -101,11 +104,13 @@ func (w *watchFrames) paneEvent() wire.PaneEvent {
 	return ev
 }
 
+// journalEvent reads the next `O` frame, passing over the pane alerts a
+// session watch interleaves with the journal's events.
 func (w *watchFrames) journalEvent() wire.JournalEvent {
 	w.t.Helper()
 	frame := w.next()
-	if frame.Kind != 'O' {
-		w.t.Fatalf("frame %c %q, want a journal event", frame.Kind, frame.Payload)
+	for frame.Kind != 'O' {
+		frame = w.next()
 	}
 	var ev wire.JournalEvent
 	if err := json.Unmarshal([]byte(frame.Payload), &ev); err != nil {

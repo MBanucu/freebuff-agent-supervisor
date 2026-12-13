@@ -322,12 +322,16 @@ func (d *daemon) startSession(verb, name, dir, model, text string) wire.Result {
 		// could commit, but the launch owns the reservation: the row goes
 		// with the pane, so a session that never existed cannot keep its
 		// name, appear in either read, or be resumed.
+		from := cur.State
 		d.store.drop(name)
-		saveErr := d.store.save()
+		// The stop already recorded the row as stopped; the drop is its own
+		// journaled transition, so a kill before the snapshot is replayed as
+		// the same drop instead of leaving the row behind (#750).
+		saveErr := d.commit(name, from, "dropped", "the launch was stopped while it was starting")
 		d.mu.Unlock()
 		tmuxCall(d.tmux).KillSession(tmuxName)
 		if saveErr != nil {
-			return wire.Result{Err: []string{verb + ": " + name + " was stopped while it was starting, and the store could not be cleaned: " + saveErr.Error()}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
+			return wire.Result{Err: []string{verb + ": " + name + " was stopped while it was starting, and the drop could not be recorded: " + saveErr.Error()}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
 		}
 		return wire.Result{Err: []string{verb + ": " + name + " was stopped while it was starting; nothing was created"}, Code: 1, Kind: wire.KindFailed}.WithField("session", name)
 	}
@@ -1325,7 +1329,10 @@ func (d *daemon) rows(live map[string]bool, withReason bool) []wire.Session {
 			age = &seconds
 		}
 		reason := sess.Reason
-		if withReason && d.refusal != nil && d.refusal.Session == name {
+		// The ledger is the durable sentence and the row is the live state: a
+		// refusal explains a row with no pane, so a live session never reads
+		// one left behind (#750).
+		if withReason && !live[name] && d.refusal != nil && d.refusal.Session == name {
 			reason = d.refusal.Sentence
 		}
 		rows = append(rows, wire.Session{

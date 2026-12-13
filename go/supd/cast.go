@@ -485,10 +485,15 @@ func (d *daemon) startRecording(name, tmuxName string) {
 	}
 	rel := w.rel(d.opts.root)
 	d.mu.Lock()
-	if sess, ok := d.store.get(name); ok {
+	if sess, ok := d.store.get(name); ok && sess.Cast != rel {
 		sess.Cast = rel
-		if err := d.store.save(); err != nil {
-			d.log("supd: record name=%s: cannot write the store: %v", name, err)
+		// A cast path is the row's metadata, not a lifecycle step: no state
+		// moves, so the transition carries it unchanged and names the file in
+		// its reason, exactly as a directory or model refresh does (#750). A
+		// restart that continues the same file changes nothing and writes
+		// nothing, the way syncPane skips an unchanged row.
+		if err := d.commit(name, sess.State, sess.State, "cast="+rel); err != nil {
+			d.log("supd: record name=%s: %v", name, err)
 		}
 	}
 	d.mu.Unlock()
@@ -574,11 +579,15 @@ func (d *daemon) archive(name, reason string) {
 		return
 	}
 	if sess.Adopted {
+		state := sess.State
 		d.store.drop(name)
-		err := d.store.save()
+		// A removed row is journaled as a drop before the snapshot stops
+		// carrying it, so a kill between the two is replayed as the same drop
+		// on the next start (#750).
+		err := d.commit(name, state, "dropped", reason)
 		d.mu.Unlock()
 		if err != nil {
-			d.log("supd: archive name=%s: cannot write the store: %v", name, err)
+			d.log("supd: archive name=%s: %v", name, err)
 		}
 		if d.outbox != nil {
 			d.outbox.dropSession(name)
