@@ -518,10 +518,12 @@ func TestDashboardStreamsALifecycleThenAPaneEvent(t *testing.T) {
 	if _, err := pipe.Write([]byte("chunk")); err != nil {
 		t.Fatal(err)
 	}
-	pane := nextUpdate(t, frames)
-	if !strings.Contains(pane.Rows, `<span class="badge working">working</span>`) {
-		t.Fatalf("the pane frame did not capture alpha's working pane: %+v", pane)
-	}
+	// A start journals its recording's metadata transition after its lifecycle
+	// one, and that event buys a frame of its own, so the frame the pane alert
+	// buys is the one that reads alpha working (#626, #750).
+	pane := awaitUpdate(t, frames, func(upd dashboardUpdate) bool {
+		return strings.Contains(upd.Rows, `<span class="badge working">working</span>`)
+	})
 	if !strings.Contains(pane.Panes, "Add to the current task") {
 		t.Fatalf("the pane frame does not carry the captured pane: %+v", pane)
 	}

@@ -86,6 +86,20 @@ func (s *liveSubscription) event() wire.JournalEvent {
 	return wire.JournalEvent{}
 }
 
+// lifecycleEvent reads the next event whose state moved. A metadata transition
+// — a recording's cast path, a directory or model refresh — carries from == to:
+// it is history a reader sees, but it is not a lifecycle fact, so a test that
+// pins the sequence of facts skips it (#750).
+func (s *liveSubscription) lifecycleEvent() wire.JournalEvent {
+	s.t.Helper()
+	for {
+		ev := s.event()
+		if ev.From != ev.To {
+			return ev
+		}
+	}
+}
+
 // TestSubscribeTwoSubscribers is #620's first case: two readers of the same
 // journal see a start, a refusal and a stop at the moment each happens, in
 // cursor order and with identical cursors.
@@ -115,7 +129,7 @@ func TestSubscribeTwoSubscribers(t *testing.T) {
 	cursors := make([][]int64, 2)
 	for i, sub := range []*liveSubscription{one, two} {
 		for _, expected := range want {
-			ev := sub.event()
+			ev := sub.lifecycleEvent()
 			if ev.Session != expected.session || ev.To != expected.to {
 				t.Fatalf("subscriber %d saw session=%s to=%s, want session=%s to=%s",
 					i, ev.Session, ev.To, expected.session, expected.to)
@@ -166,26 +180,34 @@ func TestSubscribeSinceReplaysThenLives(t *testing.T) {
 	if err := json.Unmarshal(body, &viaHTTP); err != nil {
 		t.Fatalf("/events is not events JSON: %v\n%s", err, body)
 	}
-	if len(viaHTTP.Events) != 1 || viaHTTP.Events[0].To != "stopped" {
+	// The start also journaled its recording's metadata transition; this is
+	// about the lifecycle facts, so the one stopped event is what it reads.
+	var stopped wire.JournalEvent
+	for _, ev := range viaHTTP.Events {
+		if ev.From != ev.To {
+			stopped = ev
+		}
+	}
+	if stopped.To != "stopped" {
 		t.Fatalf("/events?since=1 reads %+v", viaHTTP)
 	}
 
 	sub := sb.subscribeSince(1)
 	sub.header()
-	replayed := sub.event()
-	if replayed.Cursor != viaHTTP.Events[0].Cursor ||
-		replayed.Session != viaHTTP.Events[0].Session ||
-		replayed.From != viaHTTP.Events[0].From ||
-		replayed.To != viaHTTP.Events[0].To ||
-		replayed.At != viaHTTP.Events[0].At {
-		t.Fatalf("the replay reads %+v, GET /events reads %+v", replayed, viaHTTP.Events[0])
+	replayed := sub.lifecycleEvent()
+	if replayed.Cursor != stopped.Cursor ||
+		replayed.Session != stopped.Session ||
+		replayed.From != stopped.From ||
+		replayed.To != stopped.To ||
+		replayed.At != stopped.At {
+		t.Fatalf("the replay reads %+v, GET /events reads %+v", replayed, stopped)
 	}
 
 	// The same connection then carries a new event without another read.
 	if _, errOut, code := sb.run("start", "replay-2", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start replay-2: code=%d stderr=%s", code, errOut)
 	}
-	live := sub.event()
+	live := sub.lifecycleEvent()
 	if live.Session != "replay-2" || live.To != "started" || live.Cursor <= replayed.Cursor {
 		t.Fatalf("the live event reads %+v after cursor %d", live, replayed.Cursor)
 	}
@@ -260,7 +282,7 @@ func TestSubscribeClientGoneDoesNotAffectNext(t *testing.T) {
 	if _, errOut, code := sb.run("stop", "gone-1"); code != 0 {
 		t.Fatalf("stop gone-1 after the client went away: code=%d stderr=%s", code, errOut)
 	}
-	ev := next.event()
+	ev := next.lifecycleEvent()
 	if ev.Session != "gone-1" || ev.To != "stopped" {
 		t.Fatalf("the next subscriber saw %+v", ev)
 	}

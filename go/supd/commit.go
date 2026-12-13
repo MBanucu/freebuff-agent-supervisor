@@ -13,8 +13,13 @@ import (
 // applied, which reconcile replays on startup. The other order would leave a
 // row whose transition was never recorded, with no way to know what it was.
 //
-// Every verb records a transition through commit or commitAll; nothing writes
-// the store and then the journal for the same change.
+// Every verb records a transition through commit or commitAll, and the store is
+// only written from here and from reconcile's own repair: nothing else calls
+// store.save (production code, #750). A mutation that moves no state — a
+// recording pointed at a row, a directory or a model refreshed — is still a
+// transition, journaled with from == to and a reason, the way syncPane does
+// (sync.go). A mutation that removes a row is journaled as `dropped`, the one
+// transition a restart replays by deleting the row instead of moving it.
 
 // transition is one row change a caller has already made in memory.
 type transition struct {
@@ -57,11 +62,14 @@ func (d *daemon) recordEvent(name, from, to, reason string) {
 }
 
 // transitionMovesRow reports whether a journal state describes a store row.
-// `sent` and `refused` do not: a message is not a lifecycle step, and a
-// refusal is recorded against a session that may have no row at all.
+// `sent` and `refused` do not: a message is not a lifecycle step, and a refusal
+// is recorded against a session that may have no row at all (the ledger and
+// the row's own state carry it; see refusal in daemon.go). `dropped` does: it
+// is the one transition whose replay removes a row rather than moving it, so a
+// kill between its journal line and its snapshot must not resurrect the row.
 func transitionMovesRow(to string) bool {
 	switch to {
-	case "started", "resumed", "stopped":
+	case "started", "resumed", "stopped", "dropped":
 		return true
 	}
 	return false
@@ -89,6 +97,15 @@ func (d *daemon) reconcile() int {
 		ev, ok := newest[name]
 		if !ok {
 			unjournaled++
+			continue
+		}
+		if ev.To == "dropped" {
+			// The journal held the drop before the snapshot did, so a row still
+			// in the store is the stale side of that crash: the drop is
+			// replayed by removing it (#750).
+			d.store.drop(name)
+			d.log("supd: reconcile name=%s dropped (the journal's drop is newer than the store's row)", name)
+			repaired++
 			continue
 		}
 		if sess.State == ev.To {

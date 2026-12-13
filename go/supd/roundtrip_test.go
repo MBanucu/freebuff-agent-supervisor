@@ -1220,16 +1220,48 @@ func TestEventsJournal(t *testing.T) {
 		t.Fatalf("since=nope answered %d, want 400", code)
 	}
 
+	// A start journals its lifecycle transition and then its recording's
+	// metadata one (from == to), each before the snapshot it belongs to. The
+	// lifecycle facts are what this test is about, and the metadata event lands
+	// from another goroutine, so a read is taken once the journal settled.
+	lifecycle := func(events []wire.JournalEvent) []wire.JournalEvent {
+		kept := []wire.JournalEvent{}
+		for _, ev := range events {
+			if ev.From != ev.To {
+				kept = append(kept, ev)
+			}
+		}
+		return kept
+	}
+	settled := func(since, want int64) wire.EventsDoc {
+		t.Helper()
+		query := ""
+		if since > 0 {
+			query = strconv.FormatInt(since, 10)
+		}
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			doc, _ := getEvents(query)
+			if doc.Cursor >= want {
+				return doc
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the journal settled at cursor %d, want %d", doc.Cursor, want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
 	if _, errOut, code := sb.run("start", "ev-1", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start ev-1: code=%d stderr=%s", code, errOut)
 	}
-	first, _ := getEvents("")
-	if len(first.Events) != 1 || first.Events[0].Session != "ev-1" ||
-		first.Events[0].To != "started" || first.Events[0].Cursor != 1 {
+	first := settled(0, 2)
+	if facts := lifecycle(first.Events); len(facts) != 1 || facts[0].Session != "ev-1" ||
+		facts[0].To != "started" || facts[0].Cursor != 1 {
 		t.Fatalf("after start: %+v", first)
 	}
-	if first.Cursor != 1 {
-		t.Fatalf("after start the cursor is %d, want 1", first.Cursor)
+	if first.Cursor != 2 {
+		t.Fatalf("after start the cursor is %d, want 2", first.Cursor)
 	}
 
 	// A second read with that cursor has nothing to return and the same
@@ -1271,8 +1303,8 @@ func TestEventsJournal(t *testing.T) {
 	if _, errOut, code := sb.run("start", "ev-3", "--dir", newPlainDir(t), "--model", "m-1"); code != 0 {
 		t.Fatalf("start ev-3: code=%d stderr=%s", code, errOut)
 	}
-	after, _ := getEvents(strconv.FormatInt(stopped.Cursor, 10))
-	if len(after.Events) != 1 || after.Events[0].Session != "ev-3" {
+	after := settled(stopped.Cursor, stopped.Cursor+2)
+	if facts := lifecycle(after.Events); len(facts) != 1 || facts[0].Session != "ev-3" {
 		t.Fatalf("after a corrupt line: %+v", after)
 	}
 
@@ -1288,8 +1320,8 @@ func TestEventsJournal(t *testing.T) {
 		t.Fatalf("stop ev-3 after restart: code=%d stderr=%s", code, errOut)
 	}
 	restarted, _ := getEvents(strconv.FormatInt(after.Cursor, 10))
-	if len(restarted.Events) != 1 || restarted.Events[0].To != "stopped" ||
-		restarted.Events[0].Session != "ev-3" {
+	facts := lifecycle(restarted.Events)
+	if len(facts) != 1 || facts[0].To != "stopped" || facts[0].Session != "ev-3" {
 		t.Fatalf("after a restart: %+v", restarted)
 	}
 	if restarted.Cursor <= after.Cursor {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,24 @@ import (
 	"testing"
 	"time"
 )
+
+// awaitJournal reads the journal until it holds want events. A start journals
+// its recording's metadata transition from another goroutine, so a test that
+// compares history across a restart has to read a settled journal (#750).
+func awaitJournal(t *testing.T, path string, want int) ([]wire.JournalEvent, int64) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		events, cursor := readJournal(path, 0)
+		if len(events) >= want {
+			return events, cursor
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the journal holds %d event(s), want %d", len(events), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 func mustLoadStore(t *testing.T, path string) *store {
 	t.Helper()
@@ -207,8 +226,8 @@ func TestRebuildAfterCrashRestoresRowsAndHistory(t *testing.T) {
 		t.Fatalf("start crash-1: code=%d stderr=%s", code, errOut)
 	}
 	journalPath := filepath.Join(sb.root, eventsName)
-	before, cursor := readJournal(journalPath, 0)
-	if len(before) != 1 || before[0].To != "started" {
+	before, cursor := awaitJournal(t, journalPath, 2)
+	if before[0].To != "started" {
 		t.Fatalf("the journal before the crash: %+v", before)
 	}
 
@@ -243,5 +262,115 @@ func TestRebuildAfterCrashRestoresRowsAndHistory(t *testing.T) {
 	after, afterCursor := readJournal(journalPath, 0)
 	if len(after) != len(before) || afterCursor != cursor {
 		t.Fatalf("the rebuild rewrote history: before=%+v after=%+v", before, after)
+	}
+}
+
+// TestKillBetweenTheTwoWritesReplaysTheTransition is the matrix for the two
+// mutations that used to reach the store without a journal line: pointing a row
+// at its recording, and dropping an adopted row whose pane is gone. Each case
+// starts from the state a kill between commit's two writes leaves — the journal
+// holds the transition, the snapshot does not — and states what a restart makes
+// of it (#750).
+func TestKillBetweenTheTwoWritesReplaysTheTransition(t *testing.T) {
+	cases := []struct {
+		name string
+		// row is what the snapshot holds: the store the killed daemon left.
+		row session
+		// record is the transition that reached the journal before the kill.
+		record transition
+		// wantState, wantArchived and wantCast are the row a restart leaves
+		// in memory; wantGone is the other answer, a row the drop removed.
+		wantGone     bool
+		wantState    string
+		wantArchived bool
+		wantCast     string
+		wantRepaired int
+	}{
+		{
+			name:         "cast assignment",
+			row:          session{Name: "kept", Dir: "/w/kept", Tmux: "fb-kept", State: "started", At: 1700000000},
+			record:       transition{name: "kept", from: "started", to: "started", reason: "cast=" + filepath.Join(castDirName, "kept-1.cast")},
+			wantState:    "started",
+			wantRepaired: 0,
+		},
+		{
+			name:         "adopted drop",
+			row:          session{Name: "kept", Dir: "/w/kept", Tmux: "fb-kept", State: "started", At: 1700000000, Adopted: true},
+			record:       transition{name: "kept", from: "started", to: "dropped", reason: "the adopted session's pane is gone"},
+			wantGone:     true,
+			wantRepaired: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			storePath := filepath.Join(root, storeName)
+			journalPath := filepath.Join(root, eventsName)
+
+			row := tc.row
+			before := &store{path: storePath, sessions: map[string]*session{row.Name: &row}}
+			if err := before.save(); err != nil {
+				t.Fatal(err)
+			}
+			j := openJournal(journalPath)
+			if err := j.append(tc.record.name, tc.record.from, tc.record.to, tc.record.reason); err != nil {
+				t.Fatal(err)
+			}
+
+			d := &daemon{opts: options{now: time.Now().Unix}, store: mustLoadStore(t, storePath), journal: j}
+			if got := d.reconcile(); got != tc.wantRepaired {
+				t.Fatalf("reconcile repaired %d row(s), want %d", got, tc.wantRepaired)
+			}
+			// The restart reads what reconcile left, so the repair itself must
+			// be in the snapshot, not only in memory.
+			after := mustLoadStore(t, storePath)
+			for _, each := range []*store{d.store, after} {
+				got, ok := each.get(tc.row.Name)
+				if tc.wantGone {
+					if ok {
+						t.Fatalf("the dropped row survived the restart: %+v", *got)
+					}
+					continue
+				}
+				if !ok {
+					t.Fatal("the row is missing after the restart")
+				}
+				if got.State != tc.wantState || got.Archived != tc.wantArchived || got.Cast != tc.wantCast {
+					t.Fatalf("the row reads %+v, want state=%s archived=%t cast=%q",
+						*got, tc.wantState, tc.wantArchived, tc.wantCast)
+				}
+			}
+		})
+	}
+}
+
+// TestALiveSessionDoesNotReadAStaleLedger pins refusal ownership (#750): the
+// ledger is the durable sentence and rows() merges it into a row with no pane to
+// explain itself, so a sentence left behind for a session that is running again
+// cannot turn a live row into a refused one.
+func TestALiveSessionDoesNotReadAStaleLedger(t *testing.T) {
+	stale := &refusal{Session: "kept", Sentence: "the account is at its concurrent-session limit", At: isoUTC(1700000000)}
+	newDaemon := func() *daemon {
+		return &daemon{
+			opts: options{now: func() int64 { return 1700000100 }},
+			store: &store{sessions: map[string]*session{"kept": {
+				Name: "kept", Tmux: "fb-kept", State: "started", At: 1700000000,
+			}}},
+			refusal: stale,
+		}
+	}
+
+	live := newDaemon().rows(map[string]bool{"kept": true}, true)
+	if len(live) != 1 {
+		t.Fatalf("rows returned %d row(s), want 1", len(live))
+	}
+	if live[0].State != "started" || live[0].Reason != "" {
+		t.Fatalf("a live session read the stale ledger: %+v", live[0])
+	}
+
+	// With no pane, the ledger is exactly what the row has to say.
+	idle := newDaemon().rows(map[string]bool{}, true)
+	if len(idle) != 1 || idle[0].Reason != stale.Sentence || idle[0].State != "stopped" {
+		t.Fatalf("a row with no pane did not read the ledger: %+v", idle)
 	}
 }

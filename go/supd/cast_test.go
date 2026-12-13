@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"freebuff-agent-supervisor/go/internal/wire"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -247,6 +248,49 @@ func TestASessionIsRecordedAndArchived(t *testing.T) {
 	doc = sb.status()
 	if doc.Count != 1 || len(doc.Archived) != 0 {
 		t.Fatalf("the resumed session is still archived: %+v / %+v", doc.Sessions, doc.Archived)
+	}
+}
+
+// TestARecordingIsJournaledAsATransition pins #750's rule for the cast path:
+// pointing a row at its recording moves no state, so it reaches the journal as
+// a transition whose from and to are the row's state, with the file in its
+// reason — and the row names that same file.
+func TestARecordingIsJournaledAsATransition(t *testing.T) {
+	sb := newSandbox(t)
+	sb.startDaemon(0)
+	openSession(t, sb, "recorded")
+
+	// The recording is opened by a goroutine, and the row is committed after
+	// the file exists: poll for the transition rather than guess at a sleep.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		row, found := func() (wire.Session, bool) {
+			for _, row := range sb.status().Sessions {
+				if row.Name == "recorded" {
+					return row, true
+				}
+			}
+			return wire.Session{}, false
+		}()
+		if found && row.Cast != "" {
+			events, _ := readJournal(filepath.Join(sb.root, eventsName), 0)
+			for _, ev := range events {
+				if ev.Session != "recorded" || !strings.Contains(ev.Reason, "cast=") {
+					continue
+				}
+				if ev.From != "started" || ev.To != "started" {
+					t.Fatalf("the cast transition moved the row: %+v", ev)
+				}
+				if !strings.HasSuffix(ev.Reason, row.Cast) {
+					t.Fatalf("the cast transition reads %q, want the row's %q", ev.Reason, row.Cast)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no cast transition was journaled (row=%+v)", row)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
