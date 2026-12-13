@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 // The journal is the machine's transition history (#581): one JSON line per
@@ -45,6 +46,9 @@ type journal struct {
 	mu   sync.Mutex
 	last int64
 	size int64
+	// now is the clock every event's `at` is stamped from (#749). The daemon
+	// hands it its own, so a test's fixed clock reaches the journal too.
+	now func() int64
 	// subs is the live readers of a `subscribe` connection. It is process
 	// memory only: no daemon state is written for a reader, and a restart
 	// drops every subscriber (#620).
@@ -109,9 +113,10 @@ func (j *journal) publishLocked(ev wire.JournalEvent) {
 }
 
 // openJournal reads the cursor and the size the file already has. A missing
-// file is a journal that has recorded nothing yet, not an error.
+// file is a journal that has recorded nothing yet, not an error. The journal
+// starts on the wall clock; the daemon replaces it with its own clock.
 func openJournal(path string) *journal {
-	j := &journal{path: path}
+	j := &journal{path: path, now: time.Now().Unix}
 	if info, err := os.Stat(path); err == nil {
 		j.size = info.Size()
 	}
@@ -167,7 +172,7 @@ func (j *journal) append(session, from, to, reason string) error {
 	defer j.mu.Unlock()
 	ev := wire.JournalEvent{
 		Cursor:  j.last + 1,
-		At:      isoUTC(now()),
+		At:      isoUTC(j.now()),
 		Session: session,
 		From:    oneLine(from),
 		To:      oneLine(to),

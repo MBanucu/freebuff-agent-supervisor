@@ -39,7 +39,7 @@ func (d *daemon) openLog() error {
 func (d *daemon) log(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	fmt.Fprintf(os.Stderr, "%s\n", line)
-	d.appendLog(fmt.Sprintf("%s %s\n", isoUTC(now()), line))
+	d.appendLog(fmt.Sprintf("%s %s\n", isoUTC(d.now()), line))
 }
 
 // appendLog writes one line and rotates first when it would take the file past

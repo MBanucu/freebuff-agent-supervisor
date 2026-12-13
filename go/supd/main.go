@@ -10,7 +10,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -57,6 +56,9 @@ type options struct {
 	// beyond loopback, so a request whose Host is the tunnel or proxy's own
 	// name is served, as long as a write's Origin agrees with that Host.
 	allowRemote bool
+	// now is the daemon's clock, in Unix seconds. One function serves every
+	// timestamp it records, so a test can pin all of them to one instant (#749).
+	now func() int64
 }
 
 func main() {
@@ -115,10 +117,16 @@ func runCLI(args []string) int {
 	}
 }
 
+// newOptions is the options a caller starts from. The defaults live here so
+// parseGlobals only has to apply the flags.
+func newOptions() options {
+	return options{gap: launchGapDefault(), http: "127.0.0.1:0", now: time.Now().Unix}
+}
+
 // parseGlobals peels --root, --socket and --max-sessions, which may come
 // before the verb like the artifact's own --root.
 func parseGlobals(args []string) (options, []string, int, bool) {
-	opts := options{gap: launchGapDefault(), http: "127.0.0.1:0"}
+	opts := newOptions()
 	i := 0
 	for i < len(args) {
 		arg := args[i]
@@ -291,24 +299,6 @@ and there is no way to take over a process in another terminal.
 func fail(code int, msg string) int {
 	fmt.Fprintf(os.Stderr, "%s: %s\n", prog, msg)
 	return code
-}
-
-// now is `date +%s`. The suite's clock is a stub `date` on PATH, so a reader
-// must not read the wall clock directly (#354's first finding).
-func now() int64 {
-	date, err := lookPath("date")
-	if err != nil {
-		return time.Now().Unix()
-	}
-	out, err := exec.Command(date, "+%s").Output()
-	if err != nil {
-		return time.Now().Unix()
-	}
-	value := strings.TrimSpace(string(out))
-	if !isNum(value) {
-		return time.Now().Unix()
-	}
-	return atoi64(value)
 }
 
 func isoUTC(sec int64) string {

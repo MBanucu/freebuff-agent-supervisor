@@ -68,6 +68,13 @@ type daemon struct {
 	suggested string
 }
 
+// now is the one clock the daemon stamps with: a verb's row, a refusal, a
+// journal event and a log line all read it, so a fixed clock reaches each
+// (#749). The function comes from options, set at construction.
+func (d *daemon) now() int64 {
+	return d.opts.now()
+}
+
 // refusal is the last refusal the daemon recorded. The sentence is the
 // vendor's when a pane showed one, and the daemon's own when its budget
 // stopped a start; either way it lives in the root ledger, because the pane it
@@ -117,6 +124,7 @@ func runDaemon(opts options) int {
 		started: time.Now(),
 		casts:   make(map[string]*castWriter),
 	}
+	d.journal.now = d.now
 	d.panes = newPaneStream(d)
 	d.notifier = newNotifier(d, filepath.Join(opts.root, subscriptionsName))
 	d.outbox = newOutbox(d)
@@ -130,7 +138,7 @@ func runDaemon(opts options) int {
 		prev, _ := readLockInfo(pidPath)
 		d.log("supd: taking over the lock pid=%d reason=%s", prev.PID, kind)
 	}
-	info := lockInfo{PID: d.pid, Boot: bootID(), Start: now(), Socket: opts.socket}
+	info := lockInfo{PID: d.pid, Boot: bootID(), Start: d.now(), Socket: opts.socket}
 	// The lock file is recorded first, so a daemon that lost the race can
 	// name this one from the moment it lost it.
 	if err := lock.record(info); err != nil {
@@ -521,7 +529,7 @@ func (d *daemon) recordRefusal(name, sentence string) {
 // store and no journal line, so a caller that also changes a row commits that
 // change exactly once.
 func (d *daemon) writeRefusalLedger(name, sentence string) {
-	stamp := isoUTC(now())
+	stamp := isoUTC(d.now())
 	d.refusal = &refusal{Session: name, Sentence: sentence, At: stamp}
 	body := fmt.Sprintf("session=%s\nat=%s\nsentence=%s\n", name, stamp, sentence)
 	if err := writeAtomic(filepath.Join(d.opts.root, refusalName), []byte(body), 0o600); err != nil {

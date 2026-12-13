@@ -242,8 +242,8 @@ func (d *daemon) reserveStart(verb, name, dir, model string) wire.Result {
 	if d.opts.max > 0 {
 		live = d.liveNames()
 	}
-	next := nextLaunch(d.opts.root, d.opts.gap)
-	at := now()
+	next := d.nextLaunch()
+	at := d.now()
 	d.mu.Lock()
 	if decision := d.admit(admissionRequest{verb: verb, live: live, next: next}); !decision.allowed {
 		d.mu.Unlock()
@@ -315,7 +315,7 @@ func (d *daemon) startSession(verb, name, dir, model, text string) wire.Result {
 	// leaves the pane it started rather than booking a session nobody asked
 	// for.
 	sess := &session{Name: name, Dir: abs, Tmux: tmuxName,
-		Model: model, State: "started", At: now()}
+		Model: model, State: "started", At: d.now()}
 	d.mu.Lock()
 	if cur, ok := d.store.get(name); ok && cur.cancelled {
 		// The stop wrote the row as stopped and archived before this launch
@@ -505,7 +505,7 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 	// so it is counted and spaced the same way (#573). The pane list and the
 	// launch record are read once, before the lock (#748).
 	live := d.liveNames()
-	next := nextLaunch(d.opts.root, d.opts.gap)
+	next := d.nextLaunch()
 	if !live[name] {
 		d.mu.Lock()
 		cur, ok := d.store.get(name)
@@ -559,7 +559,7 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 		return wire.Result{Err: []string{"resume: " + name + " was stopped while it was resuming; nothing was created"}, Code: 1, Kind: wire.KindFailed}
 	}
 	prevArchived, prevCast, prevTmux := cur.Archived, cur.Cast, cur.Tmux
-	cur.Tmux, cur.State, cur.At = tmuxName, "resumed", now()
+	cur.Tmux, cur.State, cur.At = tmuxName, "resumed", d.now()
 	// A resumed session is a live session again: it leaves the archive, and
 	// its new run gets its own recording rather than continuing the one the
 	// archived run left behind.
@@ -689,7 +689,7 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 	}
 	d.store.sessions[name] = &session{
 		Name: name, Dir: dir, Tmux: target, Model: model,
-		State: "started", At: now(), Adopted: true,
+		State: "started", At: d.now(), Adopted: true,
 	}
 	if err := d.commit(name, prev, "started", "adopted"); err != nil {
 		d.mu.Unlock()
@@ -770,14 +770,14 @@ func (d *daemon) cmdStop(args []string) wire.Result {
 			// A stopped session is an archive, not a row in the live list
 			// (#647): the pane is gone, and what is left is its directory,
 			// its model and its recording. `resume` still finds it.
-			cur.State, cur.At, cur.Archived = "stopped", now(), true
+			cur.State, cur.At, cur.Archived = "stopped", d.now(), true
 		}
 	} else if !known {
 		if !live {
 			d.mu.Unlock()
 			return wire.Result{Err: []string{"stop: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 		}
-		cur = &session{Name: name, Tmux: tmuxName, State: "stopped", At: now()}
+		cur = &session{Name: name, Tmux: tmuxName, State: "stopped", At: d.now()}
 		d.store.put(cur)
 	}
 	if !rowGone {
@@ -1294,7 +1294,7 @@ func (d *daemon) cmdStatus(args []string) wire.Result {
 // out so the fast read stays one process. The caller passes in the live panes,
 // so no read runs tmux under d.mu (#670).
 func (d *daemon) rows(live map[string]bool, withReason bool) []wire.Session {
-	nowSec := now()
+	nowSec := d.now()
 	names := d.store.names()
 	rows := make([]wire.Session, 0, len(names))
 	for _, name := range names {
@@ -1381,7 +1381,7 @@ func (d *daemon) statusDoc() wire.Status {
 
 	doc := wire.Status{
 		PID:       d.pid,
-		Uptime:    now() - d.started.Unix(),
+		Uptime:    d.now() - d.started.Unix(),
 		Socket:    d.opts.socket,
 		HTTP:      d.httpAddr,
 		Store:     storePath,
@@ -1405,7 +1405,7 @@ func (d *daemon) statusDoc() wire.Status {
 	if refusal != nil {
 		doc.Refusal = &wire.Refusal{Session: refusal.Session, Sentence: refusal.Sentence, At: refusal.At}
 	}
-	doc.NextLaunch = nextLaunch(d.opts.root, d.opts.gap)
+	doc.NextLaunch = d.nextLaunch()
 	return doc
 }
 
@@ -1421,8 +1421,8 @@ func slotsLine(s wire.Slots) string {
 // resume and send all move. It is the .supervisor-launch record the artifact
 // already writes; a disabled gap, a record from another day and an age past
 // the gap are all no wait.
-func nextLaunch(root string, gap int64) *wire.Launch {
-	raw, err := os.ReadFile(filepath.Join(root, launchName))
+func (d *daemon) nextLaunch() *wire.Launch {
+	raw, err := os.ReadFile(filepath.Join(d.opts.root, launchName))
 	if err != nil {
 		return nil
 	}
@@ -1442,18 +1442,18 @@ func nextLaunch(root string, gap int64) *wire.Launch {
 			at = value
 		}
 	}
-	if epoch <= 0 || gap <= 0 {
+	if epoch <= 0 || d.opts.gap <= 0 {
 		return nil
 	}
-	nowSec := now()
+	nowSec := d.now()
 	age := nowSec - epoch
-	if age < 0 || age >= gap {
+	if age < 0 || age >= d.opts.gap {
 		return nil
 	}
 	if len(at) >= 10 && at[:10] != isoUTC(nowSec)[:10] {
 		return nil
 	}
-	return &wire.Launch{At: isoUTC(epoch + gap), Seconds: gap - age}
+	return &wire.Launch{At: isoUTC(epoch + d.opts.gap), Seconds: d.opts.gap - age}
 }
 
 // launchGapSentence is the one wording a launch-gap refusal uses. The gate and

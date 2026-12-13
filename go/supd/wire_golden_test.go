@@ -253,13 +253,13 @@ func TestRefusalSentencesArePinned(t *testing.T) {
 				// must run in the same clock second its launch record was seeded
 				// in; a crossed second re-seeds and asks again.
 				for attempt := 0; attempt < 3; attempt++ {
-					launchAt = now()
+					launchAt = time.Now().Unix()
 					body := fmt.Sprintf("at=%s\nepoch=%d\nname=seeded\n", isoUTC(launchAt), launchAt)
 					if err := os.WriteFile(filepath.Join(sb.root, launchName), []byte(body), 0o600); err != nil {
 						t.Fatal(err)
 					}
 					_, errOut, code := sb.run("start", "exp-1", "--dir", newPlainDir(t), "--model", "m-1")
-					if now() == launchAt {
+					if time.Now().Unix() == launchAt {
 						return errOut, code
 					}
 				}
