@@ -6,13 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // logDaemon is a daemon that only owns a root, which is all openLog and
 // appendLog read.
 func logDaemon(t *testing.T) *daemon {
 	t.Helper()
-	d := &daemon{opts: options{root: t.TempDir()}}
+	d := &daemon{opts: options{root: t.TempDir(), now: time.Now().Unix}}
 	if err := d.openLog(); err != nil {
 		t.Fatalf("open the log: %v", err)
 	}

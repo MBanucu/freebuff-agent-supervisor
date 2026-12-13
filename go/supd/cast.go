@@ -589,7 +589,7 @@ func (d *daemon) archive(name, reason string) {
 		return
 	}
 	prev := sess.State
-	sess.State, sess.At, sess.Archived = "stopped", now(), true
+	sess.State, sess.At, sess.Archived = "stopped", d.now(), true
 	if reason != "" {
 		sess.Reason = reason
 	}

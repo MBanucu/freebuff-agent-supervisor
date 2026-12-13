@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustLoadStore(t *testing.T, path string) *store {
@@ -34,7 +35,8 @@ func TestCommitLeavesRestartableStateWhenTheStoreWriteFails(t *testing.T) {
 	if err := before.save(); err != nil {
 		t.Fatal(err)
 	}
-	d := &daemon{store: mustLoadStore(t, storePath), journal: openJournal(journalPath)}
+	d := &daemon{opts: options{now: time.Now().Unix}, store: mustLoadStore(t, storePath),
+		journal: openJournal(journalPath)}
 
 	// The snapshot write cannot land, as a full or read-only root leaves it.
 	backup := storePath + ".crashed"
@@ -64,7 +66,8 @@ func TestCommitLeavesRestartableStateWhenTheStoreWriteFails(t *testing.T) {
 	if err := os.Rename(backup, storePath); err != nil {
 		t.Fatal(err)
 	}
-	restarted := &daemon{store: mustLoadStore(t, storePath), journal: openJournal(journalPath)}
+	restarted := &daemon{opts: options{now: time.Now().Unix}, store: mustLoadStore(t, storePath),
+		journal: openJournal(journalPath)}
 	if got := restarted.reconcile(); got != 1 {
 		t.Fatalf("reconcile repaired %d row(s), want 1", got)
 	}
@@ -100,7 +103,8 @@ func TestCommitDoesNotWriteTheStoreWhenTheJournalFails(t *testing.T) {
 	if err := os.Mkdir(journalPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	d := &daemon{store: mustLoadStore(t, storePath), journal: openJournal(journalPath)}
+	d := &daemon{opts: options{now: time.Now().Unix}, store: mustLoadStore(t, storePath),
+		journal: openJournal(journalPath)}
 
 	row, _ := d.store.get("row")
 	row.State, row.Archived = "stopped", true
@@ -121,7 +125,7 @@ func TestReconcileKeepsARowTheJournalCannotDescribe(t *testing.T) {
 	storePath := filepath.Join(root, storeName)
 	journalPath := filepath.Join(root, eventsName)
 	saved := &store{path: storePath, sessions: map[string]*session{"held": {
-		Name: "held", State: "refused", At: now() + 3600,
+		Name: "held", State: "refused", At: time.Now().Unix() + 3600,
 	}}}
 	if err := saved.save(); err != nil {
 		t.Fatal(err)
@@ -130,7 +134,7 @@ func TestReconcileKeepsARowTheJournalCannotDescribe(t *testing.T) {
 	if err := j.append("held", "started", "started", ""); err != nil {
 		t.Fatal(err)
 	}
-	d := &daemon{store: mustLoadStore(t, storePath), journal: j}
+	d := &daemon{opts: options{now: time.Now().Unix}, store: mustLoadStore(t, storePath), journal: j}
 	if got := d.reconcile(); got != 0 {
 		t.Fatalf("reconcile repaired %d row(s), want the refused row left alone", got)
 	}

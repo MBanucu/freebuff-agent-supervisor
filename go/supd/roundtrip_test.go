@@ -1035,7 +1035,7 @@ func TestHTTPStatusReadOnly(t *testing.T) {
 // put a proven launch `age` seconds ago without starting a real one (#573).
 func (sb *sandbox) seedLaunch(age int64) {
 	sb.t.Helper()
-	sec := now() - age
+	sec := time.Now().Unix() - age
 	body := fmt.Sprintf("at=%s\nepoch=%d\nname=seeded\n", isoUTC(sec), sec)
 	if err := os.WriteFile(filepath.Join(sb.root, launchName), []byte(body), 0o600); err != nil {
 		sb.t.Fatal(err)
