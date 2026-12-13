@@ -47,8 +47,8 @@ func (d *daemon) cmdStart(args []string) wire.Result {
 		return wire.Result{Err: []string{fmt.Sprintf(
 			"start: session %s already exists in the store; resume or stop it", name)}, Code: 1, Kind: wire.KindBadRequest}.WithField("session", name)
 	}
-	res := d.reserveStart("start", name, dir, model)
 	d.mu.Unlock()
+	res := d.reserveStart("start", name, dir, model)
 	if res.Code != 0 {
 		return res
 	}
@@ -88,8 +88,8 @@ func (d *daemon) cmdLaunch(args []string) wire.Result {
 				"launch: session %s already exists in the store; resume or stop it", name)}, Code: 1, Kind: wire.KindBadRequest}.WithField("session", name)
 		}
 	}
-	res := d.reserveStart("launch", name, dir, model)
 	d.mu.Unlock()
+	res := d.reserveStart("launch", name, dir, model)
 	if res.Code != 0 {
 		return res
 	}
@@ -154,17 +154,77 @@ func parseSession(verb string, args []string) (sessionArgs, []string, int) {
 // (#673); this is the last resort that keeps a start working offline.
 const defaultModel = "DeepSeek V4.1 Flash Efficient"
 
-// reserveStart is the only part of a launch that holds d.mu: it validates the
-// request, asks the slots and the launch gap, and writes a `starting` row. The
-// row is the reservation — it holds the name, the directory, the model and the
-// slot — so a second launch can take neither the same name nor the last slot.
-// The caller releases the lock before any tmux or picker work (#670).
+// admissionRequest is the picture a verb has before it takes the lock: the one
+// `tmux list-sessions` snapshot it read and the wave's launch clock. admit
+// needs both, and neither may be read while d.mu is held (#748).
+type admissionRequest struct {
+	verb string
+	live map[string]bool
+	next *wire.Launch
+}
+
+// admission is admit's decision: the slot count it was measured against, the
+// launch clock the request carried, and the sentence that refuses it.
+type admission struct {
+	allowed  bool
+	used     int
+	max      int
+	kind     wire.Kind
+	sentence string
+	next     *wire.Launch
+}
+
+// admit decides whether a verb may take a slot, and a launch, now. The caller
+// holds d.mu, so the in-flight reservations counted here and the `starting`
+// row a launch writes after it are one critical section (#670); the pane list
+// and the launch record in the request were read outside it (#748).
+func (d *daemon) admit(req admissionRequest) admission {
+	used := len(req.live) + d.startingCountLocked(req.live)
+	decision := admission{allowed: true, used: used, max: d.opts.max, next: req.next}
+	if d.opts.max > 0 && used >= d.opts.max {
+		decision.allowed = false
+		decision.kind = wire.KindSlotLimit
+		decision.sentence = slotSentence(req.verb, used, d.opts.max)
+		return decision
+	}
+	if req.next != nil {
+		decision.allowed = false
+		decision.kind = wire.KindLaunchGap
+		decision.sentence = d.launchGapSentence(req.next)
+	}
+	return decision
+}
+
+// slotSentence is the one wording a slot refusal uses. start counts the panes
+// and the launches already in flight; resume and adopt count the panes they
+// would join, and adopt adopted nothing.
+func slotSentence(verb string, used, max int) string {
+	counted := "live"
+	created := "Nothing was created."
+	if verb == "start" || verb == "launch" {
+		counted = "counted (live or starting)"
+	}
+	if verb == "adopt" {
+		created = "Nothing was adopted."
+	}
+	return fmt.Sprintf(
+		"concurrent-session limit: %d fb-* session(s) %s (--max-sessions %d); stop one, or raise --max-sessions. %s",
+		used, counted, max, created)
+}
+
+// reserveStart validates a launch's request and writes the `starting` row that
+// is its reservation: the row holds the name, the directory, the model and the
+// slot, so a second launch can take neither the same name nor the last slot.
+// Everything it reads runs before the lock, which it takes only for the row
+// (#670, #748).
 func (d *daemon) reserveStart(verb, name, dir, model string) wire.Result {
 	if model == "" {
 		model = defaultModel
 	}
 	refuse := func(kind wire.Kind, sentence string) wire.Result {
+		d.mu.Lock()
 		d.recordRefusal(name, sentence)
+		d.mu.Unlock()
 		return wire.Result{Err: []string{verb + ": " + sentence}, Code: 1, Kind: kind}.WithField("session", name)
 	}
 	if !validModel(model) {
@@ -178,19 +238,27 @@ func (d *daemon) reserveStart(verb, name, dir, model string) wire.Result {
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		return refuse(wire.KindBadRequest, fmt.Sprintf("%s is not an existing directory; nothing was created.", dir))
 	}
+	var live map[string]bool
 	if d.opts.max > 0 {
-		live := d.liveNames()
-		if used := len(live) + d.startingCountLocked(live); used >= d.opts.max {
-			return refuse(wire.KindSlotLimit, fmt.Sprintf(
-				"concurrent-session limit: %d fb-* session(s) counted (live or starting) (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
-				used, d.opts.max))
-		}
+		live = d.liveNames()
 	}
-	if res := d.launchGate(verb, name); res.Code != 0 {
-		return res
+	next := nextLaunch(d.opts.root, d.opts.gap)
+	at := now()
+	d.mu.Lock()
+	if decision := d.admit(admissionRequest{verb: verb, live: live, next: next}); !decision.allowed {
+		d.mu.Unlock()
+		return refuse(decision.kind, decision.sentence)
+	}
+	if _, taken := d.store.get(name); taken {
+		// The name was checked outside this lock too; the row write is what
+		// makes a name taken, so the check that counts is this one.
+		d.mu.Unlock()
+		return wire.Result{Err: []string{fmt.Sprintf(
+			"%s: session %s already exists in the store; resume or stop it", verb, name)}, Code: 1, Kind: wire.KindBadRequest}.WithField("session", name)
 	}
 	d.store.put(&session{Name: name, Dir: abs, Tmux: "fb-" + name,
-		Model: model, State: "starting", At: now()})
+		Model: model, State: "starting", At: at})
+	d.mu.Unlock()
 	return wire.Result{}
 }
 
@@ -433,13 +501,12 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 	d.mu.Unlock()
 
 	tmuxName := "fb-" + name
+	// A resume that brings a pane back consumes a slot exactly as start does,
+	// so it is counted and spaced the same way (#573). The pane list and the
+	// launch record are read once, before the lock (#748).
 	live := d.liveNames()
 	next := nextLaunch(d.opts.root, d.opts.gap)
-	// A resume that brings a pane back consumes a slot exactly as start does,
-	// so it is counted and spaced the same way (#573).
 	if !live[name] {
-		// The row becomes the reservation: `starting` holds the name while
-		// the pane is created outside the lock, and a stop can cancel it.
 		d.mu.Lock()
 		cur, ok := d.store.get(name)
 		if !ok {
@@ -447,10 +514,14 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 			return wire.Result{Err: []string{"resume: unknown session: " + name}, Code: 1, Kind: wire.KindUnknownSession}
 		}
 		prevState = cur.State
-		if res := d.reserveResume(name, live, next); res.Code != 0 {
+		if decision := d.admit(admissionRequest{verb: "resume", live: live, next: next}); !decision.allowed {
+			d.recordRefusal(name, decision.sentence)
 			d.mu.Unlock()
-			return res
+			return resumeRefusal(name, decision)
 		}
+		// The row becomes the reservation: `starting` holds the name while
+		// the pane is created outside the lock, and a stop can cancel it.
+		cur.State = "starting"
 		d.mu.Unlock()
 
 		fb, err := freebuffBin()
@@ -506,26 +577,14 @@ func (d *daemon) cmdResume(args []string) wire.Result {
 	return wire.Result{Out: []string{fmt.Sprintf("resumed=%s dir=%s tmux=%s", name, dir, tmuxName)}}
 }
 
-// reserveResume is resume's under-lock half: the words and the check are the
-// ones resume always used (#573), and the `starting` state is the reservation
-// that holds the name while the pane is created outside the lock (#747).
-func (d *daemon) reserveResume(name string, live map[string]bool, next *wire.Launch) wire.Result {
-	if d.opts.max > 0 {
-		if slots := len(live); slots >= d.opts.max {
-			sentence := fmt.Sprintf(
-				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was created.",
-				slots, d.opts.max)
-			d.recordRefusal(name, sentence)
-			return wire.Result{Err: []string{"resume: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
-		}
+// resumeRefusal turns an admission refusal into resume's answer. A gap
+// refusal names its session on the wire; a slot refusal never has (#573).
+func resumeRefusal(name string, decision admission) wire.Result {
+	res := wire.Result{Err: []string{"resume: " + decision.sentence}, Code: 1, Kind: decision.kind}
+	if decision.kind == wire.KindLaunchGap {
+		res = res.WithField("session", name)
 	}
-	if res := d.launchGapRefusal("resume", name, next); res.Code != 0 {
-		return res
-	}
-	if sess, ok := d.store.get(name); ok {
-		sess.State = "starting"
-	}
-	return wire.Result{}
+	return res
 }
 
 // dropResumeReservation puts the row back the way it was when a resume could
@@ -589,20 +648,18 @@ func (d *daemon) cmdAdopt(args []string) wire.Result {
 		return wire.Result{Err: []string{"adopt: no tmux session named " + src}, Code: 1, Kind: wire.KindUnknownSession}
 	}
 	// Adopting adds a live session, so it is counted like a start (#573).
+	// The pane list is read before the lock; an adopt takes a pane that is
+	// already there, so the launch gap does not hold it (#748).
 	var live map[string]bool
 	if d.opts.max > 0 {
 		live = d.liveNames()
 	}
 	d.mu.Lock()
-	if d.opts.max > 0 {
-		if slots := len(live); slots >= d.opts.max {
-			sentence := fmt.Sprintf(
-				"concurrent-session limit: %d fb-* session(s) live (--max-sessions %d); stop one, or raise --max-sessions. Nothing was adopted.",
-				slots, d.opts.max)
-			d.recordRefusal(name, sentence)
-			d.mu.Unlock()
-			return wire.Result{Err: []string{"adopt: " + sentence}, Code: 1, Kind: wire.KindSlotLimit}
-		}
+	decision := d.admit(admissionRequest{verb: "adopt", live: live})
+	if !decision.allowed {
+		d.recordRefusal(name, decision.sentence)
+		d.mu.Unlock()
+		return wire.Result{Err: []string{"adopt: " + decision.sentence}, Code: 1, Kind: decision.kind}
 	}
 	d.mu.Unlock()
 	target := "fb-" + name
@@ -1399,27 +1456,13 @@ func nextLaunch(root string, gap int64) *wire.Launch {
 	return &wire.Launch{At: isoUTC(epoch + gap), Seconds: gap - age}
 }
 
-// launchGate refuses a launch (or a resume that brings a pane back) inside the
-// wave's spacing. It reads the same record nextLaunch reads, so status can
-// never promise a window the gate would not keep, and it records the refusal
-// exactly as a slot refusal is recorded (#573).
-func (d *daemon) launchGate(verb, name string) wire.Result {
-	return d.launchGapRefusal(verb, name, nextLaunch(d.opts.root, d.opts.gap))
-}
-
-// launchGapRefusal is launchGate's decision for a launch clock the caller has
-// already read. A verb that must not read a file under d.mu reads the clock
-// outside it and hands the result to this function while holding the lock
-// (#747).
-func (d *daemon) launchGapRefusal(verb, name string, next *wire.Launch) wire.Result {
-	if next == nil {
-		return wire.Result{}
-	}
-	sentence := fmt.Sprintf(
+// launchGapSentence is the one wording a launch-gap refusal uses. The gate and
+// status read the same launch clock, so the window it names is the one status
+// promises (#533).
+func (d *daemon) launchGapSentence(next *wire.Launch) string {
+	return fmt.Sprintf(
 		"launch-gap: the last proven launch was inside the %ds spacing launches are held to (--launch-gap), a precaution against a wave reading as one script -- no threshold was measured (#533); wait %ds until %s. Nothing was created.",
 		d.opts.gap, next.Seconds, next.At)
-	d.recordRefusal(name, sentence)
-	return wire.Result{Err: []string{verb + ": " + sentence}, Code: 1, Kind: wire.KindLaunchGap}.WithField("session", name)
 }
 
 func launchGapDefault() int64 {
